@@ -27,16 +27,28 @@ kotlin {
             isStatic = true
         }
     }
+
+    listOf(
+        macosX64(),
+        macosArm64(),
+    ).forEach { macosTarget ->
+        macosTarget.binaries.framework {
+            baseName = "ComposeApp"
+            isStatic = true
+        }
+    }
     
     jvm("desktop")
-    
+
     sourceSets {
         val desktopMain by getting
 
         androidMain.dependencies {
             implementation(compose.preview)
             implementation(libs.androidx.activity.compose)
+            implementation(libs.androidx.core.ktx)
         }
+
         commonMain.dependencies {
             implementation(compose.runtime)
             implementation(compose.foundation)
@@ -47,6 +59,12 @@ kotlin {
             implementation(libs.androidx.lifecycle.viewmodel)
             implementation(libs.androidx.lifecycle.runtime.compose)
         }
+
+//        macosMain.dependencies {
+//            implementation(compose.desktop.currentOs)
+//            implementation(libs.kotlinx.coroutines.swing)
+//        }
+
         desktopMain.dependencies {
             implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutines.swing)
@@ -93,6 +111,13 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "com.fancy2110.app.qianlier"
             packageVersion = "1.0.0"
+
+            macOS {
+                entitlementsFile.set(project.file("macApp/entitlements.plist"))
+                runtimeEntitlementsFile.set(project.file("macApp/runtime-entitlements.plist"))
+                bundleID = "com.fancy2110.app.qianlier"
+            }
         }
+
     }
 }
