@@ -11,7 +11,6 @@ plugins {
 
 kotlin {
     androidTarget {
-        @OptIn(ExperimentalKotlinGradlePluginApi::class)
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_11)
         }
@@ -37,11 +36,12 @@ kotlin {
             isStatic = true
         }
     }
-    
+
     jvm("desktop")
 
     sourceSets {
         val desktopMain by getting
+        val macosMain by creating
 
         androidMain.dependencies {
             implementation(compose.preview)
@@ -60,12 +60,13 @@ kotlin {
             implementation(libs.androidx.lifecycle.runtime.compose)
         }
 
-//        macosMain.dependencies {
+        macosMain.dependencies {
+//            implementation(libs.androidx.ui.desktop)
 //            implementation(compose.desktop.currentOs)
-//            implementation(libs.kotlinx.coroutines.swing)
-//        }
+        }
 
         desktopMain.dependencies {
+            implementation(libs.androidx.ui.desktop)
             implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutines.swing)
         }

@@ -1,8 +1,8 @@
 package com.fancy2110.app.qianlier
 
-class JVMPlatform : Platform {
-    override val name: String = "Java ${System.getProperty("java.version")}"
+
+class IOSPlatform: Platform {
+    override val name: String = "macos"
 }
 
-actual fun getPlatform(): Platform = JVMPlatform()
-
+actual fun getPlatform(): Platform = IOSPlatform()

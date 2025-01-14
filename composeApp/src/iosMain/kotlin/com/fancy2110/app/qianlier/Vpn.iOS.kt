@@ -3,6 +3,7 @@ package com.fancy2110.app.qianlier
 
 class IOSVpn : Vpn {
     override fun connect(): Boolean {
+        val deviceId = getDeviceId()
         TODO("Not yet implemented")
     }
 }
