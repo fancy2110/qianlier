@@ -6,8 +6,11 @@ import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.window.Window
 
-fun main() {
-    Window(title = "Qianlier") {
-
+fun main() = application {
+    Window(
+        onCloseRequest = ::exitApplication,
+        title = "Qianlier",
+    ) {
+        App()
     }
 }

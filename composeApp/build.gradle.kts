@@ -11,6 +11,7 @@ plugins {
 
 kotlin {
     androidTarget {
+        @OptIn(ExperimentalKotlinGradlePluginApi::class)
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_11)
         }
@@ -31,9 +32,10 @@ kotlin {
         macosX64(),
         macosArm64(),
     ).forEach { macosTarget ->
-        macosTarget.binaries.framework {
-            baseName = "ComposeApp"
-            isStatic = true
+        macosTarget.binaries {
+            executable {
+                entryPoint = "com.fancy2110.app.qianlier.main"
+            }
         }
     }
 
@@ -41,7 +43,6 @@ kotlin {
 
     sourceSets {
         val desktopMain by getting
-        val macosMain by creating
 
         androidMain.dependencies {
             implementation(compose.preview)
@@ -59,14 +60,13 @@ kotlin {
             implementation(libs.androidx.lifecycle.viewmodel)
             implementation(libs.androidx.lifecycle.runtime.compose)
         }
-
+//
         macosMain.dependencies {
 //            implementation(libs.androidx.ui.desktop)
 //            implementation(compose.desktop.currentOs)
         }
 
         desktopMain.dependencies {
-            implementation(libs.androidx.ui.desktop)
             implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutines.swing)
         }
