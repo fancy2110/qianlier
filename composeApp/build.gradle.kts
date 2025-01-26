@@ -34,7 +34,7 @@ kotlin {
     ).forEach { macosTarget ->
         macosTarget.binaries {
             executable {
-                entryPoint = "com.fancy2110.app.qianlier.main"
+                entryPoint = "main"
             }
         }
     }
@@ -42,6 +42,12 @@ kotlin {
     jvm("desktop")
 
     sourceSets {
+        all {
+            languageSettings {
+                optIn("org.jetbrains.compose.resources.ExperimentalResourceApi")
+            }
+        }
+
         val desktopMain by getting
 
         androidMain.dependencies {
@@ -57,19 +63,40 @@ kotlin {
             implementation(compose.ui)
             implementation(compose.components.resources)
             implementation(compose.components.uiToolingPreview)
+            implementation(libs.kotlin.ktor.client.core)
+            implementation(libs.kotlin.ktor.client.cio)
             implementation(libs.androidx.lifecycle.viewmodel)
             implementation(libs.androidx.lifecycle.runtime.compose)
-        }
-//
-        macosMain.dependencies {
-//            implementation(libs.androidx.ui.desktop)
-//            implementation(compose.desktop.currentOs)
         }
 
         desktopMain.dependencies {
             implementation(compose.desktop.currentOs)
+            implementation(compose.desktop.common)
             implementation(libs.kotlinx.coroutines.swing)
         }
+
+        val iosMain by creating {
+            dependsOn(commonMain.get())
+        }
+        val iosX64Main by getting {
+            dependsOn(iosMain)
+        }
+        val iosArm64Main by getting {
+            dependsOn(iosMain)
+        }
+        val iosSimulatorArm64Main by getting {
+            dependsOn(iosMain)
+        }
+
+//        val macosMain by creating {
+//            dependsOn(commonMain.get())
+//        }
+//        val macosX64Main by getting {
+//            dependsOn(macosMain)
+//        }
+//        val macosArm64Main by getting {
+//            dependsOn(macosMain)
+//        }
     }
 }
 
@@ -104,6 +131,16 @@ dependencies {
     debugImplementation(compose.uiTooling)
 }
 
+//compose.resources {
+//    val directoryProvider = layout.buildDirectory.dir("desktopResources")
+//    println(directoryProvider.orNull)
+//    customDirectory(
+//        sourceSetName = "macosMain",
+//        directoryProvider = directoryProvider
+//    )
+//    generateResClass = auto
+//}
+
 compose.desktop {
     application {
         mainClass = "com.fancy2110.app.qianlier.MainKt"
@@ -119,6 +156,5 @@ compose.desktop {
                 bundleID = "com.fancy2110.app.qianlier"
             }
         }
-
     }
 }

@@ -3,7 +3,7 @@ agp = "8.5.2"
 android-compileSdk = "35"
 android-minSdk = "26"
 android-targetSdk = "35"
-androidx-activityCompose = "1.9.3"
+androidx-activityCompose = "1.10.0"
 androidx-appcompat = "1.7.0"
 androidx-constraintlayout = "2.2.0"
 androidx-core-ktx = "1.15.0"
@@ -15,9 +15,10 @@ compose-multiplatform = "1.7.0"
 junit = "4.13.2"
 kotlin = "2.1.0"
 kotlinx-coroutines = "1.9.0"
-kotlinxCoroutinesCore = "1.7.3"
+kotlinxCoroutinesCore = "1.9.0"
 materialMacosVersion = "1.7.3"
-uiDesktop = "1.7.0"
+uiDesktop = "1.7.3"
+ktor="3.0.3"
 
 [libraries]
 jetbrains-material-macos = { module = "org.jetbrains.compose.material:material-macos", version.ref = "materialMacosVersion" }
@@ -36,6 +37,9 @@ androidx-lifecycle-runtime-compose = { group = "org.jetbrains.androidx.lifecycle
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinxCoroutinesCore" }
 kotlinx-coroutines-swing = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-swing", version.ref = "kotlinx-coroutines" }
 androidx-ui-desktop = { group = "androidx.compose.ui", name = "ui-desktop", version.ref = "uiDesktop" }
+
+kotlin-ktor-client-core = { group = "io.ktor", name = "ktor-client-core", version.ref="ktor"}
+kotlin-ktor-client-cio = { group = "io.ktor", name = "ktor-client-cio", version.ref="ktor"}
 
 [plugins]
 androidApplication = { id = "com.android.application", version.ref = "agp" }

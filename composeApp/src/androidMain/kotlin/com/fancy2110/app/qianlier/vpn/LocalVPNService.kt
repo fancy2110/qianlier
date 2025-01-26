@@ -12,6 +12,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.fancy2110.app.qianlier.MainActivity
 import com.fancy2110.app.qianlier.R
+import com.fancy2110.app.qianlier.logger.Logger
 import com.fancy2110.app.qianlier.vpn.bio.BioUdpHandler
 import com.fancy2110.app.qianlier.vpn.bio.NioSingleThreadTcpHandler
 import com.fancy2110.app.qianlier.vpn.config.Config
@@ -70,7 +71,7 @@ class LocalVPNService : VpnService(), Handler.Callback {
             )
         )
         this.vpnInterface = vpnInterface
-        Log.i(TAG, "Started")
+        Logger.i(TAG) { "Started" }
     }
 
 
@@ -80,9 +81,9 @@ class LocalVPNService : VpnService(), Handler.Callback {
             builder.addAddress(VPN_ADDRESS, 32)
             builder.addRoute(VPN_ROUTE, 0)
             builder.addDnsServer(Config.dns)
-            if (Config.testLocal) {
-                builder.addAllowedApplication("com.fancy2110.app.qianlier")
-            }
+//            if (Config.testLocal) {
+//                builder.addAllowedApplication("com.fancy2110.app.qianlier")
+//            }
             builder.setSession(getString(R.string.app_name))
             pendingIntent?.let {
                 builder.setConfigureIntent(it)
@@ -90,7 +91,7 @@ class LocalVPNService : VpnService(), Handler.Callback {
 
             builder.establish()
         } catch (e: Exception) {
-            Log.e(TAG, "setup vpn interface failed", e)
+            Logger.i(TAG, e) { "setup vpn interface failed" }
             null
         }
     }
@@ -112,7 +113,7 @@ class LocalVPNService : VpnService(), Handler.Callback {
         executorService.shutdownNow()
         cleanup()
         stopForeground(STOP_FOREGROUND_REMOVE)
-        Log.i(TAG, "Stopped")
+        Logger.d(TAG) { "disconnect" }
         return START_NOT_STICKY
     }
 
@@ -148,7 +149,8 @@ class LocalVPNService : VpnService(), Handler.Callback {
     }
 
     override fun handleMessage(msg: Message): Boolean {
-        TODO("Not yet implemented")
+        Logger.d(TAG) { "handle message, msg:${msg.what}" }
+        return false
     }
 
 
@@ -184,7 +186,7 @@ class LocalVPNService : VpnService(), Handler.Callback {
         }
 
         override fun run() {
-            Log.i(TAG, "Started")
+            Logger.d(TAG) { " VPNRunnable start " }
             val vpnInput = FileInputStream(vpnFileDescriptor).channel
             val vpnOutput = FileOutputStream(vpnFileDescriptor).channel
             val t = Thread(WriteVpnThread(vpnOutput, networkToDeviceQueue))
@@ -240,7 +242,7 @@ class LocalVPNService : VpnService(), Handler.Callback {
 
 
     companion object {
-        private const val TAG: String = "Qianlier-Service"
+        private const val TAG: String = "Vpn-Service"
         private const val VPN_ADDRESS = "10.0.0.2" // Only IPv4 support for now
         private const val VPN_ROUTE = "0.0.0.0" // Intercept everything
 
