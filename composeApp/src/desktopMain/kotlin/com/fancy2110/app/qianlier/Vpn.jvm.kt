@@ -4,6 +4,10 @@ class MacVpn : Vpn {
     override fun connect(): Boolean {
         TODO("Not yet implemented")
     }
+
+    override fun disconnect(): Boolean {
+        TODO("Not yet implemented")
+    }
 }
 
 class MaxVpnFactory : VpnFactory {

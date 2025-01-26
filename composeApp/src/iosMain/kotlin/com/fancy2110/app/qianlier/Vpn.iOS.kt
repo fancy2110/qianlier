@@ -34,6 +34,10 @@ class IOSVpn : Vpn {
         }
         return true
     }
+
+    override fun disconnect(): Boolean {
+        TODO("Not yet implemented")
+    }
 }
 
 class IOSVpnFactory : VpnFactory {

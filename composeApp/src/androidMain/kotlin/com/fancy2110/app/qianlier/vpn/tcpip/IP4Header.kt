@@ -30,7 +30,7 @@ data class IP4Header(
             val identificationAndFlagsAndFragmentOffset = buffer.getInt()
             val ttl = BitUtils.getUnsignedByte(buffer.get())
             val protocolNum = BitUtils.getUnsignedByte(buffer.get())
-            val protocol = TransportProtocol.numberToEnum(protocolNum.toInt())
+            val protocol = TransportProtocol.numberToEnum(protocolNum)
             val headerChecksum = BitUtils.getUnsignedShort(buffer.getShort())
             val addressBytes = ByteArray(4)
             buffer[addressBytes, 0, 4]

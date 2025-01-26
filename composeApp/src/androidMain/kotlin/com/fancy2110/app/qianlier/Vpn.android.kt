@@ -6,6 +6,11 @@ class AndroidVpn : Vpn {
         val activity = MainActivity.context.get() ?: return false
         return activity.startVpn()
     }
+
+    override fun disconnect(): Boolean {
+        val activity = MainActivity.context.get() ?: return false
+        return activity.stopVpn()
+    }
 }
 
 class AndroidVpnFactory : VpnFactory {

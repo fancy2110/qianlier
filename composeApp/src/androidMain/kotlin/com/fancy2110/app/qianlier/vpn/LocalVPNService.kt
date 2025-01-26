@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.net.VpnService
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Message
 import android.os.ParcelFileDescriptor
 import android.util.Log
@@ -21,10 +22,10 @@ import com.fancy2110.app.qianlier.vpn.tcpip.UdpPacket
 import com.fancy2110.app.qianlier.vpn.util.ByteBufferPool
 import com.fancy2110.app.qianlier.vpn.util.parse
 import java.io.Closeable
-import java.io.FileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.Inet4Address
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.util.concurrent.ArrayBlockingQueue
@@ -44,9 +45,94 @@ class LocalVPNService : VpnService(), Handler.Callback {
     private var networkToDeviceQueue: BlockingQueue<ByteBuffer> = ArrayBlockingQueue(1000)
     private var executorService: ExecutorService = Executors.newFixedThreadPool(10)
 
+    private var handler: Handler? = null
+    private var worker: HandlerThread? = null
+    private var vpnInput: FileChannel? = null
+    private var vpnOutput: FileChannel? = null
+
+    private val resources = mutableListOf<Closeable>()
+
     override fun onCreate() {
         super.onCreate()
+        worker = HandlerThread("vpn-core-worker")
+        worker?.apply {
+            start()
+            handler = Handler(looper, this@LocalVPNService)
+        }
+        Logger.d(TAG) { "Vpn Service Started" }
+    }
+
+    override fun onStartCommand(intent: Intent, flags: Int, startId: Int): Int {
+        handler ?: return START_STICKY
+        return when (intent.action) {
+            ACTION_CONNECT -> {
+                handler?.sendEmptyMessage(MSG_START)
+                START_STICKY
+            }
+
+            ACTION_DISCONNECT -> {
+                handler?.sendEmptyMessage(MSG_STOP)
+                START_NOT_STICKY
+            }
+
+            else -> START_STICKY
+        }
+    }
+
+    override fun handleMessage(msg: Message): Boolean {
+        Logger.d(TAG) { "handle message, msg:${msg.what}" }
+        return when (msg.what) {
+            MSG_START -> {
+                connect()
+                true
+            }
+
+            MSG_STOP -> {
+                disconnect()
+                true
+            }
+
+            else -> false
+        }
+    }
+
+    private fun setupVPN(): ParcelFileDescriptor? {
+        return try {
+            val builder = Builder()
+
+            // 指定虚拟网络接口的 IP 地址和子网掩码
+            val localAddress = Inet4Address.getByName(VPN_ADDRESS)
+            builder.addAddress(localAddress, 24)
+
+            // 指定 DNS 服务器
+            val dns = Inet4Address.getByName(Config.dns)
+            builder.addDnsServer(dns)
+
+            // 添加路由规则
+            val route = Inet4Address.getByName(VPN_ROUTE)
+            builder.addRoute(route, 0)
+            if (Config.testLocal) {
+                builder.addAllowedApplication(applicationContext.packageName)
+            }
+            builder.setSession(getString(R.string.app_name))
+            pendingIntent?.let {
+                builder.setConfigureIntent(it)
+            }
+
+            builder.establish()?.apply {
+                resources.add(this)
+            }
+        } catch (e: Exception) {
+            Logger.e(TAG, e) { "setup vpn interface failed" }
+            null
+        }
+    }
+
+
+    private fun connect(): Int {
         val vpnInterface = checkNotNull(setupVPN()) { "create failed" }
+        Logger.d(TAG) { "start connecting" }
+        updateForegroundNotification(R.string.connecting)
 
         val notificationIntent = Intent(this, MainActivity::class.java)
         notificationIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
@@ -58,58 +144,26 @@ class LocalVPNService : VpnService(), Handler.Callback {
         executorService.submit(BioUdpHandler(deviceToNetworkUDPQueue, networkToDeviceQueue, this))
         //executorService.submit(new BioTcpHandler(deviceToNetworkTCPQueue, networkToDeviceQueue, this));
         executorService.submit(
-            NioSingleThreadTcpHandler(
-                deviceToNetworkTCPQueue, networkToDeviceQueue,
-                this
-            )
+            NioSingleThreadTcpHandler(deviceToNetworkTCPQueue, networkToDeviceQueue, this)
         )
+
+        val fd = vpnInterface.fileDescriptor
+        val vpnInput = FileInputStream(fd).channel
+        resources.add(vpnInput)
+        val vpnOutput = FileOutputStream(fd).channel
+        resources.add(vpnOutput)
 
         executorService.submit(
-            VPNRunnable(
-                vpnInterface.fileDescriptor,
-                deviceToNetworkUDPQueue, deviceToNetworkTCPQueue, networkToDeviceQueue
-            )
+            VPNRunnable(vpnInput, deviceToNetworkUDPQueue, deviceToNetworkTCPQueue)
         )
+
+        executorService.submit(WriteVpnThread(vpnOutput, networkToDeviceQueue))
         this.vpnInterface = vpnInterface
-        Logger.i(TAG) { "Started" }
-    }
-
-
-    private fun setupVPN(): ParcelFileDescriptor? {
-        return try {
-            val builder = Builder()
-            builder.addAddress(VPN_ADDRESS, 32)
-            builder.addRoute(VPN_ROUTE, 0)
-            builder.addDnsServer(Config.dns)
-//            if (Config.testLocal) {
-//                builder.addAllowedApplication("com.fancy2110.app.qianlier")
-//            }
-            builder.setSession(getString(R.string.app_name))
-            pendingIntent?.let {
-                builder.setConfigureIntent(it)
-            }
-
-            builder.establish()
-        } catch (e: Exception) {
-            Logger.i(TAG, e) { "setup vpn interface failed" }
-            null
-        }
-    }
-
-    override fun onStartCommand(intent: Intent, flags: Int, startId: Int): Int {
-        return when (intent.action) {
-            ACTION_CONNECT -> connect()
-            ACTION_DISCONNECT -> disconnect()
-            else -> START_STICKY
-        }
-    }
-
-    private fun connect(): Int {
-        updateForegroundNotification(R.string.connecting)
         return START_STICKY
     }
 
     private fun disconnect(): Int {
+        worker?.quitSafely()
         executorService.shutdownNow()
         cleanup()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -142,100 +196,90 @@ class LocalVPNService : VpnService(), Handler.Callback {
     }
 
     private fun cleanup() {
+        Logger.d(TAG) {"clean up all resources"}
         deviceToNetworkTCPQueue.clear()
         deviceToNetworkUDPQueue.clear()
         networkToDeviceQueue.clear()
+        worker = null
+        handler = null
         closeResources(vpnInterface)
     }
 
-    override fun handleMessage(msg: Message): Boolean {
-        Logger.d(TAG) { "handle message, msg:${msg.what}" }
-        return false
-    }
 
-
-    private class VPNRunnable(
-        private val vpnFileDescriptor: FileDescriptor,
-        private val deviceToNetworkUDPQueue: BlockingQueue<UdpPacket>,
-        private val deviceToNetworkTCPQueue: BlockingQueue<TcpPacket>,
+    private class WriteVpnThread(
+        var vpnOutput: FileChannel,
         private val networkToDeviceQueue: BlockingQueue<ByteBuffer>
     ) : Runnable {
-        class WriteVpnThread(
-            var vpnOutput: FileChannel,
-            private val networkToDeviceQueue: BlockingQueue<ByteBuffer>
-        ) : Runnable {
-            override fun run() {
-                while (true) {
-                    try {
-                        val bufferFromNetwork = networkToDeviceQueue.take()
-                        bufferFromNetwork.flip()
-                        while (bufferFromNetwork.hasRemaining()) {
-                            val w = vpnOutput.write(bufferFromNetwork).toLong()
-                            if (w > 0) {
-                                downByte.addAndGet(w)
-                            }
-                            if (Config.logRW) {
-                                Log.d(TAG, "vpn write $w")
-                            }
+        override fun run() {
+            val downByte: AtomicLong = AtomicLong(0)
+
+            while (true) {
+                try {
+                    val bufferFromNetwork = networkToDeviceQueue.take()
+                    bufferFromNetwork.flip()
+                    while (bufferFromNetwork.hasRemaining()) {
+                        val w = vpnOutput.write(bufferFromNetwork).toLong()
+                        if (w > 0) {
+                            downByte.addAndGet(w)
                         }
-                    } catch (e: Exception) {
-                        Log.i(TAG, "WriteVpnThread fail", e)
+                        if (Config.logRW) {
+                            Log.d(TAG, "vpn write $w")
+                        }
                     }
+                } catch (e: Exception) {
+                    Log.i(TAG, "WriteVpnThread fail", e)
                 }
             }
         }
+    }
 
+    /**
+     * VPN 核心工作线程，读取网路设备数据
+     * */
+    private class VPNRunnable(
+        private val inputChannel: FileChannel,
+        private val deviceToNetworkUDPQueue: BlockingQueue<UdpPacket>,
+        private val deviceToNetworkTCPQueue: BlockingQueue<TcpPacket>,
+    ) : Runnable {
         override fun run() {
-            Logger.d(TAG) { " VPNRunnable start " }
-            val vpnInput = FileInputStream(vpnFileDescriptor).channel
-            val vpnOutput = FileOutputStream(vpnFileDescriptor).channel
-            val t = Thread(WriteVpnThread(vpnOutput, networkToDeviceQueue))
-            t.start()
+            Logger.d(TAG) { "VPNRunnable start " }
+            val upByte = AtomicLong(0)
             try {
-                var bufferToNetwork: ByteBuffer? = null
-                while (!Thread.interrupted()) {
-                    bufferToNetwork = ByteBufferPool.acquire()
-                    val readBytes = vpnInput.read(bufferToNetwork).toLong()
-
+                while (true) {
+                    val bufferToNetwork = ByteBufferPool.acquire()
+                    val readBytes = inputChannel.read(bufferToNetwork).toLong()
                     upByte.addAndGet(readBytes)
-
                     if (readBytes > 0) {
                         bufferToNetwork.flip()
 
                         when (val packet = bufferToNetwork.parse()) {
                             is TcpPacket -> {
-                                if (Config.logRW) {
-                                    Log.i(TAG, "read tcp $readBytes")
-                                }
+                                Logger.d(TAG) { "read tcp $readBytes" }
                                 deviceToNetworkTCPQueue.offer(packet)
                             }
 
                             is UdpPacket -> {
-                                if (Config.logRW) {
-                                    Log.i(TAG, "read udp$readBytes")
-                                }
+                                Logger.i(TAG) { "read udp$readBytes" }
                                 deviceToNetworkUDPQueue.offer(packet)
                             }
 
                             else -> {
-                                Log.w(
-                                    TAG,
-                                    "Unknown packet protocol type ${packet?.ip4Header?.protocolNum}",
-                                )
+                                Logger.w(TAG) { "Unknown packet protocol type ${packet?.ip4Header?.protocolNum}" }
                             }
                         }
                     } else {
                         try {
                             Thread.sleep(10)
                         } catch (e: InterruptedException) {
-                            e.printStackTrace()
+                            //just ignore
                         }
                     }
                 }
-            } catch (e: IOException) {
-                Log.w(TAG, e.toString(), e)
+            } catch (e: Throwable) {
+                Logger.w(TAG, e) { "read vpn data from input channel failed" }
             } finally {
-                closeResources(vpnInput, vpnOutput)
+                Logger.d(TAG) { "read vpn data end" }
+                closeResources(inputChannel)
             }
         }
     }
@@ -250,12 +294,9 @@ class LocalVPNService : VpnService(), Handler.Callback {
         const val ACTION_CONNECT: String = "com.fancy2110.android.vpn.START"
         const val ACTION_DISCONNECT: String = "com.fancy2110.android.vpn.STOP"
 
+        private const val MSG_START = 0x0000
+        private const val MSG_STOP = 0x0001
 
-        @JvmStatic
-        var downByte: AtomicLong = AtomicLong(0)
-
-        @JvmStatic
-        var upByte: AtomicLong = AtomicLong(0)
 
         private fun closeResources(vararg resources: Closeable?) {
             for (resource in resources) {

@@ -55,10 +55,23 @@ class MainActivity : ComponentActivity() {
         if (vpnIntent != null) {
             startVpnLauncher.launch(vpnIntent)
         } else {
-            val name = startService(Intent(this, LocalVPNService::class.java))
+            val intent = Intent(this, LocalVPNService::class.java).apply {
+                action = LocalVPNService.ACTION_CONNECT
+            }
+
+            val name = startService(intent)
             Logger.d(TAG) { "start vpn name:$name" }
             viewModel.startTestRequest()
         }
+        return true
+    }
+
+    fun stopVpn(): Boolean {
+        val intent = Intent(this, LocalVPNService::class.java).apply {
+            action = LocalVPNService.ACTION_DISCONNECT
+        }
+        val name = startService(intent)
+        Logger.d(TAG) { "stop vpn name:$name" }
         return true
     }
 }
