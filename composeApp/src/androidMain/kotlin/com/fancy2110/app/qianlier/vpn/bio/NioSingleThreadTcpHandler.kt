@@ -2,6 +2,7 @@ package com.fancy2110.app.qianlier.vpn.bio
 
 import android.net.VpnService
 import android.util.Log
+import com.fancy2110.app.qianlier.logger.Logger
 import com.fancy2110.app.qianlier.vpn.config.Config
 import com.fancy2110.app.qianlier.vpn.tcpip.IpUtil.buildTcpPacket
 import com.fancy2110.app.qianlier.vpn.tcpip.Packet
@@ -24,10 +25,8 @@ class NioSingleThreadTcpHandler(//用于读包
     private var vpnService: VpnService //用于保护地址
 ) : Runnable {
     private val objAttrUtil = ObjAttrUtil()
-    private var selector: Selector? = null
 
     private val pipes: MutableMap<String, TcpPipe> = HashMap()
-
 
     class TcpPipe(
         var mySequenceNum: Long = 0,
@@ -58,9 +57,8 @@ class NioSingleThreadTcpHandler(//用于读包
         }
     }
 
-
     @Throws(Exception::class)
-    private fun initPipe(packet: TcpPacket): TcpPipe {
+    private fun initPipe(selector: Selector, packet: TcpPacket): TcpPipe {
         val pipe = TcpPipe(
             remote = SocketChannel.open(),
             sourceAddress = InetSocketAddress(packet.ip4Header.sourceAddress, packet.sourcePort),
@@ -76,30 +74,24 @@ class NioSingleThreadTcpHandler(//用于读包
         vpnService.protect(pipe.remote.socket())
         val b1 = pipe.remote.connect(pipe.destinationAddress)
         pipe.timestamp = System.currentTimeMillis()
-        Log.i(TAG, String.format("initPipe %s %s", pipe.destinationAddress, b1))
+        Logger.i(TAG) { "initPipe ${pipe.destinationAddress} $b1" }
         return pipe
     }
 
 
-    private fun sendTcpPack(pipe: TcpPipe, flag: Byte, data: ByteArray?) {
-        var dataLen = 0
-        if (data != null) {
-            dataLen = data.size
-        }
+    private fun sendTcpPack(pipe: TcpPipe, flag: Byte, data: ByteArray) {
+        val dataLen = data?.size ?: 0
+        Logger.d(TAG) {"send tcp packet to queue, dataLen:$dataLen, data:$data"}
+
         val packet = buildTcpPacket(
             pipe.destinationAddress, pipe.sourceAddress, flag,
             pipe.myAcknowledgementNum, pipe.mySequenceNum, pipe.packId
         )
+
+        Logger.d(TAG) {"build a tcp packet:$packet"}
+
         pipe.packId += 1
         val byteBuffer = ByteBuffer.allocate(HEADER_SIZE + dataLen)
-        //
-        byteBuffer.position(HEADER_SIZE)
-        if (data != null) {
-            if (byteBuffer.remaining() < data.size) {
-                System.currentTimeMillis()
-            }
-            byteBuffer.put(data)
-        }
         //
         packet.updateTCPBuffer(
             byteBuffer,
@@ -108,6 +100,10 @@ class NioSingleThreadTcpHandler(//用于读包
             pipe.myAcknowledgementNum,
             dataLen
         )
+        //
+        byteBuffer.position(HEADER_SIZE)
+
+        byteBuffer.put(data)
         byteBuffer.position(HEADER_SIZE + dataLen)
         //
         networkToDeviceQueue.offer(byteBuffer)
@@ -295,23 +291,24 @@ class NioSingleThreadTcpHandler(//用于读包
     @Throws(Exception::class)
     private fun handleReadFromVpn(selector: Selector) {
         while (true) {
-            val currentPacket = queue.poll() ?: return
-            val destinationAddress = currentPacket.ip4Header.destinationAddress
-            val tcpHeader = currentPacket
-            //Log.d(TAG, String.format("get pack %d tcp " + tcpHeader.printSimple() + " ", currentPacket.packId));
+            val tcpHeader = queue.poll() ?: return
+            Logger.d(TAG) {
+                "get pack ${tcpHeader.packId} tcp :${tcpHeader.printSimple()}"
+            }
+
+            val destinationAddress = tcpHeader.ip4Header.destinationAddress
             val destinationPort = tcpHeader.destinationPort
             val sourcePort = tcpHeader.sourcePort
-            val ipAndPort = destinationAddress.getHostAddress() + ":" +
-                    destinationPort + ":" + sourcePort
+            val hostAddress = destinationAddress.hostAddress ?: ""
+            val ipAndPort = "$hostAddress:$destinationPort:$sourcePort"
+            Logger.d(TAG) { "packet address info:$ipAndPort" }
 
-
-            if (!pipes.containsKey(ipAndPort)) {
-                val tcpTunnel = initPipe(currentPacket)
-                tcpTunnel.tunnelKey = ipAndPort
-                pipes[ipAndPort] = tcpTunnel
+            val pipe = pipes.computeIfAbsent(ipAndPort) {
+                initPipe(selector, tcpHeader).apply {
+                    tunnelKey = ipAndPort
+                }
             }
-            val pipe = pipes[ipAndPort] ?: return
-            handlePacket(pipe, currentPacket)
+            handlePacket(pipe, tcpHeader)
         }
     }
 
@@ -471,7 +468,7 @@ class NioSingleThreadTcpHandler(//用于读包
                 Thread.sleep(1)
             }
         } catch (e: Exception) {
-            Log.e(e.message, "", e)
+            Logger.e(TAG, e) { "handle tcp packet failed" }
         }
     }
 

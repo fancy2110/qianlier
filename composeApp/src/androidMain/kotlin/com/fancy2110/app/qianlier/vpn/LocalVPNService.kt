@@ -9,7 +9,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Message
 import android.os.ParcelFileDescriptor
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.fancy2110.app.qianlier.MainActivity
 import com.fancy2110.app.qianlier.R
@@ -32,6 +31,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.BlockingQueue
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 
@@ -60,6 +60,17 @@ class LocalVPNService : VpnService(), Handler.Callback {
             handler = Handler(looper, this@LocalVPNService)
         }
         Logger.d(TAG) { "Vpn Service Started" }
+
+        buildPendingIntent()
+    }
+
+    private fun buildPendingIntent() {
+        val notificationIntent = Intent(this, MainActivity::class.java)
+        notificationIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+        pendingIntent = PendingIntent.getActivity(
+            this, 0,
+            notificationIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     override fun onStartCommand(intent: Intent, flags: Int, startId: Int): Int {
@@ -128,18 +139,14 @@ class LocalVPNService : VpnService(), Handler.Callback {
         }
     }
 
-
     private fun connect(): Int {
         val vpnInterface = checkNotNull(setupVPN()) { "create failed" }
         Logger.d(TAG) { "start connecting" }
-        updateForegroundNotification(R.string.connecting)
 
-        val notificationIntent = Intent(this, MainActivity::class.java)
-        notificationIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
-        pendingIntent = PendingIntent.getActivity(
-            this, 0,
-            notificationIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        /**
+         * 更新通知栏
+         * */
+        updateForegroundNotification(R.string.connecting)
 
         executorService.submit(BioUdpHandler(deviceToNetworkUDPQueue, networkToDeviceQueue, this))
         //executorService.submit(new BioTcpHandler(deviceToNetworkTCPQueue, networkToDeviceQueue, this));
@@ -185,18 +192,18 @@ class LocalVPNService : VpnService(), Handler.Callback {
                 NotificationManager.IMPORTANCE_DEFAULT
             )
         )
-        startForeground(
-            1, NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-                .setShowWhen(true)
-                .setSmallIcon(R.drawable.ic_launcher_foreground)
-                .setContentText(getString(message))
-                .setContentIntent(pendingIntent)
-                .build()
-        )
+
+        val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setShowWhen(true)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentText(getString(message))
+            .setContentIntent(pendingIntent)
+            .build()
+        startForeground(1, notification)
     }
 
     private fun cleanup() {
-        Logger.d(TAG) {"clean up all resources"}
+        Logger.d(TAG) { "clean up all resources" }
         deviceToNetworkTCPQueue.clear()
         deviceToNetworkUDPQueue.clear()
         networkToDeviceQueue.clear()
@@ -205,29 +212,23 @@ class LocalVPNService : VpnService(), Handler.Callback {
         closeResources(vpnInterface)
     }
 
-
     private class WriteVpnThread(
         var vpnOutput: FileChannel,
         private val networkToDeviceQueue: BlockingQueue<ByteBuffer>
     ) : Runnable {
         override fun run() {
-            val downByte: AtomicLong = AtomicLong(0)
-
+            val downByte = AtomicInteger(0)
             while (true) {
+                val netData = networkToDeviceQueue.take()
                 try {
-                    val bufferFromNetwork = networkToDeviceQueue.take()
-                    bufferFromNetwork.flip()
-                    while (bufferFromNetwork.hasRemaining()) {
-                        val w = vpnOutput.write(bufferFromNetwork).toLong()
-                        if (w > 0) {
-                            downByte.addAndGet(w)
-                        }
-                        if (Config.logRW) {
-                            Log.d(TAG, "vpn write $w")
-                        }
+                    netData.flip()
+                    while (netData.hasRemaining()) {
+                        val w = vpnOutput.write(netData)
+                        val totalBytes = downByte.addAndGet(w)
+                        Logger.d(TAG) { "vpn write $totalBytes" }
                     }
                 } catch (e: Exception) {
-                    Log.i(TAG, "WriteVpnThread fail", e)
+                    Logger.e(TAG, e) { "write data to vpn tunnel fail, data:$netData" }
                 }
             }
         }

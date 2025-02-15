@@ -41,7 +41,6 @@ class MainActivity : ComponentActivity() {
         setContent {
             App()
         }
-        startVpnLauncher
     }
 
     override fun onDestroy() {

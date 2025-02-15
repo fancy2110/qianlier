@@ -139,11 +139,11 @@ compose.desktop {
             packageName = "com.fancy2110.app.qianlier"
             packageVersion = "1.0.0"
 
-            macOS {
-                entitlementsFile.set(project.file("macApp/entitlements.plist"))
-                runtimeEntitlementsFile.set(project.file("macApp/runtime-entitlements.plist"))
-                bundleID = "com.fancy2110.app.qianlier"
-            }
+////            OS {
+//                entitlementsFile.set(project.file("macApp/entitlements.plist"))
+//                runtimeEntitlementsFile.set(project.file("macApp/runtime-entitlements.plist"))
+//                bundleID = "com.fancy2110.app.qianlier"
+//            }
         }
     }
 }

@@ -23,7 +23,7 @@ class MainViewModel : ViewModel() {
             val client = HttpClient(CIO)
             while (isOk) {
                 doRequest(client)
-                delay(1000)
+                delay(10000)
             }
             client.close()
         }
@@ -31,7 +31,7 @@ class MainViewModel : ViewModel() {
 
     private suspend fun doRequest(client: HttpClient) {
         try {
-            val response: HttpResponse = client.get("https://ktor.io/")
+            val response: HttpResponse = client.get("https://www.baidu.com/")
             Logger.d(TAG) { "request status:${response.status}" }
         } catch (e: Exception) {
             Logger.w(TAG, e) { "request failed" }
