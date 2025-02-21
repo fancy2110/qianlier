@@ -7,6 +7,7 @@ import com.fancy2110.app.qianlier.logger.Loggable
 class AndroidPlatform : Platform, Loggable {
     override val name: String = "Android ${Build.VERSION.SDK_INT}"
     override val code: Int = 1
+    override var vpnFactory: VpnFactory? = null
     override fun logger(): Loggable = this
 
     override fun v(tag: String, throwable: Throwable?, msg: (() -> String)?) {

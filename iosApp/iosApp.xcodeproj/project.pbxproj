@@ -9,6 +9,15 @@
 /* Begin PBXBuildFile section */
 		058557BB273AAA24004C7B11 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 058557BA273AAA24004C7B11 /* Assets.xcassets */; };
 		058557D9273AAEEB004C7B11 /* Preview Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 058557D8273AAEEB004C7B11 /* Preview Assets.xcassets */; };
+		185D14AB2D6613EB00EB8FE1 /* Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 185D14A62D6613EB00EB8FE1 /* Info.plist */; };
+		185D14AC2D6613EB00EB8FE1 /* NetworkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 185D14A32D6613EB00EB8FE1 /* NetworkTests.swift */; };
+		185D14AD2D6613EB00EB8FE1 /* Provider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 185D14A92D6613EB00EB8FE1 /* Provider.swift */; };
+		185D14AE2D6613EB00EB8FE1 /* AppProxyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 185D14A12D6613EB00EB8FE1 /* AppProxyManager.swift */; };
+		185D14AF2D6613EB00EB8FE1 /* CustomConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 185D14A22D6613EB00EB8FE1 /* CustomConfiguration.swift */; };
+		185D14B02D6613EB00EB8FE1 /* Sites.swift in Sources */ = {isa = PBXBuildFile; fileRef = 185D14A42D6613EB00EB8FE1 /* Sites.swift */; };
+		185D14B32D6617B400EB8FE1 /* AppProxyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 185D14A12D6613EB00EB8FE1 /* AppProxyManager.swift */; };
+		185D14B42D6617B400EB8FE1 /* CustomConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 185D14A22D6613EB00EB8FE1 /* CustomConfiguration.swift */; };
+		185D14B62D66185200EB8FE1 /* NotificationDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 185D14B52D66185200EB8FE1 /* NotificationDelegate.swift */; };
 		18D11A3E2D530C890071DC59 /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18D11A3D2D530C890071DC59 /* PacketTunnelProvider.swift */; };
 		2152FB042600AC8F00CF470E /* iOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2152FB032600AC8F00CF470E /* iOSApp.swift */; };
 		7555FF83242A565900829871 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7555FF82242A565900829871 /* ContentView.swift */; };
@@ -37,6 +46,15 @@
 		180AA98E2D34C8C20070F3BE /* macOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = macOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		180AA9A32D34C8C30070F3BE /* macOSTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = macOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		180AA9AD2D34C8C30070F3BE /* macOSUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = macOSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		185D14A12D6613EB00EB8FE1 /* AppProxyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppProxyManager.swift; sourceTree = "<group>"; };
+		185D14A22D6613EB00EB8FE1 /* CustomConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomConfiguration.swift; sourceTree = "<group>"; };
+		185D14A32D6613EB00EB8FE1 /* NetworkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkTests.swift; sourceTree = "<group>"; };
+		185D14A42D6613EB00EB8FE1 /* Sites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sites.swift; sourceTree = "<group>"; };
+		185D14A62D6613EB00EB8FE1 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		185D14A72D6613EB00EB8FE1 /* Provider-iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Provider-iOS.entitlements"; sourceTree = "<group>"; };
+		185D14A82D6613EB00EB8FE1 /* Provider-macOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Provider-macOS.entitlements"; sourceTree = "<group>"; };
+		185D14A92D6613EB00EB8FE1 /* Provider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Provider.swift; sourceTree = "<group>"; };
+		185D14B52D66185200EB8FE1 /* NotificationDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationDelegate.swift; sourceTree = "<group>"; };
 		18D0DE502D33AD2200D76980 /* iosAppRelease.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iosAppRelease.entitlements; sourceTree = "<group>"; };
 		18D0DE512D33AD3300D76980 /* iosApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iosApp.entitlements; sourceTree = "<group>"; };
 		18D11A3D2D530C890071DC59 /* PacketTunnelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketTunnelProvider.swift; sourceTree = "<group>"; };
@@ -93,6 +111,28 @@
 			path = "Preview Content";
 			sourceTree = "<group>";
 		};
+		185D14A52D6613EB00EB8FE1 /* Common */ = {
+			isa = PBXGroup;
+			children = (
+				185D14A12D6613EB00EB8FE1 /* AppProxyManager.swift */,
+				185D14A22D6613EB00EB8FE1 /* CustomConfiguration.swift */,
+				185D14A32D6613EB00EB8FE1 /* NetworkTests.swift */,
+				185D14A42D6613EB00EB8FE1 /* Sites.swift */,
+			);
+			path = Common;
+			sourceTree = "<group>";
+		};
+		185D14AA2D6613EB00EB8FE1 /* Provider */ = {
+			isa = PBXGroup;
+			children = (
+				185D14A62D6613EB00EB8FE1 /* Info.plist */,
+				185D14A72D6613EB00EB8FE1 /* Provider-iOS.entitlements */,
+				185D14A82D6613EB00EB8FE1 /* Provider-macOS.entitlements */,
+				185D14A92D6613EB00EB8FE1 /* Provider.swift */,
+			);
+			path = Provider;
+			sourceTree = "<group>";
+		};
 		42799AB246E5F90AF97AA0EF /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
@@ -103,6 +143,8 @@
 		7555FF72242A565900829871 = {
 			isa = PBXGroup;
 			children = (
+				185D14A52D6613EB00EB8FE1 /* Common */,
+				185D14AA2D6613EB00EB8FE1 /* Provider */,
 				AB1DB47929225F7C00F7AF9C /* Configuration */,
 				7555FF7D242A565900829871 /* iosApp */,
 				180AA98F2D34C8C20070F3BE /* macOS */,
@@ -127,6 +169,7 @@
 		7555FF7D242A565900829871 /* iosApp */ = {
 			isa = PBXGroup;
 			children = (
+				185D14B52D66185200EB8FE1 /* NotificationDelegate.swift */,
 				18D11A3D2D530C890071DC59 /* PacketTunnelProvider.swift */,
 				18D0DE512D33AD3300D76980 /* iosApp.entitlements */,
 				18D0DE502D33AD2200D76980 /* iosAppRelease.entitlements */,
@@ -294,6 +337,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				185D14AB2D6613EB00EB8FE1 /* Info.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -348,6 +392,11 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				185D14AC2D6613EB00EB8FE1 /* NetworkTests.swift in Sources */,
+				185D14AD2D6613EB00EB8FE1 /* Provider.swift in Sources */,
+				185D14AE2D6613EB00EB8FE1 /* AppProxyManager.swift in Sources */,
+				185D14AF2D6613EB00EB8FE1 /* CustomConfiguration.swift in Sources */,
+				185D14B02D6613EB00EB8FE1 /* Sites.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -369,6 +418,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				185D14B32D6617B400EB8FE1 /* AppProxyManager.swift in Sources */,
+				185D14B62D66185200EB8FE1 /* NotificationDelegate.swift in Sources */,
+				185D14B42D6617B400EB8FE1 /* CustomConfiguration.swift in Sources */,
 				2152FB042600AC8F00CF470E /* iOSApp.swift in Sources */,
 				7555FF83242A565900829871 /* ContentView.swift in Sources */,
 				18D11A3E2D530C890071DC59 /* PacketTunnelProvider.swift in Sources */,

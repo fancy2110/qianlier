@@ -244,23 +244,22 @@ class LocalVPNService : VpnService(), Handler.Callback {
     ) : Runnable {
         override fun run() {
             Logger.d(TAG) { "VPNRunnable start " }
-            val upByte = AtomicLong(0)
+            val upByte = AtomicInteger(0)
             try {
                 while (true) {
                     val bufferToNetwork = ByteBufferPool.acquire()
-                    val readBytes = inputChannel.read(bufferToNetwork).toLong()
+                    val readBytes = inputChannel.read(bufferToNetwork)
                     upByte.addAndGet(readBytes)
                     if (readBytes > 0) {
                         bufferToNetwork.flip()
-
                         when (val packet = bufferToNetwork.parse()) {
                             is TcpPacket -> {
-                                Logger.d(TAG) { "read tcp $readBytes" }
+                                Logger.d(TAG) { "read tcp $readBytes, packet:${packet}" }
                                 deviceToNetworkTCPQueue.offer(packet)
                             }
 
                             is UdpPacket -> {
-                                Logger.i(TAG) { "read udp$readBytes" }
+                                Logger.i(TAG) { "read udp$readBytes, packet:$packet" }
                                 deviceToNetworkUDPQueue.offer(packet)
                             }
 

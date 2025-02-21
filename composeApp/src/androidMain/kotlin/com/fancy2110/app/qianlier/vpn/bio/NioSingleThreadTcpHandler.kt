@@ -79,7 +79,7 @@ class NioSingleThreadTcpHandler(//用于读包
     }
 
 
-    private fun sendTcpPack(pipe: TcpPipe, flag: Byte, data: ByteArray) {
+    private fun sendTcpPack(pipe: TcpPipe, flag: Byte, data: ByteArray?) {
         val dataLen = data?.size ?: 0
         Logger.d(TAG) {"send tcp packet to queue, dataLen:$dataLen, data:$data"}
 

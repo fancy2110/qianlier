@@ -55,6 +55,7 @@ kotlin {
             implementation(libs.kotlin.ktor.client.core)
             implementation(libs.kotlin.ktor.client.cio)
             implementation(libs.androidx.lifecycle.viewmodel)
+            implementation(libs.androidx.lifecycle.viewmodel.compose)
             implementation(libs.androidx.lifecycle.runtime.compose)
         }
 
@@ -119,16 +120,6 @@ android {
 dependencies {
     debugImplementation(compose.uiTooling)
 }
-
-//compose.resources {
-//    val directoryProvider = layout.buildDirectory.dir("desktopResources")
-//    println(directoryProvider.orNull)
-//    customDirectory(
-//        sourceSetName = "macosMain",
-//        directoryProvider = directoryProvider
-//    )
-//    generateResClass = auto
-//}
 
 compose.desktop {
     application {

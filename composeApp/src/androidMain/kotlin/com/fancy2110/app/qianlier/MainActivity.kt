@@ -14,7 +14,7 @@ import com.fancy2110.app.qianlier.vm.MainViewModel
 import com.fancy2110.app.qianlier.vpn.LocalVPNService
 import java.lang.ref.WeakReference
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), Vpn {
 
     companion object {
         private const val TAG = "Vpn-Main"
@@ -22,8 +22,6 @@ class MainActivity : ComponentActivity() {
         var context = WeakReference<MainActivity>(null)
             private set
     }
-
-    private val viewModel by viewModels<MainViewModel>()
 
     private val startVpnLauncher by lazy {
         val contracts = ActivityResultContracts.StartActivityForResult()
@@ -37,7 +35,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        context = WeakReference(this)
+        getPlatform().vpnFactory = object : VpnFactory {
+            override fun create(): Vpn {
+                return this@MainActivity
+            }
+        }
         setContent {
             App()
         }
@@ -45,8 +47,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        getPlatform().vpnFactory = null
         context.clear()
-        viewModel.stopRequest()
     }
 
     fun startVpn(): Boolean {
@@ -60,7 +62,6 @@ class MainActivity : ComponentActivity() {
 
             val name = startService(intent)
             Logger.d(TAG) { "start vpn name:$name" }
-            viewModel.startTestRequest()
         }
         return true
     }
@@ -73,6 +74,10 @@ class MainActivity : ComponentActivity() {
         Logger.d(TAG) { "stop vpn name:$name" }
         return true
     }
+
+    override fun connect(): Boolean = startVpn()
+
+    override fun disconnect(): Boolean = stopVpn()
 }
 
 @Preview

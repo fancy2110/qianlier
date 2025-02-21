@@ -10,6 +10,8 @@ interface Platform {
      * create platform deps Loggable
      * */
     fun logger(): Loggable
+
+    var vpnFactory: VpnFactory?
 }
 
 expect fun getPlatform(): Platform

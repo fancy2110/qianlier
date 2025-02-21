@@ -5,6 +5,7 @@ import com.fancy2110.app.qianlier.logger.Loggable
 class JVMPlatform : Platform, Loggable {
     override val name: String = "Java ${System.getProperty("java.version")}"
     override val code: Int = 1
+    override var vpnFactory: VpnFactory? = null
     override fun logger(): Loggable = this
 
     override fun v(tag: String, throwable: Throwable?, msg: (() -> String)?) {

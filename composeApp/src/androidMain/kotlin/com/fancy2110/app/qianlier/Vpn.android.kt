@@ -17,5 +17,3 @@ class AndroidVpnFactory : VpnFactory {
 
     override fun create(): Vpn = AndroidVpn()
 }
-
-actual fun vpnFactory(): VpnFactory = AndroidVpnFactory()

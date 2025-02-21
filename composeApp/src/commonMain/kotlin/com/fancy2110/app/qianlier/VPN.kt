@@ -10,5 +10,3 @@ interface VpnFactory {
 
     fun create(): Vpn
 }
-
-expect fun vpnFactory(): VpnFactory
