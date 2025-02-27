@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>IPSec</key>
+			<dict>
+				<key>AuthenticationMethod</key>
+				<string>Certificate</string>
+			</dict>
+			<key>IPv4</key>
+			<dict>
+				<key>OverridePrimary</key>
+				<integer>1</integer>
+			</dict>
+			<key>PPP</key>
+			<dict>
+				<key>AuthName</key>
+				<string>qianlier</string>
+				<key>AuthPassword</key>
+				<string>qianlier</string>
+				<key>CommRemoteAddress</key>
+				<string>www.fancy2110.cn</string>
+			</dict>
+			<key>PayloadDescription</key>
+			<string>Configures VPN settings</string>
+			<key>PayloadDisplayName</key>
+			<string>VPN</string>
+			<key>PayloadIdentifier</key>
+			<string>com.apple.vpn.managed.7C54D33C-58E3-45DD-80CB-5AD82F4FD2CF</string>
+			<key>PayloadType</key>
+			<string>com.apple.vpn.managed</string>
+			<key>PayloadUUID</key>
+			<string>7C54D33C-58E3-45DD-80CB-5AD82F4FD2CF</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>Proxies</key>
+			<dict>
+				<key>HTTPEnable</key>
+				<true/>
+				<key>HTTPPort</key>
+				<integer>5050</integer>
+				<key>HTTPProxy</key>
+				<string>www.fancy2110.cn</string>
+				<key>HTTPProxyPassword</key>
+				<string>qianlier</string>
+				<key>HTTPProxyUsername</key>
+				<string>qianlier</string>
+				<key>HTTPSEnable</key>
+				<true/>
+				<key>HTTPSPort</key>
+				<integer>5050</integer>
+				<key>HTTPSProxy</key>
+				<string>www.fancy2110.cn</string>
+			</dict>
+			<key>UserDefinedName</key>
+			<string>Qianlier</string>
+			<key>VPNType</key>
+			<string>L2TP</string>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>Developement tools</string>
+	<key>PayloadDisplayName</key>
+	<string>Qianlier-Proxy</string>
+	<key>PayloadIdentifier</key>
+	<string>L76MD7W3NJ.2BD4CA0F-18D6-477B-941B-319522DB0D3B</string>
+	<key>PayloadOrganization</key>
+	<string>Fancy2110</string>
+	<key>PayloadRemovalDisallowed</key>
+	<false/>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>258D577D-33BD-458A-8221-A9A6E9CF64A6</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>
