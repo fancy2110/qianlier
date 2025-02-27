@@ -24,8 +24,28 @@
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string></string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NETestAppMapping</key>
+	<dict>
+		<key>3D7A07D8-97D0-4E5A-BB04-1EB82DD12A35</key>
+        <array>
+            <string>com.ss.iphone.ugc.Aweme</string>
+            <string>com.tencent.xin</string>
+            <string>com.tencent.mQQi</string>
+            <string>com.qiyi.iphone</string>
+            <string>com.tencent.QQMusic</string>
+        </array>
+	</dict>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.networkextension.app-proxy</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).AppProxyProvider</string>
+	</dict>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -50,12 +70,5 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
-	<key>NSExtension</key>
-    	<dict>
-    		<key>NSExtensionPointIdentifier</key>
-    		<string>com.apple.networkextension.packet-tunnel</string>
-    		<key>NSExtensionPrincipalClass</key>
-    		<string>$(PRODUCT_MODULE_NAME).PacketTunnelProvider</string>
-    </dict>
 </dict>
 </plist>

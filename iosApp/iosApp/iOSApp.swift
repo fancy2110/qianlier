@@ -1,6 +1,9 @@
 import SwiftUI
-
+import ExtensionKit
+import NetworkExtension
 import ComposeApp
+import Foundation
+
 
 class LocalApi: VpnFactory {
     static let manager = AppProxyManager()

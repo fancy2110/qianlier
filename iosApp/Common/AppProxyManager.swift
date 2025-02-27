@@ -25,6 +25,7 @@ class AppProxyManager:Vpn {
         self.state = .loading
         self.status = .invalid
         NotificationCenter.default.addObserver(self, selector: #selector(statusDidChange(note:)), name: NSNotification.Name.NEVPNStatusDidChange, object: nil)
+        NSLog("proxy manager created")
         self.startLoading()
     }
     
@@ -72,14 +73,33 @@ class AppProxyManager:Vpn {
     }
     
     private func startLoading() {
+        NSLog("start loading proxy configuration: \(self.state)")
         guard case .loading = self.state else { fatalError() }
         NEAppProxyProviderManager.loadAllFromPreferences { (managers, error) in
             assert(Thread.isMainThread)
-            if let error = error {
+            if let managers = managers {
+                let manager = managers.first ?? NEAppProxyProviderManager()
+                manager.isEnabled = true
+                manager.localizedDescription = "Qianlier"
+                manager.protocolConfiguration?.serverAddress = ""
+                manager.isOnDemandEnabled = true
+//                let quickStartRule = NEOnDemandRuleEvaluateConnection()
+//                quickStartRule.connectionRules = [NEEvaluateConnectionRule(matchDomains: ["connect.potatso.com"], andAction: NEEvaluateConnectionRuleAction.connectIfNeeded)]
+//                manager.onDemandRules = [quickStartRule]
+                manager.localizedDescription = "My App Proxy"
+                manager.saveToPreferences { error in
+                    if let error = error {
+                        print("Error saving proxy configuration: \(error)")
+                        self.state = .failed(error: error)
+                    } else {
+                        print("Proxy configuration saved successfully.")
+                        self.state = .loaded(snapshot: Snapshot(from: manager), manager: manager)
+                    }
+                }
+            } else if let error = error {
                 self.state = .failed(error: error)
             } else {
-                let manager = managers?.first ?? NEAppProxyProviderManager()
-                self.state = .loaded(snapshot: Snapshot(from: manager), manager: manager)
+                print("error is empty")
             }
         }
     }
@@ -129,6 +149,11 @@ class AppProxyManager:Vpn {
     static let statusDidChange = NSNotification.Name("AppProxyManager.statusDidChange")
     
     func startConnnection() {
+        NSLog("start connection \(self.status)")
+        if !self.status.canConnect {
+            return
+        }
+        
         precondition(self.status.canConnect)
         do {
             try self.session!.startTunnel(options: nil)
@@ -138,6 +163,10 @@ class AppProxyManager:Vpn {
     }
 
     func cancelConnection() {
+        if !self.status.canDisconnect {
+            return
+        }
+        
         precondition(self.status.canDisconnect)
         self.session!.stopTunnel()
     }
