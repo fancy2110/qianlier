@@ -5,6 +5,36 @@ edition = "2021"
 name = "desktop"
 version = "0.1.0"
 
+[features]
+# NOTE: Please keep this in sync with the feature list in `.github/workflows/codecov.yml`, see
+# comment in that file for more information.
+default = ["log", "platform-verifier", "runtime-tokio", "rustls-ring"]
+# Enables `Endpoint::client` and `Endpoint::server` conveniences
+aws-lc-rs = ["proto/aws-lc-rs"]
+aws-lc-rs-fips = ["proto/aws-lc-rs-fips"]
+# Records how long locks are held, and warns if they are held >= 1ms
+lock_tracking = []
+# Provides `ClientConfig::with_platform_verifier()` convenience method
+platform-verifier = ["proto/platform-verifier"]
+# For backwards compatibility, `rustls` forwards to `rustls-ring`
+rustls = ["rustls-ring"]
+# Enable rustls with the `aws-lc-rs` crypto provider
+rustls-aws-lc-rs = ["dep:rustls", "aws-lc-rs", "proto/rustls-aws-lc-rs", "proto/aws-lc-rs"]
+rustls-aws-lc-rs-fips = ["dep:rustls", "aws-lc-rs-fips", "proto/rustls-aws-lc-rs-fips", "proto/aws-lc-rs-fips"]
+# Enable rustls with the `ring` crypto provider
+rustls-ring = ["dep:rustls", "ring", "proto/rustls-ring", "proto/ring"]
+# Enable the `ring` crypto provider.
+# Outside wasm*-unknown-unknown targets, this enables `Endpoint::client` and `Endpoint::server` conveniences.
+ring = ["proto/ring"]
+runtime-async-std = ["async-io", "async-std"]
+runtime-smol = ["async-io", "smol"]
+runtime-tokio = ["tokio/time", "tokio/rt", "tokio/net"]
+
+# Configure `tracing` to log events via `log` if no `tracing` subscriber exists.
+log = ["tracing/log", "proto/log", "udp/log"]
+# Enable rustls logging
+rustls-log = ["rustls?/logging"]
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
@@ -15,10 +45,43 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 name = "desktop_lib"
 
 [build-dependencies]
-tauri-build = {version = "2", features = []}
+cfg_aliases = {workspace = true}
+tauri-build = {version = "2", features = [] }
+
+[dev-dependencies]
+anyhow = {workspace = true}
+bencher = {workspace = true}
+clap = {workspace = true}
+crc = {workspace = true}
+directories-next = {workspace = true}
+rand = {workspace = true}
+rcgen = {workspace = true}
+rustls-pemfile = {workspace = true}
+tokio = {workspace = true, features = ["rt", "rt-multi-thread", "time", "macros"] }
+tracing-futures = {workspace = true}
+tracing-subscriber = {workspace = true}
+url = {workspace = true}
 
 [dependencies]
-serde = {version = "1", features = ["derive"]}
+async-io = {workspace = true, optional = true}
+async-std = {workspace = true, optional = true}
+bytes = {workspace = true}
+# Enables futures::io::{AsyncRead, AsyncWrite} support for streams
+clap = {workspace = true}
+futures-io = {workspace = true, optional = true}
+lazy_static = {workspace = true}
+pin-project-lite = {workspace = true}
+
+proto = {workspace = true}
+rustc-hash = {workspace = true}
+rustls = {workspace = true, optional = true}
+serde = {version = "1.0", features = ["derive"] }
 serde_json = "1"
-tauri = {version = "2", features = []}
+smol = {workspace = true, optional = true}
+tauri = {version = "2", features = [] }
 tauri-plugin-opener = "2"
+thiserror = {workspace = true}
+tinyvec = {workspace = true}
+tokio = {workspace = true}
+tracing = {workspace = true}
+udp = {workspace = true}
