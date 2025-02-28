@@ -5,22 +5,14 @@ type ConnectionEvent =
     | {
         event: 'started';
         data: {
-            url: string;
-            downloadId: number;
-            contentLength: number;
-        };
-    }
-    | {
-        event: 'progress';
-        data: {
-            downloadId: number;
-            chunkLength: number;
+            host: string;
+            port: number;
         };
     }
     | {
         event: 'finished';
         data: {
-            downloadId: number;
+            id: number;
         };
     };
 
@@ -31,9 +23,12 @@ export const ProxyService = {
      * 建立连接的函数
      * 此函数目前为空，可能需要后续实现具体的连接逻辑
      */
-    async connect() {
+    connect() {
         // 这里可以添加建立连接的具体代码
-        await invoke('download', { onEvent, });
+        const promise = invoke('connect', { name: "127.0.0.1", port: 18080 });
+        promise.then((res) => {
+            console.log(res);
+        })
     },
     // ConnectService 对象的结束标识
 

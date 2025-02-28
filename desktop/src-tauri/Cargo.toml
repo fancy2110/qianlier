@@ -43,6 +43,7 @@ rustls-log = ["rustls?/logging"]
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 crate-type = ["staticlib", "cdylib", "rlib"]
 name = "desktop_lib"
+required-features = ["rustls-ring"]
 
 [build-dependencies]
 cfg_aliases = {workspace = true}
@@ -72,6 +73,7 @@ futures-io = {workspace = true, optional = true}
 lazy_static = {workspace = true}
 pin-project-lite = {workspace = true}
 
+anyhow = {workspace = true}
 proto = {workspace = true}
 rustc-hash = {workspace = true}
 rustls = {workspace = true, optional = true}
@@ -84,4 +86,6 @@ thiserror = {workspace = true}
 tinyvec = {workspace = true}
 tokio = {workspace = true}
 tracing = {workspace = true}
+tracing-futures = {workspace = true}
+tracing-subscriber = {workspace = true}
 udp = {workspace = true}

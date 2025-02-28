@@ -10,13 +10,9 @@ const contextMenu = ref(null);
 // 使用 Channel 监听
 ProxyService.setup()
 
-// 切换菜单的函数
-function toggleMenu(event) {
-  menu.value.toggle(event);
-}
-
 // 处理右键上下文菜单的函数
 function onConnectButtonClick() {
+    ProxyService.connect()
     console.log('Connect button clicked!');
 }
 
