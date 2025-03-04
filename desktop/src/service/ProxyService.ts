@@ -25,7 +25,7 @@ export const ProxyService = {
      */
     connect() {
         // 这里可以添加建立连接的具体代码
-        const promise = invoke('connect', { name: "127.0.0.1", port: 18080 });
+        const promise = invoke('connect', { address: "127.0.0.1:5050" });
         promise.then((res) => {
             console.log(res);
         })

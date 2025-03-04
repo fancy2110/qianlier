@@ -1,11 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue';
 // 修改为相对路径
 import { ProxyService } from '@/service/ProxyService';
-
-// 定义菜单和上下文菜单的引用
-const menu = ref(null);
-const contextMenu = ref(null);
 
 // 使用 Channel 监听
 ProxyService.setup()

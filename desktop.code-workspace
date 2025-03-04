@@ -1,8 +1,10 @@
 {
-	"folders": [
-		{
-			"path": "desktop"
-		}
+    "folders": [
+        {
+            "path": "desktop"
+        }
     ],
-    "settings": {}
+    "settings": {
+        "rust-analyzer.checkOnSave": true
+    }
 }

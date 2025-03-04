@@ -1,8 +1,21 @@
+mod connection;
+mod context;
+mod quic;
 mod server;
+mod tcp;
+mod tunnel;
+mod udp;
 
+use byte_pool::BytePool;
+use lazy_static::lazy_static;
 use std::sync::Mutex;
 
-use server::ConnectEvent;
+use context::Runtime;
+use server::{
+    config::{Config, ServiceMode},
+    event::ConnectEvent,
+    Server,
+};
 use tauri::{ipc::Channel, AppHandle, Manager, WindowEvent};
 use tracing::{debug, error, event, info, Level};
 
@@ -12,38 +25,46 @@ struct AppState {
     isConnecting: bool,
 }
 
-struct Runtime {
-    serverEventChannel: Option<Channel<ConnectEvent>>,
+static RUNTIME: Mutex<Runtime> = Mutex::new(Runtime::new());
+
+lazy_static! {
+    static ref BUFFER_POOL: BytePool::<Vec<u8>> = BytePool::<Vec<u8>>::new();
 }
 
-static runtime: Mutex<Runtime> = Mutex::new(Runtime {
-    serverEventChannel: None,
-});
-
+/**
+ * start proxy server
+ */
 #[tauri::command]
-fn connect(name: &str, port: u32) {
-    debug!("connect to, {}:{}", name, port);
-    let rt = runtime.lock().unwrap();
-    if let Some(flow) = &rt.serverEventChannel {
-        flow.send(ConnectEvent::Started {
-            host: name.to_string(),
-            port: port,
-        })
-        .unwrap();
-    } else {
-        error!("server not started");
-    }
-}
+fn connect(address: &str, port: u16) {
+    debug!("connect to, {}", address);
 
-// In an event handler:
-fn on_window_event(event: WindowEvent) {
-    // Get a handle to the app so we can get the global state.
-    // let app_handle = event.app_handle();
-    // let state = app_handle.state::<Mutex<AppState>>();
+    let mut rt = RUNTIME.lock().unwrap();
+    let observer = match &rt.events {
+        Some(flow) => flow,
+        None => {
+            error!("server not started");
+            return;
+        }
+    };
 
-    // // Lock the mutex to mutably access the state.
-    // let mut state = state.lock().unwrap();
-    // state.counter += 1;
+    let ip_addr = match address.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip,
+        Err(e) => {
+            error!("invalid ip address: {}", e);
+            observer
+                .send(ConnectEvent::Failed {
+                    msg: "invalid ip address".to_string(),
+                })
+                .unwrap();
+            return;
+        }
+    };
+
+    let config = Config::new(ip_addr, port, ServiceMode::Tcp);
+    let mut server = Server::new(config);
+    server.start().unwrap();
+
+    rt.server = Some(server);
 }
 
 #[tauri::command]
@@ -51,8 +72,8 @@ async fn listen_to_channel(app: AppHandle, onEvent: Channel<ConnectEvent>) {
     // 处理 Channel 监听逻辑
     // 这里可以根据需求实现具体的逻辑
     event!(Level::INFO, "something happened");
-    let mut rt = runtime.lock().unwrap();
-    rt.serverEventChannel = Some(onEvent);
+    let mut rt = RUNTIME.lock().unwrap();
+    rt.events = Some(onEvent);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
