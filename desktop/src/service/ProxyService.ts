@@ -17,15 +17,25 @@ type ConnectionEvent =
     };
 
 const onEvent = new Channel<ConnectionEvent>()
+
 export const ProxyService = {
+
+    getInitialData() {
+        // 这里可以是从配置文件、服务器等获取的初始化数据
+        return {
+            ipAddress: '127.0.0.1',
+            port: 8080
+        };
+    },
 
     /**
      * 建立连接的函数
      * 此函数目前为空，可能需要后续实现具体的连接逻辑
      */
-    connect() {
+    connect(ip: string, port: number) {
+        console.log('Connecting to', ip, port);
         // 这里可以添加建立连接的具体代码
-        const promise = invoke('connect', { address: "127.0.0.1:5050" });
+        const promise = invoke('connect', { address: "127.0.0.1", port: 8080 });
         promise.then((res) => {
             console.log(res);
         })
@@ -56,8 +66,6 @@ export const ProxyService = {
         });
     }
 };
-
-
 
 
 

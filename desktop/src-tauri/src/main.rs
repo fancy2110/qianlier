@@ -1,7 +1,7 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use tracing::level_filters::LevelFilter;
+use tracing::{debug, level_filters::LevelFilter};
 
 fn main() {
     let filter = tracing_subscriber::EnvFilter::builder()

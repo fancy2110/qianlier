@@ -1,19 +1,26 @@
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use proto::{
     congestion, crypto::rustls::QuicServerConfig, IdleTimeout, ServerConfig, TransportConfig,
     VarInt,
 };
 use rustls::{
     crypto::ring::cipher_suite,
-    pki_types::{CertificateDer, PrivateKeyDer},
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
 };
+use rustls_pemfile::Item;
 use std::{
+    fs::{self, File},
+    io::BufReader,
     net::{IpAddr, SocketAddr},
     ops::Deref,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
+
+pub const DEFAULT_CERT_FILE: &str = "resources/localhost.crt.pem";
+pub const DEFAULT_KEY_FILE: &str = "resources/localhost.key.pem";
 
 pub const SUPPORTED_CIPHER_SUITE_STRS: &[&str] = &[
     "chacha20-poly1305",
@@ -95,8 +102,8 @@ pub struct Config {
     pub(crate) quic_timeout_ms: u64,
     pub(crate) tcp_timeout_ms: u64,
     pub(crate) udp_timeout_ms: u64,
-    pub(crate) cert_path: Option<String>,
-    pub(crate) key_path: Option<String>,
+    pub(crate) cert_path: PathBuf,
+    pub(crate) key_path: PathBuf,
     pub(crate) password: Option<String>,
 
     /// for TunnelOut only
@@ -105,14 +112,20 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn new(addr: IpAddr, port: u16, mode: ServiceMode) -> Self {
+    pub fn new(
+        addr: IpAddr,
+        port: u16,
+        cert_path: PathBuf,
+        key_path: PathBuf,
+        mode: ServiceMode,
+    ) -> Self {
         Self {
             addr,
             port,
             mode,
             workers: 0,
-            cert_path: None,
-            key_path: None,
+            cert_path,
+            key_path,
             password: None,
             quic_timeout_ms: 1000,
             tcp_timeout_ms: 1000,
@@ -122,37 +135,45 @@ impl Config {
         }
     }
 
-    pub(crate) fn fetch_cert_path(&self) -> Result<(&str, &str)> {
-        let cert_path = match &self.cert_path {
-            Some(path) => path.as_str(),
-            None => panic!("cert path is not set"),
-        };
-
-        let key_path = match &self.key_path {
-            Some(path) => path.as_str(),
-            None => panic!("key path is not set"),
-        };
-        Ok((cert_path, key_path))
-    }
-
     pub(crate) fn load_socket_addr(&self) -> std::net::SocketAddr {
         SocketAddr::new(self.addr, self.port)
     }
 
     /// load cert config
-    fn load_cert_config(
-        cert_path: &str,
-        key_path: &str,
-    ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
-        panic!("not implemented")
+    fn load_cert_config(&self) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+        info!(
+            "load quic server cert file,{:?}, {:?}",
+            self.cert_path, self.key_path
+        );
+
+        let cert_path = self.cert_path.as_path();
+        let key_path = self.key_path.as_path();
+
+        let (certs, key) = if cert_path.is_file() {
+            info!("will use auto-generated self-signed certificate.");
+            warn!("============================= WARNING ==============================");
+            warn!("No valid certificate path is provided, a self-signed certificate");
+            warn!("for the domain \"localhost\" is generated.");
+            warn!("============== Be cautious, this is for TEST only!!! ===============");
+            let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+            let key = PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der());
+            let cert = CertificateDer::from(cert.cert);
+            (vec![cert], PrivateKeyDer::Pkcs8(key))
+        } else {
+            let certs = Self::load_certificates_from_pem(cert_path)
+                .context(format!("failed to read cert file: {:?}", cert_path))?;
+            let key = Self::load_private_key_from_pem(key_path)
+                .context(format!("failed to read key file: {:?}", key_path))?;
+            (certs, key)
+        };
+
+        Ok((certs, key))
     }
 
     pub(crate) fn load_quic_server_config(&self) -> Result<ServerConfig> {
-        let (cert_path, key_path) = self.fetch_cert_path()?;
-        info!("load quic server cert file,{}, {}", cert_path, key_path);
-
-        let (certs, key) =
-            Self::load_cert_config(cert_path, key_path).context("failed to load cert config")?;
+        let (certs, key) = self
+            .load_cert_config()
+            .context("failed to load cert config")?;
 
         let default_provider = rustls::crypto::ring::default_provider();
         let provider = rustls::crypto::CryptoProvider {
@@ -187,5 +208,27 @@ impl Config {
 
         debug!("load quic server config");
         Ok(quinn_server_cfg)
+    }
+
+    pub fn load_certificates_from_pem(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
+        let cert_buf = fs::read(path).context("reading cert failed")?;
+        let cert_buf = &mut cert_buf.as_ref();
+        let certs = rustls_pemfile::certs(cert_buf);
+        Ok(certs.filter_map(Result::ok).collect())
+    }
+
+    pub fn load_private_key_from_pem(path: &Path) -> Result<PrivateKeyDer<'static>> {
+        let file = File::open(path)?;
+        let mut reader = BufReader::new(&file);
+
+        let key =
+            match rustls_pemfile::read_one(&mut reader).context("failed to read private key")? {
+                Some(Item::Pkcs1Key(key)) => PrivateKeyDer::Pkcs1(key),
+                Some(Item::Pkcs8Key(key)) => PrivateKeyDer::Pkcs8(key),
+                Some(Item::Sec1Key(key)) => PrivateKeyDer::Sec1(key),
+                _ => bail!("unexpected private key"),
+            };
+
+        Ok(key)
     }
 }

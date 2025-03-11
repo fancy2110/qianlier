@@ -71,6 +71,7 @@ impl Server {
 
         while let Some(client_conn) = endpoint.accept().await {
             let config = self.config.clone();
+            debug!("accept a new connection, {}", client_conn.remote_address());
             tokio::spawn(async move {
                 let client_conn = client_conn.await?;
                 let tun_type = Self::authenticate_connection(&config, client_conn).await?;
@@ -111,6 +112,7 @@ impl Server {
                 Err(_) => 1,
             }
         };
+        debug!("start server with workers: {}", workers);
 
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -121,11 +123,12 @@ impl Server {
                 match self.bind() {
                     Ok(_) => self.serve().await,
                     Err(_err) => {
-                        error!("failed to bind to address, {}", _err);
-                        panic!("failed to bind to address")
+                        error!("{}", _err);
+                        Err(_err)
                     }
                 }
             })?;
+        info!("server is stopped");
         Ok(true)
     }
 
