@@ -1,11 +1,10 @@
 use byte_pool::Block;
 use tauri::{ipc::Channel, AppHandle, Manager, WindowEvent};
 
-use crate::server::{event::ConnectEvent, Server};
+use crate::quic::{event::ConnectEvent, Server};
 
 pub const TUNNEL_MODE_IN: &str = "IN";
 pub const TUNNEL_MODE_OUT: &str = "OUT";
-
 
 pub struct Runtime {
     pub events: Option<Channel<ConnectEvent>>,

@@ -8,11 +8,7 @@ const router = createRouter({
             path: '/',
             component: AppLayout,
             children: [
-                {
-                    path: '/proxy',
-                    name: 'proxy',
-                    component: () => import('@/views/proxy/ServerInfo.vue')
-                },
+
                 {
                     path: '/',
                     name: 'dashboard',
@@ -103,6 +99,11 @@ const router = createRouter({
                     path: '/pages/crud',
                     name: 'crud',
                     component: () => import('@/views/pages/Crud.vue')
+                },
+                {
+                    path: '/pages/proxy',
+                    name: 'proxy',
+                    component: () => import('@/views/pages/Proxy.vue')
                 },
                 {
                     path: '/documentation',

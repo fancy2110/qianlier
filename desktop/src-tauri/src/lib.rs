@@ -1,18 +1,17 @@
 mod connection;
 mod context;
 mod quic;
-mod server;
 mod tcp;
 mod tunnel;
 mod udp;
 
 use anyhow::Result;
 use byte_pool::BytePool;
+use context::Runtime;
 use lazy_static::lazy_static;
 use std::sync::Mutex;
 
-use context::Runtime;
-use server::{
+use quic::{
     config::{Config, ServiceMode, DEFAULT_CERT_FILE, DEFAULT_KEY_FILE},
     event::ConnectEvent,
     Server,

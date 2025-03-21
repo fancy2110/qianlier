@@ -5,10 +5,6 @@ import AppMenuItem from './AppMenuItem.vue';
 
 const model = ref([
     {
-        label: 'Service',
-        items: [{ label: 'Proxy', icon: 'pi pi-fw pi-home', to: '/proxy' }]
-    },
-    {
         label: 'Home',
         items: [{ label: 'Dashboard', icon: 'pi pi-fw pi-home', to: '/' }]
     },
@@ -37,6 +33,11 @@ const model = ref([
         icon: 'pi pi-fw pi-briefcase',
         to: '/pages',
         items: [
+            {
+                label: 'Proxy',
+                icon: 'pi pi-fw pi-pencil',
+                to: '/pages/proxy'
+            },
             {
                 label: 'Landing',
                 icon: 'pi pi-fw pi-globe',

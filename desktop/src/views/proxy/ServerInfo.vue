@@ -6,21 +6,23 @@ import { ProxyService } from '../../service/ProxyService';
 const ipAddress = ref('');
 const port = ref('8080');
 
+ProxyService.setup();
+
 // 在组件挂载时获取初始化数据
 onMounted(() => {
-  const { ipAddress: initialIp, port: initialPort } = ProxyService.getInitialData();
-  ipAddress.value = initialIp;
-  port.value = initialPort.toString(); // 将端口号转换为字符串
+    const { ipAddress: initialIp, port: initialPort } = ProxyService.getInitialData();
+    ipAddress.value = initialIp;
+    port.value = initialPort.toString(); // 将端口号转换为字符串
 });
 
 // 定义点击事件处理函数
 const onConnectButtonClick = () => {
-  const parsedPort = parseInt(port.value, 10);
-  if (ipAddress.value &&!isNaN(parsedPort) && parsedPort > 0 && parsedPort <= 65535) {
-    ProxyService.connect(ipAddress.value, parsedPort);
-  } else {
-    console.error('IP 地址和端口不能为空，且端口号必须在 1 到 65535 之间');
-  }
+    const parsedPort = parseInt(port.value, 10);
+    if (ipAddress.value &&!isNaN(parsedPort) && parsedPort > 0 && parsedPort <= 65535) {
+        ProxyService.connect(ipAddress.value, parsedPort);
+    } else {
+        console.error('IP 地址和端口不能为空，且端口号必须在 1 到 65535 之间');
+    }
 };
 </script>
 
