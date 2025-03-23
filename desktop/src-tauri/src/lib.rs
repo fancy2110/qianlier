@@ -52,9 +52,7 @@ pub fn run() {
         ])
         .build(tauri::generate_context!());
     if let Ok(app) = app {
-        app.run(|_, event| {
-            debug!("app is running, handle event: {:?}", event);
-        });
+        app.run(|_, event| {});
     } else {
         panic!("error while running tauri application")
     }

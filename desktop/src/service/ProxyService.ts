@@ -70,7 +70,7 @@ export const ProxyService = {
     saveConfig(config: any) {
         console.log('Saving config:', config);
         // 这里可以添加建立连接的具体代码
-        const promise = invoke('save_config', { config });
+        const promise = invoke('save_config', { 'settings': config });
         promise.then((res) => {
             console.log("save config success:", res);
         }).catch((err) => {

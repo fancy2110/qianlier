@@ -9,7 +9,10 @@
     --surface-overlay: var(--p-overlay-popover-background);
     --transition-duration: var(--p-transition-duration);
     --maskbg: var(--p-mask-background);
+    --p-content-border-radius: 8px;
     --content-border-radius: var(--p-content-border-radius);
+    --p-dialog-border-radius: var(--content-border-radius);
+    --p-dialog-content-border-radius: var(--content-border-radius);
     --layout-section-transition-duration: 0.2s;
     --element-transition-duration: var(--p-transition-duration);
     --focus-ring-width: var(--p-focus-ring-width);

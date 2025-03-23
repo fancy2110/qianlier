@@ -5,72 +5,19 @@ import { ProxyService } from '@/service/ProxyService';
 import { FilterMatchMode } from '@primevue/core/api';
 import { useToast } from 'primevue/usetoast';
 import { onMounted, ref } from 'vue';
-
+import SettingsDialog from '@/views/settings/SettingsDialog.vue';
 
 const { toggleMenu, toggleDarkMode, isDarkTheme } = useLayout();
 
-/**
- * ProxySettings config server info
- */
-const settingsDialog = ref(false);
-const server = ref({});
-const submitted = ref(false);
 const switchValue = ref(false);
-
-/**
- * The net protocol which the server can support
- */
-const protocols = ref([
-    { label: 'Http/Https', value: 'http' },
-    { label: 'TCP/UDP', value: 'socket' },
-    { label: 'QUIC', value: 'quic' }
-]);
-
-// 在setup部分添加验证逻辑
-const invalidIP = ref(false);
-
-const ipInputFilter = (e) => {
-    console.log(e.key);
-    if (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        return;
-    }
-
-    // 只允许数字和点号
-    if (/[0-9.]/.test(e.key)) {
-        let ip = e.target.value.split('.');
-        if (ip.length >= 4 && e.key == '.') {
-            e.preventDefault();
-            return;
-        }
-    } else {
-        e.preventDefault();
-    }
-};
-
-const validateIP = () => {
-    const ipPattern = /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/;
-    invalidIP.value = !ipPattern.test(server.value.host);
-};
+const settingsDialog = ref(false);
 
 function openConfigDialog() {
-    server.value = {};
-    submitted.value = false;
     settingsDialog.value = true;
 }
 
 function dismissConfigDialog() {
     settingsDialog.value = false;
-    submitted.value = false;
-}
-
-function saveServerConfig() {
-    submitted.value = true;
-
-    if (server?.value.name?.trim()) {
-        ProxyService.saveConfig(server.value);
-        settingsDialog.value = false;
-        server.value = {};
-    }
 }
 
 function onConnectSwitchChanged(newValue) {
@@ -109,7 +56,10 @@ function onConnectSwitchChanged(newValue) {
         </div>
     </div>
 
-    <Dialog v-model:visible="settingsDialog" :style="{ width: '450px' }" header="Server Settings" :modal="true">
+    <!-- 添加设置对话框 -->
+    <SettingsDialog v-model:visible="settingsDialog" />
+
+    <!-- <Dialog v-model:visible="settingsDialog" :style="{ width: '450px' }" header="Server Settings" :modal="true">
         <div class="flex flex-col gap-6">
             <div>
                 <label for="name" class="block font-bold mb-3">Name</label>
@@ -148,6 +98,6 @@ function onConnectSwitchChanged(newValue) {
             <Button label="Cancel" icon="pi pi-times" text @click="dismissConfigDialog" />
             <Button label="Save" icon="pi pi-check" @click="saveServerConfig" />
         </template>
-    </Dialog>
+</Dialog> -->
 
 </template>

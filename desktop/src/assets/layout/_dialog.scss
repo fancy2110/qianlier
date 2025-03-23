@@ -1,0 +1,23 @@
+// /* Dialogs */
+
+.p-dialog {
+    --p-dialog-content-padding: 0 1rem;
+
+    border-radius: 1rem;
+
+    .p-dialog-header {
+        padding: 0 1rem 0 1rem;
+        margin-bottom: 0;
+        border-bottom: 1px solid var(--surface-border);
+
+        &:last-child {
+            margin-bottom: 0;
+        }
+    }
+
+    .p-dialog-footer {
+        border-top: 1px solid var(--surface-border);
+        padding: 0.5rem 1rem;
+        text-align: right;
+    }
+}
