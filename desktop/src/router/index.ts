@@ -5,10 +5,9 @@ const router = createRouter({
     history: createWebHistory(),
     routes: [
         {
-            path: '/',
+            path: '/page/proxy',
             component: AppLayout,
             children: [
-
                 {
                     path: '/',
                     name: 'dashboard',

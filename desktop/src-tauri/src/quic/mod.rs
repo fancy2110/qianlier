@@ -113,7 +113,6 @@ impl Server {
             }
         };
         debug!("start server with workers: {}", workers);
-
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(workers)

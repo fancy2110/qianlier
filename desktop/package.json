@@ -15,6 +15,7 @@
         "@primevue/core": "^4.3.2",
         "@tauri-apps/api": "^2",
         "@tauri-apps/plugin-opener": "^2",
+        "@tauri-apps/plugin-window-state": "~2",
         "chart.js": "3.3.2",
         "primeicons": "^7.0.0",
         "primevue": "^4.3.2",

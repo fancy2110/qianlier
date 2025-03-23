@@ -19,8 +19,7 @@ use std::{
 };
 use tracing::{debug, info, warn};
 
-pub const DEFAULT_CERT_FILE: &str = "resources/localhost.crt.pem";
-pub const DEFAULT_KEY_FILE: &str = "resources/localhost.key.pem";
+
 
 pub const SUPPORTED_CIPHER_SUITE_STRS: &[&str] = &[
     "chacha20-poly1305",
@@ -109,6 +108,25 @@ pub struct Config {
     /// for TunnelOut only
     pub default_tcp_upstream: Option<SocketAddr>,
     pub default_udp_upstream: Option<SocketAddr>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            addr: IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)),
+            port: 0,
+            mode: ServiceMode::Tcp,
+            workers: 0,
+            quic_timeout_ms: 0,
+            tcp_timeout_ms: 0,
+            udp_timeout_ms: 0,
+            cert_path: Default::default(),
+            key_path: Default::default(),
+            password: Default::default(),
+            default_tcp_upstream: Default::default(),
+            default_udp_upstream: Default::default(),
+        }
+    }
 }
 
 impl Config {

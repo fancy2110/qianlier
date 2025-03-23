@@ -32,10 +32,10 @@ export const ProxyService = {
      * 建立连接的函数
      * 此函数目前为空，可能需要后续实现具体的连接逻辑
      */
-    connect(ip: string, port: number) {
-        console.log('Connecting to', ip, port);
+    connect() {
+        console.log('Connecting to server');
         // 这里可以添加建立连接的具体代码
-        const promise = invoke('connect', { address: "127.0.0.1", port: 8080 });
+        const promise = invoke('connect', {});
         promise.then((res) => {
             console.log(res);
         })
@@ -64,6 +64,18 @@ export const ProxyService = {
             // 组件卸载时清理监听
             onUnmounted(cleanup);
         });
+    },
+
+
+    saveConfig(config: any) {
+        console.log('Saving config:', config);
+        // 这里可以添加建立连接的具体代码
+        const promise = invoke('save_config', { config });
+        promise.then((res) => {
+            console.log("save config success:", res);
+        }).catch((err) => {
+            console.log("save config failed:", err);
+        })
     }
 };
 
