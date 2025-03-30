@@ -153,6 +153,7 @@ function saveServerConfig() {
 
 .settings-content {
     min-width: 600px;
+    min-height: 600px;
 
     .p-menu {
         width: 150px;
