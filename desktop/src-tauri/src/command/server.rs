@@ -18,7 +18,6 @@ use crate::{
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
-    pub host: String,
     pub port: u16,
     pub cert_path: String,
     pub key_path: String,
@@ -30,7 +29,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            host: Default::default(),
             port: Default::default(),
             name: Default::default(),
             description: Default::default(),

@@ -5,6 +5,7 @@ import ConnectionsSettings from './ConnectionsSettings.vue';
 import GatewaySettings from './GatewaySettings.vue';
 import PrivacySettings from './PrivacySettings.vue';
 import AboutSettings from './AboutSettings.vue';
+import { ProxyService } from '@/service/ProxyService';
 
 const props = defineProps({
     visible: Boolean
@@ -66,7 +67,7 @@ const menuitems = ref([
 const settingsData = ref({
     certificate: { certFile: null, privateKey: '' },
     connections: { maxConnections: 100, timeout: 30 },
-    gateway: { host: 'localhost', port: 8080 }
+    gateway: { port: 8080 }
 });
 
 /**
@@ -110,11 +111,12 @@ const validateIP = () => {
     invalidIP.value = !ipPattern.test(server.value.host);
 };
 
-
-
-
-function saveServerConfig() {
+const saveServerConfig = () => {
     submitted.value = true;
+    // console.log(settingsData.value);
+    ProxyService.saveConfig(settingsData.value).then(res => {
+        console.log(res);
+    })
 }
 </script>
 

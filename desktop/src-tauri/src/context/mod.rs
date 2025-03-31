@@ -67,7 +67,7 @@ impl Runtime {
 
     /// update proxy server config
     fn update_config(&mut self, app: &AppHandle, settings: &Settings) {
-        let addr = settings.host.parse().unwrap();
+        let addr = "127.0.0.1".parse().unwrap();
         let port = settings.port;
         let mode = ServiceMode::Tcp;
 
