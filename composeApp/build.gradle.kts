@@ -11,7 +11,6 @@ plugins {
 
 kotlin {
     androidTarget {
-        @OptIn(ExperimentalKotlinGradlePluginApi::class)
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_11)
         }
@@ -20,7 +19,9 @@ kotlin {
     listOf(
         iosX64(),
         iosArm64(),
-        iosSimulatorArm64()
+        iosSimulatorArm64(),
+        macosX64(),
+        macosArm64()
     ).forEach { iosTarget ->
         iosTarget.binaries.framework {
             baseName = "ComposeApp"
@@ -29,6 +30,20 @@ kotlin {
     }
 
     jvm("desktop")
+    macosX64 {
+        binaries {
+            executable {
+                entryPoint = "main"
+            }
+        }
+    }
+    macosArm64 {
+        binaries {
+            executable {
+                entryPoint = "main"
+            }
+        }
+    }
 
     sourceSets {
         all {
@@ -65,28 +80,31 @@ kotlin {
             implementation(libs.kotlinx.coroutines.swing)
         }
 
+        desktopMain.dependsOn(commonMain.get())
+
+        val macosMain by creating {
+            dependsOn(commonMain.get())
+        }
+        val macosX64Main by getting {
+            dependsOn(macosMain)
+        }
+        val macosArm64Main by getting {
+            dependsOn(macosMain)
+        }
+//
         val iosMain by creating {
             dependsOn(commonMain.get())
         }
-//        val iosX64Main by getting {
-//            dependsOn(iosMain)
-//        }
-//        val iosArm64Main by getting {
-//            dependsOn(iosMain)
-//        }
-//        val iosSimulatorArm64Main by getting {
-//            dependsOn(iosMain)
-//        }
+        val iosX64Main by getting {
+            dependsOn(iosMain)
+        }
+        val iosArm64Main by getting {
+            dependsOn(iosMain)
+        }
+        val iosSimulatorArm64Main by getting {
+            dependsOn(iosMain)
+        }
 
-//        val macosMain by creating {
-//            dependsOn(commonMain.get())
-//        }
-//        val macosX64Main by getting {
-//            dependsOn(macosMain)
-//        }
-//        val macosArm64Main by getting {
-//            dependsOn(macosMain)
-//        }
     }
 }
 
@@ -130,11 +148,11 @@ compose.desktop {
             packageName = "com.fancy2110.app.qianlier"
             packageVersion = "1.0.0"
 
-////            OS {
-//                entitlementsFile.set(project.file("macApp/entitlements.plist"))
-//                runtimeEntitlementsFile.set(project.file("macApp/runtime-entitlements.plist"))
-//                bundleID = "com.fancy2110.app.qianlier"
-//            }
+            macOS {
+                entitlementsFile.set(project.file("macApp/entitlements.plist"))
+                runtimeEntitlementsFile.set(project.file("macApp/runtime-entitlements.plist"))
+                bundleID = "com.fancy2110.app.qianlier"
+            }
         }
     }
 }

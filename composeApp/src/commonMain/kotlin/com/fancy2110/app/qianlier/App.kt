@@ -24,7 +24,6 @@ fun App() {
     val appViewModel: MainViewModel = viewModel { MainViewModel() }
     val showContent by appViewModel.showContent.collectAsState()
 
-
     MaterialTheme {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Button(onClick = {

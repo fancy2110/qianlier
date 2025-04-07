@@ -30,11 +30,11 @@ class MacVpn : Vpn {
             false
         }
     }
+
+    override fun disconnect(): Boolean = false
 }
 
 class MaxVpnFactory : VpnFactory {
 
     override fun create(): Vpn = MacVpn()
 }
-
-actual fun vpnFactory(): VpnFactory = MaxVpnFactory()
