@@ -1,3 +1,8 @@
+@file:Suppress("UnstableApiUsage")
+
+include(":shared")
+
+
 rootProject.name = "Qianlier"
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
@@ -28,6 +33,6 @@ dependencyResolutionManagement {
     }
 }
 
-include(":composeApp")
-//include(":androidApp")
+include(":desktopApp")
+include(":mobileApp")
 //include(":desktopApp")
