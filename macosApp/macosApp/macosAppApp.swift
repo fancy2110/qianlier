@@ -1,15 +1,14 @@
 //
-//  macOSApp.swift
-//  macOS
+//  macosAppApp.swift
+//  macosApp
 //
-//  Created by fancy2110 on 2025/1/13.
-//  Copyright © 2025 orgName. All rights reserved.
+//  Created by 樊溪 on 2025/4/9.
 //
 
 import SwiftUI
 
 @main
-struct macOSApp: App {
+struct macosAppApp: App {
     let persistenceController = PersistenceController.shared
 
     var body: some Scene {

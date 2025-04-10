@@ -1,9 +1,8 @@
 //
 //  Persistence.swift
-//  macOS
+//  macosApp
 //
-//  Created by fancy2110 on 2025/1/13.
-//  Copyright © 2025 orgName. All rights reserved.
+//  Created by 樊溪 on 2025/4/9.
 //
 
 import CoreData
@@ -33,7 +32,7 @@ struct PersistenceController {
     let container: NSPersistentContainer
 
     init(inMemory: Bool = false) {
-        container = NSPersistentContainer(name: "macOS")
+        container = NSPersistentContainer(name: "macosApp")
         if inMemory {
             container.persistentStoreDescriptions.first!.url = URL(fileURLWithPath: "/dev/null")
         }

@@ -12,6 +12,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.fancy2110.app.qianlier.vm.MainViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
@@ -21,7 +23,7 @@ import qianlier.composeapp.generated.resources.compose_multiplatform
 @Composable
 @Preview
 fun App() {
-    val appViewModel: MainViewModel = viewModel { MainViewModel() }
+    val appViewModel: MainViewModel = MainViewModel()
     val showContent by appViewModel.showContent.collectAsState()
 
     MaterialTheme {
