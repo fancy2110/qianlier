@@ -1,5 +1,5 @@
 [versions]
-agp = "8.8.0"
+agp = "8.9.1"
 android-compileSdk = "35"
 android-minSdk = "26"
 android-targetSdk = "35"
@@ -9,12 +9,12 @@ androidx-constraintlayout = "2.2.1"
 androidx-core-ktx = "1.16.0"
 androidx-espresso-core = "3.6.1"
 androidx-lifecycle = "2.8.4"
-androidx-material = "1.12.0"
+androidx-material = "1.8.0-beta02"
 androidx-test-junit = "1.2.1"
 compose-multiplatform = "1.8.0-beta02"
 compose-ui = "1.8.0-rc02"
 junit = "4.13.2"
-kotlin = "2.1.0"
+kotlin = "2.0.21"
 kotlinx-coroutines = "1.9.0"
 kotlinxCoroutinesCore = "1.9.0"
 materialMacosVersion = "1.7.3"
@@ -36,7 +36,8 @@ androidx-runner = { group = "androidx.test", name = "runner", version.ref = "run
 androidx-core = { group = "androidx.test", name = "core", version.ref = "core" }
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "androidx-espresso-core" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "androidx-appcompat" }
-androidx-material = { group = "com.google.android.material", name = "material", version.ref = "androidx-material" }
+androidx-material = { group = "androidx.compose.material", name = "material", version.ref = "androidx-material" }
+androidx-material-icons = { group = "androidx.compose.material", name = "material-icons-core", version.ref = "androidx-material" }
 androidx-constraintlayout = { group = "androidx.constraintlayout", name = "constraintlayout", version.ref = "androidx-constraintlayout" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activityCompose" }
 androidx-lifecycle-viewmodel = { group = "org.jetbrains.androidx.lifecycle", name = "lifecycle-viewmodel", version.ref = "androidx-lifecycle" }

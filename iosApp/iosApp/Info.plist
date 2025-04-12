@@ -31,13 +31,13 @@
 	<key>NETestAppMapping</key>
 	<dict>
 		<key>3D7A07D8-97D0-4E5A-BB04-1EB82DD12A35</key>
-        <array>
-            <string>com.ss.iphone.ugc.Aweme</string>
-            <string>com.tencent.xin</string>
-            <string>com.tencent.mQQi</string>
-            <string>com.qiyi.iphone</string>
-            <string>com.tencent.QQMusic</string>
-        </array>
+		<array>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<string>com.tencent.xin</string>
+			<string>com.tencent.mQQi</string>
+			<string>com.qiyi.iphone</string>
+			<string>com.tencent.QQMusic</string>
+		</array>
 	</dict>
 	<key>NSExtension</key>
 	<dict>
@@ -62,6 +62,14 @@
 		<string>UIInterfaceOrientationPortrait</string>
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+		<string>zh-HK</string>
+		<string>zh-HK</string>
+		<string>ja</string>
 	</array>
 	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>

@@ -21,7 +21,7 @@ kotlin {
         }
     }
 
-    jvm("desktop")
+    jvm()
     macosX64 {
         binaries {
             executable {
@@ -48,6 +48,7 @@ kotlin {
             implementation(compose.runtime)
             implementation(compose.foundation)
             implementation(compose.material)
+            implementation(compose.materialIconsExtended)
             implementation(compose.ui)
             implementation(compose.components.resources)
             implementation(compose.components.uiToolingPreview)
@@ -58,7 +59,7 @@ kotlin {
             implementation(libs.androidx.lifecycle.runtime.compose)
         }
 
-        val desktopMain by getting {
+        val jvmMain by getting {
             dependencies {
                 implementation(compose.desktop.currentOs)
                 implementation(project(":shared"))

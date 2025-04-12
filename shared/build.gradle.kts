@@ -12,18 +12,9 @@ kotlin {
         namespace = "com.fancy2110.qianlier.common"
         compileSdk = 35
         minSdk = 24
-
-        withHostTestBuilder {
-        }
-
-        withDeviceTestBuilder {
-            sourceSetTreeName = "test"
-        }.configure {
-            instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        }
     }
 
-    jvm("desktop")
+    jvm()
     macosX64 {
         binaries.framework {
             baseName = "sharedKit"
@@ -89,14 +80,14 @@ kotlin {
             }
         }
 
-        getByName("androidDeviceTest") {
-            dependencies {
-                implementation(libs.androidx.runner)
-                implementation(libs.androidx.core)
-                implementation(libs.androidx.test.junit)
-            }
-        }
-
+//        getByName("androidDeviceTest") {
+//            dependencies {
+//                implementation(libs.androidx.runner)
+//                implementation(libs.androidx.core)
+//                implementation(libs.androidx.test.junit)
+//            }
+//        }
+//
         val macosMain by creating {
             dependsOn(commonMain.get())
         }
@@ -121,7 +112,5 @@ kotlin {
         val iosSimulatorArm64Main by getting {
             dependsOn(iosMain)
         }
-
     }
-
 }

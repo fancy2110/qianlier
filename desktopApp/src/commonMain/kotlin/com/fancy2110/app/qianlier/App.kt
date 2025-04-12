@@ -2,17 +2,14 @@ package com.fancy2110.app.qianlier
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Icon
@@ -30,10 +27,14 @@ import com.fancy2110.app.qianlier.vm.MainViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.jetbrains.compose.resources.painterResource
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.NonCancellable.start
-import kotlinx.coroutines.NonDisposableHandle.parent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import com.fancy2110.app.qianlier.main.Toolbar
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
 
@@ -41,46 +42,11 @@ import qianlier.desktopapp.generated.resources.Res
 import qianlier.desktopapp.generated.resources.compose_multiplatform
 
 @Composable
-@Preview
 fun App(appViewModel: MainViewModel = viewModel { MainViewModel() }) {
-    val showContent by appViewModel.showContent.collectAsState()
-
     MaterialTheme {
+        val showContent by appViewModel.showContent.collectAsState()
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(
-                Modifier.fillMaxWidth()
-                    .height(36.dp)
-                    .border(1.dp, MaterialTheme.colors.primary)
-            ) {
-                Image(
-                    painterResource(Res.drawable.compose_multiplatform), null,
-                    modifier = Modifier.size(36.dp).align(Alignment.CenterVertically)
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .align(Alignment.CenterVertically),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = { }) {
-                        Icon(imageVector = Icons.Default.Add, contentDescription = null)
-                        Spacer(modifier = Modifier.size(ButtonDefaults.IconSpacing))
-                        Text("Logo1")
-                    }
-                    Spacer(modifier = Modifier.size(ButtonDefaults.IconSpacing))
-                    TextButton(onClick = { }) {
-                        Icon(imageVector = Icons.Default.Call, contentDescription = null)
-                        Spacer(modifier = Modifier.size(ButtonDefaults.IconSpacing))
-                        Text("Logo2")
-                    }
-                    Spacer(modifier = Modifier.size(ButtonDefaults.IconSpacing))
-                    TextButton(onClick = { }) {
-                        Icon(imageVector = Icons.Default.Face, contentDescription = null)
-                        Spacer(modifier = Modifier.size(ButtonDefaults.IconSpacing))
-                        Text("Logo3")
-                    }
-                }
-            }
+            Toolbar()
 
             Button(onClick = {
                 appViewModel.connect()
@@ -106,4 +72,10 @@ fun App(appViewModel: MainViewModel = viewModel { MainViewModel() }) {
             }
         }
     }
+}
+
+@Composable
+@Preview
+fun TestApp() {
+    App(MainViewModel())
 }
