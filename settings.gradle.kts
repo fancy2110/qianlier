@@ -1,7 +1,6 @@
 @file:Suppress("UnstableApiUsage")
 
 
-
 rootProject.name = "Qianlier"
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
@@ -37,4 +36,3 @@ include(":SplitPane:library")
 include(":SplitPane:demo")
 include(":desktopApp")
 include(":mobileApp")
-//include(":desktopApp")

@@ -7,6 +7,17 @@ plugins {
 kotlin {
     jvm()
 
+    macosX64 {
+        binaries.framework {
+            baseName = "splitPaneKit"
+        }
+    }
+    macosArm64 {
+        binaries.framework {
+            baseName = "splitPaneKit"
+        }
+    }
+
     sourceSets {
         all {
             languageSettings {
@@ -18,5 +29,18 @@ kotlin {
             api(compose.runtime)
             api(compose.foundation)
         }
+
+        val macosMain by creating {
+            dependsOn(commonMain.get())
+        }
+
+        val macosX64Main by getting {
+            dependsOn(macosMain)
+        }
+        val macosArm64Main by getting {
+            dependsOn(macosMain)
+        }
+
+
     }
 }

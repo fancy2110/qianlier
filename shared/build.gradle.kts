@@ -80,14 +80,6 @@ kotlin {
             }
         }
 
-//        getByName("androidDeviceTest") {
-//            dependencies {
-//                implementation(libs.androidx.runner)
-//                implementation(libs.androidx.core)
-//                implementation(libs.androidx.test.junit)
-//            }
-//        }
-//
         val macosMain by creating {
             dependsOn(commonMain.get())
         }
