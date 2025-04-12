@@ -1,4 +1,4 @@
-package com.fancy2110.app.qianlier.main
+package com.fancy2110.app.qianlier.home
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
@@ -13,7 +13,6 @@ import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import org.jetbrains.compose.ui.tooling.preview.Preview
-import qianlier.desktopapp.generated.resources.*
 import qianlier.desktopapp.generated.resources.Res
 import qianlier.desktopapp.generated.resources.compose_multiplatform
 import qianlier.desktopapp.generated.resources.contact_us

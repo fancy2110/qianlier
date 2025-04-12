@@ -1,6 +1,5 @@
 @file:Suppress("UnstableApiUsage")
 
-include(":shared")
 
 
 rootProject.name = "Qianlier"
@@ -33,6 +32,9 @@ dependencyResolutionManagement {
     }
 }
 
+include(":shared")
+include(":SplitPane:library")
+include(":SplitPane:demo")
 include(":desktopApp")
 include(":mobileApp")
 //include(":desktopApp")
