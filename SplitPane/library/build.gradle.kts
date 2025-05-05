@@ -5,6 +5,10 @@ plugins {
 }
 
 kotlin {
+    listOf(
+        macosX64(),
+        macosArm64()
+    )
     jvm()
 
     macosX64 {
@@ -40,7 +44,5 @@ kotlin {
         val macosArm64Main by getting {
             dependsOn(macosMain)
         }
-
-
     }
 }

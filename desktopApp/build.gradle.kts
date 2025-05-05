@@ -2,23 +2,22 @@
 
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
+import org.jetbrains.kotlin.gradle.plugin.mpp.NativeBuildType
+import kotlin.collections.set
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.composeMultiplatform)
     alias(libs.plugins.composeCompiler)
+    alias(libs.plugins.kotlinCocoapods)
+
 }
 
 kotlin {
     listOf(
         macosX64(),
         macosArm64()
-    ).forEach { iosTarget ->
-        iosTarget.binaries.framework {
-            baseName = "ComposeApp"
-            isStatic = true
-        }
-    }
+    )
 
     jvm()
     macosX64 {
@@ -56,13 +55,13 @@ kotlin {
             implementation(libs.androidx.lifecycle.viewmodel)
             implementation(libs.androidx.lifecycle.viewmodel.compose)
             implementation(libs.androidx.lifecycle.runtime.compose)
+            implementation(project(":SplitPane:library"))
         }
 
         val jvmMain by getting {
             dependencies {
                 implementation(compose.desktop.currentOs)
                 implementation(project(":shared"))
-                implementation(project(":SplitPane:library"))
             }
         }
 
@@ -70,7 +69,6 @@ kotlin {
             dependsOn(commonMain.get())
             dependencies {
                 implementation(project(":shared"))
-                implementation(project(":SplitPane:library"))
             }
         }
         val macosX64Main by getting {
@@ -79,6 +77,33 @@ kotlin {
         val macosArm64Main by getting {
             dependsOn(macosMain)
         }
+    }
+
+    cocoapods {
+        version = "2.0"
+        summary = "Kotlin CocoaPods library"
+        homepage = "https://github.com/Kotlin/multitarget-xcode-with-kotlin-cocoapods-sample"
+
+        podfile = project.file("../macosApp/Podfile")
+
+        osx.deploymentTarget = "10.15"
+//        tvos.deploymentTarget = "13.4"
+//        watchos.deploymentTarget = "6.2"
+        framework {
+            // Required properties
+            // Framework name configuration. Use this property instead of deprecated 'frameworkName'
+
+            // Optional properties
+            // Specify the framework linking type. It's dynamic by default.
+            isStatic = false
+            // Dependency export
+            // Uncomment and specify another project module if you have one:
+            // export(project(":<your other KMP module>"))
+            transitiveExport = false // This is default.
+        }
+        // Maps custom Xcode configuration to NativeBuildType
+        xcodeConfigurationToNativeBuildType["CUSTOM_DEBUG"] = NativeBuildType.DEBUG
+        xcodeConfigurationToNativeBuildType["CUSTOM_RELEASE"] = NativeBuildType.RELEASE
     }
 }
 

@@ -6,9 +6,11 @@
 //
 
 import SwiftUI
+import desktopApp
+
 
 @main
-struct macosAppApp: App {
+struct macosApp: App {
     let persistenceController = PersistenceController.shared
 
     var body: some Scene {
@@ -16,5 +18,10 @@ struct macosAppApp: App {
             ContentView()
                 .environment(\.managedObjectContext, persistenceController.container.viewContext)
         }
+    }
+    
+    @MainActor @preconcurrency
+    static func main() {
+        MainKt.main()
     }
 }

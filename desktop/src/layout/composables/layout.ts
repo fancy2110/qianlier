@@ -33,7 +33,7 @@ export function useLayout() {
         document.startViewTransition(() => executeDarkModeToggle(event));
     };
 
-    const executeDarkModeToggle = (event: Event | undefined) => {
+    const executeDarkModeToggle = (_: Event | undefined) => {
         layoutConfig.darkTheme = !layoutConfig.darkTheme;
         document.documentElement.classList.toggle('app-dark');
     };

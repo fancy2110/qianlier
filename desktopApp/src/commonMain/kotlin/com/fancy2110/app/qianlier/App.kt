@@ -28,8 +28,6 @@ import org.jetbrains.compose.splitpane.HorizontalSplitPane
 import org.jetbrains.compose.splitpane.VerticalSplitPane
 import org.jetbrains.compose.splitpane.rememberSplitPaneState
 import org.jetbrains.compose.ui.tooling.preview.Preview
-
-
 import qianlier.desktopapp.generated.resources.Res
 import qianlier.desktopapp.generated.resources.compose_multiplatform
 

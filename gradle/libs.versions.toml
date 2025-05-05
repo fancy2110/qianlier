@@ -1,5 +1,5 @@
 [versions]
-agp = "8.9.1"
+agp = "8.7.2" #https://kotlinlang.org/docs/multiplatform-compatibility-guide.html#version-compatibility
 android-compileSdk = "35"
 android-minSdk = "26"
 android-targetSdk = "35"
@@ -14,7 +14,7 @@ androidx-test-junit = "1.2.1"
 compose-multiplatform = "1.8.0-beta02"
 compose-ui = "1.8.0-rc02"
 junit = "4.13.2"
-kotlin = "2.0.21"
+kotlin = "2.1.20"
 kotlinx-coroutines = "1.9.0"
 kotlinxCoroutinesCore = "1.9.0"
 materialMacosVersion = "1.7.3"
@@ -58,4 +58,5 @@ androidLibrary = { id = "com.android.library", version.ref = "agp" }
 composeMultiplatform = { id = "org.jetbrains.compose", version.ref = "compose-multiplatform" }
 composeCompiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+kotlinCocoapods = { id = "org.jetbrains.kotlin.native.cocoapods", version.ref = "kotlin" }
 androidKotlinMultiplatformLibrary = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }
