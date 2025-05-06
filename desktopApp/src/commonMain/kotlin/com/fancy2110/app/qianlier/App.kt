@@ -15,7 +15,7 @@ import androidx.compose.material.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import com.fancy2110.app.qianlier.vm.MainViewModel
+import com.fancy2110.app.qianlier.vm.ToolbarViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.jetbrains.compose.resources.painterResource
 import androidx.compose.runtime.Composable
@@ -33,7 +33,7 @@ import qianlier.desktopapp.generated.resources.compose_multiplatform
 
 @OptIn(ExperimentalSplitPaneApi::class)
 @Composable
-fun App(appViewModel: MainViewModel = viewModel { MainViewModel() }) {
+fun App(appViewModel: ToolbarViewModel = viewModel { ToolbarViewModel() }) {
     MaterialTheme {
         val showContent by appViewModel.showContent.collectAsState()
         val splitterState = rememberSplitPaneState()
@@ -50,10 +50,10 @@ fun App(appViewModel: MainViewModel = viewModel { MainViewModel() }) {
                 second(50.dp) {
                     VerticalSplitPane(splitPaneState = hSplitterState) {
                         first(50.dp) {
-                            Box(Modifier.background(Color.Blue).fillMaxSize())
+                            Box(Modifier.background(Color.Red.copy(alpha = 0.2f)).fillMaxSize())
                         }
                         second(20.dp) {
-                            Box(Modifier.background(Color.Green).fillMaxSize())
+                            Box(Modifier.background(Color.Green.copy(alpha = 0.4f)).fillMaxSize())
                         }
                     }
                 }
@@ -85,5 +85,5 @@ fun App(appViewModel: MainViewModel = viewModel { MainViewModel() }) {
 @Composable
 @Preview
 fun TestApp() {
-    App(MainViewModel())
+    App(ToolbarViewModel())
 }
