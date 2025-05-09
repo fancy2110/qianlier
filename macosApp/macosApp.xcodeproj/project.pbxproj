@@ -7,27 +7,79 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		019D6A392DCCF80E00661125 /* NetworkExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 019D6A382DCCF80E00661125 /* NetworkExtension.framework */; };
+		019D6A432DCCF80E00661125 /* com.fancy2110.qianlier.macosApp.ProxyExtension.systemextension in Embed System Extensions */ = {isa = PBXBuildFile; fileRef = 019D6A372DCCF80E00661125 /* com.fancy2110.qianlier.macosApp.ProxyExtension.systemextension */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		8A6FF11AA4040B5F7060F81F /* Pods_macosApp.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 09B3D385D84A234D00E24D75 /* Pods_macosApp.framework */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		019D6A412DCCF80E00661125 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 01E017AB2DA6C3E600676FDB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 019D6A362DCCF80E00661125;
+			remoteInfo = ProxyExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		019D6A482DCCF80E00661125 /* Embed System Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(SYSTEM_EXTENSIONS_FOLDER_PATH)";
+			dstSubfolderSpec = 16;
+			files = (
+				019D6A432DCCF80E00661125 /* com.fancy2110.qianlier.macosApp.ProxyExtension.systemextension in Embed System Extensions */,
+			);
+			name = "Embed System Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		019D6A372DCCF80E00661125 /* com.fancy2110.qianlier.macosApp.ProxyExtension.systemextension */ = {isa = PBXFileReference; explicitFileType = "wrapper.system-extension"; includeInIndex = 0; path = com.fancy2110.qianlier.macosApp.ProxyExtension.systemextension; sourceTree = BUILT_PRODUCTS_DIR; };
+		019D6A382DCCF80E00661125 /* NetworkExtension.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NetworkExtension.framework; path = System/Library/Frameworks/NetworkExtension.framework; sourceTree = SDKROOT; };
 		01E017B32DA6C3E600676FDB /* macosApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = macosApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		09B3D385D84A234D00E24D75 /* Pods_macosApp.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_macosApp.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		2CEB588EEFB30AD1233FCC02 /* Pods-macosApp.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-macosApp.release.xcconfig"; path = "Target Support Files/Pods-macosApp/Pods-macosApp.release.xcconfig"; sourceTree = "<group>"; };
 		B8D340B6F70FBAC7AF9F172E /* Pods-macosApp.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-macosApp.debug.xcconfig"; path = "Target Support Files/Pods-macosApp/Pods-macosApp.debug.xcconfig"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		019D6A442DCCF80E00661125 /* Exceptions for "ProxyExtension" folder in "ProxyExtension" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 019D6A362DCCF80E00661125 /* ProxyExtension */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		01E017B52DA6C3E600676FDB /* macosApp */ = {
+		019D6A3A2DCCF80E00661125 /* ProxyExtension */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
+				019D6A442DCCF80E00661125 /* Exceptions for "ProxyExtension" folder in "ProxyExtension" target */,
 			);
+			path = ProxyExtension;
+			sourceTree = "<group>";
+		};
+		01E017B52DA6C3E600676FDB /* macosApp */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
 			path = macosApp;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		019D6A342DCCF80E00661125 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				019D6A392DCCF80E00661125 /* NetworkExtension.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		01E017B02DA6C3E600676FDB /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -43,6 +95,7 @@
 			isa = PBXGroup;
 			children = (
 				01E017B52DA6C3E600676FDB /* macosApp */,
+				019D6A3A2DCCF80E00661125 /* ProxyExtension */,
 				01E017B42DA6C3E600676FDB /* Products */,
 				D6292ACF5EDF249712B65F7E /* Pods */,
 				7E9B39750D6214D29574B423 /* Frameworks */,
@@ -53,6 +106,7 @@
 			isa = PBXGroup;
 			children = (
 				01E017B32DA6C3E600676FDB /* macosApp.app */,
+				019D6A372DCCF80E00661125 /* com.fancy2110.qianlier.macosApp.ProxyExtension.systemextension */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -61,6 +115,7 @@
 			isa = PBXGroup;
 			children = (
 				09B3D385D84A234D00E24D75 /* Pods_macosApp.framework */,
+				019D6A382DCCF80E00661125 /* NetworkExtension.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -77,6 +132,28 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		019D6A362DCCF80E00661125 /* ProxyExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 019D6A452DCCF80E00661125 /* Build configuration list for PBXNativeTarget "ProxyExtension" */;
+			buildPhases = (
+				019D6A332DCCF80E00661125 /* Sources */,
+				019D6A342DCCF80E00661125 /* Frameworks */,
+				019D6A352DCCF80E00661125 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				019D6A3A2DCCF80E00661125 /* ProxyExtension */,
+			);
+			name = ProxyExtension;
+			packageProductDependencies = (
+			);
+			productName = ProxyExtension;
+			productReference = 019D6A372DCCF80E00661125 /* com.fancy2110.qianlier.macosApp.ProxyExtension.systemextension */;
+			productType = "com.apple.product-type.system-extension";
+		};
 		01E017B22DA6C3E600676FDB /* macosApp */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 01E017C42DA6C3E600676FDB /* Build configuration list for PBXNativeTarget "macosApp" */;
@@ -87,10 +164,12 @@
 				01E017B12DA6C3E600676FDB /* Resources */,
 				A7A82952C2C558E5817CD6C9 /* [CP] Embed Pods Frameworks */,
 				DE66314C092E9F90EA38B56D /* [CP] Copy Pods Resources */,
+				019D6A482DCCF80E00661125 /* Embed System Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				019D6A422DCCF80E00661125 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				01E017B52DA6C3E600676FDB /* macosApp */,
@@ -110,6 +189,9 @@
 				LastSwiftUpdateCheck = 1630;
 				LastUpgradeCheck = 1630;
 				TargetAttributes = {
+					019D6A362DCCF80E00661125 = {
+						CreatedOnToolsVersion = 16.3;
+					};
 					01E017B22DA6C3E600676FDB = {
 						CreatedOnToolsVersion = 16.3;
 					};
@@ -130,11 +212,19 @@
 			projectRoot = "";
 			targets = (
 				01E017B22DA6C3E600676FDB /* macosApp */,
+				019D6A362DCCF80E00661125 /* ProxyExtension */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		019D6A352DCCF80E00661125 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		01E017B12DA6C3E600676FDB /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -175,9 +265,13 @@
 			inputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-macosApp/Pods-macosApp-frameworks-${CONFIGURATION}-input-files.xcfilelist",
 			);
+			inputPaths = (
+			);
 			name = "[CP] Embed Pods Frameworks";
 			outputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-macosApp/Pods-macosApp-frameworks-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -192,9 +286,13 @@
 			inputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-macosApp/Pods-macosApp-resources-${CONFIGURATION}-input-files.xcfilelist",
 			);
+			inputPaths = (
+			);
 			name = "[CP] Copy Pods Resources";
 			outputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-macosApp/Pods-macosApp-resources-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -204,6 +302,13 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		019D6A332DCCF80E00661125 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		01E017AF2DA6C3E600676FDB /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -213,7 +318,71 @@
 		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		019D6A422DCCF80E00661125 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 019D6A362DCCF80E00661125 /* ProxyExtension */;
+			targetProxy = 019D6A412DCCF80E00661125 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
+		019D6A462DCCF80E00661125 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ProxyExtension/ProxyExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = A54YRR8B6N;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ProxyExtension/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = ProxyExtension;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.4;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fancy2110.qianlier.macosApp.ProxyExtension;
+				PRODUCT_NAME = "$(inherited)";
+				REGISTER_APP_GROUPS = YES;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		019D6A472DCCF80E00661125 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ProxyExtension/ProxyExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = A54YRR8B6N;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ProxyExtension/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = ProxyExtension;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.4;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fancy2110.qianlier.macosApp.ProxyExtension;
+				PRODUCT_NAME = "$(inherited)";
+				REGISTER_APP_GROUPS = YES;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
 		01E017C22DA6C3E600676FDB /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -397,6 +566,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		019D6A452DCCF80E00661125 /* Build configuration list for PBXNativeTarget "ProxyExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				019D6A462DCCF80E00661125 /* Debug */,
+				019D6A472DCCF80E00661125 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		01E017AE2DA6C3E600676FDB /* Build configuration list for PBXProject "macosApp" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

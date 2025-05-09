@@ -11,7 +11,7 @@ interface Platform {
      * */
     fun logger(): Loggable
 
-    var vpnFactory: VpnFactory?
+    val vpnFactory: VpnFactory?
 }
 
 expect fun getPlatform(): Platform

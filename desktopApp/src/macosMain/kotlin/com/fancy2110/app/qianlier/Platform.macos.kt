@@ -28,7 +28,7 @@ class MacosPlatform: Platform {
         }
     }
 
-    override var vpnFactory: VpnFactory? = null
+    override val vpnFactory: VpnFactory = MaxVpnFactory()
 }
 
 actual fun getPlatform(): Platform = MacosPlatform()
