@@ -1,9 +1,0 @@
-{
-    "configurations": [
-        {
-            "type": "gradle",
-            "name": "Desktop App",
-            "tasks": [":composeApp:run"]
-        }
-    ]
-}

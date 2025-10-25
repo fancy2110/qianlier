@@ -1,0 +1,17 @@
+# Copyright © SixtyFPS GmbH <info@slint.dev>
+# SPDX-License-Identifier: MIT
+
+[workspace]
+members = ["crate", "app/qianlier"]
+default-members = ["crate", "app/qianlier"]
+resolver = "3"
+
+[workspace.package]
+rust-version = "1.85"
+authors = ["fancy2110@gmail.com"]
+version = "0.1.0"
+license = "MIT"
+homepage = "https://fancy2110.cn"
+edition = "2021"
+documentation = "https://fancy2110.cn"
+repository = "https://github.com/slint-ui/material-components"
