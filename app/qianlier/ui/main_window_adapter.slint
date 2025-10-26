@@ -8,5 +8,6 @@ export global MainWindowAdapter {
     in property <length> height;
     in property <bool> show_background;
     out property <bool> break_layout: root.width < 852px;
-    out property <brush> background: root.show_background ? MaterialPalette.surface_container :  MaterialPalette.background;
+    out property <brush> background: root.show_background ? MaterialPalette.surface_container : MaterialPalette.background;
+    out property <brush> status_bar_background: root.show_background ? MaterialPalette.surface_container_low : MaterialPalette.background;
 }

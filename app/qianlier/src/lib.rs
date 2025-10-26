@@ -199,6 +199,7 @@ mod theme {
     const PURPLE_THEME: &str = include_str!("../ui/themes/material_purple_theme.json");
     const RED_THEME: &str = include_str!("../ui/themes/material_red_theme.json");
     const GREEN_THEME: &str = include_str!("../ui/themes/material_green_theme.json");
+    const QIANLIER_THEME: &str = include_str!("../ui/themes/material-qianlier-theme.json");
 
     #[derive(Serialize, Deserialize, Debug)]
     struct MaterialScheme {
@@ -357,6 +358,11 @@ mod theme {
                 enabled: true,
                 ..Default::default()
             },
+            MenuItem {
+                text: "Qianlier".into(),
+                enabled: true,
+                ..Default::default()
+            },
         ]));
 
         adapter.on_load_palette({
@@ -374,6 +380,7 @@ mod theme {
             1 => PURPLE_THEME,
             2 => RED_THEME,
             3 => GREEN_THEME,
+            4 => QIANLIER_THEME,
             _ => SLINT_THEME,
         })
         .unwrap();
