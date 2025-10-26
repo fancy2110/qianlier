@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { MainWindowAdapter } from "../main_window_adapter.slint";
+import { Palette } from "std-widgets.slint";
+import { FilledIcons, OutlinedIcons } from "../icons.slint";
+
 import {
     ElevatedCard,
     FilledCard,
@@ -34,51 +37,97 @@ import {
     MaterialStyleMetrics,
     HorizontalDivider,
     Dialog,
-    FullscreenDialog
+    FullscreenDialog,
+    PopupMenu,
+    MenuItem,
+    SmallAppBar,
 } from "../../../../material.slint";
 
 import { ActionsView } from "./actions_view.slint";
 import { NavigationView } from "./navigation_view.slint";
 import { MainWindowAdapter } from "../main_window_adapter.slint";
+import { MainViewAdapter } from "./main_view_adapter.slint";
+
+
+
 
 export component ComponentsView {
-    if !MainWindowAdapter.break_layout : HorizontalLayout {
-        ScrollView {
-            viewport_height: navigation_view.height;
+    VerticalLayout {
+        app_bar := SmallAppBar {
+            title: "Qianlier";
+            trailing_buttons: [
+                { icon: OutlinedIcons.palette, enabled: true },
+                {
+                    icon: Palette.color_scheme == ColorScheme.light ? OutlinedIcons.dark_mode : OutlinedIcons.light_mode,
+                    enabled: true
+                }
+            ];
+            show_background: MainWindowAdapter.show_background;
 
-            navigation_view := NavigationView {
-                width: 100%;
+            trailing_button_clicked(index) => {
+                if index == 0 {
+                    color_menu.show();
+                }
+                if index == 1 {
+                    if Palette.color_scheme == ColorScheme.light {
+                        Palette.color_scheme = ColorScheme.dark;
+                        return;
+                    }
+                    Palette.color_scheme = ColorScheme.light;
+                }
+            }
+        }
+
+        color_menu := PopupMenu {
+            x: root.width - MaterialStyleMetrics.size_200 - MaterialStyleMetrics.padding_16;
+            y: app_bar.height / 2;
+            items: MainViewAdapter.palettes;
+
+            activated(index) => {
+                MainViewAdapter.load_palette(index);
+                color_menu.close();
+            }
+        }
+
+        if !MainWindowAdapter.break_layout: HorizontalLayout {
+            ScrollView {
+                viewport_height: navigation_view.height;
+
+                navigation_view := NavigationView {
+                    width: 100%;
+                }
+
+                changed viewport_y => {
+                    MainWindowAdapter.show_background = self.viewport_y != 0;
+                }
+            }
+
+            ScrollView {
+                viewport_height: action_view.height;
+
+                action_view := ActionsView {
+                    width: 100%;
+                }
+
+                changed viewport_y => {
+                    MainWindowAdapter.show_background = self.viewport_y != 0;
+                }
+            }
+        }
+
+        if MainWindowAdapter.break_layout:  ScrollView {
+            VerticalLayout {
+                alignment: start;
+                spacing: MaterialStyleMetrics.spacing_8;
+
+                NavigationView { }
+
+                ActionsView { }
             }
 
             changed viewport_y => {
                 MainWindowAdapter.show_background = self.viewport_y != 0;
             }
-        }
-
-        ScrollView {
-            viewport_height: action_view.height;
-
-            action_view := ActionsView {
-                width: 100%;
-            }
-
-            changed viewport_y => {
-                MainWindowAdapter.show_background = self.viewport_y != 0;
-            }
-        }
-    }
-
-    if MainWindowAdapter.break_layout : ScrollView {
-        VerticalLayout {
-            alignment: start;
-            spacing: MaterialStyleMetrics.spacing_8;
-
-            NavigationView {}
-            ActionsView {}
-        }
-
-        changed viewport_y => {
-            MainWindowAdapter.show_background = self.viewport_y != 0;
         }
     }
 }

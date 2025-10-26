@@ -1,0 +1,11 @@
+import { MenuItem } from "../../../../material.slint";
+export global MainViewAdapter {
+    in_out property <[MenuItem]> palettes: [
+        { text: "Slint", enabled: true },
+        { text: "Purple", enabled: true },
+        { text: "Green", enabled: true },
+        { text: "Red", enabled: true },
+    ];
+
+    callback load_palette(index: int);
+}
