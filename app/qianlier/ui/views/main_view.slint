@@ -27,7 +27,7 @@ export enum Views {
 }
 
 export component MainView {
-    property <Views> current_view: Views.components;
+    property <Views> current_view: Views.content;
     property <[NavigationItem]> navigation_items: [
         {
             text: "Components",
@@ -42,7 +42,6 @@ export component MainView {
     ];
 
     VerticalLayout {
-
         Rectangle {
             background: MaterialPalette.background;
 
@@ -70,6 +69,7 @@ export component MainView {
             }
 
             if MainWindowAdapter.break_layout: VerticalLayout {
+                height: 100%;
                 if root.current_view == Views.components: ComponentsView {
                     horizontal_stretch: 1;
                 }

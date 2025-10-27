@@ -1,0 +1,53 @@
+export component HorizontalPanel {
+
+    Rectangle {
+        property <float> proportion: 50%;
+        property <float> actual_proportion: touch.pressed ? touch.new_proportion : proportion;
+
+        // This area covers the whole rectangle, but there it can only be clicked form the handle because
+        // there is a TouchArea in sub rectangles
+        touch := TouchArea {
+            property <float> new_proportion: max(0.05, min(0.95, proportion + (self.mouse-x - self.pressed-x) / root.width));
+            clicked => {
+                proportion = new_proportion;
+            }
+        }
+
+        r1 := Rectangle {
+            height: 100%;
+            x: 0px;
+            width: actual_proportion * parent.width - handle.width / 2;
+            TouchArea { }
+
+            Rectangle {
+                background: blue;
+
+                Text {
+                    text: "this is a very long text that needs to be wrapped";
+                    width: 100%;
+                    wrap: word-wrap;
+                    font-size: 24px;
+                    color: black;
+                }
+            }
+        }
+
+        handle := Rectangle {
+            x: r1.width;
+            height: 100%;
+            width: 8px;
+            background: @linear-gradient(0deg, #ddd, #aaa);
+        }
+
+        r2 := Rectangle {
+            height: 100%;
+            width: (1 - actual_proportion) * parent.width - handle.width / 2;
+            x: handle.x + handle.width;
+            TouchArea { }
+
+            Rectangle {
+                background: red;
+            }
+        }
+    }
+}

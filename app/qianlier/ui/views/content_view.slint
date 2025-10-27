@@ -7,6 +7,7 @@ import { SmallAppBar } from "../../../../material.slint";
 export component ContentView {
     VerticalLayout {
         app_bar := SmallAppBar {
+            height: 48px;
             title: "Qianlier";
             trailing_buttons: [
                 { icon: OutlinedIcons.palette, enabled: true },
@@ -32,7 +33,7 @@ export component ContentView {
 
         Rectangle {
             background: MainWindowAdapter.background;
-            // height: 100%;
+            vertical-stretch: 1;
             Text {
                 text: "hello, world";
                 color: black;
@@ -41,9 +42,11 @@ export component ContentView {
 
         status_bar := Rectangle {
             background: MainWindowAdapter.status_bar_background;
-            height: 48px;
+            height: 24px;
             Text {
-                text: "Status";
+                vertical-alignment: center;
+                x: 8px;
+                text: "Recording";
             }
         }
     }
