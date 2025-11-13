@@ -13,23 +13,22 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::Story;
+use crate::{Story, ui::session_list_panel::SessionPanel};
 
 pub struct WelcomeStory {
     focus_handle: FocusHandle,
     filter_state: Entity<ResizableState>,
+    session_panel: Entity<SessionPanel>,
 }
 
 impl WelcomeStory {
     pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
-        cx.new(|cx| Self::new(window, cx))
-    }
-
-    fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self {
+        let session_panel = SessionPanel::view(window, cx);
+        cx.new(|cx| Self {
             focus_handle: cx.focus_handle(),
             filter_state: ResizableState::new(cx),
-        }
+            session_panel,
+        })
     }
 }
 
@@ -72,14 +71,8 @@ impl Render for WelcomeStory {
                 resizable_panel()
                     .size(px(255.))
                     .size_range(px(200.)..px(320.))
-                    .child(div().child("proxy")),
+                    .child(self.session_panel.clone().into_any_element()),
             )
-            .child(
-                TextView::markdown("intro", include_str!("../../../README.md"), window, cx)
-                    .p_4()
-                    .scrollable()
-                    .selectable()
-                    .into_any_element(),
-            )
+            .child(div().child("hello, content").p_4().into_any_element())
     }
 }

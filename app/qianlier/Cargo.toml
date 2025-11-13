@@ -8,6 +8,8 @@ version = "0.0.1"
 anyhow.workspace = true
 gpui.workspace = true
 gpui-component = { workspace = true, features = ["webview", "tree-sitter-languages"] }
+gpui-macros = { workspace = true }
+gpui-component-macros = { workspace = true }
 reqwest_client = { workspace = true }
 
 chrono = "0.4"
