@@ -13,21 +13,27 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::{Story, ui::session_list_panel::SessionPanel};
+use crate::{
+    Story,
+    ui::{session_list_panel::SessionPanel, status_bar::StatusBar},
+};
 
 pub struct WelcomeStory {
     focus_handle: FocusHandle,
     filter_state: Entity<ResizableState>,
     session_panel: Entity<SessionPanel>,
+    status_bar: Entity<StatusBar>,
 }
 
 impl WelcomeStory {
     pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
         let session_panel = SessionPanel::view(window, cx);
+        let status_bar = StatusBar::view(window, cx);
         cx.new(|cx| Self {
             focus_handle: cx.focus_handle(),
             filter_state: ResizableState::new(cx),
             session_panel,
+            status_bar,
         })
     }
 }
@@ -66,13 +72,20 @@ impl Render for WelcomeStory {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
-        h_resizable("gallery-container", self.filter_state.clone())
+        v_flex()
+            .flex_1()
+            .h_full()
+            .overflow_x_hidden()
             .child(
-                resizable_panel()
-                    .size(px(255.))
-                    .size_range(px(200.)..px(320.))
-                    .child(self.session_panel.clone().into_any_element()),
+                h_resizable("gallery-container", self.filter_state.clone())
+                    .child(
+                        resizable_panel()
+                            .size(px(255.))
+                            .size_range(px(200.)..px(320.))
+                            .child(self.session_panel.clone().into_any_element()),
+                    )
+                    .child(div().child("hello, content").p_4().into_any_element()),
             )
-            .child(div().child("hello, content").p_4().into_any_element())
+            .child(self.status_bar.clone())
     }
 }
