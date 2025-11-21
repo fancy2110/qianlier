@@ -6,19 +6,23 @@ use gpui::{
     Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, ContextModal as _, IconName, PixelsExt, Sizable as _, Theme, TitleBar,
+    ActiveTheme as _, ContextModal as _, IconName, PixelsExt, Side, Sizable as _, Theme, TitleBar,
     badge::Badge,
     button::{Button, ButtonVariants as _},
     menu::AppMenuBar,
     popup_menu::PopupMenuExt as _,
     scroll::ScrollbarShow,
+    switch::Switch,
 };
 
-use crate::{AppState, SelectFont, SelectRadius, SelectScrollbarShow, app_menus};
+use crate::{
+    AppState, SelectFont, SelectRadius, SelectScrollbarShow, app_menus, service::core::Service,
+};
 
 pub struct AppTitleBar {
     app_menu_bar: Entity<AppMenuBar>,
     font_size_selector: Entity<FontSizeSelector>,
+    service_switch: Entity<ServiceSwitch>,
     child: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>,
     _subscriptions: Vec<Subscription>,
 }
@@ -33,10 +37,12 @@ impl AppTitleBar {
 
         let font_size_selector = cx.new(|cx| FontSizeSelector::new(window, cx));
         let app_menu_bar = AppMenuBar::new(window, cx);
+        let service_switch = cx.new(|cx| ServiceSwitch::new(window, cx));
 
         Self {
             app_menu_bar,
             font_size_selector,
+            service_switch,
             child: Rc::new(|_, _| div().into_any_element()),
             _subscriptions: vec![],
         }
@@ -67,6 +73,7 @@ impl Render for AppTitleBar {
                     .gap_2()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child((self.child.clone())(window, cx))
+                    .child(self.service_switch.clone())
                     .child(self.font_size_selector.clone())
                     .child(
                         Button::new("github")
@@ -90,6 +97,48 @@ impl Render for AppTitleBar {
                             ),
                         ),
                     ),
+            )
+    }
+}
+
+struct ServiceSwitch {
+    focus_handle: FocusHandle,
+}
+
+impl ServiceSwitch {
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+        }
+    }
+}
+
+impl Render for ServiceSwitch {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let app_state = AppState::global(cx);
+        let service = Service::global(cx);
+
+        let focus_handle = self.focus_handle.clone();
+        let is_service_active = service.is_active;
+
+        div()
+            .id("font-size-selector")
+            .track_focus(&focus_handle)
+            .child(
+                Switch::new("switch1")
+                    .checked(is_service_active)
+                    .label_side(Side::Left)
+                    .label("Connnect")
+                    .on_click(cx.listener(move |view, checked, _, cx| {
+                        let service = Service::global_mut(cx);
+                        if *checked {
+                            service.connect();
+                        } else {
+                            service.disconnect();
+                        }
+                        // view.switch1 = *checked;
+                        cx.notify();
+                    })),
             )
     }
 }

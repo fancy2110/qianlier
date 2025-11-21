@@ -34,6 +34,7 @@ mod progress_story;
 mod radio_story;
 mod resizable_story;
 mod scrollable_story;
+mod service;
 mod sidebar_story;
 mod skeleton_story;
 mod slider_story;
@@ -126,6 +127,8 @@ use gpui_component::{
 };
 use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
+use crate::service::core::Service;
+
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = story, no_json)]
 pub struct SelectScrollbarShow(ScrollbarShow);
@@ -163,6 +166,7 @@ pub struct AppState {
     pub invisible_panels: Entity<Vec<SharedString>>,
     pub proxy_mode_enabled: bool,
 }
+
 impl AppState {
     fn init(cx: &mut App) {
         let state = Self {
@@ -170,6 +174,7 @@ impl AppState {
             proxy_mode_enabled: true,
         };
         cx.set_global::<AppState>(state);
+        cx.set_global::<Service>(Service::new());
     }
 
     pub fn global(cx: &App) -> &Self {
@@ -297,6 +302,7 @@ pub fn init(cx: &mut App) {
 
     gpui_component::init(cx);
     AppState::init(cx);
+    Service::init(cx);
     themes::init(cx);
     input_story::init(cx);
     number_input_story::init(cx);
