@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use gpui::{ElementId, IntoElement, ParentElement, RenderOnce, div};
-use gpui_component::{IndexPath, ListItem, Selectable};
+use gpui::{ElementId, IntoElement, ParentElement, RenderOnce, Styled, div};
+use gpui_component::{ActiveTheme, IndexPath, ListItem, Selectable};
 
 use crate::model::Session;
 
@@ -48,6 +48,11 @@ impl RenderOnce for SessionItem {
             Session::Tcp => "Tcp".to_string(),
             Session::Udp => "Udp".to_string(),
         };
-        div().child(title)
+        let bg = if self.is_selected() {
+            cx.theme().secondary_active
+        } else {
+            cx.theme().secondary
+        };
+        div().bg(bg).child(title)
     }
 }

@@ -1,20 +1,24 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, ScrollStrategy, Size, Styled, Subscription, Window, div, px,
-    size,
+    App, AppContext, ClickEvent, Context, Div, Edges, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollStrategy, Size, Styled,
+    Subscription, Window, div, px, size,
 };
 use gpui_component::{
-    ActiveTheme as _, List, Selectable, Sizable, VirtualListScrollHandle,
-    button::{Button, ButtonGroup},
+    ActiveTheme as _, Icon, IconName, List, Selectable, Sizable, StyledExt,
+    VirtualListScrollHandle,
+    button::{Button, ButtonGroup, ButtonVariants},
     divider::Divider,
     h_flex,
     scroll::{Scrollbar, ScrollbarAxis, ScrollbarState},
     v_flex, v_virtual_list,
 };
 
-use crate::{model::Session, ui::session_list::SessionList};
+use crate::{
+    model::Session,
+    ui::{device_list::DevicePanel, session_list::SessionList},
+};
 
 /// SessionPanel is a panel that displays a list of sessions.
 /// include the basic functionality of a panel.
@@ -23,6 +27,7 @@ use crate::{model::Session, ui::session_list::SessionList};
 pub struct SessionPanel {
     focus_handle: FocusHandle,
     session_list: Entity<List<SessionList>>,
+    deivce_view: Entity<DevicePanel>,
     selected_session: Option<Rc<Session>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -47,6 +52,7 @@ impl SessionPanel {
         Self {
             focus_handle: cx.focus_handle(),
             session_list,
+            deivce_view: cx.new(|cx| DevicePanel::new(window, cx)),
             selected_session: None,
             _subscriptions: vec![],
         }
@@ -73,7 +79,6 @@ impl Render for SessionPanel {
             .track_focus(&self.focus_handle)
             // .on_action(cx.listener(Self::selected_session))
             .size_full()
-            .gap_4()
             .child(
                 div()
                     .flex_1()
@@ -82,5 +87,6 @@ impl Render for SessionPanel {
                     .border_color(cx.theme().border)
                     .child(self.session_list.clone()),
             )
+            .child(self.deivce_view.clone())
     }
 }

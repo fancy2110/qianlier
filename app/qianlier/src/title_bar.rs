@@ -15,9 +15,7 @@ use gpui_component::{
     switch::Switch,
 };
 
-use crate::{
-    AppState, SelectFont, SelectRadius, SelectScrollbarShow, app_menus, service::core::Service,
-};
+use crate::{AppState, SelectFont, SelectRadius, SelectScrollbarShow, app_menus, service::Service};
 
 pub struct AppTitleBar {
     app_menu_bar: Entity<AppMenuBar>,

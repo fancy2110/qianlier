@@ -49,7 +49,7 @@ mod title_bar;
 mod toggle_story;
 mod tooltip_story;
 mod tree_story;
-mod ui;
+pub mod ui;
 mod virtual_list_story;
 mod webview_story;
 mod welcome_story;
@@ -127,7 +127,7 @@ use gpui_component::{
 };
 use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
-use crate::service::core::Service;
+use crate::service::Service;
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = story, no_json)]
@@ -174,7 +174,6 @@ impl AppState {
             proxy_mode_enabled: true,
         };
         cx.set_global::<AppState>(state);
-        cx.set_global::<Service>(Service::new());
     }
 
     pub fn global(cx: &App) -> &Self {
