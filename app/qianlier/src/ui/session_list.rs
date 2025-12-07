@@ -1,7 +1,10 @@
 use std::rc::Rc;
 
-use gpui::{Context, Window};
-use gpui_component::{IndexPath, List, ListDelegate};
+use gpui::{App, Context, Window};
+use gpui_component::{
+    IndexPath,
+    list::{ListDelegate, ListState},
+};
 
 use crate::{
     model::{Host, Session},
@@ -53,7 +56,7 @@ impl ListDelegate for SessionList {
         &self,
         ix: gpui_component::IndexPath,
         window: &mut gpui::Window,
-        cx: &mut gpui::Context<gpui_component::List<Self>>,
+        cx: &mut App,
     ) -> Option<Self::Item> {
         let selected = Some(ix) == self.selected_index;
         if let Some(session) = self._matched_sessions.get(ix.row) {
@@ -62,13 +65,13 @@ impl ListDelegate for SessionList {
         None
     }
 
-    fn load_more(&mut self, window: &mut Window, cx: &mut gpui::Context<List<Self>>) {}
+    fn load_more(&mut self, window: &mut Window, cx: &mut gpui::Context<ListState<Self>>) {}
 
     fn set_selected_index(
         &mut self,
         ix: Option<IndexPath>,
         _: &mut Window,
-        cx: &mut Context<List<Self>>,
+        cx: &mut Context<ListState<Self>>,
     ) {
         self.selected_index = ix;
         cx.notify();

@@ -6,11 +6,11 @@ use gpui::{
     Subscription, Window, div, px, size,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, List, Selectable, Sizable, StyledExt,
-    VirtualListScrollHandle,
+    ActiveTheme as _, Icon, IconName, Selectable, Sizable, StyledExt, VirtualListScrollHandle,
     button::{Button, ButtonGroup, ButtonVariants},
     divider::Divider,
     h_flex,
+    list::{List, ListState},
     scroll::{Scrollbar, ScrollbarAxis, ScrollbarState},
     v_flex, v_virtual_list,
 };
@@ -26,7 +26,7 @@ use crate::{
 /// 2. allow user filt session with keyword
 pub struct SessionPanel {
     focus_handle: FocusHandle,
-    session_list: Entity<List<SessionList>>,
+    session_list: Entity<ListState<SessionList>>,
     deivce_view: Entity<DevicePanel>,
     selected_session: Option<Rc<Session>>,
     _subscriptions: Vec<Subscription>,
@@ -47,7 +47,7 @@ impl SessionPanel {
         let delegate = SessionList::new(vec![], items);
         // delegate.extend_more(100);
 
-        let session_list = cx.new(|cx| List::new(delegate, window, cx));
+        let session_list = cx.new(|cx| ListState::new(delegate, window, cx));
 
         Self {
             focus_handle: cx.focus_handle(),
@@ -85,7 +85,7 @@ impl Render for SessionPanel {
                     .w_full()
                     .border_1()
                     .border_color(cx.theme().border)
-                    .child(self.session_list.clone()),
+                    .child(List::new(&self.session_list.clone())),
             )
             .child(self.deivce_view.clone())
     }

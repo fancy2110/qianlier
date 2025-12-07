@@ -6,11 +6,10 @@ use gpui::{
     Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, ContextModal as _, IconName, PixelsExt, Side, Sizable as _, Theme, TitleBar,
+    ActiveTheme as _, IconName, PixelsExt, Sizable as _, Theme, TitleBar, WindowExt,
     badge::Badge,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariants as _, DropdownButton},
     menu::AppMenuBar,
-    popup_menu::PopupMenuExt as _,
     scroll::ScrollbarShow,
     switch::Switch,
 };
@@ -125,9 +124,8 @@ impl Render for ServiceSwitch {
             .child(
                 Switch::new("switch1")
                     .checked(is_service_active)
-                    .label_side(Side::Left)
                     .label("Connnect")
-                    .on_click(cx.listener(move |view, checked, _, cx| {
+                    .on_click(cx.listener(move |_, checked, _, cx| {
                         let service = Service::global_mut(cx);
                         if *checked {
                             service.connect();
@@ -197,12 +195,12 @@ impl Render for FontSizeSelector {
             .on_action(cx.listener(Self::on_select_radius))
             .on_action(cx.listener(Self::on_select_scrollbar_show))
             .child(
-                Button::new("btn")
+                DropdownButton::new("btn")
                     .small()
                     .ghost()
-                    .icon(IconName::Settings2)
-                    .popup_menu(move |this, _, _| {
-                        this.scrollable()
+                    .button(Button::new("btn1").icon(IconName::Settings2))
+                    .dropdown_menu_with_anchor(Corner::TopRight, move |this, _, _| {
+                        this.scrollable(true)
                             .max_h(px(480.))
                             .label("Font Size")
                             .menu_with_check("Large", font_size == 18, Box::new(SelectFont(18)))
@@ -239,8 +237,7 @@ impl Render for FontSizeSelector {
                                 scroll_show == ScrollbarShow::Always,
                                 Box::new(SelectScrollbarShow(ScrollbarShow::Always)),
                             )
-                    })
-                    .anchor(Corner::TopRight),
+                    }),
             )
     }
 }

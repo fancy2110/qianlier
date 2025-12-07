@@ -7,7 +7,6 @@ use gpui::{
     Styled, VisualContext, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::{StyledExt, indigo_500, tag::Tag};
-use lsp_types::lsif::Edge;
 
 pub const STATUS_BAR_HEIGHT: Pixels = px(28.);
 
@@ -54,8 +53,4 @@ impl Render for StatusBar {
                     .child(Tag::info().outline().child("Recording")),
             )
     }
-
-    // fn render(self, window: &mut gpui::Window, cx: &mut App) -> impl IntoElement {
-    //     div().w_full().bg(cx.theme().sidebar_accent).child("bottom")
-    // }
 }

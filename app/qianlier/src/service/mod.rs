@@ -1,9 +1,12 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gpui::{App, Global};
+use tracing::{debug, error};
 
 use crate::service::{core::CoreService, device::DeviceInfo};
 
+pub mod capture_context;
+pub mod capture_source;
 pub mod core;
 pub mod device;
 
@@ -43,7 +46,7 @@ impl Service {
     fn new(service: Arc<CoreService>) -> Self {
         Self {
             is_active: false,
-            service,
+            service: service,
             // Initialize fields
         }
     }
@@ -62,12 +65,22 @@ impl Service {
         devices.as_slice().to_vec()
     }
 
+    pub fn set_target_device(&mut self, device: Option<DeviceInfo>) {
+        self.service.set_target_device(device);
+    }
+
     /// Start the service.
     pub fn connect(&mut self) {
         self.is_active = true;
+        if let Err(err) = self.service.connect() {
+            error!("Failed to connect: {}", err);
+        }
+        debug!("connect to selected device")
     }
 
     pub fn disconnect(&mut self) {
         self.is_active = false;
+        self.service.disconnect();
+        debug!("disconnect from selected device")
     }
 }

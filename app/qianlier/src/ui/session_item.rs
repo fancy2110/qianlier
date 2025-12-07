@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{ElementId, IntoElement, ParentElement, RenderOnce, Styled, div};
-use gpui_component::{ActiveTheme, IndexPath, ListItem, Selectable};
+use gpui_component::{ActiveTheme, IndexPath, Selectable, list::ListItem};
 
 use crate::model::Session;
 

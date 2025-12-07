@@ -20,7 +20,6 @@ use crate::{
 
 pub struct WelcomeStory {
     focus_handle: FocusHandle,
-    filter_state: Entity<ResizableState>,
     session_panel: Entity<SessionPanel>,
     content_panel: Entity<ContentPanel>,
     status_bar: Entity<StatusBar>,
@@ -33,7 +32,6 @@ impl WelcomeStory {
         let content_panel = ContentPanel::view(window, cx);
         cx.new(|cx| Self {
             focus_handle: cx.focus_handle(),
-            filter_state: ResizableState::new(cx),
             session_panel,
             status_bar,
             content_panel,
@@ -77,10 +75,12 @@ impl Render for WelcomeStory {
     ) -> impl gpui::IntoElement {
         v_flex()
             .flex_1()
+            .w_full()
             .h_full()
             .overflow_x_hidden()
             .child(
-                h_resizable("proxy-container", self.filter_state.clone())
+                h_resizable("proxy-container")
+                    // .with_state(&self.filter_state.clone())
                     .child(
                         resizable_panel()
                             .size(px(255.))

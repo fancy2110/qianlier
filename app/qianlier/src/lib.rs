@@ -1,60 +1,12 @@
-mod accordion_story;
-mod alert_story;
 mod app_menus;
-mod assets;
-mod avatar_story;
-mod badge_story;
-mod button_story;
-mod calendar_story;
-mod chart_story;
-mod checkbox_story;
-mod clipboard_story;
-mod color_picker_story;
-mod date_picker_story;
-mod description_list_story;
-mod drawer_story;
-mod dropdown_story;
-mod form_story;
-mod group_box_story;
-mod icon_story;
-mod image_story;
 mod indicator_story;
-mod input_story;
-mod kbd_story;
-mod label_story;
-mod list_story;
-mod menu_story;
-mod modal_story;
 mod model;
-mod notification_story;
-mod number_input_story;
-mod otp_input_story;
-mod popover_story;
-mod progress_story;
-mod radio_story;
-mod resizable_story;
-mod scrollable_story;
 mod service;
-mod sidebar_story;
-mod skeleton_story;
-mod slider_story;
-mod state;
-mod switch_story;
-mod table_story;
-mod tabs_story;
-mod tag_story;
-mod textarea_story;
 mod themes;
 mod title_bar;
-mod toggle_story;
-mod tooltip_story;
-mod tree_story;
 pub mod ui;
-mod virtual_list_story;
-mod webview_story;
 mod welcome_story;
 
-pub use assets::Assets;
 use gpui::{
     Action, AnyElement, AnyView, App, AppContext, Bounds, Context, Div, Entity, EventEmitter,
     Focusable, Global, Hsla, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels,
@@ -63,71 +15,22 @@ use gpui::{
     rems, size,
 };
 
-pub use accordion_story::AccordionStory;
-pub use alert_story::AlertStory;
-pub use avatar_story::AvatarStory;
-pub use badge_story::BadgeStory;
-pub use button_story::ButtonStory;
-pub use calendar_story::CalendarStory;
-pub use chart_story::ChartStory;
-pub use checkbox_story::CheckboxStory;
-pub use clipboard_story::ClipboardStory;
-pub use color_picker_story::ColorPickerStory;
-pub use date_picker_story::DatePickerStory;
-pub use description_list_story::DescriptionListStory;
-pub use drawer_story::DrawerStory;
-pub use dropdown_story::DropdownStory;
-pub use form_story::FormStory;
-pub use group_box_story::GroupBoxStory;
-pub use icon_story::IconStory;
-pub use image_story::ImageStory;
-pub use indicator_story::IndicatorStory;
-pub use input_story::InputStory;
-pub use kbd_story::KbdStory;
-pub use label_story::LabelStory;
-pub use list_story::ListStory;
-pub use menu_story::MenuStory;
-pub use modal_story::ModalStory;
-pub use notification_story::NotificationStory;
-pub use number_input_story::NumberInputStory;
-pub use otp_input_story::OtpInputStory;
-pub use popover_story::PopoverStory;
-pub use progress_story::ProgressStory;
-pub use radio_story::RadioStory;
-pub use resizable_story::ResizableStory;
-pub use scrollable_story::ScrollableStory;
 use serde::{Deserialize, Serialize};
-pub use sidebar_story::SidebarStory;
-pub use skeleton_story::SkeletonStory;
-pub use slider_story::SliderStory;
-pub use switch_story::SwitchStory;
-pub use table_story::TableStory;
-pub use tabs_story::TabsStory;
-pub use tag_story::TagStory;
-pub use textarea_story::TextareaStory;
-pub use title_bar::AppTitleBar;
-pub use toggle_story::ToggleStory;
-pub use tooltip_story::TooltipStory;
-pub use tree_story::TreeStory;
-pub use virtual_list_story::VirtualListStory;
-pub use webview_story::WebViewStory;
 pub use welcome_story::WelcomeStory;
 
 use gpui_component::{
-    ActiveTheme, ContextModal, IconName, Root, TitleBar,
+    ActiveTheme, IconName, Root, TitleBar, WindowExt as _,
     button::Button,
-    context_menu::ContextMenuExt,
     dock::{Panel, PanelControl, PanelEvent, PanelInfo, PanelState, TitleStyle, register_panel},
     group_box::GroupBox,
     h_flex,
     notification::Notification,
-    popup_menu::PopupMenu,
     scroll::ScrollbarShow,
     v_flex,
 };
 use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
-use crate::service::Service;
+use crate::{service::Service, title_bar::AppTitleBar};
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = story, no_json)]
@@ -232,7 +135,7 @@ pub fn create_new_window_with_size<F, E>(
                 let view = crate_view_fn(window, cx);
                 let root = cx.new(|cx| StoryRoot::new(title.clone(), view, window, cx));
 
-                cx.new(|cx| Root::new(root.into(), window, cx))
+                cx.new(|cx| Root::new(root, window, cx))
             })
             .expect("failed to open window");
 
@@ -270,8 +173,8 @@ impl StoryRoot {
 
 impl Render for StoryRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let drawer_layer = Root::render_drawer_layer(window, cx);
-        let modal_layer = Root::render_modal_layer(window, cx);
+        let drawer_layer = Root::render_dialog_layer(window, cx);
+        let modal_layer = Root::render_sheet_layer(window, cx);
         let notification_layer = Root::render_notification_layer(window, cx);
 
         div()
@@ -303,16 +206,6 @@ pub fn init(cx: &mut App) {
     AppState::init(cx);
     Service::init(cx);
     themes::init(cx);
-    input_story::init(cx);
-    number_input_story::init(cx);
-    textarea_story::init(cx);
-    dropdown_story::init(cx);
-    popover_story::init(cx);
-    menu_story::init(cx);
-    webview_story::init(cx);
-    tooltip_story::init(cx);
-    otp_input_story::init(cx);
-    tree_story::init(cx);
 
     let http_client = std::sync::Arc::new(
         reqwest_client::ReqwestClient::user_agent("gpui-component/story").unwrap(),
@@ -444,8 +337,6 @@ impl RenderOnce for StorySection {
             .child(self.base.children(self.children))
     }
 }
-
-impl ContextMenuExt for StorySection {}
 
 pub(crate) fn section(title: impl Into<SharedString>) -> StorySection {
     StorySection {
@@ -668,27 +559,27 @@ impl StoryState {
         }
 
         match self.story_klass.to_string().as_str() {
-            "ButtonStory" => story!(ButtonStory),
-            "CalendarStory" => story!(CalendarStory),
-            "DropdownStory" => story!(DropdownStory),
-            "IconStory" => story!(IconStory),
-            "ImageStory" => story!(ImageStory),
-            "InputStory" => story!(InputStory),
-            "ListStory" => story!(ListStory),
-            "ModalStory" => story!(ModalStory),
-            "PopoverStory" => story!(PopoverStory),
-            "ProgressStory" => story!(ProgressStory),
-            "ResizableStory" => story!(ResizableStory),
-            "ScrollableStory" => story!(ScrollableStory),
-            "SwitchStory" => story!(SwitchStory),
-            "TableStory" => story!(TableStory),
-            "LabelStory" => story!(LabelStory),
-            "TooltipStory" => story!(TooltipStory),
-            "WebViewStory" => story!(WebViewStory),
-            "AccordionStory" => story!(AccordionStory),
-            "SidebarStory" => story!(SidebarStory),
-            "FormStory" => story!(FormStory),
-            "NotificationStory" => story!(NotificationStory),
+            // "ButtonStory" => story!(ButtonStory),
+            // "CalendarStory" => story!(CalendarStory),
+            // "DropdownStory" => story!(DropdownStory),
+            // "IconStory" => story!(IconStory),
+            // "ImageStory" => story!(ImageStory),
+            // "InputStory" => story!(InputStory),
+            // "ListStory" => story!(ListStory),
+            // "ModalStory" => story!(ModalStory),
+            // "PopoverStory" => story!(PopoverStory),
+            // "ProgressStory" => story!(ProgressStory),
+            // "ResizableStory" => story!(ResizableStory),
+            // "ScrollableStory" => story!(ScrollableStory),
+            // "SwitchStory" => story!(SwitchStory),
+            // "TableStory" => story!(TableStory),
+            // "LabelStory" => story!(LabelStory),
+            // "TooltipStory" => story!(TooltipStory),
+            // "WebViewStory" => story!(WebViewStory),
+            // "AccordionStory" => story!(AccordionStory),
+            // "SidebarStory" => story!(SidebarStory),
+            // "FormStory" => story!(FormStory),
+            // "NotificationStory" => story!(NotificationStory),
             _ => {
                 unreachable!("Invalid story klass: {}", self.story_klass)
             }
@@ -744,9 +635,9 @@ impl Panel for StoryContainer {
         }
     }
 
-    fn popup_menu(&self, menu: PopupMenu, _window: &Window, _cx: &App) -> PopupMenu {
-        menu.menu("Info", Box::new(ShowPanelInfo))
-    }
+    // fn popup_menu(&self, menu: PopupMenu, _window: &Window, _cx: &App) -> PopupMenu {
+    //     menu.menu("Info", Box::new(ShowPanelInfo))
+    // }
 
     fn toolbar_buttons(&self, _window: &mut Window, _cx: &mut App) -> Option<Vec<Button>> {
         Some(vec![

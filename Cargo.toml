@@ -1,16 +1,21 @@
 [workspace]
 default-members = ["app/qianlier"]
 members = [
-    "crates/macros",
+    # "crates/macros",
     "crates/reqwest_client",
     "app/qianlier",
-    "crates/ui",
+    # "crates/ui",
 ]
 resolver = "2"
 
+[workspace.package]
+publish = false
+edition = "2024"
+
 [workspace.dependencies]
-gpui-component = { path = "crates/ui" }
-gpui-component-macros = { path = "crates/macros", version = "0.3.1" }
+gpui-component = { version="0.4.2" }
+gpui-component-assets = { version = "0.4.2" }
+gpui-component-macros = { version = "0.4.2" }
 reqwest_client = { path = "crates/reqwest_client" }
 
 gpui = "0.2.2"
