@@ -11,7 +11,7 @@ pub struct IndicatorStory {
     value: f32,
 }
 
-impl super::Story for IndicatorStory {
+impl IndicatorStory {
     fn title() -> &'static str {
         "Indicator"
     }

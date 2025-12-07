@@ -1,12 +1,9 @@
-use std::rc::Rc;
-
-use crate::{ActiveTheme, IconName, h_flex};
+use crate::{ActiveTheme, h_flex};
 use gpui::{
-    Action, AnyElement, App, AppContext, Div, Edges, Element, ElementId, Entity, FocusHandle,
-    Focusable, Hsla, IntoElement, ParentElement, Pixels, Render, RenderOnce, Stateful, Style,
-    Styled, VisualContext, Window, div, prelude::FluentBuilder as _, px, relative,
+    App, AppContext, Edges, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Pixels,
+    Render, Styled, Window, div, px,
 };
-use gpui_component::{StyledExt, indigo_500, tag::Tag};
+use gpui_component::{StyledExt, tag::Tag};
 
 pub const STATUS_BAR_HEIGHT: Pixels = px(28.);
 
@@ -40,6 +37,7 @@ impl Focusable for StatusBar {
 impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         h_flex()
+            .flex_auto()
             .w_full()
             .bg(cx.theme().sidebar_accent)
             .paddings(Edges::all(px(5.0)))
@@ -48,9 +46,10 @@ impl Render for StatusBar {
             .gap_2()
             .child(div().child("https://www.baidu.com"))
             .child(
-                h_flex()
-                    .justify_end()
-                    .child(Tag::info().outline().child("Recording")),
+                // h_flex()
+                // .justify_end()
+                // .child(
+                Tag::info().outline().child("Recording"),
             )
     }
 }
