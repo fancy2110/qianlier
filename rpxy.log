@@ -1,0 +1,67 @@
+2025-12-17T15:17:22.760815Z  INFO Load themes...
+2025-12-17T15:17:22.762384Z  INFO Added device: Device: en0
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762431Z  INFO Added device: Device: awdl0
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762442Z  INFO Added device: Device: llw0
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762449Z  INFO Added device: Device: utun0
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762455Z  INFO Added device: Device: utun1
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762462Z  INFO Added device: Device: utun2
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762468Z  INFO Added device: Device: utun3
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762474Z  INFO Added device: Device: utun4
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762479Z  INFO Added device: Device: lo0
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762485Z  INFO Added device: Device: anpi0
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762490Z  INFO Added device: Device: anpi2
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762494Z  INFO Added device: Device: anpi1
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762499Z  INFO Added device: Device: en4
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762504Z  INFO Added device: Device: en5
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762508Z  INFO Added device: Device: en6
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762513Z  INFO Added device: Device: en1
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762517Z  INFO Added device: Device: en2
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762522Z  INFO Added device: Device: en3
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762527Z  INFO Added device: Device: bridge0
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762531Z  INFO Added device: Device: gif0
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762536Z  INFO Added device: Device: stf0
+  Link Type: Linktype(0)
+
+2025-12-17T15:17:22.762540Z  INFO Added device: Device: ap1
+  Link Type: Linktype(0)
+

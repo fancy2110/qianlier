@@ -12,6 +12,7 @@ gpui-macros = { workspace = true }
 gpui-component-macros = { workspace = true }
 gpui-component-assets = { workspace = true }
 reqwest_client = { workspace = true }
+proxy = { workspace = true }
 
 chrono = "0.4"
 fake = { version = "2.10.0", features = ["dummy"] }

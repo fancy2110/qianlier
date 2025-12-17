@@ -1,5 +1,6 @@
 use gpui::*;
 use gpui_component_assets::Assets;
+use qianlier::log;
 
 /// 程序入口, 负责初始化整个APP
 fn main() {

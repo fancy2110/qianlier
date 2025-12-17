@@ -3,14 +3,21 @@ default-members = ["app/qianlier"]
 members = [
     # "crates/macros",
     "crates/reqwest_client",
+    "crates/proxy",
     "app/qianlier",
     # "crates/ui",
 ]
 resolver = "2"
 
 [workspace.package]
+version = "0.0.1"
 publish = false
 edition = "2024"
+authors = ["Fancy2110"]
+license = "MIT"
+readme = "./README.md"
+homepage = "https://github.com/fancy2110/"
+repository = "git@codeup.aliyun.com:61deb6da7f5aa2b43a098cd1/proxy/qianlier.git"
 
 [workspace.dependencies]
 gpui-component = { version="0.4.2" }
@@ -23,7 +30,6 @@ gpui-macros = "0.2.2"
 reqwest = { version = "0.12.15-zed", package = "zed-reqwest" }
 sum-tree = { version = "0.2.0", package = "zed-sum-tree" }
 
-anyhow = "1"
 log = "0.4"
 lsp-types = "0.97.0"
 notify = "7.0.0"
@@ -39,7 +45,94 @@ serde_json = "1"
 serde_repr = "0.1"
 smallvec = "1"
 smol = "2"
-tracing = "0.1.41"
+
+
+# logging
+tracing = { version = "0.1.43" }
+
+rand = "0.9.2"
+ahash = "0.8.12"
+bytes = "1.11.0"
+derive_builder = "0.20.2"
+futures = { version = "0.3.31", features = ["alloc", "async-await"] }
+tokio = { version = "1.48.0", default-features = false, features = [
+  "net",
+  "rt-multi-thread",
+  "time",
+  "sync",
+  "macros",
+  "fs",
+] }
+tokio-util = { version = "0.7.17", default-features = false }
+pin-project-lite = "0.2.16"
+async-trait = "0.1.89"
+
+# Error handling
+anyhow = "1.0.100"
+thiserror = "2.0.17"
+
+# http for both server and client
+http = "1.4.0"
+http-body-util = "0.1.3"
+hyper = { version = "1.8.1", default-features = false }
+hyper-util = { version = "0.1.19", features = ["full"] }
+futures-util = { version = "0.3.31", default-features = false }
+futures-channel = { version = "0.3.31", default-features = false }
+
+# http client for upstream
+hyper-tls = { version = "0.6.0", features = [
+  "alpn",
+  "vendored",
+] }
+hyper-rustls = { version = "0.27.7", default-features = false, features = [
+  "aws-lc-rs",
+  "http1",
+  "http2",
+  "rustls-platform-verifier",
+] }
+
+# tls and cert management for server
+# rpxy-certs = { path = "../rpxy-certs/", default-features = false }
+hot_reload = "0.3.5"
+rustls = { version = "0.23.35", default-features = false }
+rustls-post-quantum = { version = "0.2.4" }
+tokio-rustls = { version = "0.26.4", features = ["early-data"] }
+
+# acme
+# rpxy-acme = { path = "../rpxy-acme/", default-features = false, optional = true }
+proxy = { path = "crates/proxy/", default-features = false}
+
+
+# http/3
+quinn = { version = "0.11.9" }
+h3 = { version = "0.0.8", features = ["tracing"] }
+h3-quinn = { version = "0.0.10" }
+# s2n-quic = { version = "1.69.0", path = "../submodules/s2n-quic/quic/s2n-quic/", default-features = false, features = [
+  # "provider-tls-rustls",
+# ], optional = true }
+# s2n-quic-core = { version = "0.69.0", path = "../submodules/s2n-quic/quic/s2n-quic-core", default-features = false, optional = true }
+# s2n-quic-rustls = { version = "0.69.0", path = "../submodules/s2n-quic/quic/s2n-quic-rustls", optional = true }
+# s2n-quic-h3 = { path = "../submodules/s2n-quic/quic/s2n-quic-h3/", features = [
+  # "tracing",
+# ], optional = true }
+##########
+# for UDP socket wit SO_REUSEADDR when h3 with quinn
+socket2 = { version = "0.6.1", features = ["all"] }
+
+# cache
+# http-cache-semantics = { path = "../submodules/rusty-http-cache-semantics", default-features = false, optional = true }
+lru = { version = "0.16.2" }
+sha2 = { version = "0.10.9", default-features = false }
+
+# cookie handling for sticky cookie
+chrono = { version = "0.4.42", default-features = false, features = [
+  "unstable-locales",
+  "alloc",
+  "clock",
+]}
+base64 = { version = "0.22.1" }
+tokio-test = "0.4.4"
+
 
 [workspace.dependencies.windows]
 features = ["Wdk", "Wdk_System", "Wdk_System_SystemServices"]

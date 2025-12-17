@@ -1,0 +1,82 @@
+[package]
+name = "proxy"
+
+description = "Library of Proxy"
+version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+readme.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+
+[dependencies]
+rand.workspace = true
+ahash.workspace = true
+bytes.workspace = true
+derive_builder.workspace = true
+futures.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+pin-project-lite.workspace = true
+async-trait.workspace = true
+
+# Error handling
+anyhow.workspace = true
+thiserror.workspace = true
+
+# http for both server and client
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+futures-util.workspace = true
+futures-channel.workspace = true
+
+# http client for upstream
+hyper-tls = { workspace = true, optional = true }
+hyper-rustls = { workspace = true, optional = true }
+
+# tls and cert management for server
+# rpxy-certs.workspace = true
+hot_reload.workspace = true
+rustls.workspace = true
+rustls-post-quantum = { workspace = true, optional = true }
+tokio-rustls.workspace = true
+
+# acme
+# rpxy-acme = { workspace = true, optional = true }
+
+# logging
+tracing.workspace = true
+
+# http/3
+quinn = { workspace = true, optional = true }
+h3 = { workspace = true, optional = true }
+h3-quinn = { workspace = true, optional = true }
+# s2n-quic = { workspace = true, optional = true }
+# s2n-quic-core = { workspace = true, optional = true }
+# s2n-quic-rustls = { workspace = true, optional = true }
+# s2n-quic-h3 = { workspace = true, optional = true }
+##########
+# for UDP socket wit SO_REUSEADDR when h3 with quinn
+socket2 = { workspace = true, optional = true }
+
+# cache
+# http-cache-semantics = { workspace = true, optional = true }
+lru = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+
+# cookie handling for sticky cookie
+chrono = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio-test.workspace = true
+
+
+[lints]
+workspace = true

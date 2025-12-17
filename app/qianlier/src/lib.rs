@@ -1,7 +1,9 @@
 mod app_menus;
+mod config;
 mod container;
 mod home;
 mod indicator_story;
+pub mod log;
 mod model;
 mod service;
 mod themes;
@@ -22,7 +24,7 @@ use gpui_component::{
 };
 use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
-use crate::{container::Container, service::Service};
+use crate::{container::Container, log::init_logger, service::Service};
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = story, no_json)]
@@ -130,13 +132,7 @@ pub fn create_new_window_with_size(title: &str, window_size: Option<Size<Pixels>
 }
 
 pub fn init(cx: &mut App) {
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer())
-        .with(
-            tracing_subscriber::EnvFilter::from_default_env()
-                .add_directive("gpui_component=trace".parse().unwrap()),
-        )
-        .init();
+    init_logger(Some(""));
 
     gpui_component::init(cx);
     AppState::init(cx);
@@ -173,7 +169,7 @@ pub fn init(cx: &mut App) {
         // };
 
         let view = cx.new(|cx| {
-            let mut container = Container::new("Qianlier", window, cx);
+            let container = Container::new("Qianlier", window, cx);
 
             cx.on_focus_in(
                 &container.focus_handle,
