@@ -1,0 +1,26 @@
+thread 'rustc' panicked at /rustc-dev/7c275d09ea6b953d2cca169667184a7214bd14c7/compiler/rustc_query_system/src/dep_graph/serialized.rs:284:21:
+Error: A dep graph node (mir_drops_elaborated_and_const_checked) does not have an unique index. Running a clean build on a nightly compiler with `-Z incremental-verify-ich` can help narrow down the issue for reporting. A clean build may also work around the issue.
+
+                     DepNode: DepKind { variant: 57 }(ab72e2bf045a3003-266838daa0b1fad0)
+stack backtrace:
+   0:        0x110a988e0 - std::backtrace::Backtrace::create::hf18a83b92f311e67
+   1:        0x10eab67a4 - std[7838727f2fe5886b]::panicking::update_hook::<alloc[285ce4b40edda5ad]::boxed::Box<rustc_driver_impl[28feab80cf2c9a1d]::install_ice_hook::{closure#1}>>::{closure#0}
+   2:        0x110a99814 - std::panicking::panic_with_hook::hb0c89a9234000d2b
+   3:        0x110a994c4 - std::panicking::panic_handler::{{closure}}::h6036e97c5e13cba3
+   4:        0x110a92dac - std::sys::backtrace::__rust_end_short_backtrace::h1ad28b4b749324cc
+   5:        0x110a77100 - __rustc[dd6286f626093c3b]::rust_begin_unwind
+   6:        0x113804dc0 - core::panicking::panic_fmt::h6f070acd2d5a2ede
+   7:        0x10f227070 - rustc_incremental[82957d34484839f1]::persist::load::setup_dep_graph
+   8:        0x10ea6a368 - rustc_interface[2842d4ac9bc184cd]::passes::create_and_enter_global_ctxt::<core[34969461a150115e]::option::Option<rustc_interface[2842d4ac9bc184cd]::queries::Linker>, rustc_driver_impl[28feab80cf2c9a1d]::run_compiler::{closure#0}::{closure#2}>
+   9:        0x10eab4b3c - rustc_interface[2842d4ac9bc184cd]::interface::run_compiler::<(), rustc_driver_impl[28feab80cf2c9a1d]::run_compiler::{closure#0}>::{closure#1}
+  10:        0x10eaee428 - <rustc_thread_pool[2fcbdc06971e5677]::job::StackJob<rustc_thread_pool[2fcbdc06971e5677]::latch::LatchRef<rustc_thread_pool[2fcbdc06971e5677]::latch::LockLatch>, <rustc_thread_pool[2fcbdc06971e5677]::registry::Registry>::in_worker_cold<<rustc_thread_pool[2fcbdc06971e5677]::thread_pool::ThreadPool>::install<rustc_interface[2842d4ac9bc184cd]::util::run_in_thread_pool_with_globals<rustc_interface[2842d4ac9bc184cd]::interface::run_compiler<(), rustc_driver_impl[28feab80cf2c9a1d]::run_compiler::{closure#0}>::{closure#1}, ()>::{closure#5}::{closure#0}::{closure#1}::{closure#0}, ()>::{closure#0}, ()>::{closure#0}::{closure#0}, ()> as rustc_thread_pool[2fcbdc06971e5677]::job::Job>::execute
+  11:        0x11396bf38 - <rustc_thread_pool[2fcbdc06971e5677]::registry::WorkerThread>::wait_or_steal_until_cold
+  12:        0x1105f79e0 - <rustc_thread_pool[2fcbdc06971e5677]::registry::ThreadBuilder>::run
+  13:        0x10eaaaba0 - std[7838727f2fe5886b]::sys::backtrace::__rust_begin_short_backtrace::<<rustc_thread_pool[2fcbdc06971e5677]::ThreadPoolBuilder>::build_scoped<rustc_interface[2842d4ac9bc184cd]::util::run_in_thread_pool_with_globals<rustc_interface[2842d4ac9bc184cd]::interface::run_compiler<(), rustc_driver_impl[28feab80cf2c9a1d]::run_compiler::{closure#0}>::{closure#1}, ()>::{closure#5}::{closure#0}::{closure#0}, rustc_interface[2842d4ac9bc184cd]::util::run_in_thread_pool_with_globals<rustc_interface[2842d4ac9bc184cd]::interface::run_compiler<(), rustc_driver_impl[28feab80cf2c9a1d]::run_compiler::{closure#0}>::{closure#1}, ()>::{closure#5}::{closure#0}::{closure#1}, ()>::{closure#0}::{closure#0}::{closure#0}, ()>
+  14:        0x10eabb5a0 - <<std[7838727f2fe5886b]::thread::Builder>::spawn_unchecked_<<rustc_thread_pool[2fcbdc06971e5677]::ThreadPoolBuilder>::build_scoped<rustc_interface[2842d4ac9bc184cd]::util::run_in_thread_pool_with_globals<rustc_interface[2842d4ac9bc184cd]::interface::run_compiler<(), rustc_driver_impl[28feab80cf2c9a1d]::run_compiler::{closure#0}>::{closure#1}, ()>::{closure#5}::{closure#0}::{closure#0}, rustc_interface[2842d4ac9bc184cd]::util::run_in_thread_pool_with_globals<rustc_interface[2842d4ac9bc184cd]::interface::run_compiler<(), rustc_driver_impl[28feab80cf2c9a1d]::run_compiler::{closure#0}>::{closure#1}, ()>::{closure#5}::{closure#0}::{closure#1}, ()>::{closure#0}::{closure#0}::{closure#0}, ()>::{closure#1} as core[34969461a150115e]::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+  15:        0x110a8f748 - std::sys::thread::unix::Thread::new::thread_start::hf4a00978ecfc108b
+  16:        0x18320fbc8 - __pthread_cond_wait
+
+
+rustc version: 1.92.0-nightly (7c275d09e 2025-09-18)
+platform: aarch64-apple-darwin
