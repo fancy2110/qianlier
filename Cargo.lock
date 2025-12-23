@@ -6510,6 +6510,8 @@ dependencies = [
  "tracing-subscriber",
  "tree-sitter-navi",
  "unindent",
+ "util",
+ "watch",
 ]
 
 [[package]]
@@ -10067,6 +10069,18 @@ dependencies = [
  "heck 0.5.0",
  "indexmap",
  "wit-parser",
+]
+
+[[package]]
+name = "watch"
+version = "0.1.0"
+dependencies = [
+ "ctor",
+ "futures",
+ "gpui",
+ "parking_lot",
+ "rand 0.9.2",
+ "tracing",
 ]
 
 [[package]]

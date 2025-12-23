@@ -23,6 +23,7 @@ members = [
     "crates/http_client",
     "crates/util",
     "crates/util_macros",
+    "crates/watch",
     # "crates/ui",
     #
     #
@@ -198,6 +199,7 @@ net = {path = "crates/net", version = "0.1.0"}
 askpass = {path = "crates/askpass", version = "0.1.0"}
 fsevent = {path = "crates/fsevent", version = "0.1.0"}
 sum_tree = {path = "crates/sum_tree", version = "0.1.0"}
+watch = {path = "crates/watch", version = "0.1.0"}
 http_client = {path = "crates/http_client", version = "0.1.0"}
 http_client_tls = {path = "crates/http_client_tls", version = "0.1.0"}
 

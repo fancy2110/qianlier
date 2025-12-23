@@ -20,3 +20,4 @@ captures
 **/**/Podfile.lock
 **/**/Pods
 *.log
+rustc-ice*

@@ -3,7 +3,9 @@ use std::{sync::OnceLock, time::Instant};
 use crashes::InitCrashHandler;
 use gpui::*;
 use gpui_component_assets::Assets;
-use qianlier::log;
+use settings::SettingsStore;
+use tracing::info;
+use util::ResultExt;
 
 pub static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
@@ -24,6 +26,31 @@ fn main() {
 
     app.run(move |cx| {
         qianlier::init(cx);
+
+        let (mut tx, rx) = watch::channel(None);
+        cx.observe_global::<SettingsStore>(move |cx| {
+            // let settings = &ProjectSettings::get_global(cx).node;
+
+            tx.send(Some("hello")).log_err();
+        })
+        .detach();
+
+        cx.observe_global::<SettingsStore>({
+            info!("on settings store changed");
+            // let http = app_state.client.http_client();
+            // let client = app_state.client.clone();
+            move |cx| {
+                //     let new_host = &client::ClientSettings::get_global(cx).server_url;
+                //     if &http.base_url() != new_host {
+                //         http.set_base_url(new_host);
+                //         if client.status().borrow().is_connected() {
+                //             client.reconnect(&cx.to_async());
+                //         }
+                //     }
+            }
+        })
+        .detach();
+
         qianlier::create_new_window_with_size("Qianlier", None, cx);
     });
 }
