@@ -6,13 +6,10 @@ use gpui_component::{
     ActiveTheme, IconName, Root, WindowExt as _,
     button::Button,
     dock::{Panel, PanelControl, PanelEvent, PanelInfo, PanelState, TitleStyle},
-    notification::Notification,
     v_flex,
 };
 
-use crate::{
-    AppState, ContainerEvent, ShowPanelInfo, StoryState, home::Home, title_bar::AppTitleBar,
-};
+use crate::{AppState, ContainerEvent, StoryState, home::Home, title_bar::AppTitleBar};
 
 pub struct Container {
     pub focus_handle: gpui::FocusHandle,
@@ -69,19 +66,6 @@ impl Container {
 
     pub fn on_active(mut self, on_active: fn(AnyView, bool, &mut Window, &mut App)) -> Self {
         self
-    }
-
-    fn on_action_panel_info(
-        &mut self,
-        _: &ShowPanelInfo,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        struct Info;
-        let note = Notification::new()
-            .message(format!("You have clicked panel info on: {}", self.name))
-            .id::<Info>();
-        window.push_notification(note, cx);
     }
 }
 

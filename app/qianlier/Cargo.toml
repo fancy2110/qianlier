@@ -17,6 +17,7 @@ settings.workspace = true
 crashes.workspace = true
 watch.workspace = true
 util.workspace = true
+actions.workspace = true
 release_channel.workspace = true
 
 chrono = "0.4"

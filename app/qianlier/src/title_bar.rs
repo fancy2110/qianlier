@@ -9,7 +9,6 @@ use gpui_component::{
     ActiveTheme as _, IconName, PixelsExt, Sizable as _, Theme, TitleBar, WindowExt,
     badge::Badge,
     button::{Button, ButtonVariants as _, DropdownButton},
-    menu::AppMenuBar,
     scroll::ScrollbarShow,
     switch::Switch,
 };
@@ -17,7 +16,6 @@ use gpui_component::{
 use crate::{AppState, SelectFont, SelectRadius, SelectScrollbarShow, app_menus, service::Service};
 
 pub struct AppTitleBar {
-    app_menu_bar: Entity<AppMenuBar>,
     font_size_selector: Entity<FontSizeSelector>,
     service_switch: Entity<ServiceSwitch>,
     child: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>,
@@ -33,11 +31,9 @@ impl AppTitleBar {
         app_menus::init(title, cx);
 
         let font_size_selector = cx.new(|cx| FontSizeSelector::new(window, cx));
-        let app_menu_bar = AppMenuBar::new(window, cx);
         let service_switch = cx.new(|cx| ServiceSwitch::new(window, cx));
 
         Self {
-            app_menu_bar,
             font_size_selector,
             service_switch,
             child: Rc::new(|_, _| div().into_any_element()),
@@ -60,7 +56,7 @@ impl Render for AppTitleBar {
         let notifications_count = window.notifications(cx).len();
 
         TitleBar::new()
-            .child(div().flex().items_center().child(self.app_menu_bar.clone()))
+            .child(div().flex().items_center().child("Status"))
             .child(
                 div()
                     .flex()

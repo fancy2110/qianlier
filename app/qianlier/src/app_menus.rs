@@ -1,28 +1,32 @@
+use actions::*;
 use gpui::{App, Menu, MenuItem, SharedString};
 use gpui_component::{ThemeMode, ThemeRegistry};
+use tracing::info;
 
 use crate::{
-    About, CloseWindow, Open, Quit, SelectLocale, ToggleSearch,
+    SelectLocale,
     themes::{SwitchTheme, SwitchThemeMode},
 };
 
 pub fn init(title: impl Into<SharedString>, cx: &mut App) {
+    let title = title.into();
+    info!("menu init {}", title.as_str());
     cx.set_menus(vec![
         Menu {
-            name: title.into(),
+            name: title,
             items: vec![
                 MenuItem::action("About", About),
                 MenuItem::Separator,
                 MenuItem::action("Open...", Open),
                 MenuItem::Separator,
-                MenuItem::Submenu(Menu {
-                    name: "Appearance".into(),
+                MenuItem::submenu(Menu {
+                    name: "Settings".into(),
                     items: vec![
-                        MenuItem::action("Light", SwitchThemeMode(ThemeMode::Light)),
-                        MenuItem::action("Dark", SwitchThemeMode(ThemeMode::Dark)),
+                        MenuItem::action("Open Settings", actions::OpenSettings),
+                        MenuItem::separator(),
+                        theme_menu(cx),
                     ],
                 }),
-                theme_menu(cx),
                 language_menu(cx),
                 MenuItem::Separator,
                 MenuItem::action("Quit", Quit),

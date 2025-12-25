@@ -28,10 +28,11 @@ members = [
     #
     #
     "app/qianlier",
+    "app/actions",
     #
     # Tooling
     #
-    "tooling/perf",
+    "tooling/perf", "app/actions",
 ]
 resolver = "2"
 
@@ -182,6 +183,7 @@ perf = { path = "tooling/perf" }
 # acme
 # rpxy-acme = { path = "../rpxy-acme/", default-features = false, optional = true }
 proxy = { path = "crates/proxy/", default-features = false}
+actions = { path = "app/actions/", default-features = false}
 crashes = { path = "crates/crashes/", default-features = false}
 paths = { path = "crates/paths", default-features = false }
 util = { path = "crates/util", default-features = false }

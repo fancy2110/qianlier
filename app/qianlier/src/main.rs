@@ -3,6 +3,7 @@ use std::{sync::OnceLock, time::Instant};
 use crashes::InitCrashHandler;
 use gpui::*;
 use gpui_component_assets::Assets;
+use qianlier::APP_NAME;
 use settings::SettingsStore;
 use tracing::info;
 use util::ResultExt;
@@ -24,6 +25,7 @@ fn main() {
         }))
         .detach();
 
+    // app.with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         qianlier::init(cx);
 
@@ -51,6 +53,6 @@ fn main() {
         })
         .detach();
 
-        qianlier::create_new_window_with_size("Qianlier", None, cx);
+        qianlier::create_new_window_with_size(APP_NAME, None, cx);
     });
 }

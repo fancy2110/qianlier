@@ -10,10 +10,11 @@ mod themes;
 mod title_bar;
 pub mod ui;
 
+use actions::*;
 use gpui::{
     Action, AnyElement, App, AppContext, Bounds, Div, Entity, Global, IntoElement, KeyBinding,
     ParentElement, Pixels, RenderOnce, SharedString, Size, StyleRefinement, Styled, Window,
-    WindowBounds, WindowKind, WindowOptions, actions, px, rems, size,
+    WindowBounds, WindowKind, WindowOptions, px, rems, size,
 };
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,7 @@ use gpui_component::{
     ActiveTheme, Root, TitleBar, dock::register_panel, group_box::GroupBox, h_flex,
     scroll::ScrollbarShow,
 };
+use tracing::info;
 use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
 use crate::{container::Container, log::init_logger, service::Service};
@@ -42,22 +44,7 @@ pub struct SelectFont(usize);
 #[action(namespace = story, no_json)]
 pub struct SelectRadius(usize);
 
-actions!(
-    story,
-    [
-        About,
-        Open,
-        Quit,
-        CloseWindow,
-        ToggleSearch,
-        TestAction,
-        Tab,
-        TabPrev,
-        ShowPanelInfo
-    ]
-);
-
-const PANEL_NAME: &str = "StoryContainer";
+pub const APP_NAME: &str = "Qianlier";
 
 pub struct AppState {
     pub invisible_panels: Entity<Vec<SharedString>>,
@@ -160,7 +147,7 @@ pub fn init(cx: &mut App) {
         cx.quit();
     });
 
-    register_panel(cx, PANEL_NAME, |_, _, info, window, cx| {
+    register_panel(cx, APP_NAME, |_, _, info, window, cx| {
         // let state = match info {
         //     // PanelInfo::Panel(value) => StoryState::from_value(value.clone()),
         //     _ => {
@@ -169,7 +156,7 @@ pub fn init(cx: &mut App) {
         // };
 
         let view = cx.new(|cx| {
-            let container = Container::new("Qianlier", window, cx);
+            let container = Container::new(APP_NAME, window, cx);
 
             cx.on_focus_in(
                 &container.focus_handle,
@@ -299,15 +286,3 @@ impl StoryState {
         serde_json::from_value(value).unwrap()
     }
 }
-
-// impl Render for StoryContainer {
-//     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-//         v_flex()
-//             .id("story-container")
-//             .size_full()
-//             .overflow_y_scroll()
-//             .track_focus(&self.focus_handle)
-//             .on_action(cx.listener(Self::on_action_panel_info))
-//             .on_action(cx.listener(Self::on_action_toggle_search))
-//     }
-// }
