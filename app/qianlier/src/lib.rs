@@ -23,7 +23,7 @@ use gpui_component::{
     ActiveTheme, Root, TitleBar, dock::register_panel, group_box::GroupBox, h_flex,
     scroll::ScrollbarShow,
 };
-use tracing::info;
+use tracing::{debug, info};
 use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
 use crate::{container::Container, log::init_logger, service::Service};
@@ -125,6 +125,7 @@ pub fn init(cx: &mut App) {
     AppState::init(cx);
     Service::init(cx);
     themes::init(cx);
+    app_menus::init(APP_NAME, cx);
 
     let http_client = std::sync::Arc::new(
         reqwest_client::ReqwestClient::user_agent("gpui-component/story").unwrap(),
@@ -145,6 +146,10 @@ pub fn init(cx: &mut App) {
 
     cx.on_action(|_: &Quit, cx: &mut App| {
         cx.quit();
+    });
+
+    cx.on_action(|_: &OpenSettings, cx: &mut App| {
+        debug!("trigger open settings");
     });
 
     register_panel(cx, APP_NAME, |_, _, info, window, cx| {

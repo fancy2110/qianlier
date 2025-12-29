@@ -11,7 +11,7 @@ pub fn init_logger(log_dir_path: Option<&str>) {
     let level = std::env::var("RUST_LOG")
         .ok()
         .and_then(|s| tracing::Level::from_str(&s).ok())
-        .unwrap_or(tracing::Level::INFO);
+        .unwrap_or(tracing::Level::DEBUG);
 
     match log_dir_path {
         None => init_stdio_logger(level),

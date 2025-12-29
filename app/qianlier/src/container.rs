@@ -6,6 +6,7 @@ use gpui_component::{
     ActiveTheme, IconName, Root, WindowExt as _,
     button::Button,
     dock::{Panel, PanelControl, PanelEvent, PanelInfo, PanelState, TitleStyle},
+    notification::Notification,
     v_flex,
 };
 
