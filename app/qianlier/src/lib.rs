@@ -13,10 +13,12 @@ pub mod ui;
 use actions::*;
 use gpui::{
     Action, AnyElement, App, AppContext, Bounds, Div, Entity, Global, IntoElement, KeyBinding,
-    ParentElement, Pixels, RenderOnce, SharedString, Size, StyleRefinement, Styled, Window,
-    WindowBounds, WindowKind, WindowOptions, px, rems, size,
+    ParentElement, Pixels, RenderOnce, SharedString, Size, StyleRefinement, Styled,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    point, px, rems, size,
 };
 
+use release_channel::ReleaseChannel;
 use serde::{Deserialize, Serialize};
 
 use gpui_component::{
@@ -25,8 +27,11 @@ use gpui_component::{
 };
 use tracing::{debug, info};
 use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
+use util::ResultExt;
 
-use crate::{container::Container, log::init_logger, service::Service};
+use crate::{
+    container::Container, log::init_logger, service::Service, ui::settings::SettingsWindow,
+};
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = story, no_json)]
@@ -45,6 +50,12 @@ pub struct SelectFont(usize);
 pub struct SelectRadius(usize);
 
 pub const APP_NAME: &str = "Qianlier";
+
+pub(crate) const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(864.));
+
+/// A 6:5 aspect ratio minimum window size to be used for functional,
+/// additional-to-main-Zed windows, like the settings and rules library windows.
+pub const DEFAULT_ADDITIONAL_WINDOW_SIZE: Size<Pixels> = size(px(900.0), px(750.0));
 
 pub struct AppState {
     pub invisible_panels: Entity<Vec<SharedString>>,
@@ -149,7 +160,11 @@ pub fn init(cx: &mut App) {
     });
 
     cx.on_action(|_: &OpenSettings, cx: &mut App| {
-        debug!("trigger open settings");
+        // let window_handle = window
+        //                 .window_handle()
+        //                 .downcast::<Workspace>()
+        //                 .expect("Workspaces are root Windows");
+        open_settings_editor(cx);
     });
 
     register_panel(cx, APP_NAME, |_, _, info, window, cx| {
@@ -180,6 +195,97 @@ pub fn init(cx: &mut App) {
     });
 
     cx.activate(true);
+}
+
+fn open_settings_editor(cx: &mut App) {
+    let existing_window = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<SettingsWindow>());
+
+    if let Some(existing_window) = existing_window {
+        existing_window
+            .update(cx, |settings_window, window, cx| {
+                // settings_window.original_window = Some(workspace_handle);
+                window.activate_window();
+                // if let Some(path) = path {
+                //     open_path(path, open_project_settings, settings_window, window, cx);
+                // } else if open_project_settings {
+                //     if let Some(file_index) = settings_window
+                //         .files
+                //         .iter()
+                //         .position(|(file, _)| file.worktree_id().is_some())
+                //     {
+                //         settings_window.change_file(file_index, window, cx);
+                //     }
+
+                //     cx.notify();
+                // }
+            })
+            .ok();
+        return;
+    }
+
+    cx.defer(move |cx| {
+        // let current_rem_size: f32 = theme::ThemeSettings::get_global(cx).ui_font_size(cx).into();
+        let current_rem_size: f32 = 16.0;
+
+        let default_bounds = DEFAULT_ADDITIONAL_WINDOW_SIZE;
+        let default_rem_size = 16.0;
+        let scale_factor = current_rem_size / default_rem_size;
+        let scaled_bounds: gpui::Size<Pixels> = default_bounds.map(|axis| axis * scale_factor);
+
+        let app_id = APP_NAME;
+        let window_decorations = match std::env::var("ZED_WINDOW_DECORATIONS") {
+            Ok(val) if val == "server" => gpui::WindowDecorations::Server,
+            Ok(val) if val == "client" => gpui::WindowDecorations::Client,
+            _ => gpui::WindowDecorations::Client,
+        };
+
+        cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Zed — Settings".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(12.0), px(12.0))),
+                }),
+                focus: true,
+                show: true,
+                is_movable: true,
+                kind: gpui::WindowKind::Floating,
+                window_background: WindowBackgroundAppearance::Blurred,
+                app_id: Some(app_id.to_owned()),
+                window_decorations: Some(window_decorations),
+                window_min_size: Some(gpui::Size {
+                    width: px(360.0),
+                    height: px(240.0),
+                }),
+                window_bounds: Some(WindowBounds::centered(scaled_bounds, cx)),
+                ..Default::default()
+            },
+            |window, cx| {
+                let settings_window = cx.new(|cx| SettingsWindow::new(window, cx));
+                settings_window.update(cx, |settings_window, cx| {
+                    // if let Some(path) = path {
+                    //     open_path(&path, open_project_settings, settings_window, window, cx);
+                    // } else if open_project_settings {
+                    //     if let Some(file_index) = settings_window
+                    //         .files
+                    //         .iter()
+                    //         .position(|(file, _)| file.worktree_id().is_some())
+                    //     {
+                    //         settings_window.change_file(file_index, window, cx);
+                    //     }
+
+                    //     settings_window.fetch_files(window, cx);
+                    // }
+                });
+
+                settings_window
+            },
+        )
+        .log_err();
+    });
 }
 
 #[derive(IntoElement)]
