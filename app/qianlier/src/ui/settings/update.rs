@@ -1,0 +1,42 @@
+use gpui::{App, AppContext};
+use gpui_component::setting::{SettingField, SettingGroup, SettingItem, SettingPage};
+use settings::{AppSettings, SettingsStore};
+
+///
+/// show all information about version
+///
+pub(crate) fn update_setting_page(resettable: bool) -> SettingPage {
+    SettingPage::new("Software Update")
+        .resettable(resettable)
+        .groups(vec![SettingGroup::new().title("Updates").items(vec![
+                SettingItem::new(
+                    "Enable Notifications",
+                    SettingField::switch(
+                        |cx: &App| AppSettings::global(cx).notifications_enabled,
+                        |val: bool, cx: &mut App| {
+                            AppSettings::global_mut(cx).notifications_enabled = val;
+                        },
+                    )
+                    .default_value(false),
+                )
+                .description("Receive notifications about updates and news."),
+                SettingItem::new(
+                    "Auto Update",
+                    SettingField::switch(
+                        |cx: &App| {
+                            cx.read_global(|settings: &SettingsStore, _| {
+                                settings
+                                    .raw_default_settings()
+                                    .auto_update
+                                    .is_some_and(|value| value)
+                            })
+                        },
+                        |val: bool, cx: &mut App| {
+                            // AppSettings::global_mut(cx).auto_update = val;
+                        },
+                    )
+                    .default_value(false),
+                )
+                .description("Automatically download and install updates."),
+            ])])
+}
