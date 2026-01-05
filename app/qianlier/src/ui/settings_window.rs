@@ -328,24 +328,14 @@ impl Focusable for SettingsWindow {
 
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(
-            v_flex()
-                .size_full()
-                .child(TitleBar::new().child(div().flex().items_center().child("Settings")))
-                .child(
-                    div().size_full().flex_1().overflow_hidden().child(
-                        Settings::new("app-settings")
-                            .with_size(self.size)
-                            .with_group_variant(self.group_variant)
-                            .pages(self.setting_pages(window, cx)),
-                    ),
-                ),
-        )
-
-        // Settings::new("app-settings")
-        //     .sidebar_style(&StyleRefinement::default().top_5())
-        //     .with_size(self.size)
-        //     .with_group_variant(self.group_variant)
-        //     .pages(self.setting_pages(window, cx))
+        v_flex()
+            .size_full()
+            .child(TitleBar::new().child(div().flex().items_center().child("Settings")))
+            .child(
+                Settings::new("app-settings")
+                    .with_size(self.size)
+                    .with_group_variant(self.group_variant)
+                    .pages(self.setting_pages(window, cx)),
+            )
     }
 }
