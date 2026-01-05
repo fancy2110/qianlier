@@ -11,7 +11,7 @@ use gpui_component::{
     divider::Divider,
     h_flex,
     list::{List, ListState},
-    scroll::{Scrollbar, ScrollbarAxis, ScrollbarState},
+    scroll::{Scrollbar, ScrollbarAxis},
     v_flex, v_virtual_list,
 };
 

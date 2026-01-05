@@ -6,9 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use settings_macros::{MergeFrom, with_fallible_options};
 
-use crate::{
-    DelayMs, DiagnosticSeverityContent, ShowScrollbar, serialize_f32_with_two_decimal_places,
-};
+use crate::{DelayMs, DiagnosticSeverityContent, serialize_f32_with_two_decimal_places};
 
 #[with_fallible_options]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
@@ -202,19 +200,6 @@ pub struct EditorSettingsContent {
     ///
     /// Default: [`DocumentColorsRenderMode::Inlay`]
     pub lsp_document_colors: Option<DocumentColorsRenderMode>,
-    /// When to show the scrollbar in the completion menu.
-    /// This setting can take four values:
-    ///
-    /// 1. Show the scrollbar if there's important information or
-    ///    follow the system's configured behavior
-    ///   "auto"
-    /// 2. Match the system's configured behavior:
-    ///    "system"
-    /// 3. Always show the scrollbar:
-    ///    "always"
-    /// 4. Never show the scrollbar:
-    ///    "never" (default)
-    pub completion_menu_scrollbar: Option<ShowScrollbar>,
 }
 
 #[derive(
@@ -283,10 +268,6 @@ pub struct ToolbarContent {
 #[with_fallible_options]
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Default)]
 pub struct ScrollbarContent {
-    /// When to show the scrollbar in the editor.
-    ///
-    /// Default: auto
-    pub show: Option<ShowScrollbar>,
     /// Whether to show git diff indicators in the scrollbar.
     ///
     /// Default: true

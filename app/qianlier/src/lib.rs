@@ -14,23 +14,27 @@ use actions::*;
 use gpui::{
     Action, AnyElement, App, AppContext, Bounds, Div, Entity, Global, IntoElement, KeyBinding,
     ParentElement, Pixels, RenderOnce, SharedString, Size, StyleRefinement, Styled,
-    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
-    point, px, rems, size,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, point, px, rems, size,
 };
 
 use release_channel::ReleaseChannel;
 use serde::{Deserialize, Serialize};
 
 use gpui_component::{
-    ActiveTheme, Root, TitleBar, dock::register_panel, group_box::GroupBox, h_flex,
+    ActiveTheme, Root, TitleBar,
+    dock::register_panel,
+    group_box::{GroupBox, GroupBoxVariants as _},
+    h_flex,
     scroll::ScrollbarShow,
 };
-use tracing::{debug, info};
+use settings::AppSettings;
+use tracing::{debug, error, info};
 use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
 use util::ResultExt;
 
 use crate::{
-    container::Container, log::init_logger, service::Service, ui::settings::SettingsWindow,
+    container::Container, log::init_logger, service::Service, ui::settings_window::SettingsWindow,
 };
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
@@ -129,74 +133,6 @@ pub fn create_new_window_with_size(title: &str, window_size: Option<Size<Pixels>
     .detach();
 }
 
-pub fn init(cx: &mut App) {
-    init_logger(Some(""));
-
-    gpui_component::init(cx);
-    AppState::init(cx);
-    Service::init(cx);
-    themes::init(cx);
-    app_menus::init(APP_NAME, cx);
-
-    let http_client = std::sync::Arc::new(
-        reqwest_client::ReqwestClient::user_agent("gpui-component/story").unwrap(),
-    );
-    cx.set_http_client(http_client);
-
-    cx.bind_keys([
-        KeyBinding::new("/", ToggleSearch, None),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-o", Open, None),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-o", Open, None),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-q", Quit, None),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("alt-f4", Quit, None),
-    ]);
-
-    cx.on_action(|_: &Quit, cx: &mut App| {
-        cx.quit();
-    });
-
-    cx.on_action(|_: &OpenSettings, cx: &mut App| {
-        // let window_handle = window
-        //                 .window_handle()
-        //                 .downcast::<Workspace>()
-        //                 .expect("Workspaces are root Windows");
-        open_settings_editor(cx);
-    });
-
-    register_panel(cx, APP_NAME, |_, _, info, window, cx| {
-        // let state = match info {
-        //     // PanelInfo::Panel(value) => StoryState::from_value(value.clone()),
-        //     _ => {
-        //         unreachable!("Invalid PanelInfo: {:?}", info)
-        //     }
-        // };
-
-        let view = cx.new(|cx| {
-            let container = Container::new(APP_NAME, window, cx);
-
-            cx.on_focus_in(
-                &container.focus_handle,
-                window,
-                |this: &mut Container, _, _| {
-                    println!("StoryContainer focus in: {}", this.name);
-                },
-            )
-            .detach();
-
-            // container.closable = true;
-            // container.zoomable = None;
-            container
-        });
-        Box::new(view)
-    });
-
-    cx.activate(true);
-}
-
 fn open_settings_editor(cx: &mut App) {
     let existing_window = cx
         .windows()
@@ -242,50 +178,99 @@ fn open_settings_editor(cx: &mut App) {
             _ => gpui::WindowDecorations::Client,
         };
 
-        cx.open_window(
-            WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Zed — Settings".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(12.0), px(12.0))),
-                }),
-                focus: true,
-                show: true,
-                is_movable: true,
-                kind: gpui::WindowKind::Floating,
-                window_background: WindowBackgroundAppearance::Blurred,
-                app_id: Some(app_id.to_owned()),
-                window_decorations: Some(window_decorations),
-                window_min_size: Some(gpui::Size {
-                    width: px(360.0),
-                    height: px(240.0),
-                }),
-                window_bounds: Some(WindowBounds::centered(scaled_bounds, cx)),
-                ..Default::default()
-            },
-            |window, cx| {
-                let settings_window = cx.new(|cx| SettingsWindow::new(window, cx));
-                settings_window.update(cx, |settings_window, cx| {
-                    // if let Some(path) = path {
-                    //     open_path(&path, open_project_settings, settings_window, window, cx);
-                    // } else if open_project_settings {
-                    //     if let Some(file_index) = settings_window
-                    //         .files
-                    //         .iter()
-                    //         .position(|(file, _)| file.worktree_id().is_some())
-                    //     {
-                    //         settings_window.change_file(file_index, window, cx);
-                    //     }
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("Qianlier — Settings".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(12.0), px(12.0))),
+            }),
+            focus: true,
+            show: true,
+            is_movable: true,
+            kind: gpui::WindowKind::Floating,
+            window_background: WindowBackgroundAppearance::Blurred,
+            app_id: Some(app_id.to_owned()),
+            window_decorations: Some(window_decorations),
+            window_min_size: Some(gpui::Size {
+                width: px(360.0),
+                height: px(240.0),
+            }),
+            window_bounds: Some(WindowBounds::centered(scaled_bounds, cx)),
+            ..Default::default()
+        };
+        let settings_window = cx.open_window(options, |window, cx| {
+            let root = cx.new(|cx| SettingsWindow::new(window, cx));
+            cx.new(|cx| Root::new(root, window, cx))
+        });
 
-                    //     settings_window.fetch_files(window, cx);
-                    // }
+        match settings_window {
+            Ok(window) => {
+                let _ = window.update(cx, |_, window, _| {
+                    window.activate_window();
                 });
-
-                settings_window
-            },
-        )
-        .log_err();
+            }
+            Err(err) => {
+                error!("open settings window failed, {}", err);
+            }
+        }
     });
+}
+
+pub fn init(cx: &mut App) {
+    init_logger(Some(""));
+
+    gpui_component::init(cx);
+    AppState::init(cx);
+    Service::init(cx);
+    themes::init(cx);
+    app_menus::init(APP_NAME, cx);
+    settings::init(cx);
+    AppSettings::init(cx);
+
+    let http_client = std::sync::Arc::new(
+        reqwest_client::ReqwestClient::user_agent("gpui-component/story").unwrap(),
+    );
+    cx.set_http_client(http_client);
+
+    cx.bind_keys([
+        KeyBinding::new("/", ToggleSearch, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-o", Open, None),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-o", Open, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-q", Quit, None),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("alt-f4", Quit, None),
+    ]);
+
+    cx.on_action(|_: &Quit, cx: &mut App| {
+        cx.quit();
+    });
+
+    cx.on_action(|_: &OpenSettings, cx: &mut App| {
+        open_settings_editor(cx);
+    });
+
+    register_panel(cx, APP_NAME, |_, _, info, window, cx| {
+        let view = cx.new(|cx| {
+            let container = Container::new(APP_NAME, window, cx);
+
+            cx.on_focus_in(
+                &container.focus_handle,
+                window,
+                |this: &mut Container, _, _| {
+                    println!("StoryContainer focus in: {}", this.name);
+                },
+            )
+            .detach();
+
+            container
+        });
+        Box::new(view)
+    });
+
+    cx.activate(true);
 }
 
 #[derive(IntoElement)]

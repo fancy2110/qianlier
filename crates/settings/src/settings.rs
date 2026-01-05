@@ -1,4 +1,3 @@
-mod base_keymap_setting;
 mod editable_setting_control;
 mod fallible_options;
 mod keymap_file;
@@ -7,7 +6,6 @@ mod serde_helper;
 mod settings_content;
 mod settings_file;
 mod settings_store;
-mod vscode_import;
 
 pub use settings_content::*;
 pub use settings_macros::RegisterSetting;
@@ -23,7 +21,6 @@ use rust_embed::RustEmbed;
 use std::{borrow::Cow, fmt, str};
 use util::asset_str;
 
-pub use base_keymap_setting::*;
 pub use editable_setting_control::*;
 pub use keymap_file::{
     KeyBindingValidator, KeyBindingValidatorRegistration, KeybindSource, KeybindUpdateOperation,
@@ -36,8 +33,6 @@ pub use settings_store::{
     InvalidSettingsError, LocalSettingsKind, MigrationStatus, ParseStatus, Settings, SettingsFile,
     SettingsJsonSchemaParams, SettingsKey, SettingsLocation, SettingsParseResult, SettingsStore,
 };
-
-pub use vscode_import::{VsCodeSettings, VsCodeSettingsSource};
 
 pub use keymap_file::ActionSequence;
 

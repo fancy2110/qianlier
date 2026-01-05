@@ -11,6 +11,18 @@ workspace = true
 [lib]
 path = "src/lib.rs"
 
+[dependencies]
+gpui.workspace = true
+gpui-component = { workspace = true}
+gpui-macros = { workspace = true }
+gpui-component-macros = { workspace = true }
+gpui-component-assets = { workspace = true }
+rust-i18n = {workspace = true}
+tracing.workspace = true
+
+
+
+
 [features]
 default = []
 test-support = []

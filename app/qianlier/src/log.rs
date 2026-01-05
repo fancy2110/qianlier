@@ -13,6 +13,8 @@ pub fn init_logger(log_dir_path: Option<&str>) {
         .and_then(|s| tracing::Level::from_str(&s).ok())
         .unwrap_or(tracing::Level::DEBUG);
 
+    println!("init logger level:{}", level);
+
     match log_dir_path {
         None => init_stdio_logger(level),
         Some(path) => init_file_logger(level, path),

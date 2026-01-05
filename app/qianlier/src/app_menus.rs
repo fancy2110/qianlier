@@ -1,12 +1,9 @@
 use actions::*;
 use gpui::{App, Menu, MenuItem, SharedString};
-use gpui_component::{ThemeMode, ThemeRegistry};
+use gpui_component::ThemeRegistry;
 use tracing::info;
 
-use crate::{
-    SelectLocale,
-    themes::{SwitchTheme, SwitchThemeMode},
-};
+use crate::{SelectLocale, themes::SwitchTheme};
 
 pub fn init(title: impl Into<SharedString>, cx: &mut App) {
     let title = title.into();

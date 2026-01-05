@@ -13,11 +13,12 @@ gpui-component-macros = { workspace = true }
 gpui-component-assets = { workspace = true }
 reqwest_client = { workspace = true }
 proxy = { workspace = true }
-settings.workspace = true
 crashes.workspace = true
 watch.workspace = true
 util.workspace = true
 actions.workspace = true
+# settings_ui.workspace = true
+settings.workspace = true
 release_channel.workspace = true
 
 chrono = "0.4"

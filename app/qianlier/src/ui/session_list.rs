@@ -53,10 +53,10 @@ impl ListDelegate for SessionList {
     }
 
     fn render_item(
-        &self,
+        &mut self,
         ix: gpui_component::IndexPath,
         window: &mut gpui::Window,
-        cx: &mut App,
+        cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let selected = Some(ix) == self.selected_index;
         if let Some(session) = self._matched_sessions.get(ix.row) {

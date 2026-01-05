@@ -1,6 +1,7 @@
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Context, Entity, EventEmitter, Focusable, Hsla,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, Window, div, px,
+    AnyElement, AnyView, App, AppContext as _, Context, Element as _, Entity, EventEmitter,
+    Focusable, Hsla, InteractiveElement, IntoElement, ParentElement as _, Pixels, Render,
+    SharedString, Styled as _, Window, div, px,
 };
 use gpui_component::{
     ActiveTheme, IconName, Root, WindowExt as _,
@@ -75,7 +76,11 @@ impl Panel for Container {
         "StoryContainer"
     }
 
-    fn title(&self, _window: &Window, _cx: &App) -> AnyElement {
+    fn title(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<'_, Container>,
+    ) -> AnyElement {
         self.name.clone().into_any_element()
     }
 
@@ -105,19 +110,29 @@ impl Panel for Container {
             .contains(&self.name)
     }
 
-    fn set_zoomed(&mut self, zoomed: bool, _window: &mut Window, _cx: &mut App) {
+    fn set_zoomed(
+        &mut self,
+        zoomed: bool,
+        _window: &mut Window,
+        _cx: &mut gpui::Context<'_, Container>,
+    ) {
         println!("panel: {} zoomed: {}", self.name, zoomed);
     }
 
-    fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut App) {
+    fn set_active(
+        &mut self,
+        active: bool,
+        _window: &mut Window,
+        cx: &mut gpui::Context<'_, Container>,
+    ) {
         println!("panel: {} active: {}", self.name, active);
     }
 
-    // fn popup_menu(&self, menu: PopupMenu, _window: &Window, _cx: &App) -> PopupMenu {
-    //     menu.menu("Info", Box::new(ShowPanelInfo))
-    // }
-
-    fn toolbar_buttons(&self, _window: &mut Window, _cx: &mut App) -> Option<Vec<Button>> {
+    fn toolbar_buttons(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut gpui::Context<'_, Container>,
+    ) -> Option<Vec<Button>> {
         Some(vec![
             Button::new("info")
                 .icon(IconName::Info)
@@ -144,20 +159,24 @@ impl Panel for Container {
 
 impl Render for Container {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let drawer_layer = Root::render_dialog_layer(window, cx);
-        let modal_layer = Root::render_sheet_layer(window, cx);
+        let dialog_layer = Root::render_dialog_layer(window, cx);
+        let sheet_layer = Root::render_sheet_layer(window, cx);
         let notification_layer = Root::render_notification_layer(window, cx);
 
-        div()
-            .size_full()
-            .child(
-                v_flex()
-                    .size_full()
-                    .child(self.title_bar.clone())
-                    .child(div().flex_1().overflow_hidden().child(self.content.clone())),
-            )
-            .children(drawer_layer)
-            .children(modal_layer)
-            .children(notification_layer)
+        div().size_full().child(
+            v_flex()
+                .size_full()
+                .child(self.title_bar.clone())
+                .child(
+                    div()
+                        .track_focus(&self.focus_handle)
+                        .flex_1()
+                        .overflow_hidden()
+                        .child(self.content.clone()),
+                )
+                .children(sheet_layer)
+                .children(dialog_layer)
+                .children(notification_layer),
+        )
     }
 }

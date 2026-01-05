@@ -32,7 +32,7 @@ pub type EditorconfigProperties = ec4rs::Properties;
 
 use crate::{
     ActiveSettingsProfileName, FontFamilyName, IconThemeName, LanguageSettingsContent,
-    LanguageToSettingsMap, ThemeName, VsCodeSettings, WorktreeId, fallible_options,
+    LanguageToSettingsMap, ThemeName, WorktreeId, fallible_options,
     merge_from::MergeFrom,
     settings_content::{
         ExtensionsSettingsContent, ProjectSettingsContent, SettingsContent, UserSettingsContent,
@@ -509,18 +509,6 @@ impl SettingsStore {
         });
     }
 
-    pub fn import_vscode_settings(
-        &self,
-        fs: Arc<dyn Fs>,
-        vscode_settings: VsCodeSettings,
-    ) -> oneshot::Receiver<Result<()>> {
-        self.update_settings_file_inner(fs, move |old_text: String, cx: AsyncApp| {
-            cx.read_global(|store: &SettingsStore, _cx| {
-                store.get_vscode_edits(old_text, &vscode_settings)
-            })
-        })
-    }
-
     pub fn get_all_files(&self) -> Vec<SettingsFile> {
         let mut files = Vec::from_iter(
             self.local_settings
@@ -718,12 +706,6 @@ impl SettingsStore {
         new_text
     }
 
-    pub fn get_vscode_edits(&self, old_text: String, vscode: &VsCodeSettings) -> String {
-        self.new_text_for_update(old_text, |content| {
-            content.merge_from(&vscode.settings_content())
-        })
-    }
-
     /// Updates the value of a setting in a JSON file, returning a list
     /// of edits to apply to the JSON file.
     pub fn edits_for_update(
@@ -871,38 +853,38 @@ impl SettingsStore {
                     .remove(&(root_id, directory_path.clone()));
             }
             (LocalSettingsKind::Settings, Some(settings_contents)) => {
-                let (new_settings, parse_result) = self
-                    .parse_and_migrate_zed_settings::<ProjectSettingsContent>(
-                        settings_contents,
-                        SettingsFile::Project((root_id, directory_path.clone())),
-                    );
-                match parse_result.parse_status {
-                    ParseStatus::Success => Ok(()),
-                    ParseStatus::Failed { error } => Err(InvalidSettingsError::LocalSettings {
-                        path: directory_path.join(local_settings_file_relative_path()),
-                        message: error,
-                    }),
-                }?;
-                if let Some(new_settings) = new_settings {
-                    match self.local_settings.entry((root_id, directory_path.clone())) {
-                        btree_map::Entry::Vacant(v) => {
-                            v.insert(SettingsContent {
-                                project: new_settings,
-                                ..Default::default()
-                            });
-                            zed_settings_changed = true;
-                        }
-                        btree_map::Entry::Occupied(mut o) => {
-                            if &o.get().project != &new_settings {
-                                o.insert(SettingsContent {
-                                    project: new_settings,
-                                    ..Default::default()
-                                });
-                                zed_settings_changed = true;
-                            }
-                        }
-                    }
-                }
+                // let (new_settings, parse_result) = self
+                //     .parse_and_migrate_zed_settings::<ProjectSettingsContent>(
+                //         settings_contents,
+                //         SettingsFile::Project((root_id, directory_path.clone())),
+                //     );
+                // match parse_result.parse_status {
+                //     ParseStatus::Success => Ok(()),
+                //     ParseStatus::Failed { error } => Err(InvalidSettingsError::LocalSettings {
+                //         path: directory_path.join(local_settings_file_relative_path()),
+                //         message: error,
+                //     }),
+                // }?;
+                // if let Some(new_settings) = new_settings {
+                //     match self.local_settings.entry((root_id, directory_path.clone())) {
+                //         btree_map::Entry::Vacant(v) => {
+                //             v.insert(SettingsContent {
+                //                 project: new_settings,
+                //                 ..Default::default()
+                //             });
+                //             zed_settings_changed = true;
+                //         }
+                //         btree_map::Entry::Occupied(mut o) => {
+                //             if &o.get().project != &new_settings {
+                //                 o.insert(SettingsContent {
+                //                     project: new_settings,
+                //                     ..Default::default()
+                //                 });
+                //                 zed_settings_changed = true;
+                //             }
+                //         }
+                //     }
+                // }
             }
             (LocalSettingsKind::Editorconfig, Some(editorconfig_contents)) => {
                 match self
@@ -958,10 +940,10 @@ impl SettingsStore {
         cx: &mut App,
     ) -> Result<()> {
         self.extension_settings = Some(Box::new(SettingsContent {
-            project: ProjectSettingsContent {
-                all_languages: content.all_languages,
-                ..Default::default()
-            },
+            // project: ProjectSettingsContent {
+            //     all_languages: content.all_languages,
+            //     ..Default::default()
+            // },
             ..Default::default()
         }));
         self.recompute_values(None, cx);
@@ -1156,6 +1138,11 @@ impl SettingsStore {
         properties.use_fallbacks();
         Some(properties)
     }
+
+    pub fn resettable(&self) -> bool {
+        // self.local_editorconfig_settings(true).next().is_some()
+        true
+    }
 }
 
 /// The result of parsing settings, including any migration attempts
@@ -1345,7 +1332,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use crate::{
-        ClosePosition, ItemSettingsContent, VsCodeSettingsSource, default_settings,
+        ClosePosition, ItemSettingsContent, default_settings,
         settings_content::LanguageSettingsContent, test_settings,
     };
 
@@ -1731,133 +1718,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_vscode_import(cx: &mut App) {
-        let mut store = SettingsStore::new(cx, &test_settings());
-        store.register_setting::<DefaultLanguageSettings>();
-        store.register_setting::<ItemSettings>();
-        store.register_setting::<AutoUpdateSetting>();
-        store.register_setting::<ThemeSettings>();
-
-        // create settings that werent present
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#" { "editor.tabSize": 37 } "#.to_owned(),
-            r#"{
-              "base_keymap": "VSCode",
-              "tab_size": 37
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // persist settings that were present
-        check_vscode_import(
-            &mut store,
-            r#"{
-                "preferred_line_length": 99,
-            }
-            "#
-            .unindent(),
-            r#"{ "editor.tabSize": 42 }"#.to_owned(),
-            r#"{
-                "base_keymap": "VSCode",
-                "tab_size": 42,
-                "preferred_line_length": 99,
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // don't clobber settings that aren't present in vscode
-        check_vscode_import(
-            &mut store,
-            r#"{
-                "preferred_line_length": 99,
-                "tab_size": 42
-            }
-            "#
-            .unindent(),
-            r#"{}"#.to_owned(),
-            r#"{
-                "base_keymap": "VSCode",
-                "preferred_line_length": 99,
-                "tab_size": 42
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // custom enum
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "git.decorations.enabled": true }"#.to_owned(),
-            r#"{
-              "project_panel": {
-                "git_status": true
-              },
-              "outline_panel": {
-                "git_status": true
-              },
-              "base_keymap": "VSCode",
-              "tabs": {
-                "git_status": true
-              }
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        // font-family
-        check_vscode_import(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            r#"{ "editor.fontFamily": "Cascadia Code, 'Consolas', Courier New" }"#.to_owned(),
-            r#"{
-              "base_keymap": "VSCode",
-              "buffer_font_fallbacks": [
-                "Consolas",
-                "Courier New"
-              ],
-              "buffer_font_family": "Cascadia Code"
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-    }
-
-    #[track_caller]
-    fn check_vscode_import(
-        store: &mut SettingsStore,
-        old: String,
-        vscode: String,
-        expected: String,
-        cx: &mut App,
-    ) {
-        store.set_user_settings(&old, cx).ok();
-        let new = store.get_vscode_edits(
-            old,
-            &VsCodeSettings::from_str(&vscode, VsCodeSettingsSource::VsCode).unwrap(),
-        );
-        pretty_assertions::assert_eq!(new, expected);
-    }
-
-    #[gpui::test]
     fn test_update_git_settings(cx: &mut App) {
         let store = SettingsStore::new(cx, &test_settings());
 
@@ -1992,265 +1852,6 @@ mod tests {
             store.get_value_from_file(SettingsFile::User, get),
             (SettingsFile::Default, Some(&default_value))
         );
-    }
-
-    #[gpui::test]
-    fn test_get_value_for_field_local_worktrees_dont_interfere(cx: &mut App) {
-        let mut store = SettingsStore::new(cx, &test_settings());
-        store.register_setting::<DefaultLanguageSettings>();
-        store.register_setting::<AutoUpdateSetting>();
-
-        let local_1 = (WorktreeId::from_usize(0), RelPath::empty().into_arc());
-
-        let local_1_child = (
-            WorktreeId::from_usize(0),
-            RelPath::new(
-                std::path::Path::new("child1"),
-                util::paths::PathStyle::Posix,
-            )
-            .unwrap()
-            .into_arc(),
-        );
-
-        let local_2 = (WorktreeId::from_usize(1), RelPath::empty().into_arc());
-        let local_2_child = (
-            WorktreeId::from_usize(1),
-            RelPath::new(
-                std::path::Path::new("child2"),
-                util::paths::PathStyle::Posix,
-            )
-            .unwrap()
-            .into_arc(),
-        );
-
-        fn get(content: &SettingsContent) -> Option<&u32> {
-            content
-                .project
-                .all_languages
-                .defaults
-                .preferred_line_length
-                .as_ref()
-        }
-
-        store
-            .set_local_settings(
-                local_1.0,
-                local_1.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{"preferred_line_length": 1}"#),
-                cx,
-            )
-            .unwrap();
-        store
-            .set_local_settings(
-                local_1_child.0,
-                local_1_child.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{}"#),
-                cx,
-            )
-            .unwrap();
-        store
-            .set_local_settings(
-                local_2.0,
-                local_2.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{"preferred_line_length": 2}"#),
-                cx,
-            )
-            .unwrap();
-        store
-            .set_local_settings(
-                local_2_child.0,
-                local_2_child.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{}"#),
-                cx,
-            )
-            .unwrap();
-
-        // each local child should only inherit from it's parent
-        assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local_2_child), get),
-            (SettingsFile::Project(local_2), Some(&2))
-        );
-        assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local_1_child.clone()), get),
-            (SettingsFile::Project(local_1.clone()), Some(&1))
-        );
-
-        // adjacent children should be treated as siblings not inherit from each other
-        let local_1_adjacent_child = (local_1.0, rel_path("adjacent_child").into_arc());
-        store
-            .set_local_settings(
-                local_1_adjacent_child.0,
-                local_1_adjacent_child.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{}"#),
-                cx,
-            )
-            .unwrap();
-        store
-            .set_local_settings(
-                local_1_child.0,
-                local_1_child.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{"preferred_line_length": 3}"#),
-                cx,
-            )
-            .unwrap();
-
-        assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local_1_adjacent_child.clone()), get),
-            (SettingsFile::Project(local_1.clone()), Some(&1))
-        );
-        store
-            .set_local_settings(
-                local_1_adjacent_child.0,
-                local_1_adjacent_child.1,
-                LocalSettingsKind::Settings,
-                Some(r#"{"preferred_line_length": 3}"#),
-                cx,
-            )
-            .unwrap();
-        store
-            .set_local_settings(
-                local_1_child.0,
-                local_1_child.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{}"#),
-                cx,
-            )
-            .unwrap();
-        assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local_1_child), get),
-            (SettingsFile::Project(local_1), Some(&1))
-        );
-    }
-
-    #[gpui::test]
-    fn test_get_overrides_for_field(cx: &mut App) {
-        let mut store = SettingsStore::new(cx, &test_settings());
-        store.register_setting::<DefaultLanguageSettings>();
-
-        let wt0_root = (WorktreeId::from_usize(0), RelPath::empty().into_arc());
-        let wt0_child1 = (WorktreeId::from_usize(0), rel_path("child1").into_arc());
-        let wt0_child2 = (WorktreeId::from_usize(0), rel_path("child2").into_arc());
-
-        let wt1_root = (WorktreeId::from_usize(1), RelPath::empty().into_arc());
-        let wt1_subdir = (WorktreeId::from_usize(1), rel_path("subdir").into_arc());
-
-        fn get(content: &SettingsContent) -> &Option<u32> {
-            &content.project.all_languages.defaults.preferred_line_length
-        }
-
-        store
-            .set_user_settings(r#"{"preferred_line_length": 100}"#, cx)
-            .unwrap();
-
-        store
-            .set_local_settings(
-                wt0_root.0,
-                wt0_root.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{"preferred_line_length": 80}"#),
-                cx,
-            )
-            .unwrap();
-        store
-            .set_local_settings(
-                wt0_child1.0,
-                wt0_child1.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{"preferred_line_length": 120}"#),
-                cx,
-            )
-            .unwrap();
-        store
-            .set_local_settings(
-                wt0_child2.0,
-                wt0_child2.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{}"#),
-                cx,
-            )
-            .unwrap();
-
-        store
-            .set_local_settings(
-                wt1_root.0,
-                wt1_root.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{"preferred_line_length": 90}"#),
-                cx,
-            )
-            .unwrap();
-        store
-            .set_local_settings(
-                wt1_subdir.0,
-                wt1_subdir.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{}"#),
-                cx,
-            )
-            .unwrap();
-
-        let overrides = store.get_overrides_for_field(SettingsFile::Default, get);
-        assert_eq!(
-            overrides,
-            vec![
-                SettingsFile::User,
-                SettingsFile::Project(wt0_root.clone()),
-                SettingsFile::Project(wt0_child1.clone()),
-                SettingsFile::Project(wt1_root.clone()),
-            ]
-        );
-
-        let overrides = store.get_overrides_for_field(SettingsFile::User, get);
-        assert_eq!(
-            overrides,
-            vec![
-                SettingsFile::Project(wt0_root.clone()),
-                SettingsFile::Project(wt0_child1.clone()),
-                SettingsFile::Project(wt1_root.clone()),
-            ]
-        );
-
-        let overrides = store.get_overrides_for_field(SettingsFile::Project(wt0_root), get);
-        assert_eq!(overrides, vec![]);
-
-        let overrides =
-            store.get_overrides_for_field(SettingsFile::Project(wt0_child1.clone()), get);
-        assert_eq!(overrides, vec![]);
-
-        let overrides = store.get_overrides_for_field(SettingsFile::Project(wt0_child2), get);
-        assert_eq!(overrides, vec![]);
-
-        let overrides = store.get_overrides_for_field(SettingsFile::Project(wt1_root), get);
-        assert_eq!(overrides, vec![]);
-
-        let overrides = store.get_overrides_for_field(SettingsFile::Project(wt1_subdir), get);
-        assert_eq!(overrides, vec![]);
-
-        let wt0_deep_child = (
-            WorktreeId::from_usize(0),
-            rel_path("child1/subdir").into_arc(),
-        );
-        store
-            .set_local_settings(
-                wt0_deep_child.0,
-                wt0_deep_child.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{"preferred_line_length": 140}"#),
-                cx,
-            )
-            .unwrap();
-
-        let overrides = store.get_overrides_for_field(SettingsFile::Project(wt0_deep_child), get);
-        assert_eq!(overrides, vec![]);
-
-        let overrides = store.get_overrides_for_field(SettingsFile::Project(wt0_child1), get);
-        assert_eq!(overrides, vec![]);
     }
 
     #[test]
