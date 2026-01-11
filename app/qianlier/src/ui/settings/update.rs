@@ -2,13 +2,16 @@ use gpui::{App, AppContext};
 use gpui_component::setting::{SettingField, SettingGroup, SettingItem, SettingPage};
 use settings::{AppSettings, SettingsStore};
 
+use crate::ui::settings_window::SettingsWindow;
+
 ///
 /// show all information about version
 ///
-pub(crate) fn update_setting_page(resettable: bool) -> SettingPage {
-    SettingPage::new("Software Update")
-        .resettable(resettable)
-        .groups(vec![SettingGroup::new().title("Updates").items(vec![
+impl SettingsWindow {
+    pub(crate) fn update_setting_page(&self, resettable: bool) -> SettingPage {
+        SettingPage::new("Software Update")
+            .resettable(resettable)
+            .groups(vec![SettingGroup::new().title("Updates").items(vec![
                 SettingItem::new(
                     "Enable Notifications",
                     SettingField::switch(
@@ -39,4 +42,5 @@ pub(crate) fn update_setting_page(resettable: bool) -> SettingPage {
                 )
                 .description("Automatically download and install updates."),
             ])])
+    }
 }

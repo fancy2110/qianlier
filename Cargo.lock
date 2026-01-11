@@ -3,6 +3,45 @@
 version = 4
 
 [[package]]
+name = "Qianlier"
+version = "0.0.1"
+dependencies = [
+ "actions",
+ "anyhow",
+ "autocorrect",
+ "chrono",
+ "color-lsp",
+ "crashes",
+ "fake",
+ "gpui",
+ "gpui-component",
+ "gpui-component-assets",
+ "gpui-component-macros",
+ "gpui-macros",
+ "gtk",
+ "itertools 0.14.0",
+ "lsp-types 0.97.0",
+ "pcap",
+ "proxy",
+ "rand 0.8.5",
+ "raw-window-handle",
+ "regex",
+ "release_channel",
+ "reqwest_client",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "settings",
+ "smol",
+ "tracing",
+ "tracing-subscriber",
+ "tree-sitter-navi",
+ "unindent",
+ "util",
+ "watch",
+]
+
+[[package]]
 name = "actions"
 version = "0.1.0"
 dependencies = [
@@ -6485,45 +6524,6 @@ name = "pure-rust-locales"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "869675ad2d7541aea90c6d88c81f46a7f4ea9af8cd0395d38f11a95126998a0d"
-
-[[package]]
-name = "qianlier"
-version = "0.0.1"
-dependencies = [
- "actions",
- "anyhow",
- "autocorrect",
- "chrono",
- "color-lsp",
- "crashes",
- "fake",
- "gpui",
- "gpui-component",
- "gpui-component-assets",
- "gpui-component-macros",
- "gpui-macros",
- "gtk",
- "itertools 0.14.0",
- "lsp-types 0.97.0",
- "pcap",
- "proxy",
- "rand 0.8.5",
- "raw-window-handle",
- "regex",
- "release_channel",
- "reqwest_client",
- "rust-embed",
- "serde",
- "serde_json",
- "settings",
- "smol",
- "tracing",
- "tracing-subscriber",
- "tree-sitter-navi",
- "unindent",
- "util",
- "watch",
-]
 
 [[package]]
 name = "qoi"

@@ -10,184 +10,146 @@ use settings::AppSettings;
 
 use crate::ui::settings_window::SettingsWindow;
 
-pub fn general_setting_page(resettable: bool, cx: &mut Context<SettingsWindow>) -> SettingPage {
-    let view = cx.entity();
+impl SettingsWindow {
+    pub fn general_setting_page(
+        &self,
+        resettable: bool,
+        cx: &mut Context<SettingsWindow>,
+    ) -> SettingPage {
+        let view = cx.entity();
 
-    SettingPage::new("General")
-        .resettable(resettable)
-        .default_open(true)
-        .groups(vec![
-            SettingGroup::new().title("Appearance").items(vec![
-                SettingItem::new(
-                    "Dark Mode",
-                    SettingField::switch(
-                        |cx: &App| cx.theme().mode.is_dark(),
-                        |val: bool, cx: &mut App| {
-                            let mode = if val {
-                                ThemeMode::Dark
-                            } else {
-                                ThemeMode::Light
-                            };
-                            Theme::global_mut(cx).mode = mode;
-                            Theme::change(mode, None, cx);
-                        },
-                    )
-                    .default_value(false),
-                )
-                .description("Switch between light and dark themes."),
-                SettingItem::new(
-                    "Auto Switch Theme",
-                    SettingField::checkbox(
-                        |cx: &App| AppSettings::global(cx).auto_switch_theme,
-                        |val: bool, cx: &mut App| {
-                            AppSettings::global_mut(cx).auto_switch_theme = val;
-                        },
-                    )
-                    .default_value(true),
-                )
-                .description("Automatically switch theme based on system settings."),
-                SettingItem::new(
-                    "resettable",
-                    SettingField::switch(
-                        |cx: &App| AppSettings::global(cx).resettable,
-                        |checked: bool, cx: &mut App| {
-                            AppSettings::global_mut(cx).resettable = checked
-                        },
-                    ),
-                )
-                .description("Enable/Disable reset button for settings."),
-                SettingItem::new(
-                    "Group Variant",
-                    SettingField::dropdown(
-                        vec![
-                            (GroupBoxVariant::Normal.as_str().into(), "Normal".into()),
-                            (GroupBoxVariant::Outline.as_str().into(), "Outline".into()),
-                            (GroupBoxVariant::Fill.as_str().into(), "Fill".into()),
-                        ],
-                        {
-                            let view = view.clone();
-                            move |cx: &App| {
-                                SharedString::from(view.read(cx).group_variant.as_str().to_string())
-                            }
-                        },
-                        {
-                            let view = view.clone();
-                            move |val: SharedString, cx: &mut App| {
-                                view.update(cx, |view, cx| {
-                                    view.group_variant = GroupBoxVariant::from_str(val.as_str());
-                                    cx.notify();
-                                });
-                            }
-                        },
-                    )
-                    .default_value(GroupBoxVariant::Outline.as_str().to_string()),
-                )
-                .description("Select the variant for setting groups."),
-                SettingItem::new(
-                    "Group Size",
-                    SettingField::dropdown(
-                        vec![
-                            (Size::Medium.as_str().into(), "Medium".into()),
-                            (Size::Small.as_str().into(), "Small".into()),
-                            (Size::XSmall.as_str().into(), "XSmall".into()),
-                        ],
-                        {
-                            let view = view.clone();
-                            move |cx: &App| {
-                                SharedString::from(view.read(cx).size.as_str().to_string())
-                            }
-                        },
-                        {
-                            let view = view.clone();
-                            move |val: SharedString, cx: &mut App| {
-                                view.update(cx, |view, cx| {
-                                    view.size = Size::from_str(val.as_str());
-                                    cx.notify();
-                                });
-                            }
-                        },
-                    )
-                    .default_value(Size::default().as_str().to_string()),
-                )
-                .description("Select the size for the setting group."),
-            ]),
-            SettingGroup::new()
-                .title("Font")
-                .item(
+        SettingPage::new("General")
+            .resettable(resettable)
+            .default_open(true)
+            .groups(vec![
+                SettingGroup::new().title("Appearance").items(vec![
                     SettingItem::new(
-                        "Font Family",
+                        "Dark Mode",
+                        SettingField::switch(
+                            |cx: &App| cx.theme().mode.is_dark(),
+                            |val: bool, cx: &mut App| {
+                                let mode = if val {
+                                    ThemeMode::Dark
+                                } else {
+                                    ThemeMode::Light
+                                };
+                                Theme::global_mut(cx).mode = mode;
+                                Theme::change(mode, None, cx);
+                            },
+                        )
+                        .default_value(false),
+                    )
+                    .description("Switch between light and dark themes."),
+                    SettingItem::new(
+                        "Auto Switch Theme",
+                        SettingField::checkbox(
+                            |cx: &App| AppSettings::global(cx).auto_switch_theme,
+                            |val: bool, cx: &mut App| {
+                                AppSettings::global_mut(cx).auto_switch_theme = val;
+                            },
+                        )
+                        .default_value(true),
+                    )
+                    .description("Automatically switch theme based on system settings."),
+                    SettingItem::new(
+                        "resettable",
+                        SettingField::switch(
+                            |cx: &App| AppSettings::global(cx).resettable,
+                            |checked: bool, cx: &mut App| {
+                                AppSettings::global_mut(cx).resettable = checked
+                            },
+                        ),
+                    )
+                    .description("Enable/Disable reset button for settings."),
+                    SettingItem::new(
+                        "Group Size",
                         SettingField::dropdown(
                             vec![
-                                ("Arial".into(), "Arial".into()),
-                                ("Helvetica".into(), "Helvetica".into()),
-                                ("Times New Roman".into(), "Times New Roman".into()),
-                                ("Courier New".into(), "Courier New".into()),
+                                (Size::Medium.as_str().into(), "Medium".into()),
+                                (Size::Small.as_str().into(), "Small".into()),
+                                (Size::XSmall.as_str().into(), "XSmall".into()),
                             ],
-                            |cx: &App| AppSettings::global(cx).font_family.clone(),
-                            |val: SharedString, cx: &mut App| {
-                                AppSettings::global_mut(cx).font_family = val;
+                            {
+                                let view = view.clone();
+                                move |cx: &App| {
+                                    SharedString::from(view.read(cx).size.as_str().to_string())
+                                }
+                            },
+                            {
+                                let view = view.clone();
+                                move |val: SharedString, cx: &mut App| {
+                                    view.update(cx, |view, cx| {
+                                        view.size = Size::from_str(val.as_str());
+                                        cx.notify();
+                                    });
+                                }
                             },
                         )
-                        .default_value("Arial"),
+                        .default_value(Size::default().as_str().to_string()),
                     )
-                    .description("Select the font family for the story."),
-                )
-                .item(
-                    SettingItem::new(
-                        "Font Size",
-                        SettingField::number_input(
-                            NumberFieldOptions {
-                                min: 8.0,
-                                max: 72.0,
-                                ..Default::default()
-                            },
-                            |cx: &App| AppSettings::global(cx).font_size,
-                            |val: f64, cx: &mut App| {
-                                AppSettings::global_mut(cx).font_size = val;
-                            },
+                    .description("Select the size for the setting group."),
+                ]),
+                SettingGroup::new()
+                    .title("Font")
+                    .item(
+                        SettingItem::new(
+                            "Font Family",
+                            SettingField::dropdown(
+                                vec![
+                                    ("Arial".into(), "Arial".into()),
+                                    ("Helvetica".into(), "Helvetica".into()),
+                                    ("Times New Roman".into(), "Times New Roman".into()),
+                                    ("Courier New".into(), "Courier New".into()),
+                                ],
+                                |cx: &App| AppSettings::global(cx).font_family.clone(),
+                                |val: SharedString, cx: &mut App| {
+                                    AppSettings::global_mut(cx).font_family = val;
+                                },
+                            )
+                            .default_value("Arial"),
                         )
-                        .default_value(16.0),
+                        .description("Select the font family for the story."),
                     )
-                    .description("Adjust the font size for better readability between 8 and 72."),
-                )
-                .item(
-                    SettingItem::new(
-                        "Line Height",
-                        SettingField::number_input(
-                            NumberFieldOptions {
-                                min: 8.0,
-                                max: 32.0,
-                                ..Default::default()
-                            },
-                            |cx: &App| AppSettings::global(cx).line_height,
-                            |val: f64, cx: &mut App| {
-                                AppSettings::global_mut(cx).line_height = val;
-                            },
+                    .item(
+                        SettingItem::new(
+                            "Font Size",
+                            SettingField::number_input(
+                                NumberFieldOptions {
+                                    min: 8.0,
+                                    max: 72.0,
+                                    ..Default::default()
+                                },
+                                |cx: &App| AppSettings::global(cx).font_size,
+                                |val: f64, cx: &mut App| {
+                                    AppSettings::global_mut(cx).font_size = val;
+                                },
+                            )
+                            .default_value(16.0),
                         )
-                        .default_value(16.0),
+                        .description(
+                            "Adjust the font size for better readability between 8 and 72.",
+                        ),
                     )
-                    .description("Adjust the line height for better readability between 8 and 32."),
-                ),
-            SettingGroup::new()
-                .title("Other")
-                .items(vec![SettingItem::render(|options, _, _| {
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap_3()
-                        .child("This is a custom element item by use SettingItem::element.")
-                        .child(
-                            Button::new("action")
-                                .icon(IconName::Globe)
-                                .label("Repository...")
-                                .outline()
-                                .with_size(options.size)
-                                .on_click(|_, _, cx| {
-                                    cx.open_url("https://github.com/longbridge/gpui-component");
-                                }),
+                    .item(
+                        SettingItem::new(
+                            "Line Height",
+                            SettingField::number_input(
+                                NumberFieldOptions {
+                                    min: 8.0,
+                                    max: 32.0,
+                                    ..Default::default()
+                                },
+                                |cx: &App| AppSettings::global(cx).line_height,
+                                |val: f64, cx: &mut App| {
+                                    AppSettings::global_mut(cx).line_height = val;
+                                },
+                            )
+                            .default_value(16.0),
                         )
-                        .into_any_element()
-                })]),
-        ])
+                        .description(
+                            "Adjust the line height for better readability between 8 and 32.",
+                        ),
+                    ),
+            ])
+    }
 }

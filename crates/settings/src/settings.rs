@@ -18,7 +18,11 @@ pub mod private {
 
 use gpui::{App, Global};
 use rust_embed::RustEmbed;
-use std::{borrow::Cow, fmt, str};
+use std::{
+    any::{Any, TypeId},
+    borrow::Cow,
+    fmt, str,
+};
 use util::asset_str;
 
 pub use editable_setting_control::*;
@@ -36,43 +40,18 @@ pub use settings_store::{
 
 pub use keymap_file::ActionSequence;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct ActiveSettingsProfileName(pub String);
+use crate::settings_store::AnySettingValue;
 
-impl Global for ActiveSettingsProfileName {}
-
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Hash, PartialOrd, Ord, serde::Serialize)]
-pub struct WorktreeId(usize);
-
-impl From<WorktreeId> for usize {
-    fn from(value: WorktreeId) -> Self {
-        value.0
-    }
+/// Represents a registered setting.
+///
+///
+pub struct RegisteredSetting {
+    pub settings_value: fn() -> Box<dyn AnySettingValue>,
+    pub from_settings: fn(&SettingsContent) -> Box<dyn Any>,
+    pub id: fn() -> TypeId,
 }
 
-impl WorktreeId {
-    pub fn from_usize(handle_id: usize) -> Self {
-        Self(handle_id)
-    }
-
-    pub fn from_proto(id: u64) -> Self {
-        Self(id as usize)
-    }
-
-    pub fn to_proto(self) -> u64 {
-        self.0 as u64
-    }
-
-    pub fn to_usize(self) -> usize {
-        self.0
-    }
-}
-
-impl fmt::Display for WorktreeId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        std::fmt::Display::fmt(&self.0, f)
-    }
-}
+inventory::collect!(RegisteredSetting);
 
 #[derive(RustEmbed)]
 #[folder = "../../config"]
@@ -84,7 +63,6 @@ pub struct SettingsAssets;
 pub fn init(cx: &mut App) {
     let settings = SettingsStore::new(cx, &default_settings());
     cx.set_global(settings);
-    SettingsStore::observe_active_settings_profile_name(cx).detach();
 }
 
 pub fn default_settings() -> Cow<'static, str> {

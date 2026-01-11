@@ -1,39 +1,29 @@
 use gpui::{
-    App, AppContext, Axis, Context, Element as _, FocusHandle, Focusable, IntoElement,
+    App, AppContext, Axis, Context, Element as _, Entity, FocusHandle, Focusable, IntoElement,
     ParentElement, Render, SharedString, StyleRefinement, Styled as _, Window, WindowHandle, div,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, Size, Theme, ThemeMode, TitleBar,
-    button::Button,
+    Sizable as _, Size, TitleBar,
     group_box::GroupBoxVariant,
-    h_flex,
-    label::Label,
-    setting::{NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings},
+    input::InputState,
+    setting::{SettingPage, Settings},
     v_flex,
 };
 
-use settings::{AppSettings, SettingsStore};
-
-use crate::{
-    AppState,
-    ui::settings::{
-        about::about_setting_page, general::general_setting_page, proxy::proxy_setting_page,
-        update::update_setting_page,
-    },
-};
+use crate::{AppState, ui::settings::proxy::ProxySettings};
 
 pub struct SettingsWindow {
     // Define fields here
     original_window: Option<WindowHandle<AppState>>,
     focus_handle: FocusHandle,
-    pub group_variant: GroupBoxVariant,
+    pub proxy_settings: Entity<ProxySettings>,
+    pub resettable: bool,
     pub size: Size,
 }
 
 impl SettingsWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Initialize the window
-
         cx.on_window_closed(|cx| {
             if let Some(existing_window) = cx
                 .windows()
@@ -49,13 +39,13 @@ impl SettingsWindow {
         })
         .detach();
 
-        // Initialize fields
-        //   cx.set_global::<AppSettings>(AppSettings::default());
+        let proxy_settings = cx.new(|cx| ProxySettings::new(window, cx));
 
         Self {
             focus_handle: cx.focus_handle(),
-            group_variant: GroupBoxVariant::Outline,
             size: Size::default(),
+            proxy_settings: proxy_settings,
+            resettable: false,
             original_window: None,
         }
     }
@@ -63,12 +53,12 @@ impl SettingsWindow {
     fn setting_pages(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<SettingPage> {
         // let resettable = cx.read_global(|settings: &SettingsStore, _| settings.resettable());
         let resettable = false;
-
+        let settings_page = self.proxy_setting_page(window, cx);
         vec![
-            general_setting_page(resettable, cx),
-            proxy_setting_page(resettable, cx),
-            update_setting_page(resettable),
-            about_setting_page(resettable),
+            self.general_setting_page(resettable, cx),
+            settings_page,
+            self.update_setting_page(resettable),
+            self.about_setting_page(resettable),
         ]
     }
 }
@@ -87,7 +77,7 @@ impl Render for SettingsWindow {
             .child(
                 Settings::new("app-settings")
                     .with_size(self.size)
-                    .with_group_variant(self.group_variant)
+                    .with_group_variant(GroupBoxVariant::Normal)
                     .pages(self.setting_pages(window, cx)),
             )
     }

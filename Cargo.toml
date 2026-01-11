@@ -32,7 +32,8 @@ members = [
     #
     # Tooling
     #
-    "tooling/perf", "app/actions",
+    "tooling/perf",
+    "app/actions",
 ]
 resolver = "2"
 

@@ -124,7 +124,7 @@ pub fn create_new_window_with_size(title: &str, window_size: Option<Size<Pixels>
         window
             .update(cx, |_, window, _| {
                 window.activate_window();
-                window.set_window_title(&title);
+                window.set_window_title("hello");
             })
             .expect("failed to update window");
 
@@ -217,19 +217,19 @@ fn open_settings_editor(cx: &mut App) {
 }
 
 pub fn init(cx: &mut App) {
+    gpui_component::init(cx);
     init_logger(Some(""));
 
-    gpui_component::init(cx);
+    themes::init(cx);
+    settings::init(cx);
+
     AppState::init(cx);
     Service::init(cx);
-    themes::init(cx);
     app_menus::init(APP_NAME, cx);
-    settings::init(cx);
     AppSettings::init(cx);
 
-    let http_client = std::sync::Arc::new(
-        reqwest_client::ReqwestClient::user_agent("gpui-component/story").unwrap(),
-    );
+    let http_client =
+        std::sync::Arc::new(reqwest_client::ReqwestClient::user_agent(APP_NAME.into()).unwrap());
     cx.set_http_client(http_client);
 
     cx.bind_keys([

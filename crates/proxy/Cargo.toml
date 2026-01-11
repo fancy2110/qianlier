@@ -1,15 +1,16 @@
 [package]
 name = "proxy"
-
 description = "Library of Proxy"
 version.workspace = true
 authors.workspace = true
 homepage.workspace = true
 repository.workspace = true
 license.workspace = true
-readme.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[lib]
+path = "src/proxy.rs"
 
 [features]
 

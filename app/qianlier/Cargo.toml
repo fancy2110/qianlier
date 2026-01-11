@@ -1,5 +1,5 @@
 [package]
-name = "qianlier"
+name = "Qianlier"
 edition = "2024"
 publish = false
 version = "0.0.1"

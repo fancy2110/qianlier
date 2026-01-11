@@ -1,6 +1,5 @@
 use anyhow::{Context as _, Result};
-use collections::{BTreeMap, HashMap, btree_map, hash_map};
-use ec4rs::{ConfigParser, PropertiesSource, Section};
+use collections::BTreeMap;
 use fs::Fs;
 use futures::{
     FutureExt, StreamExt,
@@ -9,17 +8,15 @@ use futures::{
 };
 use gpui::{App, AsyncApp, BorrowAppContext, Global, SharedString, Task, UpdateGlobal};
 
-use paths::{EDITORCONFIG_NAME, local_settings_file_relative_path, task_file_name};
-use schemars::{JsonSchema, json_schema};
+use schemars::JsonSchema;
+use schemars::json_schema;
 use serde_json::Value;
-use smallvec::SmallVec;
 use std::{
     any::{Any, TypeId, type_name},
     fmt::Debug,
     ops::Range,
     path::PathBuf,
     rc::Rc,
-    str::{self, FromStr},
     sync::Arc,
 };
 use util::{
@@ -28,15 +25,10 @@ use util::{
     schemars::{DefaultDenyUnknownFields, replace_subschema},
 };
 
-pub type EditorconfigProperties = ec4rs::Properties;
-
 use crate::{
-    ActiveSettingsProfileName, FontFamilyName, IconThemeName, LanguageSettingsContent,
-    LanguageToSettingsMap, ThemeName, WorktreeId, fallible_options,
+    FontFamilyName, IconThemeName, ThemeName, fallible_options,
     merge_from::MergeFrom,
-    settings_content::{
-        ExtensionsSettingsContent, ProjectSettingsContent, SettingsContent, UserSettingsContent,
-    },
+    settings_content::{SettingsContent, UserSettingsContent},
 };
 
 use settings_json::{infer_json_indent_size, parse_json_with_comments, update_value_in_json_text};
@@ -79,32 +71,32 @@ pub trait Settings: 'static + Send + Sync + Sized {
         });
     }
 
-    #[track_caller]
-    fn get<'a>(path: Option<SettingsLocation>, cx: &'a App) -> &'a Self
-    where
-        Self: Sized,
-    {
-        cx.global::<SettingsStore>().get(path)
-    }
+    // #[track_caller]
+    // fn get<'a>(path: Option<SettingsLocation>, cx: &'a App) -> &'a Self
+    // where
+    //     Self: Sized,
+    // {
+    //     cx.global::<SettingsStore>().get(path)
+    // }
 
-    #[track_caller]
-    fn get_global(cx: &App) -> &Self
-    where
-        Self: Sized,
-    {
-        cx.global::<SettingsStore>().get(None)
-    }
+    // #[track_caller]
+    // fn get_global(cx: &App) -> &Self
+    // where
+    //     Self: Sized,
+    // {
+    //     cx.global::<SettingsStore>().get(None)
+    // }
 
     #[track_caller]
     fn try_get(cx: &App) -> Option<&Self>
     where
         Self: Sized,
     {
-        if cx.has_global::<SettingsStore>() {
-            cx.global::<SettingsStore>().try_get(None)
-        } else {
-            None
-        }
+        // if cx.has_global::<SettingsStore>() {
+        //     cx.global::<SettingsStore>().try_get(None)
+        // } else {
+        None
+        // }
     }
 
     #[track_caller]
@@ -112,7 +104,8 @@ pub trait Settings: 'static + Send + Sync + Sized {
     where
         Self: Sized,
     {
-        cx.try_read_global(|s: &SettingsStore, _| f(s.get(None)))
+        // cx.try_read_global(|s: &SettingsStore, _| f(s.get(None)))
+        None
     }
 
     #[track_caller]
@@ -120,7 +113,7 @@ pub trait Settings: 'static + Send + Sync + Sized {
     where
         Self: Sized,
     {
-        cx.global_mut::<SettingsStore>().override_global(settings)
+        // cx.global_mut::<SettingsStore>().override_global(settings)
     }
 }
 
@@ -134,12 +127,10 @@ inventory::collect!(RegisteredSetting);
 
 #[derive(Clone, Copy, Debug)]
 pub struct SettingsLocation<'a> {
-    pub worktree_id: WorktreeId,
     pub path: &'a RelPath,
 }
 
 pub struct SettingsStore {
-    setting_values: HashMap<TypeId, Box<dyn AnySettingValue>>,
     default_settings: Rc<SettingsContent>,
     user_settings: Option<UserSettingsContent>,
     global_settings: Option<Box<SettingsContent>>,
@@ -148,9 +139,6 @@ pub struct SettingsStore {
     server_settings: Option<Box<SettingsContent>>,
 
     merged_settings: Rc<SettingsContent>,
-
-    local_settings: BTreeMap<(WorktreeId, Arc<RelPath>), SettingsContent>,
-    raw_editorconfig_settings: BTreeMap<(WorktreeId, Arc<RelPath>), (String, Option<Editorconfig>)>,
 
     _setting_file_updates: Task<()>,
     setting_file_updates_tx:
@@ -162,10 +150,6 @@ pub struct SettingsStore {
 pub enum SettingsFile {
     Default,
     Global,
-    User,
-    Server,
-    /// Represents project settings in ssh projects as well as local projects
-    Project((WorktreeId, Arc<RelPath>)),
 }
 
 impl PartialOrd for SettingsFile {
@@ -180,49 +164,16 @@ impl Ord for SettingsFile {
         use SettingsFile::*;
         use std::cmp::Ordering;
         match (self, other) {
-            (User, User) => Ordering::Equal,
-            (Server, Server) => Ordering::Equal,
             (Default, Default) => Ordering::Equal,
-            (Project((id1, rel_path1)), Project((id2, rel_path2))) => id1
-                .cmp(id2)
-                .then_with(|| rel_path1.cmp(rel_path2).reverse()),
-            (Project(_), _) => Ordering::Less,
-            (_, Project(_)) => Ordering::Greater,
-            (Server, _) => Ordering::Less,
-            (_, Server) => Ordering::Greater,
-            (User, _) => Ordering::Less,
-            (_, User) => Ordering::Greater,
             (Global, _) => Ordering::Less,
             (_, Global) => Ordering::Greater,
         }
     }
 }
 
-#[derive(Clone)]
-pub struct Editorconfig {
-    pub is_root: bool,
-    pub sections: SmallVec<[Section; 5]>,
-}
-
-impl FromStr for Editorconfig {
-    type Err = anyhow::Error;
-
-    fn from_str(contents: &str) -> Result<Self, Self::Err> {
-        let parser = ConfigParser::new_buffered(contents.as_bytes())
-            .context("creating editorconfig parser")?;
-        let is_root = parser.is_root;
-        let sections = parser
-            .collect::<Result<SmallVec<_>, _>>()
-            .context("parsing editorconfig sections")?;
-        Ok(Self { is_root, sections })
-    }
-}
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LocalSettingsKind {
     Settings,
-    Tasks,
-    Editorconfig,
     Debug,
 }
 
@@ -234,7 +185,7 @@ pub struct SettingValue<T> {
     #[doc(hidden)]
     pub global_value: Option<T>,
     #[doc(hidden)]
-    pub local_values: Vec<(WorktreeId, Arc<RelPath>, T)>,
+    pub local_values: Vec<(Arc<RelPath>, T)>,
 }
 
 #[doc(hidden)]
@@ -244,9 +195,9 @@ pub trait AnySettingValue: 'static + Send + Sync {
     fn from_settings(&self, s: &SettingsContent) -> Box<dyn Any>;
 
     fn value_for_path(&self, path: Option<SettingsLocation>) -> &dyn Any;
-    fn all_local_values(&self) -> Vec<(WorktreeId, Arc<RelPath>, &dyn Any)>;
+    fn all_local_values(&self) -> Vec<(Arc<RelPath>, &dyn Any)>;
     fn set_global_value(&mut self, value: Box<dyn Any>);
-    fn set_local_value(&mut self, root_id: WorktreeId, path: Arc<RelPath>, value: Box<dyn Any>);
+    fn set_local_value(&mut self, path: Arc<RelPath>, value: Box<dyn Any>);
 }
 
 /// Parameters that are used when generating some JSON schemas at runtime.
@@ -263,7 +214,6 @@ impl SettingsStore {
         let default_settings: Rc<SettingsContent> =
             parse_json_with_comments(default_settings).unwrap();
         let mut this = Self {
-            setting_values: Default::default(),
             default_settings: default_settings.clone(),
             global_settings: None,
             server_settings: None,
@@ -271,8 +221,6 @@ impl SettingsStore {
             extension_settings: None,
 
             merged_settings: default_settings,
-            local_settings: BTreeMap::default(),
-            raw_editorconfig_settings: BTreeMap::default(),
             setting_file_updates_tx,
             _setting_file_updates: cx.spawn(async move |cx| {
                 while let Some(setting_file_update) = setting_file_updates_rx.next().await {
@@ -287,14 +235,6 @@ impl SettingsStore {
         this
     }
 
-    pub fn observe_active_settings_profile_name(cx: &mut App) -> gpui::Subscription {
-        cx.observe_global::<ActiveSettingsProfileName>(|cx| {
-            Self::update_global(cx, |store, cx| {
-                store.recompute_values(None, cx);
-            });
-        })
-    }
-
     pub fn update<C, R>(cx: &mut C, f: impl FnOnce(&mut Self, &mut C) -> R) -> R
     where
         C: BorrowAppContext,
@@ -303,86 +243,12 @@ impl SettingsStore {
     }
 
     /// Add a new type of setting to the store.
-    pub fn register_setting<T: Settings>(&mut self) {
-        self.register_setting_internal(&RegisteredSetting {
-            settings_value: || {
-                Box::new(SettingValue::<T> {
-                    global_value: None,
-                    local_values: Vec::new(),
-                })
-            },
-            from_settings: |content| Box::new(T::from_settings(content)),
-            id: || TypeId::of::<T>(),
-        });
-    }
+    pub fn register_setting<T: Settings>(&mut self) {}
 
     fn load_settings_types(&mut self) {
         for registered_setting in inventory::iter::<RegisteredSetting>() {
-            self.register_setting_internal(registered_setting);
+            // self.register_setting_internal(registered_setting);
         }
-    }
-
-    fn register_setting_internal(&mut self, registered_setting: &RegisteredSetting) {
-        let entry = self.setting_values.entry((registered_setting.id)());
-
-        if matches!(entry, hash_map::Entry::Occupied(_)) {
-            return;
-        }
-
-        let setting_value = entry.or_insert((registered_setting.settings_value)());
-        let value = (registered_setting.from_settings)(&self.merged_settings);
-        setting_value.set_global_value(value);
-    }
-
-    /// Get the value of a setting.
-    ///
-    /// Panics if the given setting type has not been registered, or if there is no
-    /// value for this setting.
-    pub fn get<T: Settings>(&self, path: Option<SettingsLocation>) -> &T {
-        self.setting_values
-            .get(&TypeId::of::<T>())
-            .unwrap_or_else(|| panic!("unregistered setting type {}", type_name::<T>()))
-            .value_for_path(path)
-            .downcast_ref::<T>()
-            .expect("no default value for setting type")
-    }
-
-    /// Get the value of a setting.
-    ///
-    /// Does not panic
-    pub fn try_get<T: Settings>(&self, path: Option<SettingsLocation>) -> Option<&T> {
-        self.setting_values
-            .get(&TypeId::of::<T>())
-            .map(|value| value.value_for_path(path))
-            .and_then(|value| value.downcast_ref::<T>())
-    }
-
-    /// Get all values from project specific settings
-    pub fn get_all_locals<T: Settings>(&self) -> Vec<(WorktreeId, Arc<RelPath>, &T)> {
-        self.setting_values
-            .get(&TypeId::of::<T>())
-            .unwrap_or_else(|| panic!("unregistered setting type {}", type_name::<T>()))
-            .all_local_values()
-            .into_iter()
-            .map(|(id, path, any)| {
-                (
-                    id,
-                    path,
-                    any.downcast_ref::<T>()
-                        .expect("wrong value type for setting"),
-                )
-            })
-            .collect()
-    }
-
-    /// Override the global value for a setting.
-    ///
-    /// The given value will be overwritten if the user settings file changes.
-    pub fn override_global<T: Settings>(&mut self, value: T) {
-        self.setting_values
-            .get_mut(&TypeId::of::<T>())
-            .unwrap_or_else(|| panic!("unregistered setting type {}", type_name::<T>()))
-            .set_global_value(Box::new(value))
     }
 
     /// Get the user's settings content.
@@ -427,7 +293,6 @@ impl SettingsStore {
             ..Default::default()
         })
         .unwrap();
-        _ = self.set_user_settings(&new_text, cx);
     }
 
     pub async fn load_settings(fs: &Arc<dyn Fs>) -> Result<String> {
@@ -510,40 +375,14 @@ impl SettingsStore {
     }
 
     pub fn get_all_files(&self) -> Vec<SettingsFile> {
-        let mut files = Vec::from_iter(
-            self.local_settings
-                .keys()
-                // rev because these are sorted by path, so highest precedence is last
-                .rev()
-                .cloned()
-                .map(SettingsFile::Project),
-        );
-
-        if self.server_settings.is_some() {
-            files.push(SettingsFile::Server);
-        }
-        // ignoring profiles
-        // ignoring os profiles
-        // ignoring release channel profiles
-        // ignoring global
-        // ignoring extension
-
-        if self.user_settings.is_some() {
-            files.push(SettingsFile::User);
-        }
+        let mut files = vec![];
         files.push(SettingsFile::Default);
         files
     }
 
     pub fn get_content_for_file(&self, file: SettingsFile) -> Option<&SettingsContent> {
         match file {
-            SettingsFile::User => self
-                .user_settings
-                .as_ref()
-                .map(|settings| settings.content.as_ref()),
             SettingsFile::Default => Some(self.default_settings.as_ref()),
-            SettingsFile::Server => self.server_settings.as_deref(),
-            SettingsFile::Project(ref key) => self.local_settings.get(key),
             SettingsFile::Global => self.global_settings.as_deref(),
         }
     }
@@ -560,14 +399,6 @@ impl SettingsStore {
         for file in all_files.into_iter().rev() {
             if !found_file {
                 found_file = file == target_file;
-                continue;
-            }
-
-            if let SettingsFile::Project((wt_id, ref path)) = file
-                && let SettingsFile::Project((target_wt_id, ref target_path)) = target_file
-                && (wt_id != target_wt_id || !target_path.starts_with(path))
-            {
-                // if requesting value from a local file, don't return values from local files in different worktrees
                 continue;
             }
 
@@ -626,14 +457,6 @@ impl SettingsStore {
                 if !include_target_file {
                     continue;
                 }
-            }
-
-            if let SettingsFile::Project((worktree_id, ref path)) = file
-                && let SettingsFile::Project((target_worktree_id, ref target_path)) = target_file
-                && (worktree_id != target_worktree_id || !target_path.starts_with(&path))
-            {
-                // if requesting value from a local file, don't return values from local files in different worktrees
-                continue;
             }
 
             let Some(content) = self.get_content_for_file(file.clone()) else {
@@ -749,25 +572,6 @@ impl SettingsStore {
         Ok(())
     }
 
-    /// Sets the user settings via a JSON string.
-    #[must_use]
-    pub fn set_user_settings(
-        &mut self,
-        user_settings_content: &str,
-        cx: &mut App,
-    ) -> SettingsParseResult {
-        let (settings, parse_result) = self.parse_and_migrate_zed_settings::<UserSettingsContent>(
-            user_settings_content,
-            SettingsFile::User,
-        );
-
-        if let Some(settings) = settings {
-            self.user_settings = Some(settings);
-            self.recompute_values(None, cx);
-        }
-        return parse_result;
-    }
-
     /// Sets the global settings via a JSON string.
     #[must_use]
     pub fn set_global_settings(
@@ -805,218 +609,12 @@ impl SettingsStore {
         Ok(())
     }
 
-    /// Add or remove a set of local settings via a JSON string.
-    pub fn set_local_settings(
-        &mut self,
-        root_id: WorktreeId,
-        directory_path: Arc<RelPath>,
-        kind: LocalSettingsKind,
-        settings_content: Option<&str>,
-        cx: &mut App,
-    ) -> std::result::Result<(), InvalidSettingsError> {
-        let mut zed_settings_changed = false;
-        match (
-            kind,
-            settings_content
-                .map(|content| content.trim())
-                .filter(|content| !content.is_empty()),
-        ) {
-            (LocalSettingsKind::Tasks, _) => {
-                return Err(InvalidSettingsError::Tasks {
-                    message: "Attempted to submit tasks into the settings store".to_string(),
-                    path: directory_path
-                        .join(RelPath::unix(task_file_name()).unwrap())
-                        .as_std_path()
-                        .to_path_buf(),
-                });
-            }
-            (LocalSettingsKind::Debug, _) => {
-                return Err(InvalidSettingsError::Debug {
-                    message: "Attempted to submit debugger config into the settings store"
-                        .to_string(),
-                    path: directory_path
-                        .join(RelPath::unix(task_file_name()).unwrap())
-                        .as_std_path()
-                        .to_path_buf(),
-                });
-            }
-            (LocalSettingsKind::Settings, None) => {
-                zed_settings_changed = self
-                    .local_settings
-                    .remove(&(root_id, directory_path.clone()))
-                    .is_some();
-                self.file_errors
-                    .remove(&SettingsFile::Project((root_id, directory_path.clone())));
-            }
-            (LocalSettingsKind::Editorconfig, None) => {
-                self.raw_editorconfig_settings
-                    .remove(&(root_id, directory_path.clone()));
-            }
-            (LocalSettingsKind::Settings, Some(settings_contents)) => {
-                // let (new_settings, parse_result) = self
-                //     .parse_and_migrate_zed_settings::<ProjectSettingsContent>(
-                //         settings_contents,
-                //         SettingsFile::Project((root_id, directory_path.clone())),
-                //     );
-                // match parse_result.parse_status {
-                //     ParseStatus::Success => Ok(()),
-                //     ParseStatus::Failed { error } => Err(InvalidSettingsError::LocalSettings {
-                //         path: directory_path.join(local_settings_file_relative_path()),
-                //         message: error,
-                //     }),
-                // }?;
-                // if let Some(new_settings) = new_settings {
-                //     match self.local_settings.entry((root_id, directory_path.clone())) {
-                //         btree_map::Entry::Vacant(v) => {
-                //             v.insert(SettingsContent {
-                //                 project: new_settings,
-                //                 ..Default::default()
-                //             });
-                //             zed_settings_changed = true;
-                //         }
-                //         btree_map::Entry::Occupied(mut o) => {
-                //             if &o.get().project != &new_settings {
-                //                 o.insert(SettingsContent {
-                //                     project: new_settings,
-                //                     ..Default::default()
-                //                 });
-                //                 zed_settings_changed = true;
-                //             }
-                //         }
-                //     }
-                // }
-            }
-            (LocalSettingsKind::Editorconfig, Some(editorconfig_contents)) => {
-                match self
-                    .raw_editorconfig_settings
-                    .entry((root_id, directory_path.clone()))
-                {
-                    btree_map::Entry::Vacant(v) => match editorconfig_contents.parse() {
-                        Ok(new_contents) => {
-                            v.insert((editorconfig_contents.to_owned(), Some(new_contents)));
-                        }
-                        Err(e) => {
-                            v.insert((editorconfig_contents.to_owned(), None));
-                            return Err(InvalidSettingsError::Editorconfig {
-                                message: e.to_string(),
-                                path: directory_path
-                                    .join(RelPath::unix(EDITORCONFIG_NAME).unwrap()),
-                            });
-                        }
-                    },
-                    btree_map::Entry::Occupied(mut o) => {
-                        if o.get().0 != editorconfig_contents {
-                            match editorconfig_contents.parse() {
-                                Ok(new_contents) => {
-                                    o.insert((
-                                        editorconfig_contents.to_owned(),
-                                        Some(new_contents),
-                                    ));
-                                }
-                                Err(e) => {
-                                    o.insert((editorconfig_contents.to_owned(), None));
-                                    return Err(InvalidSettingsError::Editorconfig {
-                                        message: e.to_string(),
-                                        path: directory_path
-                                            .join(RelPath::unix(EDITORCONFIG_NAME).unwrap()),
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        };
-
-        if zed_settings_changed {
-            self.recompute_values(Some((root_id, &directory_path)), cx);
-        }
-        Ok(())
-    }
-
-    pub fn set_extension_settings(
-        &mut self,
-        content: ExtensionsSettingsContent,
-        cx: &mut App,
-    ) -> Result<()> {
-        self.extension_settings = Some(Box::new(SettingsContent {
-            // project: ProjectSettingsContent {
-            //     all_languages: content.all_languages,
-            //     ..Default::default()
-            // },
-            ..Default::default()
-        }));
-        self.recompute_values(None, cx);
-        Ok(())
-    }
-
-    /// Add or remove a set of local settings via a JSON string.
-    pub fn clear_local_settings(&mut self, root_id: WorktreeId, cx: &mut App) -> Result<()> {
-        self.local_settings
-            .retain(|(worktree_id, _), _| worktree_id != &root_id);
-        self.recompute_values(Some((root_id, RelPath::empty())), cx);
-        Ok(())
-    }
-
-    pub fn local_settings(
-        &self,
-        root_id: WorktreeId,
-    ) -> impl '_ + Iterator<Item = (Arc<RelPath>, &ProjectSettingsContent)> {
-        self.local_settings
-            .range(
-                (root_id, RelPath::empty().into())
-                    ..(
-                        WorktreeId::from_usize(root_id.to_usize() + 1),
-                        RelPath::empty().into(),
-                    ),
-            )
-            .map(|((_, path), content)| (path.clone(), &content.project))
-    }
-
-    pub fn local_editorconfig_settings(
-        &self,
-        root_id: WorktreeId,
-    ) -> impl '_ + Iterator<Item = (Arc<RelPath>, String, Option<Editorconfig>)> {
-        self.raw_editorconfig_settings
-            .range(
-                (root_id, RelPath::empty().into())
-                    ..(
-                        WorktreeId::from_usize(root_id.to_usize() + 1),
-                        RelPath::empty().into(),
-                    ),
-            )
-            .map(|((_, path), (content, parsed_content))| {
-                (path.clone(), content.clone(), parsed_content.clone())
-            })
-    }
-
     pub fn json_schema(&self, params: &SettingsJsonSchemaParams) -> Value {
         let mut generator = schemars::generate::SchemaSettings::draft2019_09()
             .with_transform(DefaultDenyUnknownFields)
             .into_generator();
 
         UserSettingsContent::json_schema(&mut generator);
-
-        let language_settings_content_ref = generator
-            .subschema_for::<LanguageSettingsContent>()
-            .to_value();
-
-        replace_subschema::<LanguageToSettingsMap>(&mut generator, || {
-            json_schema!({
-                "type": "object",
-                "properties": params
-                    .language_names
-                    .iter()
-                    .map(|name| {
-                        (
-                            name.clone(),
-                            language_settings_content_ref.clone(),
-                        )
-                    })
-                    .collect::<serde_json::Map<_, _>>(),
-                "errorMessage": "No language with this name is installed."
-            })
-        });
 
         replace_subschema::<FontFamilyName>(&mut generator, || {
             json_schema!({
@@ -1044,14 +642,10 @@ impl SettingsStore {
             .to_value()
     }
 
-    fn recompute_values(
-        &mut self,
-        changed_local_path: Option<(WorktreeId, &RelPath)>,
-        cx: &mut App,
-    ) {
+    fn recompute_values(&mut self, changed_local_path: Option<(&RelPath)>, cx: &mut App) {
         // Reload the global and local values for every setting.
         let mut project_settings_stack = Vec::<SettingsContent>::new();
-        let mut paths_stack = Vec::<Option<(WorktreeId, &RelPath)>>::new();
+        let mut paths_stack = Vec::<Option<(&RelPath)>>::new();
 
         if changed_local_path.is_none() {
             let mut merged = self.default_settings.as_ref().clone();
@@ -1061,82 +655,10 @@ impl SettingsStore {
                 merged.merge_from(&user_settings.content);
                 merged.merge_from_option(user_settings.for_release_channel());
                 merged.merge_from_option(user_settings.for_os());
-                merged.merge_from_option(user_settings.for_profile(cx));
             }
             merged.merge_from_option(self.server_settings.as_deref());
             self.merged_settings = Rc::new(merged);
-
-            for setting_value in self.setting_values.values_mut() {
-                let value = setting_value.from_settings(&self.merged_settings);
-                setting_value.set_global_value(value);
-            }
         }
-
-        for ((root_id, directory_path), local_settings) in &self.local_settings {
-            // Build a stack of all of the local values for that setting.
-            while let Some(prev_entry) = paths_stack.last() {
-                if let Some((prev_root_id, prev_path)) = prev_entry
-                    && (root_id != prev_root_id || !directory_path.starts_with(prev_path))
-                {
-                    paths_stack.pop();
-                    project_settings_stack.pop();
-                    continue;
-                }
-                break;
-            }
-
-            paths_stack.push(Some((*root_id, directory_path.as_ref())));
-            let mut merged_local_settings = if let Some(deepest) = project_settings_stack.last() {
-                (*deepest).clone()
-            } else {
-                self.merged_settings.as_ref().clone()
-            };
-            merged_local_settings.merge_from(local_settings);
-
-            project_settings_stack.push(merged_local_settings);
-
-            // If a local settings file changed, then avoid recomputing local
-            // settings for any path outside of that directory.
-            if changed_local_path.is_some_and(|(changed_root_id, changed_local_path)| {
-                *root_id != changed_root_id || !directory_path.starts_with(changed_local_path)
-            }) {
-                continue;
-            }
-
-            for setting_value in self.setting_values.values_mut() {
-                let value = setting_value.from_settings(&project_settings_stack.last().unwrap());
-                setting_value.set_local_value(*root_id, directory_path.clone(), value);
-            }
-        }
-    }
-
-    pub fn editorconfig_properties(
-        &self,
-        for_worktree: WorktreeId,
-        for_path: &RelPath,
-    ) -> Option<EditorconfigProperties> {
-        let mut properties = EditorconfigProperties::new();
-
-        for (directory_with_config, _, parsed_editorconfig) in
-            self.local_editorconfig_settings(for_worktree)
-        {
-            if !for_path.starts_with(&directory_with_config) {
-                properties.use_fallbacks();
-                return Some(properties);
-            }
-            let parsed_editorconfig = parsed_editorconfig?;
-            if parsed_editorconfig.is_root {
-                properties = EditorconfigProperties::new();
-            }
-            for section in parsed_editorconfig.sections {
-                section
-                    .apply_to(&mut properties, for_path.as_std_path())
-                    .log_err()?;
-            }
-        }
-
-        properties.use_fallbacks();
-        Some(properties)
     }
 
     pub fn resettable(&self) -> bool {
@@ -1266,17 +788,8 @@ impl std::error::Error for InvalidSettingsError {}
 impl Debug for SettingsStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SettingsStore")
-            .field(
-                "types",
-                &self
-                    .setting_values
-                    .values()
-                    .map(|value| value.setting_type_name())
-                    .collect::<Vec<_>>(),
-            )
             .field("default_settings", &self.default_settings)
             .field("user_settings", &self.user_settings)
-            .field("local_settings", &self.local_settings)
             .finish_non_exhaustive()
     }
 }
@@ -1290,17 +803,17 @@ impl<T: Settings> AnySettingValue for SettingValue<T> {
         type_name::<T>()
     }
 
-    fn all_local_values(&self) -> Vec<(WorktreeId, Arc<RelPath>, &dyn Any)> {
+    fn all_local_values(&self) -> Vec<(Arc<RelPath>, &dyn Any)> {
         self.local_values
             .iter()
-            .map(|(id, path, value)| (*id, path.clone(), value as _))
+            .map(|(path, value)| (path.clone(), value as _))
             .collect()
     }
 
     fn value_for_path(&self, path: Option<SettingsLocation>) -> &dyn Any {
-        if let Some(SettingsLocation { worktree_id, path }) = path {
-            for (settings_root_id, settings_path, value) in self.local_values.iter().rev() {
-                if worktree_id == *settings_root_id && path.starts_with(settings_path) {
+        if let Some(SettingsLocation { path }) = path {
+            for (settings_path, value) in self.local_values.iter().rev() {
+                if path.starts_with(settings_path) {
                     return value;
                 }
             }
@@ -1315,583 +828,11 @@ impl<T: Settings> AnySettingValue for SettingValue<T> {
         self.global_value = Some(*value.downcast().unwrap());
     }
 
-    fn set_local_value(&mut self, root_id: WorktreeId, path: Arc<RelPath>, value: Box<dyn Any>) {
+    fn set_local_value(&mut self, path: Arc<RelPath>, value: Box<dyn Any>) {
         let value = *value.downcast().unwrap();
-        match self
-            .local_values
-            .binary_search_by_key(&(root_id, &path), |e| (e.0, &e.1))
-        {
-            Ok(ix) => self.local_values[ix].2 = value,
-            Err(ix) => self.local_values.insert(ix, (root_id, path, value)),
+        match self.local_values.binary_search_by_key(&(&path), |e| &e.0) {
+            Ok(ix) => self.local_values[ix].1 = value,
+            Err(ix) => self.local_values.insert(ix, (path, value)),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::num::NonZeroU32;
-
-    use crate::{
-        ClosePosition, ItemSettingsContent, default_settings,
-        settings_content::LanguageSettingsContent, test_settings,
-    };
-
-    use super::*;
-    use unindent::Unindent;
-    use util::rel_path::rel_path;
-
-    #[derive(Debug, PartialEq)]
-    struct AutoUpdateSetting {
-        auto_update: bool,
-    }
-
-    impl Settings for AutoUpdateSetting {
-        fn from_settings(content: &SettingsContent) -> Self {
-            AutoUpdateSetting {
-                auto_update: content.auto_update.unwrap(),
-            }
-        }
-    }
-
-    #[derive(Debug, PartialEq)]
-    struct ItemSettings {
-        close_position: ClosePosition,
-        git_status: bool,
-    }
-
-    impl Settings for ItemSettings {
-        fn from_settings(content: &SettingsContent) -> Self {
-            let content = content.tabs.clone().unwrap();
-            ItemSettings {
-                close_position: content.close_position.unwrap(),
-                git_status: content.git_status.unwrap(),
-            }
-        }
-    }
-
-    #[derive(Debug, PartialEq)]
-    struct DefaultLanguageSettings {
-        tab_size: NonZeroU32,
-        preferred_line_length: u32,
-    }
-
-    impl Settings for DefaultLanguageSettings {
-        fn from_settings(content: &SettingsContent) -> Self {
-            let content = &content.project.all_languages.defaults;
-            DefaultLanguageSettings {
-                tab_size: content.tab_size.unwrap(),
-                preferred_line_length: content.preferred_line_length.unwrap(),
-            }
-        }
-    }
-
-    #[derive(Debug, PartialEq)]
-    struct ThemeSettings {
-        buffer_font_family: FontFamilyName,
-        buffer_font_fallbacks: Vec<FontFamilyName>,
-    }
-
-    impl Settings for ThemeSettings {
-        fn from_settings(content: &SettingsContent) -> Self {
-            let content = content.theme.clone();
-            ThemeSettings {
-                buffer_font_family: content.buffer_font_family.unwrap(),
-                buffer_font_fallbacks: content.buffer_font_fallbacks.unwrap(),
-            }
-        }
-    }
-
-    #[gpui::test]
-    fn test_settings_store_basic(cx: &mut App) {
-        let mut store = SettingsStore::new(cx, &default_settings());
-        store.register_setting::<AutoUpdateSetting>();
-        store.register_setting::<ItemSettings>();
-        store.register_setting::<DefaultLanguageSettings>();
-
-        assert_eq!(
-            store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: true }
-        );
-        assert_eq!(
-            store.get::<ItemSettings>(None).close_position,
-            ClosePosition::Right
-        );
-
-        store
-            .set_user_settings(
-                r#"{
-                    "auto_update": false,
-                    "tabs": {
-                      "close_position": "left"
-                    }
-                }"#,
-                cx,
-            )
-            .unwrap();
-
-        assert_eq!(
-            store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: false }
-        );
-        assert_eq!(
-            store.get::<ItemSettings>(None).close_position,
-            ClosePosition::Left
-        );
-
-        store
-            .set_local_settings(
-                WorktreeId::from_usize(1),
-                rel_path("root1").into(),
-                LocalSettingsKind::Settings,
-                Some(r#"{ "tab_size": 5 }"#),
-                cx,
-            )
-            .unwrap();
-        store
-            .set_local_settings(
-                WorktreeId::from_usize(1),
-                rel_path("root1/subdir").into(),
-                LocalSettingsKind::Settings,
-                Some(r#"{ "preferred_line_length": 50 }"#),
-                cx,
-            )
-            .unwrap();
-
-        store
-            .set_local_settings(
-                WorktreeId::from_usize(1),
-                rel_path("root2").into(),
-                LocalSettingsKind::Settings,
-                Some(r#"{ "tab_size": 9, "auto_update": true}"#),
-                cx,
-            )
-            .unwrap();
-
-        assert_eq!(
-            store.get::<DefaultLanguageSettings>(Some(SettingsLocation {
-                worktree_id: WorktreeId::from_usize(1),
-                path: rel_path("root1/something"),
-            })),
-            &DefaultLanguageSettings {
-                preferred_line_length: 80,
-                tab_size: 5.try_into().unwrap(),
-            }
-        );
-        assert_eq!(
-            store.get::<DefaultLanguageSettings>(Some(SettingsLocation {
-                worktree_id: WorktreeId::from_usize(1),
-                path: rel_path("root1/subdir/something"),
-            })),
-            &DefaultLanguageSettings {
-                preferred_line_length: 50,
-                tab_size: 5.try_into().unwrap(),
-            }
-        );
-        assert_eq!(
-            store.get::<DefaultLanguageSettings>(Some(SettingsLocation {
-                worktree_id: WorktreeId::from_usize(1),
-                path: rel_path("root2/something"),
-            })),
-            &DefaultLanguageSettings {
-                preferred_line_length: 80,
-                tab_size: 9.try_into().unwrap(),
-            }
-        );
-        assert_eq!(
-            store.get::<AutoUpdateSetting>(Some(SettingsLocation {
-                worktree_id: WorktreeId::from_usize(1),
-                path: rel_path("root2/something")
-            })),
-            &AutoUpdateSetting { auto_update: false }
-        );
-    }
-
-    #[gpui::test]
-    fn test_setting_store_assign_json_before_register(cx: &mut App) {
-        let mut store = SettingsStore::new(cx, &test_settings());
-        store
-            .set_user_settings(r#"{ "auto_update": false }"#, cx)
-            .unwrap();
-        store.register_setting::<AutoUpdateSetting>();
-
-        assert_eq!(
-            store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: false }
-        );
-    }
-
-    #[track_caller]
-    fn check_settings_update(
-        store: &mut SettingsStore,
-        old_json: String,
-        update: fn(&mut SettingsContent),
-        expected_new_json: String,
-        cx: &mut App,
-    ) {
-        store.set_user_settings(&old_json, cx).ok();
-        let edits = store.edits_for_update(&old_json, update);
-        let mut new_json = old_json;
-        for (range, replacement) in edits.into_iter() {
-            new_json.replace_range(range, &replacement);
-        }
-        pretty_assertions::assert_eq!(new_json, expected_new_json);
-    }
-
-    #[gpui::test]
-    fn test_setting_store_update(cx: &mut App) {
-        let mut store = SettingsStore::new(cx, &test_settings());
-
-        // entries added and updated
-        check_settings_update(
-            &mut store,
-            r#"{
-                "languages": {
-                    "JSON": {
-                        "auto_indent": true
-                    }
-                }
-            }"#
-            .unindent(),
-            |settings| {
-                settings
-                    .languages_mut()
-                    .get_mut("JSON")
-                    .unwrap()
-                    .auto_indent = Some(false);
-
-                settings.languages_mut().insert(
-                    "Rust".into(),
-                    LanguageSettingsContent {
-                        auto_indent: Some(true),
-                        ..Default::default()
-                    },
-                );
-            },
-            r#"{
-                "languages": {
-                    "Rust": {
-                        "auto_indent": true
-                    },
-                    "JSON": {
-                        "auto_indent": false
-                    }
-                }
-            }"#
-            .unindent(),
-            cx,
-        );
-
-        // entries removed
-        check_settings_update(
-            &mut store,
-            r#"{
-                "languages": {
-                    "Rust": {
-                        "language_setting_2": true
-                    },
-                    "JSON": {
-                        "language_setting_1": false
-                    }
-                }
-            }"#
-            .unindent(),
-            |settings| {
-                settings.languages_mut().remove("JSON").unwrap();
-            },
-            r#"{
-                "languages": {
-                    "Rust": {
-                        "language_setting_2": true
-                    }
-                }
-            }"#
-            .unindent(),
-            cx,
-        );
-
-        check_settings_update(
-            &mut store,
-            r#"{
-                "languages": {
-                    "Rust": {
-                        "language_setting_2": true
-                    },
-                    "JSON": {
-                        "language_setting_1": false
-                    }
-                }
-            }"#
-            .unindent(),
-            |settings| {
-                settings.languages_mut().remove("Rust").unwrap();
-            },
-            r#"{
-                "languages": {
-                    "JSON": {
-                        "language_setting_1": false
-                    }
-                }
-            }"#
-            .unindent(),
-            cx,
-        );
-
-        // weird formatting
-        check_settings_update(
-            &mut store,
-            r#"{
-                "tabs":   { "close_position": "left", "name": "Max"  }
-                }"#
-            .unindent(),
-            |settings| {
-                settings.tabs.as_mut().unwrap().close_position = Some(ClosePosition::Left);
-            },
-            r#"{
-                "tabs":   { "close_position": "left", "name": "Max"  }
-                }"#
-            .unindent(),
-            cx,
-        );
-
-        // single-line formatting, other keys
-        check_settings_update(
-            &mut store,
-            r#"{ "one": 1, "two": 2 }"#.to_owned(),
-            |settings| settings.auto_update = Some(true),
-            r#"{ "auto_update": true, "one": 1, "two": 2 }"#.to_owned(),
-            cx,
-        );
-
-        // empty object
-        check_settings_update(
-            &mut store,
-            r#"{
-                "tabs": {}
-            }"#
-            .unindent(),
-            |settings| settings.tabs.as_mut().unwrap().close_position = Some(ClosePosition::Left),
-            r#"{
-                "tabs": {
-                    "close_position": "left"
-                }
-            }"#
-            .unindent(),
-            cx,
-        );
-
-        // no content
-        check_settings_update(
-            &mut store,
-            r#""#.unindent(),
-            |settings| {
-                settings.tabs = Some(ItemSettingsContent {
-                    git_status: Some(true),
-                    ..Default::default()
-                })
-            },
-            r#"{
-              "tabs": {
-                "git_status": true
-              }
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-
-        check_settings_update(
-            &mut store,
-            r#"{
-            }
-            "#
-            .unindent(),
-            |settings| settings.title_bar.get_or_insert_default().show_branch_name = Some(true),
-            r#"{
-              "title_bar": {
-                "show_branch_name": true
-              }
-            }
-            "#
-            .unindent(),
-            cx,
-        );
-    }
-
-    #[gpui::test]
-    fn test_update_git_settings(cx: &mut App) {
-        let store = SettingsStore::new(cx, &test_settings());
-
-        let actual = store.new_text_for_update("{}".to_string(), |current| {
-            current
-                .git
-                .get_or_insert_default()
-                .inline_blame
-                .get_or_insert_default()
-                .enabled = Some(true);
-        });
-        pretty_assertions::assert_str_eq!(
-            actual,
-            r#"{
-              "git": {
-                "inline_blame": {
-                  "enabled": true
-                }
-              }
-            }
-            "#
-            .unindent()
-        );
-    }
-
-    #[gpui::test]
-    fn test_global_settings(cx: &mut App) {
-        let mut store = SettingsStore::new(cx, &test_settings());
-        store.register_setting::<ItemSettings>();
-
-        // Set global settings - these should override defaults but not user settings
-        store
-            .set_global_settings(
-                r#"{
-                    "tabs": {
-                        "close_position": "right",
-                        "git_status": true,
-                    }
-                }"#,
-                cx,
-            )
-            .unwrap();
-
-        // Before user settings, global settings should apply
-        assert_eq!(
-            store.get::<ItemSettings>(None),
-            &ItemSettings {
-                close_position: ClosePosition::Right,
-                git_status: true,
-            }
-        );
-
-        // Set user settings - these should override both defaults and global
-        store
-            .set_user_settings(
-                r#"{
-                    "tabs": {
-                        "close_position": "left"
-                    }
-                }"#,
-                cx,
-            )
-            .unwrap();
-
-        // User settings should override global settings
-        assert_eq!(
-            store.get::<ItemSettings>(None),
-            &ItemSettings {
-                close_position: ClosePosition::Left,
-                git_status: true, // Staff from global settings
-            }
-        );
-    }
-
-    #[gpui::test]
-    fn test_get_value_for_field_basic(cx: &mut App) {
-        let mut store = SettingsStore::new(cx, &test_settings());
-        store.register_setting::<DefaultLanguageSettings>();
-
-        store
-            .set_user_settings(r#"{"preferred_line_length": 0}"#, cx)
-            .unwrap();
-        let local = (WorktreeId::from_usize(0), RelPath::empty().into_arc());
-        store
-            .set_local_settings(
-                local.0,
-                local.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{}"#),
-                cx,
-            )
-            .unwrap();
-
-        fn get(content: &SettingsContent) -> Option<&u32> {
-            content
-                .project
-                .all_languages
-                .defaults
-                .preferred_line_length
-                .as_ref()
-        }
-
-        let default_value = *get(&store.default_settings).unwrap();
-
-        assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local.clone()), get),
-            (SettingsFile::User, Some(&0))
-        );
-        assert_eq!(
-            store.get_value_from_file(SettingsFile::User, get),
-            (SettingsFile::User, Some(&0))
-        );
-        store.set_user_settings(r#"{}"#, cx).unwrap();
-        assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local.clone()), get),
-            (SettingsFile::Default, Some(&default_value))
-        );
-        store
-            .set_local_settings(
-                local.0,
-                local.1.clone(),
-                LocalSettingsKind::Settings,
-                Some(r#"{"preferred_line_length": 80}"#),
-                cx,
-            )
-            .unwrap();
-        assert_eq!(
-            store.get_value_from_file(SettingsFile::Project(local.clone()), get),
-            (SettingsFile::Project(local), Some(&80))
-        );
-        assert_eq!(
-            store.get_value_from_file(SettingsFile::User, get),
-            (SettingsFile::Default, Some(&default_value))
-        );
-    }
-
-    #[test]
-    fn test_file_ord() {
-        let wt0_root =
-            SettingsFile::Project((WorktreeId::from_usize(0), RelPath::empty().into_arc()));
-        let wt0_child1 =
-            SettingsFile::Project((WorktreeId::from_usize(0), rel_path("child1").into_arc()));
-        let wt0_child2 =
-            SettingsFile::Project((WorktreeId::from_usize(0), rel_path("child2").into_arc()));
-
-        let wt1_root =
-            SettingsFile::Project((WorktreeId::from_usize(1), RelPath::empty().into_arc()));
-        let wt1_subdir =
-            SettingsFile::Project((WorktreeId::from_usize(1), rel_path("subdir").into_arc()));
-
-        let mut files = vec![
-            &wt1_root,
-            &SettingsFile::Default,
-            &wt0_root,
-            &wt1_subdir,
-            &wt0_child2,
-            &SettingsFile::Server,
-            &wt0_child1,
-            &SettingsFile::User,
-        ];
-
-        files.sort();
-        pretty_assertions::assert_eq!(
-            files,
-            vec![
-                &wt0_child2,
-                &wt0_child1,
-                &wt0_root,
-                &wt1_subdir,
-                &wt1_root,
-                &SettingsFile::Server,
-                &SettingsFile::User,
-                &SettingsFile::Default,
-            ]
-        )
     }
 }

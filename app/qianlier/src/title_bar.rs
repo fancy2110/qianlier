@@ -28,8 +28,6 @@ impl AppTitleBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        app_menus::init(title, cx);
-
         let font_size_selector = cx.new(|cx| FontSizeSelector::new(window, cx));
         let service_switch = cx.new(|cx| ServiceSwitch::new(window, cx));
 

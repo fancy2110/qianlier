@@ -1,5 +1,5 @@
 use crate::config::{ACCESS_LOG_FILE, SYSTEM_LOG_FILE};
-use proxy::log_event_names;
+use proxy::define::log_event_names;
 use std::str::FromStr;
 use tracing_subscriber::{filter::filter_fn, fmt, prelude::*};
 
