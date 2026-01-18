@@ -2,7 +2,6 @@ mod app_menus;
 mod config;
 mod container;
 mod home;
-mod indicator_story;
 pub mod log;
 mod model;
 mod service;
@@ -14,11 +13,10 @@ use actions::*;
 use gpui::{
     Action, AnyElement, App, AppContext, Bounds, Div, Entity, Global, IntoElement, KeyBinding,
     ParentElement, Pixels, RenderOnce, SharedString, Size, StyleRefinement, Styled,
-    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, point, px, rems, size,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    point, px, rems, size,
 };
 
-use release_channel::ReleaseChannel;
 use serde::{Deserialize, Serialize};
 
 use gpui_component::{
@@ -29,9 +27,7 @@ use gpui_component::{
     scroll::ScrollbarShow,
 };
 use settings::AppSettings;
-use tracing::{debug, error, info};
-use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
-use util::ResultExt;
+use tracing::error;
 
 use crate::{
     container::Container, log::init_logger, service::Service, ui::settings_window::SettingsWindow,
@@ -141,7 +137,7 @@ fn open_settings_editor(cx: &mut App) {
 
     if let Some(existing_window) = existing_window {
         existing_window
-            .update(cx, |settings_window, window, cx| {
+            .update(cx, |_, window, _| {
                 // settings_window.original_window = Some(workspace_handle);
                 window.activate_window();
                 // if let Some(path) = path {
@@ -252,7 +248,7 @@ pub fn init(cx: &mut App) {
         open_settings_editor(cx);
     });
 
-    register_panel(cx, APP_NAME, |_, _, info, window, cx| {
+    register_panel(cx, APP_NAME, |_, _, _, window, cx| {
         let view = cx.new(|cx| {
             let container = Container::new(APP_NAME, window, cx);
 
@@ -347,38 +343,7 @@ impl RenderOnce for StorySection {
     }
 }
 
-pub(crate) fn section(title: impl Into<SharedString>) -> StorySection {
-    StorySection {
-        title: title.into(),
-        sub_title: vec![],
-        base: h_flex()
-            .flex_wrap()
-            .justify_center()
-            .items_center()
-            .w_full()
-            .gap_4(),
-        children: vec![],
-    }
-}
-
 #[derive(Debug)]
 pub enum ContainerEvent {
     Close,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct StoryState {
-    pub story_klass: SharedString,
-}
-
-impl StoryState {
-    fn to_value(&self) -> serde_json::Value {
-        serde_json::json!({
-            "story_klass": self.story_klass,
-        })
-    }
-
-    fn from_value(value: serde_json::Value) -> Self {
-        serde_json::from_value(value).unwrap()
-    }
 }

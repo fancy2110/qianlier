@@ -1,17 +1,16 @@
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Context, Element as _, Entity, EventEmitter,
-    Focusable, Hsla, InteractiveElement, IntoElement, ParentElement as _, Pixels, Render,
-    SharedString, Styled as _, Window, div, px,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, EventEmitter, Focusable, Hsla,
+    InteractiveElement, IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _,
+    Window, div, px,
 };
 use gpui_component::{
     ActiveTheme, IconName, Root, WindowExt as _,
     button::Button,
     dock::{Panel, PanelControl, PanelEvent, PanelInfo, PanelState, TitleStyle},
-    notification::Notification,
     v_flex,
 };
 
-use crate::{AppState, ContainerEvent, StoryState, home::Home, title_bar::AppTitleBar};
+use crate::{AppState, ContainerEvent, home::Home, title_bar::AppTitleBar};
 
 pub struct Container {
     pub focus_handle: gpui::FocusHandle,
@@ -148,11 +147,7 @@ impl Panel for Container {
     }
 
     fn dump(&self, _cx: &App) -> PanelState {
-        let mut state = PanelState::new(self);
-        let story_state = StoryState {
-            story_klass: "test".into(), // story_klass: self.story_klass.clone().unwrap(),
-        };
-        state.info = PanelInfo::panel(story_state.to_value());
+        let state: PanelState = PanelState::new(self);
         state
     }
 }

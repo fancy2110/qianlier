@@ -1,11 +1,10 @@
 use gpui::{
-    App, AppContext, Axis, Context, Element as _, Entity, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, SharedString, StyleRefinement, Styled as _, Window, WindowHandle, div,
+    AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
+    Styled as _, Window, WindowHandle, div,
 };
 use gpui_component::{
     Sizable as _, Size, TitleBar,
     group_box::GroupBoxVariant,
-    input::InputState,
     setting::{SettingPage, Settings},
     v_flex,
 };
