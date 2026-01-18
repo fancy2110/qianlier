@@ -7,7 +7,6 @@ pub use project::*;
 pub use theme::*;
 
 use collections::{HashMap, IndexMap};
-use gpui::{App, SharedString};
 use release_channel::ReleaseChannel;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

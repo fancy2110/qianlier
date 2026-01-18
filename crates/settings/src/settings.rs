@@ -1,4 +1,3 @@
-mod editable_setting_control;
 mod fallible_options;
 mod keymap_file;
 pub mod merge_from;
@@ -16,16 +15,15 @@ pub mod private {
     pub use inventory;
 }
 
-use gpui::{App, Global};
+use gpui::App;
 use rust_embed::RustEmbed;
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
-    fmt, str,
+    str,
 };
 use util::asset_str;
 
-pub use editable_setting_control::*;
 pub use keymap_file::{
     KeyBindingValidator, KeyBindingValidatorRegistration, KeybindSource, KeybindUpdateOperation,
     KeybindUpdateTarget, KeymapFile, KeymapFileLoadResult,

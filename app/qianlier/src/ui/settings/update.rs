@@ -1,4 +1,4 @@
-use gpui::{App, AppContext};
+use gpui::{App, AppContext, ReadGlobal};
 use gpui_component::setting::{SettingField, SettingGroup, SettingItem, SettingPage};
 use settings::{AppSettings, SettingsStore};
 
@@ -15,7 +15,10 @@ impl SettingsWindow {
                 SettingItem::new(
                     "Enable Notifications",
                     SettingField::switch(
-                        |cx: &App| AppSettings::global(cx).notifications_enabled,
+                        |cx: &App| {
+                            let settings = AppSettings::global(cx);
+                            settings.notifications_enabled
+                        },
                         |val: bool, cx: &mut App| {
                             AppSettings::global_mut(cx).notifications_enabled = val;
                         },

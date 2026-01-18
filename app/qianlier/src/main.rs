@@ -39,7 +39,7 @@ fn main() {
 
     app.on_open_urls({
         // let open_listener = open_listener.clone();
-        move |urls| {
+        move |_| {
             // open_listener.open(RawOpenRequest {
             // urls,
             // diff_paths: Vec::new(),
@@ -47,7 +47,7 @@ fn main() {
             // })
         }
     });
-    app.on_reopen(move |cx| {
+    app.on_reopen(move |_| {
         debug!("on app reopen");
         // if let Some(app_state) = AppState::try_global(cx).and_then(|app_state| app_state.upgrade())
         // {
@@ -70,7 +70,7 @@ fn main() {
         Qianlier::init(cx);
 
         let (mut tx, rx) = watch::channel(None);
-        cx.observe_global::<SettingsStore>(move |cx| {
+        cx.observe_global::<SettingsStore>(move |_| {
             // let settings = &ProjectSettings::get_global(cx).node;
             info!("on settings store changed");
 
@@ -78,9 +78,11 @@ fn main() {
         })
         .detach();
 
-        SettingsStore::update_global(cx, |store, cx| {
+        SettingsStore::update_global(cx, |_, _| {
             info!("on settings store updated");
         });
+
+        let settings = SettingsStore::global(cx);
 
         Qianlier::create_new_window_with_size(APP_NAME, None, cx);
     });

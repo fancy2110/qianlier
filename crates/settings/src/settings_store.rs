@@ -130,16 +130,13 @@ pub struct SettingsLocation<'a> {
     pub path: &'a RelPath,
 }
 
+///
 pub struct SettingsStore {
     default_settings: Rc<SettingsContent>,
     user_settings: Option<UserSettingsContent>,
     global_settings: Option<Box<SettingsContent>>,
-
-    extension_settings: Option<Box<SettingsContent>>,
     server_settings: Option<Box<SettingsContent>>,
-
     merged_settings: Rc<SettingsContent>,
-
     _setting_file_updates: Task<()>,
     setting_file_updates_tx:
         mpsc::UnboundedSender<Box<dyn FnOnce(AsyncApp) -> LocalBoxFuture<'static, Result<()>>>>,
@@ -218,8 +215,6 @@ impl SettingsStore {
             global_settings: None,
             server_settings: None,
             user_settings: None,
-            extension_settings: None,
-
             merged_settings: default_settings,
             setting_file_updates_tx,
             _setting_file_updates: cx.spawn(async move |cx| {
@@ -642,14 +637,10 @@ impl SettingsStore {
             .to_value()
     }
 
-    fn recompute_values(&mut self, changed_local_path: Option<(&RelPath)>, cx: &mut App) {
+    fn recompute_values(&mut self, changed_local_path: Option<&RelPath>, _: &mut App) {
         // Reload the global and local values for every setting.
-        let mut project_settings_stack = Vec::<SettingsContent>::new();
-        let mut paths_stack = Vec::<Option<(&RelPath)>>::new();
-
         if changed_local_path.is_none() {
             let mut merged = self.default_settings.as_ref().clone();
-            merged.merge_from_option(self.extension_settings.as_deref());
             merged.merge_from_option(self.global_settings.as_deref());
             if let Some(user_settings) = self.user_settings.as_ref() {
                 merged.merge_from(&user_settings.content);
