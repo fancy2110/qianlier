@@ -11,6 +11,7 @@ use util::ResultExt;
 
 pub static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
+
 /// 程序入口, 负责初始化整个APP
 fn main() {
     let version = option_env!("ZED_BUILD_ID");

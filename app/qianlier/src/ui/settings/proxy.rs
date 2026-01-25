@@ -4,9 +4,10 @@ use gpui::{
 };
 use gpui_component::{
     Sizable, h_flex,
-    input::{Input, InputEvent, InputState, NumberInputEvent, StepAction},
+    input::{Input, InputEvent, InputState},
     setting::{RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage},
 };
+use tracing::debug;
 
 use crate::ui::settings_window::SettingsWindow;
 
@@ -18,6 +19,7 @@ pub struct ProxySettings {
 struct State {
     input: Entity<InputState>,
     initial_value: u32,
+    last_value: u32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -27,11 +29,7 @@ impl ProxySettings {
         let port_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("8080")
-                .validate(|s, _| {
-                    s.parse::<u32>()
-                        .is_ok_and(|value| value >= 1024 && value <= 65535)
-                })
-                .placeholder("validate to limit float number.")
+                .validate(|s, _| s.parse::<u32>().is_ok_and(|value| value <= 65535))
         });
 
         Self {
@@ -113,8 +111,6 @@ fn render_proxy_port_field(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let value = 4444;
-
     let state = window
         .use_keyed_state(
             SharedString::from(format!(
@@ -125,7 +121,7 @@ fn render_proxy_port_field(
             |window, cx| {
                 let input = cx.new(|cx| {
                     InputState::new(window, cx)
-                        .placeholder("8080")
+                        .placeholder("please enter a port number")
                         .default_value("8080")
                 });
                 let _subscriptions = vec![cx.subscribe_in(&input, window, {
@@ -133,18 +129,29 @@ fn render_proxy_port_field(
                         InputEvent::Change => {
                             input.update(cx, |input, cx| {
                                 let value = input.value();
-                                if value == state.initial_value.to_string() {
-                                    return;
-                                }
+                                debug!("new port value:{:?}, last:{}", value, state.last_value);
+                                match value.parse::<u32>() {
+                                    Ok(value) => {
+                                        let clamp_value = value.clamp(0, 65535);
 
-                                if let Ok(value) = value.parse::<u32>() {
-                                    let clamp_value = value.clamp(1024, 65535);
-
-                                    // set_value(clamp_value, cx);
-                                    // state.initial_value = clamp_value;
-                                    if clamp_value != value {
+                                        // set_value(clamp_value, cx);
+                                        // state.initial_value = clamp_value;
+                                        if clamp_value != value {
+                                            input.set_value(
+                                                SharedString::from(clamp_value.to_string()),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                        debug!(
+                                            "update new port value,{:?}, clamp_value:{:?}",
+                                            value, clamp_value
+                                        );
+                                        state.last_value = clamp_value;
+                                    }
+                                    Err(_) => {
                                         input.set_value(
-                                            SharedString::from(clamp_value.to_string()),
+                                            SharedString::from(state.last_value.to_string()),
                                             window,
                                             cx,
                                         );
@@ -158,7 +165,8 @@ fn render_proxy_port_field(
 
                 State {
                     input,
-                    initial_value: value,
+                    initial_value: 4444,
+                    last_value: 4444,
                     _subscriptions,
                 }
             },
@@ -169,14 +177,5 @@ fn render_proxy_port_field(
         .gap_x_3()
         .child("Port:")
         .child(Input::new(&state.input).small().w_1_3())
-        // .child(
-        //     Checkbox::new("prefix")
-        //         .label("Prefix")
-        //         .checked(self.dynamic_port)
-        //         .on_click(|isChecked, _, cx| {
-        //             // view.prefix = !isChecked;
-        //             // cx.notify();
-        //         }),
-        // )
         .into_any_element()
 }

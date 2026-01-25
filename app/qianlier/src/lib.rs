@@ -33,6 +33,8 @@ use crate::{
     container::Container, log::init_logger, service::Service, ui::settings_window::SettingsWindow,
 };
 
+rust_i18n::i18n!("locales", fallback = "en");
+
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = story, no_json)]
 pub struct SelectScrollbarShow(ScrollbarShow);

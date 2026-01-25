@@ -22,6 +22,8 @@ pub struct AppTitleBar {
     _subscriptions: Vec<Subscription>,
 }
 
+use rust_i18n::t;
+
 impl AppTitleBar {
     pub fn new(
         title: impl Into<SharedString>,
@@ -118,7 +120,7 @@ impl Render for ServiceSwitch {
             .child(
                 Switch::new("switch1")
                     .checked(is_service_active)
-                    .label("Connnect")
+                    .label(t!("Connnect").to_string())
                     .on_click(cx.listener(move |_, checked, _, cx| {
                         let service = Service::global_mut(cx);
                         if *checked {

@@ -29,6 +29,7 @@ dependencies = [
  "release_channel",
  "reqwest_client",
  "rust-embed",
+ "rust-i18n",
  "serde",
  "serde_json",
  "settings",
@@ -8431,6 +8432,14 @@ name = "target-lexicon"
 version = "0.13.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1dd07eb858a2067e2f3c7155d54e929265c264e6f37efe3ee7a8d1b5a1dd0ba"
+
+[[package]]
+name = "task_graph"
+version = "0.0.1"
+dependencies = [
+ "gpui",
+ "inventory",
+]
 
 [[package]]
 name = "tempfile"

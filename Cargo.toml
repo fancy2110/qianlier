@@ -33,7 +33,7 @@ members = [
     # Tooling
     #
     "tooling/perf",
-    "app/actions",
+    "app/actions", "crates/task_graph",
 ]
 resolver = "2"
 
