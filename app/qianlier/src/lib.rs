@@ -1,4 +1,5 @@
 mod app_menus;
+mod boot_tasks;
 mod config;
 mod container;
 mod home;
@@ -9,29 +10,24 @@ mod themes;
 mod title_bar;
 pub mod ui;
 
-use actions::*;
 use gpui::{
-    Action, AnyElement, App, AppContext, Bounds, Div, Entity, Global, IntoElement, KeyBinding,
-    ParentElement, Pixels, RenderOnce, SharedString, Size, StyleRefinement, Styled,
-    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
-    point, px, rems, size,
+    Action, AnyElement, App, AppContext, Bounds, Div, Entity, Global, IntoElement, ParentElement,
+    Pixels, RenderOnce, SharedString, Size, StyleRefinement, Styled, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px, rems, size,
 };
 
 use serde::{Deserialize, Serialize};
 
 use gpui_component::{
     ActiveTheme, Root, TitleBar,
-    dock::register_panel,
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     scroll::ScrollbarShow,
 };
-use settings::AppSettings;
+use task_graph::TaskExecutor;
 use tracing::error;
 
-use crate::{
-    container::Container, log::init_logger, service::Service, ui::settings_window::SettingsWindow,
-};
+use crate::{container::Container, ui::settings_window::SettingsWindow};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -131,7 +127,7 @@ pub fn create_new_window_with_size(title: &str, window_size: Option<Size<Pixels>
     .detach();
 }
 
-fn open_settings_editor(cx: &mut App) {
+pub(crate) fn open_settings_editor(cx: &mut App) {
     let existing_window = cx
         .windows()
         .into_iter()
@@ -215,58 +211,10 @@ fn open_settings_editor(cx: &mut App) {
 }
 
 pub fn init(cx: &mut App) {
-    gpui_component::init(cx);
-    init_logger(Some(""));
+    let mut executor = TaskExecutor::new();
 
-    themes::init(cx);
-    settings::init(cx);
-
-    AppState::init(cx);
-    Service::init(cx);
-    app_menus::init(APP_NAME, cx);
-    AppSettings::init(cx);
-
-    let http_client =
-        std::sync::Arc::new(reqwest_client::ReqwestClient::user_agent(APP_NAME.into()).unwrap());
-    cx.set_http_client(http_client);
-
-    cx.bind_keys([
-        KeyBinding::new("/", ToggleSearch, None),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-o", Open, None),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-o", Open, None),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-q", Quit, None),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("alt-f4", Quit, None),
-    ]);
-
-    cx.on_action(|_: &Quit, cx: &mut App| {
-        cx.quit();
-    });
-
-    cx.on_action(|_: &OpenSettings, cx: &mut App| {
-        open_settings_editor(cx);
-    });
-
-    register_panel(cx, APP_NAME, |_, _, _, window, cx| {
-        let view = cx.new(|cx| {
-            let container = Container::new(APP_NAME, window, cx);
-
-            cx.on_focus_in(
-                &container.focus_handle,
-                window,
-                |this: &mut Container, _, _| {
-                    println!("StoryContainer focus in: {}", this.name);
-                },
-            )
-            .detach();
-
-            container
-        });
-        Box::new(view)
-    });
+    let task = executor.run_all(cx);
+    task.detach();
 
     cx.activate(true);
 }

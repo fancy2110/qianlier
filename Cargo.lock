@@ -34,6 +34,7 @@ dependencies = [
  "serde_json",
  "settings",
  "smol",
+ "task_graph",
  "tracing",
  "tracing-subscriber",
  "tree-sitter-navi",

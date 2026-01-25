@@ -20,6 +20,7 @@ actions.workspace = true
 # settings_ui.workspace = true
 settings.workspace = true
 release_channel.workspace = true
+task_graph.workspace = true
 
 rust-i18n = {workspace = true}
 
