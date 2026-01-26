@@ -1,6 +1,6 @@
 [package]
 name = "proxy"
-description = "Library of Proxy"
+description = "HTTP/HTTPS proxy library with traffic recording and storage"
 version.workspace = true
 authors.workspace = true
 homepage.workspace = true
@@ -13,6 +13,9 @@ publish.workspace = true
 path = "src/proxy.rs"
 
 [features]
+default = ["rustls-backend"]
+native-tls-backend = ["hyper-tls"]
+rustls-backend = ["hyper-rustls"]
 
 [dependencies]
 rand.workspace = true
@@ -42,42 +45,27 @@ hyper-tls = { workspace = true, optional = true }
 hyper-rustls = { workspace = true, optional = true }
 
 # tls and cert management for server
-# rpxy-certs.workspace = true
-hot_reload.workspace = true
 rustls.workspace = true
-rustls-post-quantum = { workspace = true, optional = true }
 tokio-rustls.workspace = true
-
-# acme
-# rpxy-acme = { workspace = true, optional = true }
 
 # logging
 tracing.workspace = true
 
-# http/3
-quinn = { workspace = true, optional = true }
-h3 = { workspace = true, optional = true }
-h3-quinn = { workspace = true, optional = true }
-# s2n-quic = { workspace = true, optional = true }
-# s2n-quic-core = { workspace = true, optional = true }
-# s2n-quic-rustls = { workspace = true, optional = true }
-# s2n-quic-h3 = { workspace = true, optional = true }
-##########
-# for UDP socket wit SO_REUSEADDR when h3 with quinn
-socket2 = { workspace = true, optional = true }
+# Serialization
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 
-# cache
-# http-cache-semantics = { workspace = true, optional = true }
-lru = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
+# Storage
+rusqlite = { version = "0.33", features = ["bundled"] }
 
-# cookie handling for sticky cookie
-chrono = { workspace = true, optional = true }
-base64 = { workspace = true, optional = true }
+# Utils
+uuid = { workspace = true, features = ["v4"] }
+base64.workspace = true
+chrono.workspace = true
 
 [dev-dependencies]
 tokio-test.workspace = true
-
+tracing-subscriber = "0.3"
 
 [lints]
 workspace = true

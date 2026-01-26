@@ -1,9 +1,8 @@
-use crate::{ActiveTheme, h_flex};
 use gpui::{
     App, AppContext, Edges, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Pixels,
     Render, Styled, Window, div, px,
 };
-use gpui_component::{StyledExt, tag::Tag};
+use gpui_component::{ActiveTheme as _, StyledExt, h_flex, tag::Tag};
 
 pub const STATUS_BAR_HEIGHT: Pixels = px(28.);
 

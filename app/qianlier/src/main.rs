@@ -1,6 +1,6 @@
 use std::{sync::OnceLock, time::Instant};
 
-use Qianlier::APP_NAME;
+use Qianlier::{APP_NAME, create_new_window_with_size};
 use crashes::InitCrashHandler;
 use gpui::*;
 use gpui_component_assets::Assets;
@@ -10,7 +10,6 @@ use tracing::{debug, info};
 use util::ResultExt;
 
 pub static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
-
 
 /// 程序入口, 负责初始化整个APP
 fn main() {
@@ -50,18 +49,6 @@ fn main() {
     });
     app.on_reopen(move |_| {
         debug!("on app reopen");
-        // if let Some(app_state) = AppState::try_global(cx).and_then(|app_state| app_state.upgrade())
-        // {
-        //     cx.spawn({
-        //         let app_state = app_state;
-        //         async move |cx| {
-        //             if let Err(e) = restore_or_create_workspace(app_state, cx).await {
-        //                 fail_to_open_window_async(e, cx)
-        //             }
-        //         }
-        //     })
-        //     .detach();
-        // }
     });
 
     // app.with_quit_mode(QuitMode::Explicit);
@@ -85,6 +72,6 @@ fn main() {
 
         let settings = SettingsStore::global(cx);
 
-        Qianlier::create_new_window_with_size(APP_NAME, None, cx);
+        create_new_window_with_size(APP_NAME, None, cx);
     });
 }

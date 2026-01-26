@@ -1,44 +1,53 @@
 use gpui::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div, px,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
+    Root,
     resizable::{h_resizable, resizable_panel},
     v_flex,
 };
 
-use crate::ui::{content::ContentPanel, session_list_panel::SessionPanel, status_bar::StatusBar};
+use crate::{
+    title_bar::AppTitleBar,
+    ui::{content::ContentPanel, session_list_panel::SessionPanel, status_bar::StatusBar},
+};
 /// App主页, 包含整个App的主要框架
 pub struct Home {
+    title_bar: Entity<AppTitleBar>,
     session_panel: Entity<SessionPanel>,
     content_panel: Entity<ContentPanel>,
     status_bar: Entity<StatusBar>,
+    pub focus_handle: gpui::FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Home {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        title: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let _subscriptions = vec![];
+
+        let title_bar = cx.new(|cx| AppTitleBar::new(title, window, cx));
 
         let session_panel = SessionPanel::view(window, cx);
         let status_bar = StatusBar::view(window, cx);
         let content_panel = ContentPanel::view(window, cx);
 
+        let focus_handle = cx.focus_handle();
         Self {
+            title_bar,
             session_panel,
-            status_bar,
             content_panel,
+            status_bar,
+            focus_handle,
             _subscriptions,
         }
     }
 
-    fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
-        cx.new(|cx| Self::new(window, cx))
-    }
-}
-
-impl Render for Home {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render_content(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .h_full()
             .overflow_x_hidden()
@@ -54,5 +63,28 @@ impl Render for Home {
                     .child(self.content_panel.clone().into_any_element()),
             )
             .child(div().flex_1().child(self.status_bar.clone()))
+    }
+}
+
+impl Render for Home {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dialog_layer = Root::render_dialog_layer(window, cx);
+        let sheet_layer = Root::render_sheet_layer(window, cx);
+        let notification_layer = Root::render_notification_layer(window, cx);
+        div().size_full().child(
+            v_flex()
+                .size_full()
+                .child(self.title_bar.clone())
+                .child(
+                    div()
+                        .track_focus(&self.focus_handle)
+                        .flex_1()
+                        .overflow_hidden()
+                        .child(self.render_content(window, cx)),
+                )
+                .children(sheet_layer)
+                .children(dialog_layer)
+                .children(notification_layer),
+        )
     }
 }

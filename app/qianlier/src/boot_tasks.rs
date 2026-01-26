@@ -1,9 +1,7 @@
 use gpui::{App, AppContext as _, KeyBinding};
 use task_graph::define_boot_task;
 
-use crate::{
-    APP_NAME, app_menus, container::Container, log::init_logger, service::Service, themes,
-};
+use crate::{APP_NAME, app_menus, log::init_logger, service::Service, themes};
 
 pub const TASK_GPUI_COMPONENT: &str = "qianlier::gpui_component";
 pub const TASK_LOGGER: &str = "qianlier::logger";
@@ -138,27 +136,27 @@ define_boot_task! {
     },
 }
 
-define_boot_task! {
-    id: TASK_PANELS,
-    dependencies: [TASK_GPUI_COMPONENT, TASK_APP_STATE],
-    run: |cx: &mut App| {
-        gpui_component::dock::register_panel(cx, APP_NAME, |_, _, _, window, cx| {
-            let view = cx.new(|cx| {
-                let container = Container::new(APP_NAME, window, cx);
+// define_boot_task! {
+//     id: TASK_PANELS,
+//     dependencies: [TASK_GPUI_COMPONENT, TASK_APP_STATE],
+//     run: |cx: &mut App| {
+//         gpui_component::dock::register_panel(cx, APP_NAME, |_, _, _, window, cx| {
+//             let view = cx.new(|cx| {
+//                 let container = Container::new(APP_NAME, window, cx);
 
-                cx.on_focus_in(
-                    &container.focus_handle,
-                    window,
-                    |this: &mut Container, _, _| {
-                        println!("StoryContainer focus in: {}", this.name);
-                    },
-                )
-                .detach();
+//                 cx.on_focus_in(
+//                     &container.focus_handle,
+//                     window,
+//                     |this: &mut Container, _, _| {
+//                         println!("StoryContainer focus in: {}", this.name);
+//                     },
+//                 )
+//                 .detach();
 
-                container
-            });
-            Box::new(view)
-        });
-        None
-    },
-}
+//                 container
+//             });
+//             Box::new(view)
+//         });
+//         None
+//     },
+// }

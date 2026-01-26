@@ -1,7 +1,6 @@
 mod app_menus;
 mod boot_tasks;
 mod config;
-mod container;
 mod home;
 pub mod log;
 mod model;
@@ -11,23 +10,17 @@ mod title_bar;
 pub mod ui;
 
 use gpui::{
-    Action, AnyElement, App, AppContext, Bounds, Div, Entity, Global, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, Size, StyleRefinement, Styled, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px, rems, size,
+    Action, App, AppContext, Bounds, Entity, Global, Pixels, SharedString, Size, TitlebarOptions,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-use gpui_component::{
-    ActiveTheme, Root, TitleBar,
-    group_box::{GroupBox, GroupBoxVariants as _},
-    h_flex,
-    scroll::ScrollbarShow,
-};
+use gpui_component::{Root, TitleBar, scroll::ScrollbarShow};
 use task_graph::TaskExecutor;
 use tracing::error;
 
-use crate::{container::Container, ui::settings_window::SettingsWindow};
+use crate::{home::Home, ui::settings_window::SettingsWindow};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -109,7 +102,7 @@ pub fn create_new_window_with_size(title: &str, window_size: Option<Size<Pixels>
 
         let window = cx
             .open_window(options, |window, cx| {
-                let root = cx.new(|cx| Container::new(title.clone(), window, cx));
+                let root = cx.new(|cx| Home::new(title.clone(), window, cx));
 
                 cx.new(|cx| Root::new(root, window, cx))
             })
@@ -217,80 +210,6 @@ pub fn init(cx: &mut App) {
     task.detach();
 
     cx.activate(true);
-}
-
-#[derive(IntoElement)]
-struct StorySection {
-    base: Div,
-    title: SharedString,
-    sub_title: Vec<AnyElement>,
-    children: Vec<AnyElement>,
-}
-
-impl StorySection {
-    pub fn sub_title(mut self, sub_title: impl IntoElement) -> Self {
-        self.sub_title.push(sub_title.into_any_element());
-        self
-    }
-
-    #[allow(unused)]
-    fn max_w_md(mut self) -> Self {
-        self.base = self.base.max_w(rems(48.));
-        self
-    }
-
-    #[allow(unused)]
-    fn max_w_lg(mut self) -> Self {
-        self.base = self.base.max_w(rems(64.));
-        self
-    }
-
-    #[allow(unused)]
-    fn max_w_xl(mut self) -> Self {
-        self.base = self.base.max_w(rems(80.));
-        self
-    }
-
-    #[allow(unused)]
-    fn max_w_2xl(mut self) -> Self {
-        self.base = self.base.max_w(rems(96.));
-        self
-    }
-}
-
-impl ParentElement for StorySection {
-    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.children.extend(elements);
-    }
-}
-
-impl Styled for StorySection {
-    fn style(&mut self) -> &mut gpui::StyleRefinement {
-        self.base.style()
-    }
-}
-
-impl RenderOnce for StorySection {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        GroupBox::new()
-            .outline()
-            .title(
-                h_flex()
-                    .justify_between()
-                    .w_full()
-                    .gap_4()
-                    .child(self.title)
-                    .children(self.sub_title),
-            )
-            .content_style(
-                StyleRefinement::default()
-                    .rounded(cx.theme().radius_lg)
-                    .overflow_x_hidden()
-                    .items_center()
-                    .justify_center(),
-            )
-            .child(self.base.children(self.children))
-    }
 }
 
 #[derive(Debug)]

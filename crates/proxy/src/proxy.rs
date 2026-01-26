@@ -1,2 +1,176 @@
-pub mod define;
-mod settings;
+mod body;
+mod config;
+mod constants;
+mod error;
+mod executor;
+mod forwarder;
+mod handler;
+mod record;
+mod server;
+mod storage;
+
+pub use body::{BoxBody, CapturedBody, RequestBody, ResponseBody};
+pub use config::{ProxyConfig, ProxyConfigBuilder, StorageConfig, StorageConfigBuilder};
+pub use constants::*;
+pub use error::{ProxyError, ProxyResult};
+pub use executor::{LocalExecutor, TokioTimer};
+pub use forwarder::{ForwardRequest, HttpsForwarder, create_forwarder};
+pub use handler::{HttpMessageHandler, HttpMessageHandlerBuilder};
+pub use record::{
+    BodyContent, BodyRecord, MetadataRecord, QueryOrderBy, QueryResult, RequestRecord,
+    ResponseRecord, TimingRecord, TrafficQuery, TrafficQueryBuilder, TrafficRecord, TrafficSummary,
+};
+pub use server::{ProxyServer, ProxyServerBuilder};
+pub use storage::TrafficStorage;
+
+pub mod reexports {
+    pub use bytes::Bytes;
+    pub use http::{HeaderMap, Method, Request, Response, StatusCode, Uri, Version};
+    pub use hyper::body::Incoming;
+    pub use tokio::sync::mpsc;
+    pub use tokio_util::sync::CancellationToken;
+}
+
+use std::sync::Arc;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+
+pub struct ProxyOptions {
+    pub config: ProxyConfig,
+    pub storage_enabled: bool,
+}
+
+impl Default for ProxyOptions {
+    fn default() -> Self {
+        Self {
+            config: ProxyConfig::default(),
+            storage_enabled: true,
+        }
+    }
+}
+
+impl ProxyOptions {
+    pub fn new(config: ProxyConfig) -> Self {
+        Self {
+            config,
+            storage_enabled: true,
+        }
+    }
+
+    pub fn with_storage(mut self, enabled: bool) -> Self {
+        self.storage_enabled = enabled;
+        self
+    }
+}
+
+pub struct ProxyRuntime {
+    server: ProxyServer,
+    storage: Arc<TrafficStorage>,
+    cancel_token: CancellationToken,
+}
+
+impl ProxyRuntime {
+    pub async fn new(options: ProxyOptions) -> ProxyResult<Self> {
+        let storage = if options.storage_enabled {
+            Arc::new(TrafficStorage::new(options.config.storage_config.clone()).await?)
+        } else {
+            Arc::new(TrafficStorage::new_in_memory().await?)
+        };
+
+        let server = ProxyServerBuilder::new()
+            .config(options.config)
+            .storage(storage.clone())
+            .build();
+
+        let cancel_token = CancellationToken::new();
+
+        Ok(Self {
+            server,
+            storage,
+            cancel_token,
+        })
+    }
+
+    pub fn storage(&self) -> &Arc<TrafficStorage> {
+        &self.storage
+    }
+
+    pub fn cancel_token(&self) -> CancellationToken {
+        self.cancel_token.clone()
+    }
+
+    pub async fn run(&self) -> ProxyResult<mpsc::UnboundedReceiver<TrafficRecord>> {
+        let traffic_receiver = self.server.start(self.cancel_token.clone()).await?;
+
+        let storage = self.storage.clone();
+        let storage_receiver = {
+            let (sender, receiver) = mpsc::unbounded_channel();
+
+            let mut original_receiver = traffic_receiver;
+            tokio::spawn(async move {
+                while let Some(record) = original_receiver.recv().await {
+                    if let Err(e) = storage.save(&record).await {
+                        warn!("Failed to save traffic record: {}", e);
+                    }
+                    if sender.send(record).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            receiver
+        };
+
+        Ok(storage_receiver)
+    }
+
+    pub fn shutdown(&self) {
+        info!("Shutting down proxy runtime...");
+        self.cancel_token.cancel();
+    }
+}
+
+pub async fn start_proxy(options: ProxyOptions) -> ProxyResult<ProxyRuntime> {
+    ProxyRuntime::new(options).await
+}
+
+pub async fn start_simple_proxy(http_port: u16) -> ProxyResult<ProxyRuntime> {
+    let config = ProxyConfig::builder()
+        .http_port(http_port)
+        .https_port(http_port + 1)
+        .build();
+
+    let options = ProxyOptions::new(config);
+    ProxyRuntime::new(options).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_proxy_options_default() {
+        let options = ProxyOptions::default();
+        assert!(options.storage_enabled);
+    }
+
+    #[test]
+    fn test_proxy_options_with_storage() {
+        let options = ProxyOptions::default().with_storage(false);
+        assert!(!options.storage_enabled);
+    }
+
+    #[test]
+    fn test_proxy_config_builder() {
+        let config = ProxyConfig::builder()
+            .http_port(9090)
+            .https_port(9443)
+            .max_clients(100)
+            .build();
+
+        assert_eq!(config.http_port, Some(9090));
+        assert_eq!(config.https_port, Some(9443));
+        assert_eq!(config.max_clients, 100);
+    }
+}

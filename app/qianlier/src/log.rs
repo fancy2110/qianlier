@@ -1,5 +1,4 @@
 use crate::config::{ACCESS_LOG_FILE, SYSTEM_LOG_FILE};
-use proxy::define::log_event_names;
 use std::str::FromStr;
 use tracing_subscriber::{filter::filter_fn, fmt, prelude::*};
 
@@ -62,7 +61,7 @@ fn init_file_logger(level: tracing::Level, log_dir_path: &str) {
         .with_writer(system_log)
         .with_filter(filter_fn(move |metadata| {
             (is_cargo_pkg(metadata)
-                && metadata.name() != log_event_names::ACCESS_LOG
+                // && metadata.name() != log_event_names::ACCESS_LOG
                 && metadata.level() <= &level)
                 || metadata.level() <= &tracing::Level::WARN.min(level)
         }));
@@ -114,7 +113,7 @@ impl<S> tracing_subscriber::layer::Filter<S> for AccessLogFilter {
         _: &tracing_subscriber::layer::Context<'_, S>,
     ) -> bool {
         is_cargo_pkg(metadata)
-            && metadata.name().contains(log_event_names::ACCESS_LOG)
+            // && metadata.name().contains(log_event_names::ACCESS_LOG)
             && metadata.level() <= &tracing::Level::INFO
     }
 }
