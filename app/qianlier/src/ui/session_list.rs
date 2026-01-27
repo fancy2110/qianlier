@@ -1,9 +1,10 @@
 use std::rc::Rc;
 
-use gpui::{App, Context, Window};
+use gpui::{App, Context, Entity, Window};
 use gpui_component::{
     IndexPath,
     list::{ListDelegate, ListState},
+    tree::{TreeItem, TreeState},
 };
 
 use crate::{
