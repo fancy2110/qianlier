@@ -4,6 +4,9 @@ edition = "2024"
 publish = false
 version = "0.0.1"
 
+[features]
+cache = ["proxy/cache"]
+
 [dependencies]
 anyhow.workspace = true
 gpui.workspace = true

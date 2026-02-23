@@ -16,6 +16,7 @@ path = "src/proxy.rs"
 default = ["rustls-backend"]
 native-tls-backend = ["hyper-tls"]
 rustls-backend = ["hyper-rustls"]
+cache = ["lru", "sha2"]
 
 [dependencies]
 rand.workspace = true
@@ -62,6 +63,10 @@ rusqlite = { version = "0.33", features = ["bundled"] }
 uuid = { workspace = true, features = ["v4"] }
 base64.workspace = true
 chrono.workspace = true
+
+# Cache
+lru = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio-test.workspace = true

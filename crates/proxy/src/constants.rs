@@ -15,6 +15,13 @@ pub const STORAGE_DB_NAME: &str = "proxy_traffic.db";
 pub const STORAGE_DEFAULT_RETENTION_DAYS: u32 = 7;
 pub const STORAGE_MAX_RECORDS: usize = 100_000;
 
+#[cfg(feature = "cache")]
+pub const MAX_CACHE_ENTRY: usize = 1_000;
+#[cfg(feature = "cache")]
+pub const MAX_CACHE_EACH_SIZE: usize = 65_535;
+#[cfg(feature = "cache")]
+pub const MAX_CACHE_EACH_SIZE_ON_MEMORY: usize = 4_096;
+
 pub mod log_event_names {
     pub const ACCESS_LOG: &str = "proxy::access";
     pub const ERROR_LOG: &str = "proxy::error";
