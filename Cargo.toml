@@ -48,9 +48,9 @@ homepage = "https://github.com/fancy2110/"
 repository = "git@codeup.aliyun.com:61deb6da7f5aa2b43a098cd1/proxy/qianlier.git"
 
 [workspace.dependencies]
-gpui-component = { version="0.5.0" }
-gpui-component-assets = { version = "0.5.0" }
-gpui-component-macros = { version = "0.5.0" }
+gpui-component = { version="0.5.1" }
+gpui-component-assets = { version = "0.5.1" }
+gpui-component-macros = { version = "0.5.1" }
 reqwest_client = { path = "crates/reqwest_client" }
 git = { path = "crates/git" }
 

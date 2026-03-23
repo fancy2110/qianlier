@@ -1,0 +1,154 @@
+use gpui::{App, Global};
+use serde::{Deserialize, Serialize};
+use tracing::{error, info};
+
+const DAO_SETTINGS_FILE: &str = "dao_settings.json";
+
+/// DaoSettings manages application-level configuration for Qianlier,
+/// including proxy settings. It follows the gpui-component Theme pattern
+/// for persistence: settings are loaded from a JSON file on init and
+/// auto-saved whenever they change via `observe_global`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaoSettings {
+    // --- Proxy Settings ---
+    /// HTTP proxy listen port (default: 8080)
+    pub http_port: Option<u16>,
+    /// HTTPS proxy listen port (default: 8443)
+    pub https_port: Option<u16>,
+    /// Enable TCP keepalive (default: true)
+    pub keepalive: bool,
+    /// Maximum number of concurrent client connections (default: 512)
+    pub max_clients: usize,
+    /// Maximum number of concurrent HTTP/2 streams (default: 64)
+    pub max_concurrent_streams: u32,
+    /// Proxy idle timeout in seconds (default: 20)
+    pub proxy_idle_timeout_secs: u64,
+    /// Upstream idle timeout in seconds (default: 20)
+    pub upstream_idle_timeout_secs: u64,
+    /// Enforce SNI consistency check (default: true)
+    pub sni_consistency: bool,
+    /// Enable capturing HTTP body content (default: true)
+    pub capture_body: bool,
+    /// Maximum body capture size in bytes (default: 10MB)
+    pub max_body_capture_size: usize,
+
+    // --- Storage Settings ---
+    /// Enable traffic storage/recording (default: true)
+    pub storage_enabled: bool,
+    /// Number of days to retain stored records (default: 7)
+    pub storage_retention_days: u32,
+    /// Maximum number of stored records (default: 100_000)
+    pub storage_max_records: usize,
+}
+
+impl Default for DaoSettings {
+    fn default() -> Self {
+        Self {
+            http_port: Some(8080),
+            https_port: Some(8443),
+            keepalive: true,
+            max_clients: 512,
+            max_concurrent_streams: 64,
+            proxy_idle_timeout_secs: 20,
+            upstream_idle_timeout_secs: 20,
+            sni_consistency: true,
+            capture_body: true,
+            max_body_capture_size: 10 * 1024 * 1024,
+            storage_enabled: true,
+            storage_retention_days: 7,
+            storage_max_records: 100_000,
+        }
+    }
+}
+
+impl Global for DaoSettings {}
+
+impl DaoSettings {
+    /// Returns the path to the settings file.
+    /// Uses the config directory from the `paths` crate if available,
+    /// otherwise falls back to the current directory.
+    fn settings_path() -> std::path::PathBuf {
+        let config_dir = paths::config_dir();
+        config_dir.join(DAO_SETTINGS_FILE)
+    }
+
+    /// Load settings from the JSON file, falling back to defaults.
+    fn load_from_file() -> Self {
+        let path = Self::settings_path();
+        match std::fs::read_to_string(&path) {
+            Ok(json) => match serde_json::from_str::<DaoSettings>(&json) {
+                Ok(settings) => {
+                    info!("Loaded DaoSettings from {:?}", path);
+                    settings
+                }
+                Err(e) => {
+                    error!(
+                        "Failed to parse DaoSettings from {:?}: {}, using defaults",
+                        path, e
+                    );
+                    Self::default()
+                }
+            },
+            Err(_) => {
+                info!("No DaoSettings file found at {:?}, using defaults", path);
+                Self::default()
+            }
+        }
+    }
+
+    /// Save current settings to the JSON file.
+    fn save_to_file(&self) {
+        let path = Self::settings_path();
+        // Ensure the parent directory exists
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match serde_json::to_string_pretty(self) {
+            Ok(json) => {
+                if let Err(e) = std::fs::write(&path, json) {
+                    error!("Failed to write DaoSettings to {:?}: {}", path, e);
+                }
+            }
+            Err(e) => {
+                error!("Failed to serialize DaoSettings: {}", e);
+            }
+        }
+    }
+
+    /// Initialize DaoSettings as a global.
+    /// Loads from file, sets as global, and registers an observer
+    /// that auto-saves whenever the settings change.
+    pub fn init(cx: &mut App) {
+        let settings = Self::load_from_file();
+        cx.set_global(settings);
+
+        // Auto-save when settings change (following the Theme pattern)
+        cx.observe_global::<DaoSettings>(|cx| {
+            let settings = DaoSettings::global(cx).clone();
+            settings.save_to_file();
+        })
+        .detach();
+
+        info!("DaoSettings initialized");
+    }
+
+    /// Get an immutable reference to the global DaoSettings.
+    pub fn global(cx: &App) -> &DaoSettings {
+        cx.global::<DaoSettings>()
+    }
+
+    /// Get a mutable reference to the global DaoSettings.
+    /// Mutating the global will trigger `observe_global` callbacks,
+    /// which auto-saves the settings to disk.
+    pub fn global_mut(cx: &mut App) -> &mut DaoSettings {
+        cx.global_mut::<DaoSettings>()
+    }
+
+    /// Update the global DaoSettings with a closure.
+    /// This is the preferred way to make changes, as it triggers
+    /// the observer to auto-save.
+    pub fn update(cx: &mut App, f: impl FnOnce(&mut DaoSettings)) {
+        let settings = cx.global_mut::<DaoSettings>();
+        f(settings);
+    }
+}

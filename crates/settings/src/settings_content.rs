@@ -1,8 +1,10 @@
 mod application;
+mod dao_settings;
 mod project;
 mod theme;
 
 pub use application::*;
+pub use dao_settings::*;
 pub use project::*;
 pub use theme::*;
 

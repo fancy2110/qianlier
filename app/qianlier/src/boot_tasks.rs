@@ -13,6 +13,7 @@ pub const TASK_APP_MENUS: &str = "qianlier::app_menus";
 pub const TASK_APP_SETTINGS: &str = "qianlier::app_settings";
 pub const TASK_HTTP_CLIENT: &str = "qianlier::http_client";
 pub const TASK_KEY_BINDINGS: &str = "qianlier::key_bindings";
+pub const TASK_DAO_SETTINGS: &str = "qianlier::dao_settings";
 pub const TASK_ACTIONS: &str = "qianlier::actions";
 
 define_boot_task! {
@@ -81,6 +82,15 @@ define_boot_task! {
     dependencies: [TASK_SETTINGS],
     run: |cx: &mut App| {
         settings::AppSettings::init(cx);
+        None
+    },
+}
+
+define_boot_task! {
+    id: TASK_DAO_SETTINGS,
+    dependencies: [TASK_SETTINGS],
+    run: |cx: &mut App| {
+        settings::DaoSettings::init(cx);
         None
     },
 }

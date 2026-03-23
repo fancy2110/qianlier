@@ -9,13 +9,12 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::{AppState, ui::settings::proxy::ProxySettings};
+use crate::AppState;
 
 pub struct SettingsWindow {
     // Define fields here
     original_window: Option<WindowHandle<AppState>>,
     focus_handle: FocusHandle,
-    pub proxy_settings: Entity<ProxySettings>,
     pub resettable: bool,
     pub size: Size,
 }
@@ -38,12 +37,9 @@ impl SettingsWindow {
         })
         .detach();
 
-        let proxy_settings = cx.new(|cx| ProxySettings::new(window, cx));
-
         Self {
             focus_handle: cx.focus_handle(),
             size: Size::default(),
-            proxy_settings: proxy_settings,
             resettable: false,
             original_window: None,
         }
@@ -52,10 +48,9 @@ impl SettingsWindow {
     fn setting_pages(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<SettingPage> {
         // let resettable = cx.read_global(|settings: &SettingsStore, _| settings.resettable());
         let resettable = false;
-        let settings_page = self.proxy_setting_page(window, cx);
         vec![
             self.general_setting_page(resettable, cx),
-            settings_page,
+            self.proxy_setting_page(resettable, cx),
             self.update_setting_page(resettable),
             self.about_setting_page(resettable),
         ]

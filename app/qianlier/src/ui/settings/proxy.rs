@@ -1,181 +1,239 @@
-use gpui::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, SharedString, Styled,
-    Subscription, Window,
+use gpui::{App, Context};
+use gpui_component::setting::{
+    NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage,
 };
-use gpui_component::{
-    Sizable, h_flex,
-    input::{Input, InputEvent, InputState},
-    setting::{RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage},
-};
+use settings::DaoSettings;
 use tracing::debug;
 
 use crate::ui::settings_window::SettingsWindow;
 
-pub struct ProxySettings {
-    pub dynamic_port: bool,
-    pub port: Entity<InputState>,
-}
-
-struct State {
-    input: Entity<InputState>,
-    initial_value: u32,
-    last_value: u32,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl ProxySettings {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // Initialize fields
-        let port_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("8080")
-                .validate(|s, _| s.parse::<u32>().is_ok_and(|value| value <= 65535))
-        });
-
-        Self {
-            port: port_input,
-            dynamic_port: false,
-        }
-    }
-}
-
 impl SettingsWindow {
-    pub fn proxy_setting_page(&self, window: &mut Window, cx: &mut Context<Self>) -> SettingPage {
-        let view = cx.entity();
+    pub fn proxy_setting_page(&self, _resettable: bool, cx: &mut Context<Self>) -> SettingPage {
+        let _view = cx.entity();
+
         SettingPage::new("Proxy")
             .resettable(self.resettable)
             .groups(vec![
-                SettingGroup::new().title("Http Proxy").items(vec![
-                    { SettingItem::render(render_proxy_port_field) },
+                SettingGroup::new().title("HTTP Proxy").items(vec![
                     SettingItem::new(
-                        "Proxy Type",
-                        SettingField::dropdown(
-                            vec![
-                                ("normal".into(), "Normal".into()),
-                                ("https".into(), "Http".into()),
-                                ("tcp".into(), "TCP".into()),
-                            ],
-                            {
-                                let view = view.clone();
-                                move |cx: &App| SharedString::from("normal".to_string())
+                        "HTTP Port",
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: 1.0,
+                                max: 65535.0,
+                                ..Default::default()
                             },
-                            {
-                                let view = view.clone();
-                                move |val: SharedString, cx: &mut App| {
-                                    view.update(cx, |view, cx| {
-                                        // view.group_variant = GroupBoxVariant::from_str(val.as_str());
-                                        cx.notify();
-                                    });
-                                }
+                            |cx: &App| DaoSettings::global(cx).http_port.unwrap_or(8080) as f64,
+                            |val: f64, cx: &mut App| {
+                                let port = val as u16;
+                                debug!("Setting http_port to {}", port);
+                                DaoSettings::global_mut(cx).http_port = Some(port);
                             },
                         )
-                        .default_value("normal"),
-                    ),
-                    // SettingItem::new("Proxy Host", SettingField::),
-                    // SettingItem::new("Proxy Port", SettingType::Number),
+                        .default_value(8080.0),
+                    )
+                    .description("The port number for the HTTP proxy listener (1-65535)."),
+                    SettingItem::new(
+                        "HTTPS Port",
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: 1.0,
+                                max: 65535.0,
+                                ..Default::default()
+                            },
+                            |cx: &App| DaoSettings::global(cx).https_port.unwrap_or(8443) as f64,
+                            |val: f64, cx: &mut App| {
+                                let port = val as u16;
+                                debug!("Setting https_port to {}", port);
+                                DaoSettings::global_mut(cx).https_port = Some(port);
+                            },
+                        )
+                        .default_value(8443.0),
+                    )
+                    .description("The port number for the HTTPS proxy listener (1-65535)."),
+                    SettingItem::new(
+                        "Keepalive",
+                        SettingField::switch(
+                            |cx: &App| DaoSettings::global(cx).keepalive,
+                            |val: bool, cx: &mut App| {
+                                debug!("Setting keepalive to {}", val);
+                                DaoSettings::global_mut(cx).keepalive = val;
+                            },
+                        )
+                        .default_value(true),
+                    )
+                    .description("Enable TCP keepalive for proxy connections."),
+                    SettingItem::new(
+                        "SNI Consistency",
+                        SettingField::switch(
+                            |cx: &App| DaoSettings::global(cx).sni_consistency,
+                            |val: bool, cx: &mut App| {
+                                debug!("Setting sni_consistency to {}", val);
+                                DaoSettings::global_mut(cx).sni_consistency = val;
+                            },
+                        )
+                        .default_value(true),
+                    )
+                    .description("Enforce SNI consistency check for TLS connections."),
                 ]),
-                SettingGroup::new().title("Socks Proxy").items(vec![
+                SettingGroup::new().title("Connection Limits").items(vec![
                     SettingItem::new(
-                        "Proxy Type",
-                        SettingField::dropdown(
-                            vec![
-                                ("normal".into(), "Normal".into()),
-                                ("https".into(), "Http".into()),
-                                ("tcp".into(), "TCP".into()),
-                            ],
-                            {
-                                let view = view.clone();
-                                move |cx: &App| SharedString::from("normal".to_string())
+                        "Max Clients",
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: 1.0,
+                                max: 65535.0,
+                                ..Default::default()
                             },
-                            {
-                                let view = view.clone();
-                                move |val: SharedString, cx: &mut App| {
-                                    view.update(cx, |view, cx| {
-                                        // view.group_variant = GroupBoxVariant::from_str(val.as_str());
-                                        cx.notify();
-                                    });
-                                }
+                            |cx: &App| DaoSettings::global(cx).max_clients as f64,
+                            |val: f64, cx: &mut App| {
+                                let max = val as usize;
+                                debug!("Setting max_clients to {}", max);
+                                DaoSettings::global_mut(cx).max_clients = max;
                             },
                         )
-                        .default_value("normal"),
+                        .default_value(512.0),
+                    )
+                    .description("Maximum number of concurrent client connections allowed."),
+                    SettingItem::new(
+                        "Max Concurrent Streams",
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: 1.0,
+                                max: 1024.0,
+                                ..Default::default()
+                            },
+                            |cx: &App| DaoSettings::global(cx).max_concurrent_streams as f64,
+                            |val: f64, cx: &mut App| {
+                                let max = val as u32;
+                                debug!("Setting max_concurrent_streams to {}", max);
+                                DaoSettings::global_mut(cx).max_concurrent_streams = max;
+                            },
+                        )
+                        .default_value(64.0),
+                    )
+                    .description("Maximum number of concurrent HTTP/2 streams per connection."),
+                    SettingItem::new(
+                        "Proxy Idle Timeout (s)",
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: 1.0,
+                                max: 3600.0,
+                                ..Default::default()
+                            },
+                            |cx: &App| DaoSettings::global(cx).proxy_idle_timeout_secs as f64,
+                            |val: f64, cx: &mut App| {
+                                let secs = val as u64;
+                                debug!("Setting proxy_idle_timeout_secs to {}", secs);
+                                DaoSettings::global_mut(cx).proxy_idle_timeout_secs = secs;
+                            },
+                        )
+                        .default_value(20.0),
+                    )
+                    .description("Idle timeout in seconds before closing a proxy connection."),
+                    SettingItem::new(
+                        "Upstream Idle Timeout (s)",
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: 1.0,
+                                max: 3600.0,
+                                ..Default::default()
+                            },
+                            |cx: &App| DaoSettings::global(cx).upstream_idle_timeout_secs as f64,
+                            |val: f64, cx: &mut App| {
+                                let secs = val as u64;
+                                debug!("Setting upstream_idle_timeout_secs to {}", secs);
+                                DaoSettings::global_mut(cx).upstream_idle_timeout_secs = secs;
+                            },
+                        )
+                        .default_value(20.0),
+                    )
+                    .description("Idle timeout in seconds before closing an upstream connection."),
+                ]),
+                SettingGroup::new().title("Body Capture").items(vec![
+                    SettingItem::new(
+                        "Capture Body",
+                        SettingField::switch(
+                            |cx: &App| DaoSettings::global(cx).capture_body,
+                            |val: bool, cx: &mut App| {
+                                debug!("Setting capture_body to {}", val);
+                                DaoSettings::global_mut(cx).capture_body = val;
+                            },
+                        )
+                        .default_value(true),
+                    )
+                    .description("Enable capturing HTTP request and response bodies."),
+                    SettingItem::new(
+                        "Max Body Capture Size (bytes)",
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: 0.0,
+                                max: 104857600.0, // 100MB
+                                ..Default::default()
+                            },
+                            |cx: &App| DaoSettings::global(cx).max_body_capture_size as f64,
+                            |val: f64, cx: &mut App| {
+                                let size = val as usize;
+                                debug!("Setting max_body_capture_size to {}", size);
+                                DaoSettings::global_mut(cx).max_body_capture_size = size;
+                            },
+                        )
+                        .default_value((10 * 1024 * 1024) as f64),
+                    )
+                    .description(
+                        "Maximum size in bytes for captured body content (default: 10MB).",
                     ),
-                    // SettingItem::new("Proxy Host", SettingField::),
-                    // SettingItem::new("Proxy Port", SettingType::Number),
+                ]),
+                SettingGroup::new().title("Storage").items(vec![
+                    SettingItem::new(
+                        "Enable Storage",
+                        SettingField::switch(
+                            |cx: &App| DaoSettings::global(cx).storage_enabled,
+                            |val: bool, cx: &mut App| {
+                                debug!("Setting storage_enabled to {}", val);
+                                DaoSettings::global_mut(cx).storage_enabled = val;
+                            },
+                        )
+                        .default_value(true),
+                    )
+                    .description("Enable persistent storage for captured traffic records."),
+                    SettingItem::new(
+                        "Retention Days",
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: 1.0,
+                                max: 365.0,
+                                ..Default::default()
+                            },
+                            |cx: &App| DaoSettings::global(cx).storage_retention_days as f64,
+                            |val: f64, cx: &mut App| {
+                                let days = val as u32;
+                                debug!("Setting storage_retention_days to {}", days);
+                                DaoSettings::global_mut(cx).storage_retention_days = days;
+                            },
+                        )
+                        .default_value(7.0),
+                    )
+                    .description("Number of days to retain stored traffic records."),
+                    SettingItem::new(
+                        "Max Records",
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: 100.0,
+                                max: 10_000_000.0,
+                                ..Default::default()
+                            },
+                            |cx: &App| DaoSettings::global(cx).storage_max_records as f64,
+                            |val: f64, cx: &mut App| {
+                                let max = val as usize;
+                                debug!("Setting storage_max_records to {}", max);
+                                DaoSettings::global_mut(cx).storage_max_records = max;
+                            },
+                        )
+                        .default_value(100_000.0),
+                    )
+                    .description("Maximum number of traffic records to store."),
                 ]),
             ])
     }
-}
-
-fn render_proxy_port_field(
-    options: &RenderOptions,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let state = window
-        .use_keyed_state(
-            SharedString::from(format!(
-                "number-state-{}-{}-{}",
-                options.page_ix, options.group_ix, options.item_ix
-            )),
-            cx,
-            |window, cx| {
-                let input = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder("please enter a port number")
-                        .default_value("8080")
-                });
-                let _subscriptions = vec![cx.subscribe_in(&input, window, {
-                    move |state: &mut State, input, event: &InputEvent, window, cx| match event {
-                        InputEvent::Change => {
-                            input.update(cx, |input, cx| {
-                                let value = input.value();
-                                debug!("new port value:{:?}, last:{}", value, state.last_value);
-                                match value.parse::<u32>() {
-                                    Ok(value) => {
-                                        let clamp_value = value.clamp(0, 65535);
-
-                                        // set_value(clamp_value, cx);
-                                        // state.initial_value = clamp_value;
-                                        if clamp_value != value {
-                                            input.set_value(
-                                                SharedString::from(clamp_value.to_string()),
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                        debug!(
-                                            "update new port value,{:?}, clamp_value:{:?}",
-                                            value, clamp_value
-                                        );
-                                        state.last_value = clamp_value;
-                                    }
-                                    Err(_) => {
-                                        input.set_value(
-                                            SharedString::from(state.last_value.to_string()),
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                }
-                            });
-                        }
-                        _ => {}
-                    }
-                })];
-
-                State {
-                    input,
-                    initial_value: 4444,
-                    last_value: 4444,
-                    _subscriptions,
-                }
-            },
-        )
-        .read(cx);
-
-    h_flex()
-        .gap_x_3()
-        .child("Port:")
-        .child(Input::new(&state.input).small().w_1_3())
-        .into_any_element()
 }
