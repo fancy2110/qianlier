@@ -1,0 +1,54 @@
+# Trae 配置文件
+# 项目：Qianlier
+# 描述：代理软件嗅探、反向代理和小型webserver
+
+project:
+  name: "Qianlier"
+  description: "代理软件嗅探、反向代理和小型webserver"
+  language: "rust"
+  frameworks:
+    - "gpui"
+    - "tokio"
+    - "hyper"
+
+rules:
+  # 项目工程基础规则
+  project_structure:
+    enabled: true
+    directories:
+      - "app"
+      - "crates"
+      - "config"
+      - "themes"
+      - "tooling"
+  
+  # Rust 编码规范
+  rust_style:
+    enabled: true
+    format: true
+    clippy: true
+    lints:
+      - "warn(unused)"
+      - "deny(warnings)"
+  
+  # GPUI 框架规则
+  gpui_usage:
+    enabled: true
+    context_usage: true
+    entity_management: true
+    ui_rendering: true
+  
+  # 安全规则
+  security:
+    enabled: true
+    input_validation: true
+    memory_safety: true
+    network_security: true
+
+skills:
+  - "rust"
+  - "gpui"
+  - "network_programming"
+  - "async_programming"
+  - "debugging"
+  - "performance_optimization"

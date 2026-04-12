@@ -135,8 +135,7 @@ impl Render for SessionPanel {
                 )
                 .p_1()
                 .border_1()
-                .border_color(cx.theme().border)
-                .rounded(cx.theme().radius),
+                .border_color(cx.theme().border),
             )
             .child(self.deivce_view.clone())
     }
