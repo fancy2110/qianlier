@@ -31,10 +31,24 @@ pub mod reexports {
     pub use tokio_util::sync::CancellationToken;
 }
 
+use rustls::crypto::CryptoProvider;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
+
+/// Ensure a rustls CryptoProvider is installed.
+/// This is idempotent — if a provider is already installed, this is a no-op.
+/// Must be called before any rustls operations (TLS config, forwarder creation, etc.).
+pub fn ensure_crypto_provider() {
+    if CryptoProvider::get_default().is_none() {
+        if let Err(_) =
+            CryptoProvider::install_default(rustls::crypto::aws_lc_rs::default_provider())
+        {
+            // Another thread installed it between our check and install — that's fine.
+        }
+    }
+}
 
 pub struct ProxyOptions {
     pub config: ProxyConfig,
@@ -72,6 +86,8 @@ pub struct ProxyRuntime {
 
 impl ProxyRuntime {
     pub async fn new(options: ProxyOptions) -> ProxyResult<Self> {
+        ensure_crypto_provider();
+
         let storage = if options.storage_enabled {
             Arc::new(TrafficStorage::new(options.config.storage_config.clone()).await?)
         } else {
@@ -132,10 +148,12 @@ impl ProxyRuntime {
 }
 
 pub async fn start_proxy(options: ProxyOptions) -> ProxyResult<ProxyRuntime> {
+    ensure_crypto_provider();
     ProxyRuntime::new(options).await
 }
 
 pub async fn start_simple_proxy(http_port: u16) -> ProxyResult<ProxyRuntime> {
+    ensure_crypto_provider();
     let config = ProxyConfig::builder()
         .http_port(http_port)
         .https_port(http_port + 1)

@@ -1,0 +1,393 @@
+//! Integration tests for the proxy server.
+//!
+//! These tests verify:
+//! 1. Proxy server starts and stops cleanly
+//! 2. HTTP requests through the proxy are intercepted and forwarded correctly
+//! 3. Traffic records contain the expected request/response data
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use proxy::{
+    ProxyConfig, ProxyOptions, ProxyRuntime, TrafficRecord, ensure_crypto_provider, start_proxy,
+};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+/// Pick an ephemeral port by binding to port 0, reading the assigned port, then
+/// dropping the listener so the proxy can reuse it.  There is a small TOCTOU
+/// window but it is acceptable for tests.
+async fn ephemeral_port() -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind to ephemeral port");
+    listener.local_addr().expect("local addr").port()
+}
+
+/// Build a `ProxyConfig` that listens only on the given HTTP port and disables
+/// the HTTPS listener (avoids TLS cert issues in tests).
+fn test_config(http_port: u16) -> ProxyConfig {
+    ProxyConfig::builder()
+        .http_port(http_port)
+        .capture_body(true)
+        .max_clients(32)
+        .build()
+}
+
+/// Helper: start a proxy with in-memory storage and return the runtime + traffic
+/// receiver.
+async fn start_test_proxy(
+    http_port: u16,
+) -> (ProxyRuntime, mpsc::UnboundedReceiver<TrafficRecord>) {
+    let config = test_config(http_port);
+    let options = ProxyOptions::new(config).with_storage(false);
+    let runtime = ProxyRuntime::new(options)
+        .await
+        .expect("ProxyRuntime::new should succeed");
+    let receiver = runtime
+        .run()
+        .await
+        .expect("ProxyRuntime::run should succeed");
+    (runtime, receiver)
+}
+
+/// Wait until the proxy is actually accepting connections on `addr`.
+async fn wait_for_listener(addr: SocketAddr) {
+    for _ in 0..50 {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("proxy never started listening on {}", addr);
+}
+
+// ---------------------------------------------------------------------------
+// 1.  Start / Stop
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_crypto_provider_installs_without_panic() {
+    // Calling twice must be idempotent.
+    ensure_crypto_provider();
+    ensure_crypto_provider();
+}
+
+#[tokio::test]
+async fn test_proxy_runtime_creates_successfully() {
+    ensure_crypto_provider();
+    let port = ephemeral_port().await;
+    let config = test_config(port);
+    let options = ProxyOptions::new(config).with_storage(false);
+    let runtime = ProxyRuntime::new(options).await;
+    assert!(
+        runtime.is_ok(),
+        "ProxyRuntime::new failed: {:?}",
+        runtime.err()
+    );
+}
+
+#[tokio::test]
+async fn test_proxy_start_and_stop() {
+    ensure_crypto_provider();
+    let port = ephemeral_port().await;
+    let (runtime, _receiver) = start_test_proxy(port).await;
+
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    wait_for_listener(addr).await;
+
+    // The proxy should accept a TCP connection.
+    let stream = tokio::net::TcpStream::connect(addr).await;
+    assert!(stream.is_ok(), "should be able to connect to proxy");
+    drop(stream);
+
+    // Shutdown.
+    runtime.shutdown();
+    // Give background tasks a moment to finish.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // After shutdown the port should no longer be accepting.
+    let stream = tokio::net::TcpStream::connect(addr).await;
+    assert!(stream.is_err(), "proxy should have stopped listening");
+}
+
+#[tokio::test]
+async fn test_start_proxy_convenience_function() {
+    ensure_crypto_provider();
+    let port = ephemeral_port().await;
+    let config = test_config(port);
+    let options = ProxyOptions::new(config).with_storage(false);
+    let runtime = start_proxy(options).await;
+    assert!(runtime.is_ok());
+    runtime.expect("runtime").shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// 2.  HTTP Interception
+// ---------------------------------------------------------------------------
+
+/// Spawn a tiny HTTP "origin" server that always responds with a fixed body.
+/// Returns the address it is listening on.
+async fn spawn_origin_server(body: &'static str) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind origin");
+    let addr = listener.local_addr().expect("origin addr");
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let io = hyper_util::rt::TokioIo::new(stream);
+            let service = hyper::service::service_fn(move |_req| {
+                let response_body = body.to_string();
+                async move {
+                    Ok::<_, std::convert::Infallible>(
+                        http::Response::builder()
+                            .status(200)
+                            .header("content-type", "text/plain")
+                            .body(http_body_util::Full::new(bytes::Bytes::from(response_body)))
+                            .expect("build response"),
+                    )
+                }
+            });
+            tokio::spawn(async move {
+                if let Err(e) = hyper_util::server::conn::auto::Builder::new(
+                    hyper_util::rt::TokioExecutor::new(),
+                )
+                .serve_connection(io, service)
+                .await
+                {
+                    eprintln!("origin connection error: {}", e);
+                }
+            });
+        }
+    });
+
+    addr
+}
+
+/// Send an HTTP request *through* the proxy by constructing an absolute-form
+/// URI (the way an HTTP/1.1 proxy client does).
+async fn send_via_proxy(
+    proxy_addr: SocketAddr,
+    target_url: &str,
+) -> Result<(http::StatusCode, String), Box<dyn std::error::Error>> {
+    let stream = tokio::net::TcpStream::connect(proxy_addr).await?;
+    let io = hyper_util::rt::TokioIo::new(stream);
+
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await?;
+    tokio::spawn(async move {
+        if let Err(e) = conn.await {
+            eprintln!("proxy client connection error: {}", e);
+        }
+    });
+
+    let req = http::Request::builder()
+        .method("GET")
+        .uri(target_url)
+        .header("host", "localhost")
+        .body(http_body_util::Empty::<bytes::Bytes>::new())?;
+
+    let response = sender.send_request(req).await?;
+    let status = response.status();
+    let body_bytes = http_body_util::BodyExt::collect(response.into_body())
+        .await?
+        .to_bytes();
+    let body_str = String::from_utf8_lossy(&body_bytes).to_string();
+
+    Ok((status, body_str))
+}
+
+#[tokio::test]
+async fn test_proxy_forwards_http_request() {
+    ensure_crypto_provider();
+
+    let origin_body = "hello from origin";
+    let origin_addr = spawn_origin_server(origin_body).await;
+
+    let proxy_port = ephemeral_port().await;
+    let (runtime, _receiver) = start_test_proxy(proxy_port).await;
+
+    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
+    wait_for_listener(proxy_addr).await;
+
+    let target_url = format!("http://{}/test-path?q=1", origin_addr);
+
+    let result = timeout(
+        Duration::from_secs(5),
+        send_via_proxy(proxy_addr, &target_url),
+    )
+    .await;
+
+    let (status, body) = result
+        .expect("request should not time out")
+        .expect("request should succeed");
+
+    assert_eq!(status, 200, "origin should return 200");
+    assert_eq!(body, origin_body, "body should match origin response");
+
+    runtime.shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// 3.  Traffic Record Validation
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_traffic_record_captures_request_and_response() {
+    ensure_crypto_provider();
+
+    let origin_body = "intercepted-body-content";
+    let origin_addr = spawn_origin_server(origin_body).await;
+
+    let proxy_port = ephemeral_port().await;
+    let (runtime, mut receiver) = start_test_proxy(proxy_port).await;
+
+    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
+    wait_for_listener(proxy_addr).await;
+
+    let target_url = format!("http://{}/api/data?key=value", origin_addr);
+
+    let (_status, _body) = timeout(
+        Duration::from_secs(5),
+        send_via_proxy(proxy_addr, &target_url),
+    )
+    .await
+    .expect("should not time out")
+    .expect("request should succeed");
+
+    // Read the traffic record the proxy should have emitted.
+    let record = timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .expect("should receive record before timeout")
+        .expect("channel should not be closed");
+
+    // -- Request assertions --
+    assert_eq!(record.request.method, "GET");
+    assert!(
+        record.request.path.contains("/api/data"),
+        "path should contain '/api/data', got '{}'",
+        record.request.path,
+    );
+
+    // -- Response assertions --
+    let response = record
+        .response
+        .as_ref()
+        .expect("traffic record should contain a response");
+    assert_eq!(response.status_code, 200);
+    assert_eq!(response.content_type.as_deref().unwrap_or(""), "text/plain",);
+
+    // -- Timing assertions --
+    assert!(record.timing.start_time > 0, "start_time should be set",);
+    assert!(
+        record.timing.end_time.is_some(),
+        "end_time should be set after response",
+    );
+    assert!(
+        record.timing.total_duration_ms.is_some(),
+        "total_duration_ms should be computed",
+    );
+
+    // -- Metadata assertions --
+    assert!(!record.metadata.tls_enabled, "plain HTTP should not be TLS");
+
+    runtime.shutdown();
+}
+
+#[tokio::test]
+async fn test_multiple_requests_produce_multiple_records() {
+    ensure_crypto_provider();
+
+    let origin_addr = spawn_origin_server("ok").await;
+    let proxy_port = ephemeral_port().await;
+    let (runtime, mut receiver) = start_test_proxy(proxy_port).await;
+
+    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
+    wait_for_listener(proxy_addr).await;
+
+    let request_count = 3usize;
+    for i in 0..request_count {
+        let url = format!("http://{}/req/{}", origin_addr, i);
+        timeout(Duration::from_secs(5), send_via_proxy(proxy_addr, &url))
+            .await
+            .expect("should not time out")
+            .expect("request should succeed");
+    }
+
+    let mut records: Vec<TrafficRecord> = Vec::new();
+    for _ in 0..request_count {
+        let record = timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("should receive record before timeout")
+            .expect("channel should not be closed");
+        records.push(record);
+    }
+
+    assert_eq!(records.len(), request_count);
+
+    // All records should have unique IDs.
+    let mut ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), request_count, "all record IDs should be unique");
+
+    // All records should have a 200 response.
+    for record in &records {
+        let status = record.response.as_ref().map(|r| r.status_code).unwrap_or(0);
+        assert_eq!(status, 200);
+    }
+
+    // Each request path should be unique and contain /req/<i>.
+    let paths: Vec<&str> = records.iter().map(|r| r.request.path.as_str()).collect();
+    for i in 0..request_count {
+        let expected_suffix = format!("/req/{}", i);
+        assert!(
+            paths.iter().any(|p| p.contains(&expected_suffix)),
+            "should find path ending with '{}' in {:?}",
+            expected_suffix,
+            paths,
+        );
+    }
+
+    runtime.shutdown();
+}
+
+#[tokio::test]
+async fn test_traffic_record_serialization_roundtrip() {
+    ensure_crypto_provider();
+
+    let origin_addr = spawn_origin_server("roundtrip").await;
+    let proxy_port = ephemeral_port().await;
+    let (runtime, mut receiver) = start_test_proxy(proxy_port).await;
+
+    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
+    wait_for_listener(proxy_addr).await;
+
+    let url = format!("http://{}/json-test", origin_addr);
+    timeout(Duration::from_secs(5), send_via_proxy(proxy_addr, &url))
+        .await
+        .expect("should not time out")
+        .expect("request should succeed");
+
+    let record = timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .expect("should receive record")
+        .expect("channel open");
+
+    // Serialize to JSON and back.
+    let json = record.to_json().expect("serialize to json");
+    let parsed = TrafficRecord::from_json(&json).expect("deserialize from json");
+
+    assert_eq!(record.id, parsed.id);
+    assert_eq!(record.request.method, parsed.request.method);
+    assert_eq!(record.request.path, parsed.request.path);
+    assert_eq!(
+        record.response.as_ref().map(|r| r.status_code),
+        parsed.response.as_ref().map(|r| r.status_code),
+    );
+
+    runtime.shutdown();
+}
