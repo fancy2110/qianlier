@@ -20,7 +20,7 @@ use gpui_component::{Root, TitleBar, scroll::ScrollbarShow};
 use task_graph::TaskExecutor;
 use tracing::error;
 
-use crate::{home::Home, ui::settings_window::SettingsWindow};
+use crate::{home::Home, service::Service, ui::settings_window::SettingsWindow};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -102,16 +102,15 @@ pub fn create_new_window_with_size(title: &str, window_size: Option<Size<Pixels>
 
         let window = cx
             .open_window(options, |window, cx| {
-                let root = cx.new(|cx| Home::new(title.clone(), window, cx));
-
-                cx.new(|cx| Root::new(root, window, cx))
+                let home = cx.new(|cx| Home::new(title.clone(), window, cx));
+                cx.new(|cx| Root::new(home, window, cx))
             })
             .expect("failed to open window");
 
         window
             .update(cx, |_, window, _| {
                 window.activate_window();
-                window.set_window_title("hello");
+                window.set_window_title(title.as_str());
             })
             .expect("failed to update window");
 
@@ -210,9 +209,4 @@ pub fn init(cx: &mut App) {
     task.detach();
 
     cx.activate(true);
-}
-
-#[derive(Debug)]
-pub enum ContainerEvent {
-    Close,
 }

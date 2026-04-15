@@ -97,6 +97,21 @@ impl HttpMessageHandler {
 
         let target_uri = self.build_target_uri(&uri, tls_enabled)?;
 
+        // SNI consistency check
+        if tls_enabled && self.config.sni_consistency {
+            // In a real implementation, we would extract the SNI from the TLS handshake
+            // For now, we'll simulate this by checking the Host header against the URI
+            if let Some(host) = req.headers().get(http::header::HOST) {
+                if let Ok(host_str) = host.to_str() {
+                    if let Some(uri_host) = target_uri.host() {
+                        if host_str != uri_host {
+                            return Err(ProxyError::InvalidUri(format!("SNI consistency check failed: Host header '{}' does not match URI host '{}'", host_str, uri_host)));
+                        }
+                    }
+                }
+            }
+        }
+
         debug!("Forwarding request: {} {} -> {}", method, uri, target_uri);
 
         let (body_data, request_body) = if self.config.capture_body {
@@ -107,8 +122,7 @@ impl HttpMessageHandler {
 
         if let Some(body_data) = body_data {
             let content_type = traffic_record.request.content_type.as_deref();
-            let body_record =
-                BodyRecord::from_bytes(&body_data, self.config.max_body_capture_size, content_type);
+            let body_record = BodyRecord::from_bytes(&body_data, self.config.max_body_capture_size, content_type);
             traffic_record.request.set_body(body_record);
         }
 

@@ -30,7 +30,7 @@ fn main() {
     app.background_executor()
         .spawn(crashes::init(InitCrashHandler {
             session_id: "session_id".to_string(),
-            zed_version: "0.0.0".to_string(),
+            app_version: "0.0.0".to_string(),
             binary: "zed".to_string(),
             release_channel: release_channel::RELEASE_CHANNEL_NAME.clone(),
             commit_sha: "".to_string(),
@@ -61,7 +61,6 @@ fn main() {
         cx.observe_global::<SettingsStore>(move |_| {
             // let settings = &ProjectSettings::get_global(cx).node;
             info!("on settings store changed");
-
             tx.send(Some("hello")).log_err();
         })
         .detach();
@@ -70,7 +69,6 @@ fn main() {
             info!("on settings store updated");
         });
 
-        let settings = SettingsStore::global(cx);
 
         create_new_window_with_size(APP_NAME, None, cx);
     });

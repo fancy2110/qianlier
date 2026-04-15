@@ -8,8 +8,9 @@ use crate::storage::TrafficStorage;
 use http::Request;
 use hyper::body::Incoming;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ConnectionBuilder;
+use rustls::ServerConfig;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,6 +18,7 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
+
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace, warn};
 
@@ -25,6 +27,7 @@ pub struct ProxyServer {
     storage: Option<Arc<TrafficStorage>>,
     request_count: Arc<AtomicUsize>,
     runtime_handle: tokio::runtime::Handle,
+    tls_config: Option<Arc<ServerConfig>>,
 }
 
 impl ProxyServer {
@@ -34,7 +37,48 @@ impl ProxyServer {
             storage: None,
             request_count: Arc::new(AtomicUsize::new(0)),
             runtime_handle: tokio::runtime::Handle::current(),
+            tls_config: None,
         }
+    }
+
+    pub fn with_tls_config(mut self, tls_config: Arc<ServerConfig>) -> Self {
+        self.tls_config = Some(tls_config);
+        self
+    }
+
+    fn generate_default_tls_config(&self) -> Option<Arc<ServerConfig>> {
+        // Generate a self-signed certificate for testing
+        // In production, this should be replaced with proper certificate management
+        use rustls_pemfile::{certs, pkcs8_private_keys};
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::io::Cursor;
+
+        // Generate a simple self-signed certificate
+        let cert = include_bytes!("./certs/test_cert.pem");
+        let key = include_bytes!("./certs/test_key.pem");
+
+        let mut cert_reader = Cursor::new(cert);
+        let mut key_reader = Cursor::new(key);
+
+        let cert_chain: Vec<CertificateDer<'static>> = certs(&mut cert_reader).unwrap()
+            .into_iter()
+            .map(|cert| CertificateDer::from(cert))
+            .collect();
+
+        let mut keys = pkcs8_private_keys(&mut key_reader).unwrap();
+
+        if cert_chain.is_empty() || keys.is_empty() {
+            return None;
+        }
+
+        let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(keys.remove(0)));
+
+        let config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(cert_chain, private_key)
+            .unwrap();
+
+        Some(Arc::new(config))
     }
 
     pub fn with_storage(mut self, storage: Arc<TrafficStorage>) -> Self {
@@ -201,6 +245,7 @@ impl ProxyServer {
         let config = self.config.clone();
         let request_count = self.request_count.clone();
         let runtime_handle = self.runtime_handle.clone();
+        let tls_config = self.tls_config.clone().or_else(|| self.generate_default_tls_config());
 
         self.runtime_handle.spawn(async move {
             let listener = Self::bind_tcp_listener(&addr).await?;
@@ -226,35 +271,67 @@ impl ProxyServer {
                                 trace!("Accepted connection from {} (current: {})", peer_addr, current_count + 1);
 
                                 let handler = handler.clone();
-                                let connection_builder = connection_builder.clone();
-                                let config = config.clone();
+                                let _connection_builder = connection_builder.clone();
+                                let _config = config.clone();
                                 let request_count = request_count.clone();
                                 let server_addr = addr;
+                                let tls_config = tls_config.clone();
+                                let tls_enabled = tls_enabled;
 
                                 runtime_handle.spawn(async move {
-                                    let io = TokioIo::new(stream);
-
-                                    let service = service_fn(move |req: Request<Incoming>| {
-                                        let handler = handler.clone();
-                                        async move {
-                                            handler
-                                                .handle_request(req, peer_addr, server_addr, tls_enabled)
-                                                .await
+                                    if tls_enabled {
+                                        if let Some(tls_config) = tls_config {
+                                            let acceptor = tokio_rustls::TlsAcceptor::from(tls_config);
+                                            match acceptor.accept(stream).await {
+                                                Ok(tls_stream) => {
+                                                    let io = TokioIo::new(tls_stream);
+                                                    let service = service_fn(move |req: Request<Incoming>| {
+                                                        let handler = handler.clone();
+                                                        let client_addr = peer_addr;
+                                                        let server_addr = server_addr;
+                                                        let tls_enabled = true;
+                                                        async move {
+                                                            handler.handle_request(req, client_addr, server_addr, tls_enabled).await
+                                                        }
+                                                    });
+                                                    let executor = TokioExecutor::new();
+                                                    let builder = ConnectionBuilder::new(executor);
+                                                    let conn = builder.serve_connection(io, service);
+                                                    if let Err(e) = conn.await {
+                                                        debug!("Connection error: {}", e);
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    debug!("TLS handshake failed: {}", e);
+                                                    request_count.fetch_sub(1, Ordering::SeqCst);
+                                                    return;
+                                                }
+                                            }
+                                        } else {
+                                            debug!("No TLS config available for TLS-enabled listener");
+                                            request_count.fetch_sub(1, Ordering::SeqCst);
+                                            return;
                                         }
-                                    });
-
-                                    let connection = connection_builder
-                                        .serve_connection_with_upgrades(io, service);
-
-                                    let result = if let Some(timeout_duration) = config.connection_handling_timeout {
-                                        timeout(timeout_duration, connection).await.ok()
                                     } else {
-                                        Some(connection.await)
-                                    };
-
-                                    if let Some(Err(e)) = result {
-                                        debug!("Connection error from {}: {}", peer_addr, e);
+                                        let io = TokioIo::new(stream);
+                                        let service = service_fn(move |req: Request<Incoming>| {
+                                            let handler = handler.clone();
+                                            let client_addr = peer_addr;
+                                            let server_addr = server_addr;
+                                            let tls_enabled = false;
+                                            async move {
+                                                handler.handle_request(req, client_addr, server_addr, tls_enabled).await
+                                            }
+                                        });
+                                        let executor = TokioExecutor::new();
+                                        let builder = ConnectionBuilder::new(executor);
+                                        let conn = builder.serve_connection(io, service);
+                                        if let Err(e) = conn.await {
+                                            debug!("Connection error: {}", e);
+                                        }
                                     }
+
+
 
                                     request_count.fetch_sub(1, Ordering::SeqCst);
                                     trace!("Connection closed from {}", peer_addr);
@@ -303,6 +380,7 @@ pub struct ProxyServerBuilder {
     config: ProxyConfig,
     storage: Option<Arc<TrafficStorage>>,
     runtime_handle: Option<tokio::runtime::Handle>,
+    tls_config: Option<Arc<ServerConfig>>,
 }
 
 impl ProxyServerBuilder {
@@ -311,6 +389,7 @@ impl ProxyServerBuilder {
             config: ProxyConfig::default(),
             storage: None,
             runtime_handle: None,
+            tls_config: None,
         }
     }
 
@@ -329,6 +408,11 @@ impl ProxyServerBuilder {
         self
     }
 
+    pub fn tls_config(mut self, tls_config: Arc<ServerConfig>) -> Self {
+        self.tls_config = Some(tls_config);
+        self
+    }
+
     pub fn build(self) -> ProxyServer {
         let mut server = ProxyServer::new(self.config);
 
@@ -338,6 +422,10 @@ impl ProxyServerBuilder {
 
         if let Some(handle) = self.runtime_handle {
             server = server.with_runtime_handle(handle);
+        }
+
+        if let Some(tls_config) = self.tls_config {
+            server = server.with_tls_config(tls_config);
         }
 
         server

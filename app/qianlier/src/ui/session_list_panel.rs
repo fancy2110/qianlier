@@ -2,7 +2,7 @@ use std::{ops::Range, rc::Rc};
 
 use autocorrect::ignorer::Ignorer;
 use gpui::{
-    App, AppContext, ClickEvent, Context, Div, Edges, Entity, FocusHandle, Focusable,
+    App, AppContext, ClickEvent, Context, Div, Edges, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollStrategy, Size, Styled,
     Subscription, Window, div, px, size,
 };
@@ -16,25 +16,34 @@ use gpui_component::{
     tree::{self, TreeItem, TreeState},
     v_flex, v_virtual_list,
 };
+use proxy::TrafficRecord;
 
 use crate::{
     model::Session,
+    service::proxy::ProxyService,
     ui::{device_list::DevicePanel, session_list::SessionList},
 };
+
+/// Events emitted by SessionPanel to notify other components about user interactions.
+pub enum SessionPanelEvent {
+    Selected(Rc<Session>),
+}
 
 /// SessionPanel is a panel that displays a list of sessions.
 /// include the basic functionality of a panel.
 /// 1. show the list of sessions
 /// 2. allow user filt session with keyword
+/// 3. show HTTP proxy traffic records
 pub struct SessionPanel {
     focus_handle: FocusHandle,
     tree_state: Entity<TreeState>,
     items: Vec<TreeItem>,
-    session_list: Entity<ListState<SessionList>>,
-    deivce_view: Entity<DevicePanel>,
+    device_view: Entity<DevicePanel>,
     selected_session: Option<Rc<Session>>,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<SessionPanelEvent> for SessionPanel {}
 
 const ITEM_SIZE: Size<Pixels> = size(px(100.), px(30.));
 
@@ -56,14 +65,46 @@ impl SessionPanel {
 
         Self::load_sessions(tree_state.clone(), cx);
 
-        Self {
+        let mut session_panel = Self {
             tree_state,
             items: vec![],
             focus_handle: cx.focus_handle(),
-            session_list,
-            deivce_view: cx.new(|cx| DevicePanel::new(window, cx)),
+            device_view: cx.new(|cx| DevicePanel::new(window, cx)),
             selected_session: None,
             _subscriptions: vec![],
+        };
+
+        // Start receiving traffic records
+        session_panel.start_traffic_receiver(cx);
+
+        session_panel
+    }
+
+    fn start_traffic_receiver(&mut self, cx: &mut Context<Self>) {
+        let proxy_service = ProxyService::global_mut(cx);
+        if let Some(mut receiver) = proxy_service.traffic_receiver() {
+            let weak_self = cx.weak_entity();
+
+            // tokio::spawn(async move {
+            //     while let Some(record) = receiver.recv().await {
+            //         if let Some(self_entity) = weak_self.upgrade() {
+            //             tokio::task::spawn_blocking(move || {
+            //                 self_entity.update( cx,
+            //                     |this: &mut SessionPanel, cx: &mut Context<SessionPanel>| {
+            //                         this.traffic_records.insert(0, record);
+            //                         // Limit the number of records to avoid memory issues
+            //                         if this.traffic_records.len() > 1000 {
+            //                             this.traffic_records.truncate(1000);
+            //                         }
+            //                         cx.notify();
+            //                     },
+            //                 );
+            //             })
+            //             .await
+            //             .ok();
+            //         }
+            //     }
+            // });
         }
     }
 
@@ -126,8 +167,13 @@ impl Render for SessionPanel {
                                 .child(h_flex().gap_2().child(icon).child(item.label.clone()))
                                 .on_click(cx.listener({
                                     let item = item.clone();
-                                    move |_, _, _window, _| {
-                                        println!("Clicked on item: {} ({})", item.label, item.id);
+                                    move |this, _, _window, cx| {
+                                        let session = Rc::new(Session::Http {
+                                            title: item.label.to_string(),
+                                        });
+                                        this.selected_session = Some(session.clone());
+                                        cx.emit(SessionPanelEvent::Selected(session));
+                                        cx.notify();
                                     }
                                 }))
                         })
@@ -137,7 +183,7 @@ impl Render for SessionPanel {
                 .border_1()
                 .border_color(cx.theme().border),
             )
-            .child(self.deivce_view.clone())
+            .child(self.device_view.clone())
     }
 }
 

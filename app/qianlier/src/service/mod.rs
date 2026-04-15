@@ -3,12 +3,13 @@ use std::sync::{Arc, Mutex};
 use gpui::{App, Global};
 use tracing::{debug, error};
 
-use crate::service::{core::CoreService, device::DeviceInfo};
+use crate::service::{core::CoreService, device::DeviceInfo, proxy::ProxyService};
 
 pub mod capture_context;
 pub mod capture_source;
 pub mod core;
 pub mod device;
+pub mod proxy;
 
 #[derive(Debug, Clone)]
 pub enum Message {

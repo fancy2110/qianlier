@@ -1,6 +1,6 @@
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Window, div, px,
+    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
     Root,
@@ -9,8 +9,13 @@ use gpui_component::{
 };
 
 use crate::{
-    title_bar::AppTitleBar,
-    ui::{content::ContentPanel, session_list_panel::SessionPanel, status_bar::StatusBar},
+    service::Service,
+    title_bar::{AppTitleBar, TitleBarEvent},
+    ui::{
+        content::ContentPanel,
+        session_list_panel::{SessionPanel, SessionPanelEvent},
+        status_bar::StatusBar,
+    },
 };
 /// App主页, 包含整个App的主要框架
 pub struct Home {
@@ -28,13 +33,42 @@ impl Home {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let _subscriptions = vec![];
-
         let title_bar = cx.new(|cx| AppTitleBar::new(title, window, cx));
 
         let session_panel = SessionPanel::view(window, cx);
         let status_bar = StatusBar::view(window, cx);
         let content_panel = ContentPanel::view(window, cx);
+
+        let titlebar_subscription = cx.subscribe(
+            &title_bar,
+            |_this, _emitter, event: &TitleBarEvent, _cx| match event {
+                TitleBarEvent::Connect => {
+                    let service = Service::global_mut(_cx);
+                    service.connect();
+                    tracing::info!("Home received AppEvent::Connect from TitleBar");
+                }
+                TitleBarEvent::Disconnect => {
+                    let service = Service::global_mut(_cx);
+                    service.disconnect();
+                    tracing::info!("Home received AppEvent::Disconnect from TitleBar");
+                }
+                TitleBarEvent::Close => {
+                    tracing::info!("Home received AppEvent::Close from TitleBar");
+                }
+            },
+        );
+
+        let session_subscription = cx.subscribe(&session_panel, {
+            let content_panel = content_panel.clone();
+            move |_this, _emitter, event: &SessionPanelEvent, cx| match event {
+                SessionPanelEvent::Selected(session) => {
+                    let session = session.clone();
+                    content_panel.update(cx, |panel, cx| {
+                        panel.set_session(session, cx);
+                    });
+                }
+            }
+        });
 
         let focus_handle = cx.focus_handle();
         Self {
@@ -43,7 +77,7 @@ impl Home {
             content_panel,
             status_bar,
             focus_handle,
-            _subscriptions,
+            _subscriptions: vec![session_subscription, titlebar_subscription],
         }
     }
 
@@ -53,7 +87,6 @@ impl Home {
             .overflow_x_hidden()
             .child(
                 h_resizable("proxy-container")
-                    // .with_state(&self.filter_state.clone())
                     .child(
                         resizable_panel()
                             .size(px(255.))

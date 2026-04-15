@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::{
     AnyView, App, AppContext, Context, Element, Entity, FocusHandle, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder,
+    div, prelude::FluentBuilder, px,
 };
 use gpui_component::{ActiveTheme, h_flex, tab::TabBar, v_flex};
 
@@ -66,23 +66,12 @@ impl Render for Tab {
             .size_full()
             .overflow_y_scroll()
             .track_focus(&self.focus_handle)
-            // .on_action(cx.listener(Self::on_action_panel_info))
-            // .on_action(cx.listener(Self::on_action_toggle_search))
             .when_some(self.panel.clone(), |this, panel| {
-                this.child(
-                    v_flex()
-                        .id("panel-children")
-                        .w_full()
-                        .flex_1()
-                        // .p(self.paddings)
-                        .child(panel),
-                )
+                this.child(v_flex().id("panel-children").w_full().flex_1().child(panel))
             })
     }
 }
 
-// HttpRequestContent represents the content of an HTTP request.
-//
 pub struct ContentPanel {
     focus_handle: FocusHandle,
     tabs: Vec<Entity<Tab>>,
@@ -100,7 +89,7 @@ impl ContentPanel {
         Self {
             focus_handle: cx.focus_handle(),
             session: None,
-            tabs: tabs,
+            tabs,
             active_tab_ix: 0,
         }
     }
@@ -109,9 +98,58 @@ impl ContentPanel {
         cx.new(|cx| Self::new(window, cx))
     }
 
+    /// Called by Home when SessionPanel emits a Selected event.
+    pub fn set_session(&mut self, session: Rc<Session>, cx: &mut Context<Self>) {
+        self.session = Some(session);
+        cx.notify();
+    }
+
     fn set_active_tab(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.active_tab_ix = ix;
         cx.notify();
+    }
+
+    fn render_session_header(&self, cx: &Context<Self>) -> impl IntoElement {
+        match &self.session {
+            Some(session) => {
+                let protocol = session.protocol_name();
+                let title = session.title();
+
+                h_flex()
+                    .p_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        div()
+                            .px_2()
+                            .py(px(2.))
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().accent)
+                            .text_color(cx.theme().accent_foreground)
+                            .text_xs()
+                            .child(protocol.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().foreground)
+                            .child(title.to_string()),
+                    )
+            }
+            None => h_flex()
+                .p_2()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Select a session to view details"),
+                ),
+        }
     }
 }
 
@@ -132,21 +170,18 @@ impl Render for ContentPanel {
         v_flex()
             .bg(cx.theme().accent)
             .w_full()
-            .child(h_flex().p_2().border_b_1().gap_2().child("brief info"))
+            .child(self.render_session_header(cx))
             .child(
                 TabBar::new("segmented")
                     .border_0()
                     .bg(cx.theme().accent)
                     .w_full()
                     .segmented()
-                    // .with_size(self.size)
-                    // .with_menu(self.menu)
                     .selected_index(self.active_tab_ix)
                     .on_click(cx.listener(|this, ix: &usize, window, cx| {
                         this.set_active_tab(*ix, window, cx);
                     }))
                     .children(tab_names),
-                // .children(vec!["Overview", "Contents", "Summary", "Scripts"]),
             )
             .child(
                 v_flex()

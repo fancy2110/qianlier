@@ -1,6 +1,7 @@
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 use crate::constants::*;
+use settings::DaoSettings;
 
 #[cfg(feature = "cache")]
 #[derive(Debug, Clone)]
@@ -143,6 +144,39 @@ impl Default for ProxyConfig {
 impl ProxyConfig {
     pub fn builder() -> ProxyConfigBuilder {
         ProxyConfigBuilder::default()
+    }
+
+    pub fn from_dao_settings(settings: &DaoSettings) -> Self {
+        let mut config = Self::default();
+        
+        config.http_port = settings.http_port;
+        config.https_port = settings.https_port;
+        config.keepalive = settings.keepalive;
+        config.max_clients = settings.max_clients;
+        config.max_concurrent_streams = settings.max_concurrent_streams;
+        config.proxy_idle_timeout = Duration::from_secs(settings.proxy_idle_timeout_secs);
+        config.upstream_idle_timeout = Duration::from_secs(settings.upstream_idle_timeout_secs);
+        config.sni_consistency = settings.sni_consistency;
+        config.capture_body = settings.capture_body;
+        config.max_body_capture_size = settings.max_body_capture_size;
+        
+        config.storage_config = StorageConfig {
+            enabled: settings.storage_enabled,
+            storage_path: PathBuf::from("."), // Default path
+            retention_days: settings.storage_retention_days,
+            max_records: settings.storage_max_records,
+        };
+        
+        // Generate listen sockets based on ports
+        config.listen_sockets = Vec::new();
+        if let Some(http_port) = config.http_port {
+            config.listen_sockets.push(SocketAddr::from(([127, 0, 0, 1], http_port)));
+        }
+        if let Some(https_port) = config.https_port {
+            config.listen_sockets.push(SocketAddr::from(([127, 0, 0, 1], https_port)));
+        }
+        
+        config
     }
 }
 

@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Corner, Entity, FocusHandle,
+    AnyElement, App, AppContext, ClickEvent, Context, Corner, Entity, EventEmitter, FocusHandle,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window, div, px,
 };
@@ -13,16 +13,33 @@ use gpui_component::{
     switch::Switch,
 };
 
-use crate::{AppState, SelectFont, SelectRadius, SelectScrollbarShow, app_menus, service::Service};
+use crate::{AppState, SelectFont, SelectRadius, SelectScrollbarShow, service::Service};
+
+use rust_i18n::t;
+
+/// Events emitted by ServiceSwitch when the user toggles the proxy connection.
+pub enum ServiceSwitchEvent {
+    Connect,
+    Disconnect,
+}
+
+#[derive(Debug)]
+pub enum TitleBarEvent {
+    Close, //Close Application
+
+    Connect,    //Connect to the server
+    Disconnect, //Disconnect from the server
+}
 
 pub struct AppTitleBar {
+    title: SharedString,
     font_size_selector: Entity<FontSizeSelector>,
     service_switch: Entity<ServiceSwitch>,
     child: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>,
     _subscriptions: Vec<Subscription>,
 }
 
-use rust_i18n::t;
+impl EventEmitter<TitleBarEvent> for AppTitleBar {}
 
 impl AppTitleBar {
     pub fn new(
@@ -33,11 +50,24 @@ impl AppTitleBar {
         let font_size_selector = cx.new(|cx| FontSizeSelector::new(window, cx));
         let service_switch = cx.new(|cx| ServiceSwitch::new(window, cx));
 
+        let switch_subscription = cx.subscribe(&service_switch, |_this, _emitter, event, cx| {
+            match event {
+                ServiceSwitchEvent::Connect => {
+                    cx.emit(TitleBarEvent::Connect);
+                }
+                ServiceSwitchEvent::Disconnect => {
+                    cx.emit(TitleBarEvent::Disconnect);
+                }
+            }
+            cx.notify();
+        });
+
         Self {
+            title: title.into(),
             font_size_selector,
             service_switch,
             child: Rc::new(|_, _| div().into_any_element()),
-            _subscriptions: vec![],
+            _subscriptions: vec![switch_subscription],
         }
     }
 
@@ -56,7 +86,7 @@ impl Render for AppTitleBar {
         let notifications_count = window.notifications(cx).len();
 
         TitleBar::new()
-            .child(div().flex().items_center().child("Status"))
+            .child(div().flex().items_center().child(self.title.clone()))
             .child(
                 div()
                     .flex()
@@ -98,6 +128,8 @@ struct ServiceSwitch {
     focus_handle: FocusHandle,
 }
 
+impl EventEmitter<ServiceSwitchEvent> for ServiceSwitch {}
+
 impl ServiceSwitch {
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
@@ -107,28 +139,25 @@ impl ServiceSwitch {
 }
 
 impl Render for ServiceSwitch {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let app_state = AppState::global(cx);
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let service = Service::global(cx);
 
         let focus_handle = self.focus_handle.clone();
         let is_service_active = service.is_active;
 
         div()
-            .id("font-size-selector")
+            .id("proxy-service-switch")
             .track_focus(&focus_handle)
             .child(
                 Switch::new("switch1")
                     .checked(is_service_active)
                     .label(t!("Connnect").to_string())
-                    .on_click(cx.listener(move |_, checked, _, cx| {
-                        let service = Service::global_mut(cx);
+                    .on_click(cx.listener(move |_this, checked, _window, cx| {
                         if *checked {
-                            service.connect();
+                            cx.emit(ServiceSwitchEvent::Connect);
                         } else {
-                            service.disconnect();
+                            cx.emit(ServiceSwitchEvent::Disconnect);
                         }
-                        // view.switch1 = *checked;
                         cx.notify();
                     })),
             )

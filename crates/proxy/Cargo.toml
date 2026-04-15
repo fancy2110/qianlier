@@ -48,6 +48,8 @@ hyper-rustls = { workspace = true, optional = true }
 # tls and cert management for server
 rustls.workspace = true
 tokio-rustls.workspace = true
+rustls-pemfile = "1.0"
+rustls-pki-types = "1.0"
 
 # logging
 tracing.workspace = true
@@ -63,6 +65,9 @@ rusqlite = { version = "0.33", features = ["bundled"] }
 uuid = { workspace = true, features = ["v4"] }
 base64.workspace = true
 chrono.workspace = true
+
+# Settings
+settings = { path = "../settings" }
 
 # Cache
 lru = { workspace = true, optional = true }
