@@ -1,62 +1,39 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use gpui::{App, Global, Subscription};
-use proxy::{ProxyConfig, ProxyRuntime, start_proxy, TrafficRecord};
-use settings::DaoSettings;
-use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use gpui::{App, Global};
+use proxy::reexports::{CancellationToken, mpsc};
+use proxy::{ProxyConfig, ProxyOptions, TrafficRecord, start_proxy};
+pub use settings::DaoSettings;
 use tracing::{debug, error, info};
 
 pub struct ProxyService {
     is_running: bool,
-    runtime: Option<ProxyRuntime>,
-    tokio_handle: Handle,
-    _subscriptions: Vec<Subscription>,
-    traffic_sender: Option<mpsc::UnboundedSender<TrafficRecord>>,
-    traffic_receiver: Option<mpsc::UnboundedReceiver<TrafficRecord>>,
+    cancel_token: Option<CancellationToken>,
+    tokio_runtime: Arc<tokio::runtime::Runtime>,
+    traffic_tx: mpsc::UnboundedSender<TrafficRecord>,
+    traffic_rx: Option<mpsc::UnboundedReceiver<TrafficRecord>>,
 }
 
 impl Global for ProxyService {}
 
 impl ProxyService {
     pub fn init(cx: &mut App) {
-        let tokio_handle = tokio::runtime::Builder::new_multi_thread()
+        let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
-            .expect("Failed to build tokio runtime")
-            .handle()
-            .clone();
+            .expect("Failed to build tokio runtime");
 
-        let (traffic_sender, traffic_receiver) = mpsc::unbounded_channel();
+        let (traffic_tx, traffic_rx) = mpsc::unbounded_channel();
 
         let service = Self {
             is_running: false,
-            runtime: None,
-            tokio_handle,
-            _subscriptions: vec![],
-            traffic_sender: Some(traffic_sender),
-            traffic_receiver: Some(traffic_receiver),
+            cancel_token: None,
+            tokio_runtime: Arc::new(runtime),
+            traffic_tx,
+            traffic_rx: Some(traffic_rx),
         };
 
         cx.set_global::<ProxyService>(service);
-
-        // Listen for DaoSettings changes
-        let subscription = cx.observe_global::<DaoSettings>(|cx| {
-            // Get proxy service and check if it's running
-            let is_running = ProxyService::global(cx).is_running();
-            if is_running {
-                // Stop the service first
-                ProxyService::global_mut(cx).stop();
-                // Create a new scope to avoid multiple mutable borrows
-                {
-                    let mut proxy_service = ProxyService::global_mut(cx);
-                    proxy_service.start();
-                }
-            }
-        });
-
-        let mut proxy_service = ProxyService::global_mut(cx);
-        proxy_service._subscriptions.push(subscription);
     }
 
     pub fn global(cx: &App) -> &Self {
@@ -67,56 +44,97 @@ impl ProxyService {
         cx.global_mut::<Self>()
     }
 
-    pub fn start(&mut self) {
+    pub fn is_running(&self) -> bool {
+        self.is_running
+    }
+
+    /// Take the traffic receiver. Can only be called once;
+    /// subsequent calls return None.
+    pub fn take_traffic_receiver(&mut self) -> Option<mpsc::UnboundedReceiver<TrafficRecord>> {
+        self.traffic_rx.take()
+    }
+
+    /// Start the proxy using the provided DaoSettings.
+    /// The caller is responsible for reading DaoSettings from the global
+    /// before taking `&mut ProxyService`, to avoid double-borrow conflicts.
+    pub fn start(&mut self, settings: &DaoSettings) {
         if self.is_running {
+            info!("Proxy service is already running, skipping start");
             return;
         }
 
-        info!("Starting proxy service...");
+        let config = ProxyConfig::from_dao_settings(settings);
+        let storage_enabled = settings.storage_enabled;
 
-        // Get settings from global
-        let settings = DaoSettings::default();
-        
-        // Then get other fields from self
-        let tokio_handle = self.tokio_handle.clone();
-        let traffic_sender = self.traffic_sender.clone();
+        let cancel_token = CancellationToken::new();
+        self.cancel_token = Some(cancel_token.clone());
 
-        tokio_handle.spawn(async move {
-            let config = ProxyConfig::from_dao_settings(&settings);
-            let options = proxy::ProxyOptions::new(config);
+        let traffic_tx = self.traffic_tx.clone();
+        let runtime = self.tokio_runtime.clone();
 
-            match start_proxy(options).await {
-                Ok(runtime) => {
-                    info!("Proxy service started successfully");
-                    
-                    // Start traffic receiver
-                    let traffic_receiver = runtime.run().await;
-                    if let Ok(mut receiver) = traffic_receiver {
-                        // Process traffic records
-                        while let Some(record) = receiver.recv().await {
-                            debug!("Received traffic record: {:?}", record);
-                            // Send record to UI
-                            if let Some(sender) = &traffic_sender {
-                                if sender.send(record).is_err() {
-                                    debug!("Failed to send traffic record to UI");
+        info!(
+            "Starting proxy service on HTTP:{:?} HTTPS:{:?}",
+            config.http_port, config.https_port
+        );
+
+        runtime.spawn(async move {
+            let options = ProxyOptions::new(config).with_storage(storage_enabled);
+
+            let proxy_runtime = match start_proxy(options).await {
+                Ok(runtime) => runtime,
+                Err(e) => {
+                    error!("Failed to start proxy: {}", e);
+                    return;
+                }
+            };
+
+            let mut receiver = match proxy_runtime.run().await {
+                Ok(rx) => rx,
+                Err(e) => {
+                    error!("Failed to run proxy: {}", e);
+                    return;
+                }
+            };
+
+            info!("Proxy service started, forwarding traffic records to UI");
+
+            loop {
+                tokio::select! {
+                    _ = cancel_token.cancelled() => {
+                        info!("Proxy service received cancel signal");
+                        proxy_runtime.shutdown();
+                        break;
+                    }
+                    record = receiver.recv() => {
+                        match record {
+                            Some(record) => {
+                                debug!(
+                                    "Traffic: {} {} {}",
+                                    record.request.method,
+                                    record.request.host.as_deref().unwrap_or("-"),
+                                    record.request.path
+                                );
+                                if traffic_tx.send(record).is_err() {
+                                    info!("Traffic receiver dropped, stopping proxy");
+                                    proxy_runtime.shutdown();
+                                    break;
                                 }
+                            }
+                            None => {
+                                info!("Proxy traffic stream ended");
+                                break;
                             }
                         }
                     }
-                }
-                Err(e) => {
-                    error!("Failed to start proxy service: {}", e);
                 }
             }
         });
 
         self.is_running = true;
+        info!("Proxy service marked as running");
     }
 
-    pub fn traffic_receiver(&mut self) -> Option<mpsc::UnboundedReceiver<TrafficRecord>> {
-        self.traffic_receiver.take()
-    }
-
+    /// Stop the proxy gracefully.
     pub fn stop(&mut self) {
         if !self.is_running {
             return;
@@ -124,23 +142,11 @@ impl ProxyService {
 
         info!("Stopping proxy service...");
 
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown();
+        if let Some(token) = self.cancel_token.take() {
+            token.cancel();
         }
 
         self.is_running = false;
         info!("Proxy service stopped");
-    }
-
-    pub fn restart(&mut self) {
-        self.stop();
-        // Create a new scope to avoid multiple mutable borrows
-        {
-            self.start();
-        }
-    }
-
-    pub fn is_running(&self) -> bool {
-        self.is_running
     }
 }

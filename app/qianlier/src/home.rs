@@ -1,6 +1,6 @@
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
     Root,
@@ -41,19 +41,17 @@ impl Home {
 
         let titlebar_subscription = cx.subscribe(
             &title_bar,
-            |_this, _emitter, event: &TitleBarEvent, _cx| match event {
+            |_this, _emitter, event: &TitleBarEvent, cx| match event {
                 TitleBarEvent::Connect => {
-                    let service = Service::global_mut(_cx);
-                    service.connect();
-                    tracing::info!("Home received AppEvent::Connect from TitleBar");
+                    Service::connect(cx);
+                    tracing::info!("Home received TitleBarEvent::Connect");
                 }
                 TitleBarEvent::Disconnect => {
-                    let service = Service::global_mut(_cx);
-                    service.disconnect();
-                    tracing::info!("Home received AppEvent::Disconnect from TitleBar");
+                    Service::disconnect(cx);
+                    tracing::info!("Home received TitleBarEvent::Disconnect");
                 }
                 TitleBarEvent::Close => {
-                    tracing::info!("Home received AppEvent::Close from TitleBar");
+                    tracing::info!("Home received TitleBarEvent::Close");
                 }
             },
         );

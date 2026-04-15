@@ -21,3 +21,4 @@ captures
 **/**/Pods
 *.log
 rustc-ice*
+proxy_traffic.db

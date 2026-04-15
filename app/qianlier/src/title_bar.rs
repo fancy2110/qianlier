@@ -17,18 +17,11 @@ use crate::{AppState, SelectFont, SelectRadius, SelectScrollbarShow, service::Se
 
 use rust_i18n::t;
 
-/// Events emitted by ServiceSwitch when the user toggles the proxy connection.
-pub enum ServiceSwitchEvent {
-    Connect,
-    Disconnect,
-}
-
 #[derive(Debug)]
 pub enum TitleBarEvent {
-    Close, //Close Application
-
-    Connect,    //Connect to the server
-    Disconnect, //Disconnect from the server
+    Close,
+    Connect,
+    Disconnect,
 }
 
 pub struct AppTitleBar {
@@ -48,18 +41,21 @@ impl AppTitleBar {
         cx: &mut Context<Self>,
     ) -> Self {
         let font_size_selector = cx.new(|cx| FontSizeSelector::new(window, cx));
-        let service_switch = cx.new(|cx| ServiceSwitch::new(window, cx));
 
-        let switch_subscription = cx.subscribe(&service_switch, |_this, _emitter, event, cx| {
-            match event {
-                ServiceSwitchEvent::Connect => {
-                    cx.emit(TitleBarEvent::Connect);
+        let weak_self = cx.weak_entity();
+        let service_switch = cx.new(|cx| {
+            ServiceSwitch::new(window, cx).on_change({
+                let weak_self = weak_self.clone();
+                move |connected, cx| {
+                    _ = weak_self.update(cx, |_, cx| {
+                        if connected {
+                            cx.emit(TitleBarEvent::Connect);
+                        } else {
+                            cx.emit(TitleBarEvent::Disconnect);
+                        }
+                    });
                 }
-                ServiceSwitchEvent::Disconnect => {
-                    cx.emit(TitleBarEvent::Disconnect);
-                }
-            }
-            cx.notify();
+            })
         });
 
         Self {
@@ -67,7 +63,7 @@ impl AppTitleBar {
             font_size_selector,
             service_switch,
             child: Rc::new(|_, _| div().into_any_element()),
-            _subscriptions: vec![switch_subscription],
+            _subscriptions: vec![],
         }
     }
 
@@ -124,17 +120,24 @@ impl Render for AppTitleBar {
     }
 }
 
+type SwitchChangeListener = Rc<dyn Fn(bool, &mut App)>;
+
 struct ServiceSwitch {
     focus_handle: FocusHandle,
+    on_change: Option<SwitchChangeListener>,
 }
-
-impl EventEmitter<ServiceSwitchEvent> for ServiceSwitch {}
 
 impl ServiceSwitch {
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
+            on_change: None,
         }
+    }
+
+    pub fn on_change(mut self, listener: impl Fn(bool, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(listener));
+        self
     }
 }
 
@@ -145,6 +148,8 @@ impl Render for ServiceSwitch {
         let focus_handle = self.focus_handle.clone();
         let is_service_active = service.is_active;
 
+        let on_change = self.on_change.clone();
+
         div()
             .id("proxy-service-switch")
             .track_focus(&focus_handle)
@@ -153,10 +158,8 @@ impl Render for ServiceSwitch {
                     .checked(is_service_active)
                     .label(t!("Connnect").to_string())
                     .on_click(cx.listener(move |_this, checked, _window, cx| {
-                        if *checked {
-                            cx.emit(ServiceSwitchEvent::Connect);
-                        } else {
-                            cx.emit(ServiceSwitchEvent::Disconnect);
+                        if let Some(handler) = &on_change {
+                            handler(*checked, cx);
                         }
                         cx.notify();
                     })),
