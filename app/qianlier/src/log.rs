@@ -1,5 +1,6 @@
 use crate::config::{ACCESS_LOG_FILE, SYSTEM_LOG_FILE};
 use std::str::FromStr;
+use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{filter::filter_fn, fmt, prelude::*};
 
 #[allow(unused)]
@@ -10,7 +11,7 @@ pub fn init_logger(log_dir_path: Option<&str>) {
     let level = std::env::var("RUST_LOG")
         .ok()
         .and_then(|s| tracing::Level::from_str(&s).ok())
-        .unwrap_or(tracing::Level::DEBUG);
+        .unwrap_or(tracing::Level::TRACE);
 
     println!("init logger level:{}", level);
 
@@ -22,7 +23,11 @@ pub fn init_logger(log_dir_path: Option<&str>) {
 
 /// file logging
 fn init_file_logger(level: tracing::Level, log_dir_path: &str) {
-    println!("Activate logging to files: {}", log_dir_path);
+    println!(
+        "Activate logging to files: {} , level: {}",
+        log_dir_path, level,
+    );
+    let filter = LevelFilter::from_level(level);
     let log_dir = std::path::Path::new(log_dir_path);
 
     if !log_dir.exists() {
@@ -39,19 +44,20 @@ fn init_file_logger(level: tracing::Level, log_dir_path: &str) {
     let access_log = open_log_file(&access_log_path);
     let system_log = open_log_file(&system_log_path);
 
-    let access_layer = fmt::layer()
-        .with_line_number(false)
-        .with_thread_ids(false)
-        .with_thread_names(false)
-        .with_target(false)
-        .with_level(false)
-        .compact()
-        .with_ansi(false)
-        .with_writer(access_log)
-        .with_filter(AccessLogFilter);
+    // let access_layer = fmt::layer()
+    //     .with_line_number(false)
+    //     .with_thread_ids(false)
+    //     .with_thread_names(false)
+    //     .with_target(false)
+    //     .with_level(false)
+    //     .compact()
+    //     .with_ansi(false)
+    //     .with_writer(access_log)
+    //     .with_filter(filter);
 
     let system_layer = fmt::layer()
-        .with_line_number(false)
+        .with_file(true)
+        .with_line_number(true)
         .with_thread_ids(false)
         .with_thread_names(false)
         .with_target(false)
@@ -59,15 +65,16 @@ fn init_file_logger(level: tracing::Level, log_dir_path: &str) {
         .compact()
         .with_ansi(false)
         .with_writer(system_log)
-        .with_filter(filter_fn(move |metadata| {
-            (is_cargo_pkg(metadata)
-                // && metadata.name() != log_event_names::ACCESS_LOG
-                && metadata.level() <= &level)
-                || metadata.level() <= &tracing::Level::WARN.min(level)
-        }));
+        .with_filter(filter);
+    // .with_filter(filter_fn(move |metadata| {
+    //     (is_cargo_pkg(metadata)
+    //         // && metadata.name() != log_event_names::ACCESS_LOG
+    //         && metadata.level() <= &level)
+    //         || metadata.level() <= &tracing::Level::WARN.min(level)
+    // }));
 
     tracing_subscriber::registry()
-        .with(access_layer)
+        // .with(access_layer)
         .with(system_layer)
         .init();
 }
@@ -114,7 +121,7 @@ impl<S> tracing_subscriber::layer::Filter<S> for AccessLogFilter {
     ) -> bool {
         is_cargo_pkg(metadata)
             // && metadata.name().contains(log_event_names::ACCESS_LOG)
-            && metadata.level() <= &tracing::Level::INFO
+            && metadata.level() >= &tracing::Level::INFO
     }
 }
 

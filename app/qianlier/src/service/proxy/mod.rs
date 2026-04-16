@@ -88,6 +88,7 @@ impl ProxyService {
                 }
             };
 
+            info!("start run proxy runtime");
             let mut receiver = match proxy_runtime.run().await {
                 Ok(rx) => rx,
                 Err(e) => {
@@ -96,7 +97,7 @@ impl ProxyService {
                 }
             };
 
-            info!("Proxy service started, forwarding traffic records to UI");
+            info!("Proxy service started, forwarding traffic records to UI !!!");
 
             loop {
                 tokio::select! {

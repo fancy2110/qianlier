@@ -35,7 +35,7 @@ use rustls::crypto::CryptoProvider;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::{debug, error, info, warn};
 
 /// Ensure a rustls CryptoProvider is installed.
 /// This is idempotent — if a provider is already installed, this is a no-op.
@@ -117,6 +117,7 @@ impl ProxyRuntime {
     }
 
     pub async fn run(&self) -> ProxyResult<mpsc::UnboundedReceiver<TrafficRecord>> {
+        info!("Inner server starting...");
         let traffic_receiver = self.server.start(self.cancel_token.clone()).await?;
 
         let storage = self.storage.clone();
@@ -138,6 +139,7 @@ impl ProxyRuntime {
             receiver
         };
 
+        info!("Inner server started");
         Ok(storage_receiver)
     }
 

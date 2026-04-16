@@ -105,7 +105,10 @@ impl HttpMessageHandler {
                 if let Ok(host_str) = host.to_str() {
                     if let Some(uri_host) = target_uri.host() {
                         if host_str != uri_host {
-                            return Err(ProxyError::InvalidUri(format!("SNI consistency check failed: Host header '{}' does not match URI host '{}'", host_str, uri_host)));
+                            return Err(ProxyError::InvalidUri(format!(
+                                "SNI consistency check failed: Host header '{}' does not match URI host '{}'",
+                                host_str, uri_host
+                            )));
                         }
                     }
                 }
@@ -122,7 +125,8 @@ impl HttpMessageHandler {
 
         if let Some(body_data) = body_data {
             let content_type = traffic_record.request.content_type.as_deref();
-            let body_record = BodyRecord::from_bytes(&body_data, self.config.max_body_capture_size, content_type);
+            let body_record =
+                BodyRecord::from_bytes(&body_data, self.config.max_body_capture_size, content_type);
             traffic_record.request.set_body(body_record);
         }
 
@@ -164,6 +168,7 @@ impl HttpMessageHandler {
             return Ok(original_uri.clone());
         }
 
+        debug!("handle target uri {}", original_uri);
         let host = original_uri
             .host()
             .ok_or_else(|| ProxyError::InvalidUri("Missing host in URI".to_string()))?;

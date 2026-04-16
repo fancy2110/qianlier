@@ -49,8 +49,8 @@ impl ProxyServer {
     fn generate_default_tls_config(&self) -> Option<Arc<ServerConfig>> {
         // Generate a self-signed certificate for testing
         // In production, this should be replaced with proper certificate management
-        use rustls_pemfile::{certs, pkcs8_private_keys};
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use rustls_pemfile::{certs, pkcs8_private_keys};
         use std::io::Cursor;
 
         // Generate a simple self-signed certificate
@@ -60,7 +60,8 @@ impl ProxyServer {
         let mut cert_reader = Cursor::new(cert);
         let mut key_reader = Cursor::new(key);
 
-        let cert_chain: Vec<CertificateDer<'static>> = certs(&mut cert_reader).unwrap()
+        let cert_chain: Vec<CertificateDer<'static>> = certs(&mut cert_reader)
+            .unwrap()
             .into_iter()
             .map(|cert| CertificateDer::from(cert))
             .collect();
@@ -245,7 +246,10 @@ impl ProxyServer {
         let config = self.config.clone();
         let request_count = self.request_count.clone();
         let runtime_handle = self.runtime_handle.clone();
-        let tls_config = self.tls_config.clone().or_else(|| self.generate_default_tls_config());
+        let tls_config = self
+            .tls_config
+            .clone()
+            .or_else(|| self.generate_default_tls_config());
 
         self.runtime_handle.spawn(async move {
             let listener = Self::bind_tcp_listener(&addr).await?;
@@ -330,8 +334,6 @@ impl ProxyServer {
                                             debug!("Connection error: {}", e);
                                         }
                                     }
-
-
 
                                     request_count.fetch_sub(1, Ordering::SeqCst);
                                     trace!("Connection closed from {}", peer_addr);
