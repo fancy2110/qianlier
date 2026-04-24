@@ -246,7 +246,80 @@ Qianlier/
 - 配置 CI/CD 流程，自动运行测试和代码质量检查
 - 为开发和测试配置适当的环境变量
 
-## 10. 总结
+## 10. AI Code 辅助规范
+
+> 以下规则帮助 AI 编码助手（如 Trae IDE 中的 AI Agent）更准确地理解项目约束。
+
+### 10.1 AI 工作流程
+
+修改代码后，AI 必须按顺序执行验证：
+
+```bash
+cargo check --workspace                     # 编译检查
+cargo clippy --workspace -- -D warnings     # Lint 检查
+cargo fmt --all -- --check                  # 格式检查
+cargo test --workspace                      # 全量测试
+```
+
+### 10.2 AI 编码规则速查
+
+| 规则 | 说明 |
+|------|------|
+| 禁止 unwrap/expect | 生产路径使用 `?` + `Context` |
+| 禁止 Model<T>/View<T> | 使用 `Entity<T>` |
+| 禁止 mod.rs 新文件 | 使用 `foo.rs` 代替 `foo/mod.rs` |
+| Entity 更新防递归 | 不可以在 update 闭包中再次 update 同一 Entity |
+| 异步闭包 clone | 进入 async 块前 clone 需要的 Arc/Entity |
+| 目录职责 | UI 层不写业务逻辑，model 层不依赖 gpui |
+
+### 10.3 关键架构约定
+
+- **UI 层 API**：`Entity<T>`, `cx.new()`, `cx.notify()`, `cx.emit()`, `cx.subscribe()`
+- **Service 层 API**：`Arc<CoreService>`, `tokio::runtime::Runtime`, `mpsc::channel`
+- **数据模型**：纯数据结构 + 方法，不依赖任何框架
+- **Global 类型**：`AppState`, `Service`, `ProxyService`, `DaoSettings` — 通过 `cx.global()` 访问
+
+### 10.4 常用代码模式
+
+```rust
+// 订阅其他 Entity 的事件
+let sub = cx.subscribe(&entity, |this, emitter, event, cx| { ... });
+self._subscriptions.push(sub);
+
+// 在异步任务中更新 Entity
+cx.spawn(async move |this, cx| {
+    this.update(cx, |this, cx| { ... }).ok();
+}).detach();
+
+// 全局状态读取
+let settings = DaoSettings::global(cx);
+
+// 全局状态写入（自动触发 persist）
+DaoSettings::global_mut(cx).http_port = Some(9090);
+```
+
+### 10.5 常见坑
+
+1. **树组件数据不同步**：`SessionPanel` 同时维护 `self.sessions` 和 `tree_state.items`，修改时必须两边同步更新
+2. **cx 借用冲突**：在 Entity update 闭包内使用闭包提供的 `cx`，不要使用外层的 `cx`
+3. **channel 消费**：`take_traffic_receiver()` 只能调用一次，之后返回 `None`
+4. **启动任务依赖**：新增初始化逻辑应在 `boot_tasks.rs` 中通过 `define_boot_task!` 注册
+
+## 11. 配置文件索引
+
+| 文件 | 用途 |
+|------|------|
+| [config.yaml](file:///Users/xiaocy/Documents/fancy2110/Qianlier/.trae/config.yaml) | Trae AI Code 主配置 — 项目/命令/规则/Skills/路线图 |
+| [project_rules.md](file:///Users/xiaocy/Documents/fancy2110/Qianlier/.trae/project_rules.md) | AI 编码上下文 — 架构/数据流/编码约定/反模式 |
+| [skills/rust.md](file:///Users/xiaocy/Documents/fancy2110/Qianlier/.trae/skills/rust.md) | Rust 技能 — 错误处理/所有权/GPUI 类型速查 |
+| [skills/gpui.md](file:///Users/xiaocy/Documents/fancy2110/Qianlier/.trae/skills/gpui.md) | GPUI 技能 — 组件构建/Tree/TabBar/Settings/主题 |
+| [skills/network.md](file:///Users/xiaocy/Documents/fancy2110/Qianlier/.trae/skills/network.md) | 网络技能 — 代理架构/TLS/pcap/安全实践 |
+| [skills/async.md](file:///Users/xiaocy/Documents/fancy2110/Qianlier/.trae/skills/async.md) | 异步技能 — tokio/mpsc/CancellationToken/Task |
+| [CHANGELOG.md](file:///Users/xiaocy/Documents/fancy2110/Qianlier/.trae/CHANGELOG.md) | 迭代变更记录 |
+| [ROADMAP.md](file:///Users/xiaocy/Documents/fancy2110/Qianlier/.trae/ROADMAP.md) | 产品交付路线图 — 任务分解与状态追踪 |
+| [.rules](file:///Users/xiaocy/Documents/fancy2110/Qianlier/.rules) | Rust + GPUI 编码指南（IDE 自动加载） |
+
+## 12. 总结
 
 遵循这些工程规范，可以：
 - 提高代码质量和可维护性
@@ -254,5 +327,6 @@ Qianlier/
 - 提高开发效率
 - 确保项目的安全性和稳定性
 - 促进团队协作和代码一致性
+- 提升 AI 辅助编码的准确性和一致性
 
 请所有团队成员熟悉并遵循这些规范，共同维护高质量的项目代码库。

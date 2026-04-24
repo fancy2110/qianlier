@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::Error;
 use pcap::Device;
-use tracing::{error, info};
+use tracing::{debug, error, info};
 
 use crate::service::{
     Message, capture_context::CaptureContext, capture_source::CaptureSource, device::DeviceInfo,
@@ -33,13 +33,11 @@ impl CoreService {
         // Clone the Arc for use in the thread
         let service_clone = Arc::clone(&service);
         thread::spawn(move || {
-            loop {
-                let cmd = rx.recv().unwrap();
-                println!("Command: {:?}", cmd); //process commands here
+            while let Ok(cmd) = rx.recv() {
+                debug!("Command: {:?}", cmd);
 
                 match cmd {
                     Message::Init => {
-                        // Initialize service
                         if let Err(err) = service_clone.fetch_devices() {
                             error!("Failed to fetch devices: {}", err);
                         }
@@ -53,6 +51,7 @@ impl CoreService {
                     Message::Refresh => {}
                 }
             }
+            info!("CoreService command channel closed, worker thread exiting");
         });
 
         service.send(Message::Init);

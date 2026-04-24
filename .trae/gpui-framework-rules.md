@@ -125,21 +125,16 @@ struct MyComponent {
 }
 
 impl MyComponent {
-    fn new(other_entity: Entity<OtherType>, cx: &App) -> Entity<Self> {
-        let entity = Entity::new(Self {
-            _subscriptions: Vec::new(),
-        }, cx);
-        
-        // 订阅其他实体的事件
-        let subscription = cx.subscribe(other_entity, |this, other_entity, event, cx| {
-            // 处理事件
-        });
-        
-        entity.update(cx, |this, cx| {
-            this._subscriptions.push(subscription);
-        });
-        
-        entity
+    fn new(other_entity: &Entity<OtherType>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
+            let subscription = cx.subscribe(other_entity, |this, emitter, event, cx| {
+                // 处理事件
+            });
+
+            Self {
+                _subscriptions: vec![subscription],
+            }
+        })
     }
 }
 ```
@@ -154,18 +149,13 @@ actions!(my_namespace, [
     AnotherAction,
 ]);
 
-// 处理动作
+// 每个动作类型使用单独的 .on_action() 调用
 div()
-    .on_action(cx.listener(|this, action, window, cx| {
-        match action {
-            MyAction => {
-                // 处理 MyAction
-            }
-            AnotherAction => {
-                // 处理 AnotherAction
-            }
-            _ => {}
-        }
+    .on_action(cx.listener(|this, _action: &MyAction, window, cx| {
+        // 处理 MyAction
+    }))
+    .on_action(cx.listener(|this, _action: &AnotherAction, window, cx| {
+        // 处理 AnotherAction
     }))
 ```
 
@@ -192,9 +182,9 @@ div()
 - 使用 `cargo fmt` 格式化代码
 
 ### 5.2 调试技巧
-- 使用 `log` 或 `tracing` 进行日志记录
-- 使用 `dbg!` 宏进行临时调试
-- 利用 Rust 的调试工具链进行断点调试
+- 使用 `tracing` 进行结构化日志记录（`info!`, `debug!`, `error!`）
+- 禁止使用 `dbg!` 宏（项目配置了 `deny(clippy::dbg_macro)`）
+- 利用 Rust 的调试工具链（lldb/gdb）进行断点调试
 - 注意实体更新和渲染的顺序，避免死锁和 panic
 
 ## 6. 总结

@@ -1,8 +1,8 @@
 use gpui::{
-    App, AppContext, Edges, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Pixels,
+    App, AppContext as _, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Pixels,
     Render, Styled, Window, div, px,
 };
-use gpui_component::{ActiveTheme as _, StyledExt, h_flex, tag::Tag};
+use gpui_component::{ActiveTheme as _, h_flex, tag::Tag};
 
 pub const STATUS_BAR_HEIGHT: Pixels = px(28.);
 
@@ -15,8 +15,7 @@ pub struct StatusBar {
 }
 
 impl StatusBar {
-    pub(crate) fn new(window: &mut Window, cx: &mut App) -> Self {
-        // delegate.extend_more(100);
+    pub(crate) fn new(_window: &mut Window, cx: &mut App) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
         }
@@ -39,16 +38,17 @@ impl Render for StatusBar {
             .flex_auto()
             .w_full()
             .bg(cx.theme().sidebar_accent)
-            .paddings(Edges::all(px(5.0)))
+            .px_2()
+            .py(px(4.))
             .items_center()
             .justify_between()
             .gap_2()
-            .child(div().child("https://www.baidu.com"))
             .child(
-                // h_flex()
-                // .justify_end()
-                // .child(
-                Tag::info().outline().child("Recording"),
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Ready"),
             )
+            .child(Tag::info().outline().child("Recording"))
     }
 }

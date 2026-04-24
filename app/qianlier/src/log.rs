@@ -13,8 +13,6 @@ pub fn init_logger(log_dir_path: Option<&str>) {
         .and_then(|s| tracing::Level::from_str(&s).ok())
         .unwrap_or(tracing::Level::TRACE);
 
-    println!("init logger level:{}", level);
-
     match log_dir_path {
         None => init_stdio_logger(level),
         Some(path) => init_file_logger(level, path),
@@ -23,37 +21,36 @@ pub fn init_logger(log_dir_path: Option<&str>) {
 
 /// file logging
 fn init_file_logger(level: tracing::Level, log_dir_path: &str) {
-    println!(
-        "Activate logging to files: {} , level: {}",
-        log_dir_path, level,
-    );
     let filter = LevelFilter::from_level(level);
     let log_dir = std::path::Path::new(log_dir_path);
 
     if !log_dir.exists() {
-        println!("Directory does not exist, creating: {}", log_dir.display());
-        std::fs::create_dir_all(log_dir).expect("Failed to create log directory");
+        if let Err(err) = std::fs::create_dir_all(log_dir) {
+            eprintln!(
+                "Failed to create log directory {}: {}, falling back to stdio",
+                log_dir.display(),
+                err
+            );
+            init_stdio_logger(level);
+            return;
+        }
     }
 
-    let access_log_path = log_dir.join(ACCESS_LOG_FILE);
+    let _access_log_path = log_dir.join(ACCESS_LOG_FILE);
     let system_log_path = log_dir.join(SYSTEM_LOG_FILE);
 
-    println!("Access log: {}", access_log_path.display());
-    println!("System and error log: {}", system_log_path.display());
-
-    let access_log = open_log_file(&access_log_path);
-    let system_log = open_log_file(&system_log_path);
-
-    // let access_layer = fmt::layer()
-    //     .with_line_number(false)
-    //     .with_thread_ids(false)
-    //     .with_thread_names(false)
-    //     .with_target(false)
-    //     .with_level(false)
-    //     .compact()
-    //     .with_ansi(false)
-    //     .with_writer(access_log)
-    //     .with_filter(filter);
+    let system_log = match open_log_file(&system_log_path) {
+        Ok(file) => file,
+        Err(err) => {
+            eprintln!(
+                "Failed to open system log file {}: {}, falling back to stdio",
+                system_log_path.display(),
+                err
+            );
+            init_stdio_logger(level);
+            return;
+        }
+    };
 
     let system_layer = fmt::layer()
         .with_file(true)
@@ -66,23 +63,12 @@ fn init_file_logger(level: tracing::Level, log_dir_path: &str) {
         .with_ansi(false)
         .with_writer(system_log)
         .with_filter(filter);
-    // .with_filter(filter_fn(move |metadata| {
-    //     (is_cargo_pkg(metadata)
-    //         // && metadata.name() != log_event_names::ACCESS_LOG
-    //         && metadata.level() <= &level)
-    //         || metadata.level() <= &tracing::Level::WARN.min(level)
-    // }));
 
-    tracing_subscriber::registry()
-        // .with(access_layer)
-        .with(system_layer)
-        .init();
+    tracing_subscriber::registry().with(system_layer).init();
 }
 
 /// stdio logging
 fn init_stdio_logger(level: tracing::Level) {
-    // This limits the logger to emit only this crate with any level above RUST_LOG,
-    // for included crates it will emit only ERROR (in prod)/INFO (in dev) or above level.
     let base_layer = fmt::layer().with_level(true).with_thread_ids(false);
 
     let debug = level > tracing::Level::INFO;
@@ -119,28 +105,22 @@ impl<S> tracing_subscriber::layer::Filter<S> for AccessLogFilter {
         metadata: &tracing::Metadata<'_>,
         _: &tracing_subscriber::layer::Context<'_, S>,
     ) -> bool {
-        is_cargo_pkg(metadata)
-            // && metadata.name().contains(log_event_names::ACCESS_LOG)
-            && metadata.level() >= &tracing::Level::INFO
+        is_cargo_pkg(metadata) && metadata.level() >= &tracing::Level::INFO
     }
 }
 
 #[inline]
-/// Create a file for logging
-fn open_log_file<P>(path: P) -> std::fs::File
+fn open_log_file<P>(path: P) -> Result<std::fs::File, std::io::Error>
 where
     P: AsRef<std::path::Path>,
 {
-    // create a file if it does not exist
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-        .expect("Failed to open the log file")
 }
 
 #[inline]
-/// Matches cargo package name with `_` instead of `-`
 fn is_cargo_pkg(metadata: &tracing::Metadata<'_>) -> bool {
     let pkg_name = env!("CARGO_PKG_NAME").replace('-', "_");
     metadata.target().starts_with(&pkg_name)

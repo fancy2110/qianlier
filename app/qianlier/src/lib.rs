@@ -20,7 +20,7 @@ use gpui_component::{Root, TitleBar, scroll::ScrollbarShow};
 use task_graph::TaskExecutor;
 use tracing::error;
 
-use crate::{home::Home, service::Service, ui::settings_window::SettingsWindow};
+use crate::{home::Home, ui::settings_window::SettingsWindow};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -100,21 +100,22 @@ pub fn create_new_window_with_size(title: &str, window_size: Option<Size<Pixels>
             ..Default::default()
         };
 
-        let window = cx
-            .open_window(options, |window, cx| {
-                let home = cx.new(|cx| Home::new(title.clone(), window, cx));
-                cx.new(|cx| Root::new(home, window, cx))
-            })
-            .expect("failed to open window");
-
-        window
-            .update(cx, |_, window, _| {
-                window.activate_window();
-                window.set_window_title(title.as_str());
-            })
-            .expect("failed to update window");
-
-        Ok::<_, anyhow::Error>(())
+        match cx.open_window(options, |window, cx| {
+            let home = cx.new(|cx| Home::new(title.clone(), window, cx));
+            cx.new(|cx| Root::new(home, window, cx))
+        }) {
+            Ok(window) => {
+                if let Err(err) = window.update(cx, |_, window, _| {
+                    window.activate_window();
+                    window.set_window_title(title.as_str());
+                }) {
+                    error!("Failed to update window after creation: {}", err);
+                }
+            }
+            Err(err) => {
+                error!("Failed to open main window: {}", err);
+            }
+        }
     })
     .detach();
 }
@@ -128,28 +129,13 @@ pub(crate) fn open_settings_editor(cx: &mut App) {
     if let Some(existing_window) = existing_window {
         existing_window
             .update(cx, |_, window, _| {
-                // settings_window.original_window = Some(workspace_handle);
                 window.activate_window();
-                // if let Some(path) = path {
-                //     open_path(path, open_project_settings, settings_window, window, cx);
-                // } else if open_project_settings {
-                //     if let Some(file_index) = settings_window
-                //         .files
-                //         .iter()
-                //         .position(|(file, _)| file.worktree_id().is_some())
-                //     {
-                //         settings_window.change_file(file_index, window, cx);
-                //     }
-
-                //     cx.notify();
-                // }
             })
             .ok();
         return;
     }
 
     cx.defer(move |cx| {
-        // let current_rem_size: f32 = theme::ThemeSettings::get_global(cx).ui_font_size(cx).into();
         let current_rem_size: f32 = 16.0;
 
         let default_bounds = DEFAULT_ADDITIONAL_WINDOW_SIZE;
@@ -184,19 +170,20 @@ pub(crate) fn open_settings_editor(cx: &mut App) {
             window_bounds: Some(WindowBounds::centered(scaled_bounds, cx)),
             ..Default::default()
         };
-        let settings_window = cx.open_window(options, |window, cx| {
+
+        match cx.open_window(options, |window, cx| {
             let root = cx.new(|cx| SettingsWindow::new(window, cx));
             cx.new(|cx| Root::new(root, window, cx))
-        });
-
-        match settings_window {
+        }) {
             Ok(window) => {
-                let _ = window.update(cx, |_, window, _| {
-                    window.activate_window();
-                });
+                window
+                    .update(cx, |_, window, _| {
+                        window.activate_window();
+                    })
+                    .ok();
             }
             Err(err) => {
-                error!("open settings window failed, {}", err);
+                error!("Failed to open settings window: {}", err);
             }
         }
     });

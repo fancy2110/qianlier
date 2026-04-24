@@ -39,11 +39,14 @@ impl CaptureContext {
                 }))
             }
             CaptureSource::File() => {
-                let cap = Capture::from_file("path_to_file")?;
-                Ok(CaptureContext::Offline(Offline { cap }))
+                anyhow::bail!("File capture source is not yet implemented")
             }
-            CaptureSource::Proxy() => todo!(),
-            CaptureSource::None => todo!(),
+            CaptureSource::Proxy() => {
+                anyhow::bail!("Proxy capture source is not yet implemented")
+            }
+            CaptureSource::None => {
+                anyhow::bail!("No capture source specified")
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 const DAO_SETTINGS_FILE: &str = "dao_settings.json";
 
@@ -101,7 +101,9 @@ impl DaoSettings {
         let path = Self::settings_path();
         // Ensure the parent directory exists
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                warn!("Failed to create settings directory {:?}: {}", parent, err);
+            }
         }
         match serde_json::to_string_pretty(self) {
             Ok(json) => {

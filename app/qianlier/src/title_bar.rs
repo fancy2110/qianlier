@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Corner, Entity, EventEmitter, FocusHandle,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Corner, Entity, EventEmitter,
+    FocusHandle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
     ActiveTheme as _, IconName, PixelsExt, Sizable as _, Theme, TitleBar, WindowExt,
@@ -15,24 +15,23 @@ use gpui_component::{
 
 use crate::{AppState, SelectFont, SelectRadius, SelectScrollbarShow, service::Service};
 
-use rust_i18n::t;
-
-#[derive(Debug)]
 pub enum TitleBarEvent {
-    Close,
     Connect,
     Disconnect,
+    Close,
 }
 
+impl EventEmitter<TitleBarEvent> for AppTitleBar {}
+
 pub struct AppTitleBar {
-    title: SharedString,
     font_size_selector: Entity<FontSizeSelector>,
     service_switch: Entity<ServiceSwitch>,
+    proxy_switch: Entity<ProxySwitch>,
     child: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>,
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<TitleBarEvent> for AppTitleBar {}
+use rust_i18n::t;
 
 impl AppTitleBar {
     pub fn new(
@@ -41,27 +40,13 @@ impl AppTitleBar {
         cx: &mut Context<Self>,
     ) -> Self {
         let font_size_selector = cx.new(|cx| FontSizeSelector::new(window, cx));
-
-        let weak_self = cx.weak_entity();
-        let service_switch = cx.new(|cx| {
-            ServiceSwitch::new(window, cx).on_change({
-                let weak_self = weak_self.clone();
-                move |connected, cx| {
-                    _ = weak_self.update(cx, |_, cx| {
-                        if connected {
-                            cx.emit(TitleBarEvent::Connect);
-                        } else {
-                            cx.emit(TitleBarEvent::Disconnect);
-                        }
-                    });
-                }
-            })
-        });
+        let service_switch = cx.new(|cx| ServiceSwitch::new(window, cx));
+        let proxy_switch = cx.new(|cx| ProxySwitch::new(window, cx));
 
         Self {
-            title: title.into(),
             font_size_selector,
             service_switch,
+            proxy_switch,
             child: Rc::new(|_, _| div().into_any_element()),
             _subscriptions: vec![],
         }
@@ -82,7 +67,7 @@ impl Render for AppTitleBar {
         let notifications_count = window.notifications(cx).len();
 
         TitleBar::new()
-            .child(div().flex().items_center().child(self.title.clone()))
+            .child(div().flex().items_center().child("Status"))
             .child(
                 div()
                     .flex()
@@ -93,6 +78,7 @@ impl Render for AppTitleBar {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child((self.child.clone())(window, cx))
                     .child(self.service_switch.clone())
+                    .child(self.proxy_switch.clone())
                     .child(self.font_size_selector.clone())
                     .child(
                         Button::new("github")
@@ -120,50 +106,77 @@ impl Render for AppTitleBar {
     }
 }
 
-type SwitchChangeListener = Rc<dyn Fn(bool, &mut App)>;
-
 struct ServiceSwitch {
     focus_handle: FocusHandle,
-    on_change: Option<SwitchChangeListener>,
 }
 
 impl ServiceSwitch {
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
-            on_change: None,
         }
-    }
-
-    pub fn on_change(mut self, listener: impl Fn(bool, &mut App) + 'static) -> Self {
-        self.on_change = Some(Rc::new(listener));
-        self
     }
 }
 
 impl Render for ServiceSwitch {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let service = Service::global(cx);
-
+        let is_service_active = Service::global(cx).is_active;
         let focus_handle = self.focus_handle.clone();
-        let is_service_active = service.is_active;
-
-        let on_change = self.on_change.clone();
 
         div()
-            .id("proxy-service-switch")
+            .id("font-size-selector")
             .track_focus(&focus_handle)
             .child(
                 Switch::new("switch1")
                     .checked(is_service_active)
                     .label(t!("Connnect").to_string())
-                    .on_click(cx.listener(move |_this, checked, _window, cx| {
-                        if let Some(handler) = &on_change {
-                            handler(*checked, cx);
+                    .on_click(cx.listener(move |_, checked, _, cx| {
+                        if *checked {
+                            Service::global_mut(cx).connect();
+                        } else {
+                            Service::global_mut(cx).disconnect();
                         }
                         cx.notify();
                     })),
             )
+    }
+}
+
+struct ProxySwitch {
+    focus_handle: FocusHandle,
+}
+
+impl ProxySwitch {
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+        }
+    }
+}
+
+impl Render for ProxySwitch {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_proxy_active = AppState::global(cx).proxy_mode_enabled;
+        let focus_handle = self.focus_handle.clone();
+
+        div().id("proxy-switch").track_focus(&focus_handle).child(
+            Switch::new("proxy-switch")
+                .checked(is_proxy_active)
+                .label("Proxy")
+                .on_click(cx.listener(move |_, checked, _, cx| {
+                    let checked = *checked;
+                    AppState::global_mut(cx).proxy_mode_enabled = checked;
+
+                    if checked {
+                        let settings = settings::DaoSettings::global(cx).clone();
+                        crate::service::proxy::ProxyService::global_mut(cx).start(&settings);
+                    } else {
+                        crate::service::proxy::ProxyService::global_mut(cx).stop();
+                    }
+
+                    cx.notify();
+                })),
+        )
     }
 }
 

@@ -23,7 +23,7 @@
 
 ## 2. 实现计划
 
-### 2.1 迁移 rproxy-lib 功能到 crates/proxy
+### 2.1 迁移 rpxy-lib 功能到 crates/proxy
 
 #### 2.1.1 核心功能迁移
 - **网络协议支持**：HTTP/HTTPS/HTTP2/HTTP3

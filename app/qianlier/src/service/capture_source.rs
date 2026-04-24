@@ -1,6 +1,4 @@
-use std::path::Display;
-
-use crate::service::{capture_context::CaptureContext, device::DeviceInfo};
+use crate::service::device::DeviceInfo;
 
 /// Capture source
 /// include http/tcp proxy or local device capture data

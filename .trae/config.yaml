@@ -1,54 +1,265 @@
-# Trae 配置文件
-# 项目：Qianlier
-# 描述：代理软件嗅探、反向代理和小型webserver
+# =============================================================================
+# Trae AI Code 配置文件 — Qianlier
+# =============================================================================
+# 此文件是 Trae IDE 中 AI 编码助手的行为配置入口。
+# 修改后 AI 将自动遵循新的规则和技能约束。
+# =============================================================================
 
 project:
   name: "Qianlier"
-  description: "代理软件嗅探、反向代理和小型webserver"
+  description: >
+    全功能网络代理与流量分析桌面应用。集 HTTP/HTTPS 代理抓包、反向代理、
+    小型 WebServer 于一体，基于 Rust + GPUI 构建。
   language: "rust"
-  frameworks:
-    - "gpui"
-    - "tokio"
-    - "hyper"
+  edition: "2024"
+  license: "MIT"
+  repository: "git@codeup.aliyun.com:61deb6da7f5aa2b43a098cd1/proxy/qianlier.git"
 
+  frameworks:
+    - name: gpui
+      version: "0.2.2"
+      usage: "GUI 框架 — 所有 UI 组件基于 Entity + Render trait 构建"
+    - name: gpui-component
+      version: "0.5.1"
+      usage: "UI 组件库 — Tree、TabBar、Settings、TitleBar 等"
+    - name: tokio
+      version: "1.48"
+      usage: "异步运行时 — 代理服务器、网络 I/O"
+    - name: hyper
+      version: "1.8"
+      usage: "HTTP 服务器/客户端 — 代理核心"
+    - name: rustls
+      version: "0.23"
+      usage: "TLS 支持 — HTTPS 代理"
+    - name: pcap
+      version: "2.3"
+      usage: "网络抓包 — 底层流量嗅探"
+
+# =============================================================================
+# 开发命令（AI 在修改代码后应自动运行验证）
+# =============================================================================
+commands:
+  build: "cargo build -p Qianlier"
+  build_release: "cargo build -p Qianlier --release"
+  check: "cargo check --workspace"
+  lint: "./script/clippy"
+  fix: "cargo clippy --fix --allow-dirty --allow-staged"
+  fmt: "cargo fmt --all -- --check"
+  fmt_fix: "cargo fmt --all"
+  test: "cargo test --workspace"
+  test_qianlier: "cargo test -p Qianlier"
+  clean: "cargo clean"
+
+# =============================================================================
+# 规则配置
+# =============================================================================
 rules:
-  # 项目工程基础规则
+  # ---- 项目结构规则 ----
   project_structure:
     enabled: true
+    description: "强制目录职责分离，禁止跨层反向依赖"
     directories:
-      - "app"
-      - "crates"
-      - "config"
-      - "themes"
-      - "tooling"
-  
-  # Rust 编码规范
+      app/qianlier/src/ui: "UI 层 — 仅渲染与事件转发，不含业务逻辑"
+      app/qianlier/src/service: "服务层 — 业务逻辑、网络操作、状态管理"
+      app/qianlier/src/model: "数据模型 — Session、Host 等纯数据结构"
+      crates/proxy: "代理核心库 — HTTP/HTTPS 服务器、流量记录、存储"
+      crates/settings: "设置管理 — DaoSettings 持久化"
+      crates/task_graph: "启动任务 DAG 调度器"
+      config/settings: "默认配置文件 — JSON 格式"
+      rpxy-lib: "参考代理库 — 含 HTTP3/QUIC/负载均衡/缓存，待整合"
+    anti_patterns:
+      - "禁止 UI 层直接操作网络 I/O"
+      - "禁止 model 层依赖 gpui"
+      - "禁止 service 层反向引用 ui 层"
+      - "禁止 crates 之间循环依赖"
+
+  # ---- Rust 编码规范 ----
   rust_style:
     enabled: true
+    description: "强制 Rust 代码风格与最佳实践"
     format: true
     clippy: true
+    edition: "2024"
     lints:
       - "warn(unused)"
       - "deny(warnings)"
-  
-  # GPUI 框架规则
+      - "deny(clippy::todo)"
+      - "deny(clippy::dbg_macro)"
+      - "allow(clippy::type_complexity)"
+      - "allow(clippy::module_inception)"
+    conventions:
+      naming:
+        modules: "snake_case"
+        structs_enums: "CamelCase"
+        functions_methods: "snake_case"
+        constants: "SCREAMING_SNAKE_CASE"
+        generics: "single uppercase letter (T, U, V)"
+      imports:
+        style: "Granular — use full paths, avoid glob imports"
+        order: "std → external crates → crate → super → self"
+      error_handling:
+        rule: "禁止 unwrap/expect 在生产路径。使用 ? 传播或 .log_err()"
+        ok: ["anyhow::Context", "thiserror", "Result<T> + ?", ".log_err()"]
+        never: ["unwrap()", "expect()", "panic!() for recoverable errors"]
+    exclude:
+      - "target/**"
+      - "**/fixtures/**"
+      - "**/test_data/**"
+
+  # ---- GPUI 框架规则 ----
   gpui_usage:
     enabled: true
-    context_usage: true
-    entity_management: true
-    ui_rendering: true
-  
-  # 安全规则
+    description: "GPUI 框架使用约束，防止常见的 Entity/Context 误用"
+    context_rules:
+      - "参数顺序：window 在前，cx 在后 → fn foo(window: &mut Window, cx: &mut Context<T>)"
+      - "闭包内使用内部 cx，不使用外部 cx，避免多重借用"
+      - "AsyncApp 和 AsyncWindowContext 由 cx.spawn 提供，可跨 await 持有"
+    entity_rules:
+      - "使用 Entity<T>，禁止使用已废弃的 Model<T> / View<T>"
+      - "避免递归更新 Entity（会导致 panic）"
+      - "使用 WeakEntity<T> 打破循环引用"
+      - "修改状态后调用 cx.notify() 触发重渲染"
+    ui_rules:
+      - "视图实现 Render trait，简单组件实现 RenderOnce trait"
+      - "事件处理用 cx.listener 转发到当前 Entity"
+      - "事件订阅存储在 _subscriptions: Vec<Subscription>"
+      - "耗时操作使用 cx.background_spawn 在后台执行"
+    element_rules:
+      - "样式方法类似 Tailwind CSS"
+      - "条件渲染使用 .when(cond, |this| ...) 或 .when_some(opt, |this, v| ...)"
+    anti_patterns:
+      - "禁止使用 Model<T> / View<T> / AppContext / ModelContext<T> / WindowContext"
+      - "禁止在非必要时调用 cx.notify()（引起不必要重渲染）"
+      - "禁止在 update 闭包中再次 update 同一个 Entity"
+
+  # ---- 安全规则 ----
   security:
     enabled: true
+    description: "网络安全、内存安全、输入验证"
     input_validation: true
     memory_safety: true
     network_security: true
+    tls:
+      - "所有对外开放的网络通信必须使用 TLS 加密"
+      - "必须验证 TLS 证书，禁止忽略证书错误"
+      - "敏感信息禁止明文传输或硬编码"
+    secrets:
+      - "禁止在代码中硬编码密钥、密码、Token"
+      - "配置中的敏感字段使用环境变量或加密存储"
 
+  # ---- 测试规则 ----
+  testing:
+    enabled: true
+    description: "测试覆盖率与测试策略要求"
+    requirements:
+      - "app/qianlier 核心业务逻辑至少需要集成测试覆盖"
+      - "crates/ 公共 API 必须有单元测试"
+      - "新增功能必须包含测试"
+    commands:
+      unit: "cargo test --lib"
+      integration: "cargo test --test '*'"
+      all: "cargo test --workspace"
+
+  # ---- 文档规则 ----
+  documentation:
+    enabled: true
+    description: "代码注释与文档规范"
+    requirements:
+      - "公共 API（pub fn/struct/enum）必须有 /// 文档注释"
+      - "模块必须有 //! 顶层文档注释"
+      - "注释解释 why 而非 what"
+      - "复杂逻辑使用行注释说明意图"
+
+# =============================================================================
+# Skills 技能配置
+# =============================================================================
 skills:
-  - "rust"
-  - "gpui"
-  - "network_programming"
-  - "async_programming"
-  - "debugging"
-  - "performance_optimization"
+  - name: rust
+    icon: "🦀"
+    description: >
+      Rust 语言核心能力：所有权/借用/生命周期、async/await、错误处理、
+      trait/generics、macro、cargo workspace 管理。
+    references:
+      - ".trae/rust-best-practices.md"
+      - ".rules"
+
+  - name: gpui
+    icon: "🖥️"
+    description: >
+      GPUI 框架开发能力：Entity/Context/Window 生命周期管理、Render trait、
+      EventEmitter + Subscription 模式、Action 分发、异步任务调度。
+    references:
+      - ".trae/gpui-framework-rules.md"
+      - ".rules"
+
+  - name: gpui-component
+    icon: "🧩"
+    description: >
+      gpui-component UI 组件库：Tree/TreeState、TabBar、Settings/SettingPage、
+      TitleBar、ListItem、h_flex/v_flex 布局、resizable 面板、Tag 徽标。
+    reference: "https://crates.io/crates/gpui-component"
+
+  - name: network_programming
+    icon: "🌐"
+    description: >
+      网络编程：HTTP/HTTPS 代理、TLS/mTLS、TCP/UDP socket、HTTP2/HTTP3/QUIC、
+      pcap 抓包、反向代理、负载均衡、流量转发。
+    references:
+      - "crates/proxy/"
+      - "rpxy-lib/"
+
+  - name: async_programming
+    icon: "⚡"
+    description: >
+      异步编程：tokio runtime 管理、mpsc channel、CancellationToken、
+      select! 宏、spawn/background_spawn、Task 生命周期管理。
+    references:
+      - "app/qianlier/src/service/proxy/mod.rs"
+
+  - name: data_persistence
+    icon: "💾"
+    description: >
+      数据持久化：rusqlite/SQLite 存储、JSON 序列化/反序列化、
+      gpui 观察者模式自动保存、文件系统操作。
+    references:
+      - "crates/settings/src/settings_content/dao_settings.rs"
+      - "crates/proxy/src/storage.rs"
+
+  - name: debugging
+    icon: "🐛"
+    description: >
+      调试与诊断：tracing 日志系统、crash handler、pcap 网络调试、
+      cargo bench 性能分析、lldb/gdb 断点调试。
+    references:
+      - "app/qianlier/src/log.rs"
+      - "crates/crashes/"
+
+  - name: i18n
+    icon: "🌍"
+    description: >
+      国际化：rust-i18n 宏、YAML 本地化文件、SharedString 类型、
+      多语言支持。
+    references:
+      - "app/qianlier/locales/"
+      - "locales/"
+
+# =============================================================================
+# 迭代记录与路线图
+# =============================================================================
+changelog:
+  enabled: true
+  file: ".trae/CHANGELOG.md"
+  format: "日期倒序，按版本分组，标注类型（feat/fix/refactor/docs/chore）"
+
+roadmap:
+  enabled: true
+  file: ".trae/ROADMAP.md"
+  description: "产品级交付标准的任务分解与状态追踪"
+
+# =============================================================================
+# 元数据
+# =============================================================================
+meta:
+  version: "2.0"
+  last_updated: "2026-04-24"
+  maintainer: "Fancy2110"

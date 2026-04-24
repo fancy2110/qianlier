@@ -108,11 +108,14 @@ define_boot_task! {
 define_boot_task! {
     id: TASK_HTTP_CLIENT,
     run: |cx: &mut App| {
-        let http_client = std::sync::Arc::new(
-            reqwest_client::ReqwestClient::user_agent(APP_NAME.into())
-                .expect("failed to create http client"),
-        );
-        cx.set_http_client(http_client);
+        match reqwest_client::ReqwestClient::user_agent(APP_NAME.into()) {
+            Ok(client) => {
+                cx.set_http_client(std::sync::Arc::new(client));
+            }
+            Err(err) => {
+                tracing::error!("Failed to create HTTP client: {}", err);
+            }
+        }
         None
     },
 }

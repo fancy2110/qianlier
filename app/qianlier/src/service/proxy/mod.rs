@@ -9,7 +9,7 @@ use tracing::{debug, error, info};
 pub struct ProxyService {
     is_running: bool,
     cancel_token: Option<CancellationToken>,
-    tokio_runtime: Arc<tokio::runtime::Runtime>,
+    tokio_runtime: Option<Arc<tokio::runtime::Runtime>>,
     traffic_tx: mpsc::UnboundedSender<TrafficRecord>,
     traffic_rx: Option<mpsc::UnboundedReceiver<TrafficRecord>>,
 }
@@ -18,17 +18,23 @@ impl Global for ProxyService {}
 
 impl ProxyService {
     pub fn init(cx: &mut App) {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
-            .expect("Failed to build tokio runtime");
+        {
+            Ok(rt) => Some(Arc::new(rt)),
+            Err(err) => {
+                error!("Failed to build tokio runtime: {}", err);
+                None
+            }
+        };
 
         let (traffic_tx, traffic_rx) = mpsc::unbounded_channel();
 
         let service = Self {
             is_running: false,
             cancel_token: None,
-            tokio_runtime: Arc::new(runtime),
+            tokio_runtime: runtime,
             traffic_tx,
             traffic_rx: Some(traffic_rx),
         };
@@ -63,6 +69,14 @@ impl ProxyService {
             return;
         }
 
+        let runtime = match &self.tokio_runtime {
+            Some(rt) => rt.clone(),
+            None => {
+                error!("Cannot start proxy: tokio runtime is not available");
+                return;
+            }
+        };
+
         let config = ProxyConfig::from_dao_settings(settings);
         let storage_enabled = settings.storage_enabled;
 
@@ -70,7 +84,6 @@ impl ProxyService {
         self.cancel_token = Some(cancel_token.clone());
 
         let traffic_tx = self.traffic_tx.clone();
-        let runtime = self.tokio_runtime.clone();
 
         info!(
             "Starting proxy service on HTTP:{:?} HTTPS:{:?}",

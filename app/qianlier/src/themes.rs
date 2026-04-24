@@ -51,7 +51,9 @@ pub fn init(cx: &mut App) {
 
         if let Ok(json) = serde_json::to_string_pretty(&state) {
             // Ignore write errors - if STATE_FILE doesn't exist or can't be written, do nothing
-            let _ = std::fs::write(STATE_FILE, json);
+            if let Err(err) = std::fs::write(STATE_FILE, json) {
+                tracing::warn!("Failed to save theme state to {}: {}", STATE_FILE, err);
+            }
         }
     })
     .detach();
