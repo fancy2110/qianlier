@@ -1,7 +1,33 @@
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
+use serde::{Deserialize, Serialize};
+
 use crate::constants::*;
+use crate::filter::ProxyFilter;
 use settings::DaoSettings;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProxyProtocol {
+    Http1,
+    Http2,
+    Auto,
+}
+
+impl Default for ProxyProtocol {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl std::fmt::Display for ProxyProtocol {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProxyProtocol::Http1 => write!(f, "HTTP/1.1"),
+            ProxyProtocol::Http2 => write!(f, "HTTP/2"),
+            ProxyProtocol::Auto => write!(f, "Auto (HTTP/1.1 + HTTP/2)"),
+        }
+    }
+}
 
 #[cfg(feature = "cache")]
 #[derive(Debug, Clone)]
@@ -93,6 +119,10 @@ pub struct ProxyConfig {
     pub https_port: Option<u16>,
     pub tcp_listen_backlog: u32,
 
+    pub proxy_protocol: ProxyProtocol,
+
+    pub filter: ProxyFilter,
+
     pub proxy_idle_timeout: Duration,
     pub upstream_idle_timeout: Duration,
 
@@ -119,6 +149,9 @@ impl Default for ProxyConfig {
             http_port: Some(DEFAULT_HTTP_PORT),
             https_port: Some(DEFAULT_HTTPS_PORT),
             tcp_listen_backlog: TCP_LISTEN_BACKLOG,
+
+            proxy_protocol: ProxyProtocol::default(),
+            filter: ProxyFilter::default(),
 
             proxy_idle_timeout: Duration::from_secs(PROXY_IDLE_TIMEOUT_SEC),
             upstream_idle_timeout: Duration::from_secs(UPSTREAM_IDLE_TIMEOUT_SEC),
@@ -151,6 +184,17 @@ impl ProxyConfig {
         
         config.http_port = settings.http_port;
         config.https_port = settings.https_port;
+        config.proxy_protocol = match settings.proxy_protocol.as_str() {
+            "http1" => ProxyProtocol::Http1,
+            "http2" => ProxyProtocol::Http2,
+            _ => ProxyProtocol::Auto,
+        };
+        config.filter = ProxyFilter {
+            url_allowlist: settings.url_allowlist.clone(),
+            url_blocklist: settings.url_blocklist.clone(),
+            host_allowlist: settings.host_allowlist.clone(),
+            host_blocklist: settings.host_blocklist.clone(),
+        };
         config.keepalive = settings.keepalive;
         config.max_clients = settings.max_clients;
         config.max_concurrent_streams = settings.max_concurrent_streams;
@@ -204,6 +248,8 @@ pub struct ProxyConfigBuilder {
     http_port: Option<u16>,
     https_port: Option<u16>,
     tcp_listen_backlog: Option<u32>,
+    proxy_protocol: Option<ProxyProtocol>,
+    filter: Option<ProxyFilter>,
     proxy_idle_timeout: Option<Duration>,
     upstream_idle_timeout: Option<Duration>,
     max_clients: Option<usize>,
@@ -226,6 +272,8 @@ impl Default for ProxyConfigBuilder {
             http_port: None,
             https_port: None,
             tcp_listen_backlog: None,
+            proxy_protocol: None,
+            filter: None,
             proxy_idle_timeout: None,
             upstream_idle_timeout: None,
             max_clients: None,
@@ -260,6 +308,16 @@ impl ProxyConfigBuilder {
 
     pub fn tcp_listen_backlog(mut self, backlog: u32) -> Self {
         self.tcp_listen_backlog = Some(backlog);
+        self
+    }
+
+    pub fn proxy_protocol(mut self, protocol: ProxyProtocol) -> Self {
+        self.proxy_protocol = Some(protocol);
+        self
+    }
+
+    pub fn filter(mut self, filter: ProxyFilter) -> Self {
+        self.filter = Some(filter);
         self
     }
 
@@ -328,6 +386,8 @@ impl ProxyConfigBuilder {
             tcp_listen_backlog: self
                 .tcp_listen_backlog
                 .unwrap_or(default.tcp_listen_backlog),
+            proxy_protocol: self.proxy_protocol.unwrap_or(default.proxy_protocol),
+            filter: self.filter.unwrap_or(default.filter),
             proxy_idle_timeout: self
                 .proxy_idle_timeout
                 .unwrap_or(default.proxy_idle_timeout),

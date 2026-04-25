@@ -7,6 +7,42 @@
 
 ## v0.1.0 (开发中)
 
+### 2026-04-24 — Phase 1.1 代理功能完善
+
+#### 1.1.1 pcap 抓包核心逻辑
+- **feat**: 完善 `CaptureSource` 枚举 — `Proxy` 变体新增 `ProxySource { addr: SocketAddr }`，`File` 变体新增 `FileSource { path: String }`（`service/capture_source.rs`）
+- **feat**: 完善 `CaptureContext::from_source` — 实现 File 源（`Capture::from_file` + `with_context` 错误处理），Proxy 源返回语义化错误提示（`service/capture_context.rs`）
+- **feat**: `Offline` 结构体暴露 `next_packet()` 方法，支持离线 pcap 文件包读取
+
+#### 1.1.2 CoreService Connect/Disconnect
+- **feat**: `CoreService::connect()` — 完整实现连接流程：按 `CaptureSource` 类型分支创建 `CaptureContext`，对 Device/File 源启动独立抓包线程，对 Proxy 源记录日志（数据由 `ProxyService` 管理）
+- **feat**: `CoreService::disconnect()` — 完整实现断开流程：设置 `AtomicBool` 停止标记，等待抓包线程 join，防止资源泄漏
+- **feat**: Worker 线程消息分发 — `Message::Connect` 和 `Message::Disconnect` 正确委托到 `connect()`/`disconnect()`
+- **refactor**: `CoreService` 新增 `capture_running: AtomicBool` 和 `capture_handle: Mutex<Option<JoinHandle>>` 管理抓包生命周期
+
+#### 1.1.3 完整捕获链路
+- **feat**: 实时抓包循环 `capture_loop_live` — 循环读取 pcap 包（处理 `TimeoutExpired` 自动 continue、其他错误 break）
+- **feat**: 离线文件循环 `capture_loop_offline` — 循环读取 pcap 文件包（处理 `NoMorePackets` 正常结束、统计包数量）
+- **fix**: `Service::send()` — 修复被注释的消息通道，正确委托到 `CoreService::send()`
+- **refactor**: 清理 `mod.rs` 未使用的 imports（`Mutex`、`ProxyService`）
+
+#### 1.1.4 HTTP/2 ProxyProtocol
+- **feat**: 新增 `ProxyProtocol` 枚举 — `Http1`/`Http2`/`Auto` 三种模式（`crates/proxy/src/config.rs`）
+- **feat**: `ProxyConfig` 新增 `proxy_protocol` 字段 + Builder 方法 + Default 为 `Auto`
+- **feat**: `DaoSettings` 新增 `proxy_protocol: String` 字段（"http1"/"http2"/"auto"），默认 "auto"
+- **feat**: `ProxyServer::build_connection_builder` — 根据 `proxy_protocol` 条件启用 `http1()`/`http2()` 连接器
+- **refactor**: 清理 proxy 和 forwarder 中未使用的 imports
+
+#### 1.1.5 代理规则 — URL 过滤 + Host 白名单/黑名单
+- **feat**: 新增 `ProxyFilter` 模块（`crates/proxy/src/filter.rs`）— 支持 URL 允许/阻止列表、Host 允许/阻止列表
+- **feat**: 模式匹配语法 — 斜杠包裹正则 `/pattern/`、glob 通配符 `*`、纯字符串子串匹配
+- **feat**: `ProxyConfig` 新增 `filter: ProxyFilter` 字段 + Builder 方法
+- **feat**: `DaoSettings` 新增 `url_allowlist`/`url_blocklist`/`host_allowlist`/`host_blocklist` 四个 `Vec<String>` 字段
+- **feat**: `HttpMessageHandler::handle_request_inner` — 转发前执行过滤器检查，被阻止返回 `403 Forbidden`
+- **feat**: 新增 `ProxyError::RequestBlocked` 错误变体，映射到 HTTP 403
+- **chore**: 为 proxy crate 添加 `regex` workspace 依赖
+- **test**: `ProxyFilter` 7 个单元测试覆盖：空过滤器、Host 允许/阻止、URL 允许/阻止、正则模式、通配符模式、优先级规则
+
 ### 2026-04-24 — Phase 0.1 代码清理 + Phase 0.2 错误处理加固
 
 - **refactor**: 清理 `main.rs` — 移除注释死代码块、未使用的 watch channel、`println!` 替换为 `eprintln!`

@@ -3,6 +3,7 @@ mod config;
 mod constants;
 mod error;
 mod executor;
+mod filter;
 mod forwarder;
 mod handler;
 mod record;
@@ -10,10 +11,11 @@ mod server;
 mod storage;
 
 pub use body::{BoxBody, CapturedBody, RequestBody, ResponseBody};
-pub use config::{ProxyConfig, ProxyConfigBuilder, StorageConfig, StorageConfigBuilder};
+pub use config::{ProxyConfig, ProxyConfigBuilder, ProxyProtocol, StorageConfig, StorageConfigBuilder};
 pub use constants::*;
 pub use error::{ProxyError, ProxyResult};
 pub use executor::{LocalExecutor, TokioTimer};
+pub use filter::ProxyFilter;
 pub use forwarder::{ForwardRequest, HttpsForwarder, create_forwarder};
 pub use handler::{HttpMessageHandler, HttpMessageHandlerBuilder};
 pub use record::{
@@ -35,7 +37,7 @@ use rustls::crypto::CryptoProvider;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, info, warn};
+use tracing::{info, warn};
 
 /// Ensure a rustls CryptoProvider is installed.
 /// This is idempotent — if a provider is already installed, this is a no-op.

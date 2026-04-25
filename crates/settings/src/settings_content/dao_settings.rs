@@ -15,6 +15,8 @@ pub struct DaoSettings {
     pub http_port: Option<u16>,
     /// HTTPS proxy listen port (default: 8443)
     pub https_port: Option<u16>,
+    /// HTTP protocol selection: "http1", "http2", "auto" (default: "auto")
+    pub proxy_protocol: String,
     /// Enable TCP keepalive (default: true)
     pub keepalive: bool,
     /// Maximum number of concurrent client connections (default: 512)
@@ -32,6 +34,16 @@ pub struct DaoSettings {
     /// Maximum body capture size in bytes (default: 10MB)
     pub max_body_capture_size: usize,
 
+    // --- Proxy Filter Settings ---
+    /// URL filtering: allowed URL patterns (glob/regex, empty = allow all)
+    pub url_allowlist: Vec<String>,
+    /// URL filtering: blocked URL patterns (glob/regex, empty = block none)
+    pub url_blocklist: Vec<String>,
+    /// Host whitelist: only allow requests to these hosts (empty = allow all)
+    pub host_allowlist: Vec<String>,
+    /// Host blacklist: block requests to these hosts (empty = block none)
+    pub host_blocklist: Vec<String>,
+
     // --- Storage Settings ---
     /// Enable traffic storage/recording (default: true)
     pub storage_enabled: bool,
@@ -46,6 +58,7 @@ impl Default for DaoSettings {
         Self {
             http_port: Some(8080),
             https_port: Some(8443),
+            proxy_protocol: "auto".to_string(),
             keepalive: true,
             max_clients: 512,
             max_concurrent_streams: 64,
@@ -54,6 +67,10 @@ impl Default for DaoSettings {
             sni_consistency: true,
             capture_body: true,
             max_body_capture_size: 10 * 1024 * 1024,
+            url_allowlist: Vec::new(),
+            url_blocklist: Vec::new(),
+            host_allowlist: Vec::new(),
+            host_blocklist: Vec::new(),
             storage_enabled: true,
             storage_retention_days: 7,
             storage_max_records: 100_000,

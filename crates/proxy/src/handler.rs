@@ -97,6 +97,22 @@ impl HttpMessageHandler {
 
         let target_uri = self.build_target_uri(&uri, tls_enabled)?;
 
+        let host_str = target_uri
+            .host()
+            .unwrap_or("");
+        let url_str = target_uri.to_string();
+
+        if !self.config.filter.is_allowed(&url_str, host_str) {
+            debug!(
+                "Request blocked by proxy filter: host={} url={}",
+                host_str, url_str
+            );
+            return Err(ProxyError::RequestBlocked(format!(
+                "host={} url={}",
+                host_str, url_str
+            )));
+        }
+
         // SNI consistency check
         if tls_enabled && self.config.sni_consistency {
             // In a real implementation, we would extract the SNI from the TLS handshake

@@ -91,6 +91,9 @@ pub enum ProxyError {
     #[error("Configuration error: {0}")]
     ConfigError(String),
 
+    #[error("Request blocked by proxy rules: {0}")]
+    RequestBlocked(String),
+
     #[error("Connection timeout")]
     ConnectionTimeout,
 
@@ -116,6 +119,7 @@ impl From<ProxyError> for http::StatusCode {
             ProxyError::SniHostInconsistency => http::StatusCode::MISDIRECTED_REQUEST,
             ProxyError::ConnectionTimeout => http::StatusCode::GATEWAY_TIMEOUT,
             ProxyError::MaxClientsExceeded => http::StatusCode::SERVICE_UNAVAILABLE,
+            ProxyError::RequestBlocked(_) => http::StatusCode::FORBIDDEN,
             _ => http::StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

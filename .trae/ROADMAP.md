@@ -51,11 +51,11 @@
 
 ### 1.1 代理功能完善
 
-- [ ] **1.1.1** 实现 pcap 抓包核心逻辑（完善 `CaptureContext` / `CaptureSource`）
-- [ ] **1.1.2** 完善 `CoreService` 的 Connect/Disconnect 流程（目前为空实现）
-- [ ] **1.1.3** 实现从 pcap 设备选定到流量捕获的完整链路
-- [ ] **1.1.4** 支持 HTTP/2 ProxyProtocol
-- [ ] **1.1.5** 实现代理规则：URL 过滤、Host 白名单/黑名单
+- [x] **1.1.1** 实现 pcap 抓包核心逻辑（完善 `CaptureContext` / `CaptureSource`）
+- [x] **1.1.2** 完善 `CoreService` 的 Connect/Disconnect 流程（目前为空实现）
+- [x] **1.1.3** 实现从 pcap 设备选定到流量捕获的完整链路
+- [x] **1.1.4** 支持 HTTP/2 ProxyProtocol
+- [x] **1.1.5** 实现代理规则：URL 过滤、Host 白名单/黑名单
 
 ### 1.2 Session 管理重构
 

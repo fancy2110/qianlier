@@ -1,4 +1,4 @@
-use crate::config::ProxyConfig;
+use crate::config::{ProxyConfig, ProxyProtocol};
 use crate::error::ProxyResult;
 use crate::executor::{LocalExecutor, TokioTimer};
 use crate::forwarder::create_forwarder;
@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::mpsc;
-use tokio::time::timeout;
 
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace, warn};
@@ -213,23 +212,36 @@ impl ProxyServer {
         let executor = LocalExecutor::new(self.runtime_handle.clone());
         let mut builder = ConnectionBuilder::new(executor);
 
-        builder
-            .http1()
-            .keep_alive(self.config.keepalive)
-            .header_read_timeout(self.config.proxy_idle_timeout)
-            .timer(TokioTimer)
-            .pipeline_flush(true);
+        let enable_http1 = matches!(
+            self.config.proxy_protocol,
+            ProxyProtocol::Http1 | ProxyProtocol::Auto
+        );
+        let enable_http2 = matches!(
+            self.config.proxy_protocol,
+            ProxyProtocol::Http2 | ProxyProtocol::Auto
+        );
 
-        builder
-            .http2()
-            .max_concurrent_streams(self.config.max_concurrent_streams);
+        if enable_http1 {
+            builder
+                .http1()
+                .keep_alive(self.config.keepalive)
+                .header_read_timeout(self.config.proxy_idle_timeout)
+                .timer(TokioTimer)
+                .pipeline_flush(true);
+        }
 
-        if self.config.keepalive {
+        if enable_http2 {
             builder
                 .http2()
-                .keep_alive_interval(Some(self.config.proxy_idle_timeout))
-                .keep_alive_timeout(self.config.proxy_idle_timeout + Duration::from_secs(1))
-                .timer(TokioTimer);
+                .max_concurrent_streams(self.config.max_concurrent_streams);
+
+            if self.config.keepalive {
+                builder
+                    .http2()
+                    .keep_alive_interval(Some(self.config.proxy_idle_timeout))
+                    .keep_alive_timeout(self.config.proxy_idle_timeout + Duration::from_secs(1))
+                    .timer(TokioTimer);
+            }
         }
 
         builder
