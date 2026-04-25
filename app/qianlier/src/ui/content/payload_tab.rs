@@ -1,81 +1,154 @@
+use std::rc::Rc;
+
 use gpui::*;
 use gpui::{
-    Action, App, AppContext, Axis, Context, Entity, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Styled, Window,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
+    Styled, Window,
 };
-use gpui_component::{AxisExt, h_flex};
-use gpui_component::{
-    Sizable as _, Size,
-    button::Button,
-    checkbox::Checkbox,
-    description_list::{DescriptionItem, DescriptionList},
-    dock::PanelControl,
-    text::TextView,
-    v_flex,
-};
+use gpui_component::{v_flex, h_flex, ActiveTheme as _};
 
-const PAYLOAD_TITLE: &str = "Playload";
+use crate::model::Session;
 
-pub(super) struct PayloadPanel {
+pub struct PayloadPanel {
     focus_handle: FocusHandle,
-    layout: Axis,
-    items: Vec<(&'static str, &'static str, usize)>,
+    session: Option<Rc<Session>>,
 }
 
 impl PayloadPanel {
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        let items = vec![
-            ("Name", "GPUI Component", 1),
-            (
-                "Description",
-                "UI components for building fantastic desktop application by using [GPUI](https://gpui.rs).\
-                \n\n \
-                Contains a lot of useful UI components, such as **Button**, **TextInput**, **Table**, **List**, **Dropdown**, **DatePicker** ... \
-                \n\n \
-                You can easily create your native desktop application by using GPUI Component.
-                ",
-                3,
-            ),
-            ("Version", "0.1.0", 1),
-            ("License", "Apache-2.0", 1),
-            ("Author", "Longbridge", 1),
-            ("--", "--", 1),
-            (
-                "Repository",
-                "https://github.com/longbridge/gpui-component",
-                2,
-            ),
-            (
-                "Category",
-                "UI, Desktop, Framework",
-                1,
-            ),
-            (
-                "This is a long label for Platform",
-                "macOS, Windows, Linux",
-                1,
-            ),
-        ];
-
         Self {
-            items,
-            layout: Axis::Horizontal,
             focus_handle: cx.focus_handle(),
+            session: None,
         }
     }
 
     pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| Self::new(window, cx))
     }
-}
 
-impl super::TabPanel for PayloadPanel {
-    fn title() -> &'static str {
-        PAYLOAD_TITLE
+    pub fn set_session(&mut self, session: Rc<Session>) {
+        self.session = Some(session);
     }
 
-    fn new_view(window: &mut Window, cx: &mut App) -> Entity<impl Render> {
-        Self::view(window, cx)
+    fn render_request_body(&self, cx: &Context<Self>) -> impl IntoElement {
+        let record = match &self.session {
+            Some(s) => match s.as_ref() {
+                Session::Traffic(r) => r,
+                _ => return div().child("No request data available"),
+            },
+            None => return div().child("No session selected"),
+        };
+
+        let body_text = record
+            .request
+            .body
+            .as_ref()
+            .map(|b| body_str(&b.content))
+            .unwrap_or_else(|| "—".to_string());
+
+        let content_type = record
+            .request
+            .content_type
+            .as_deref()
+            .unwrap_or("unknown");
+
+        v_flex().gap_2().child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("Content-Type: {}", content_type)),
+        ).child(
+            div()
+                .text_sm()
+                .font_family("monospace")
+                .p_2()
+                .bg(cx.theme().secondary)
+                .rounded(cx.theme().radius)
+                .child(format_body(&body_text, content_type)),
+        )
+    }
+
+    fn render_response_body(&self, cx: &Context<Self>) -> impl IntoElement {
+        let record = match &self.session {
+            Some(s) => match s.as_ref() {
+                Session::Traffic(r) => r,
+                _ => return div().child("No response data available"),
+            },
+            None => return div().child("No session selected"),
+        };
+
+        let response = match &record.response {
+            Some(r) => r,
+            None => return div().child("No response available"),
+        };
+
+        let body_text = response
+            .body
+            .as_ref()
+            .map(|b| body_str(&b.content))
+            .unwrap_or_else(|| "—".to_string());
+
+        let content_type = response
+            .content_type
+            .as_deref()
+            .unwrap_or("unknown");
+
+        let status = format!("{} {}", response.status_code, response.status_text);
+
+        v_flex().gap_2().child(
+            h_flex().gap_3().items_center().child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Response"),
+            ).child(
+                div()
+                    .text_xs()
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(cx.theme().radius)
+                    .bg(if response.status_code < 400 { cx.theme().info } else { cx.theme().danger })
+                    .text_color(cx.theme().background)
+                    .child(status),
+            ).child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("Type: {}", content_type)),
+            ),
+        ).child(
+            div()
+                .text_sm()
+                .font_family("monospace")
+                .p_2()
+                .bg(cx.theme().secondary)
+                .rounded(cx.theme().radius)
+                .child(format_body(&body_text, content_type)),
+        )
+    }
+}
+
+fn body_str(content: &proxy::BodyContent) -> String {
+    match content {
+        proxy::BodyContent::Text(t) => t.clone(),
+        proxy::BodyContent::Base64(b) => format!("[Base64: {} bytes]", b.len()),
+        proxy::BodyContent::Binary(b) => format!("[Binary: {} bytes]", b.len()),
+        proxy::BodyContent::Empty => "[Empty]".to_string(),
+    }
+}
+
+fn format_body(text: &str, content_type: &str) -> String {
+    if content_type.contains("json") {
+        match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_else(|_| text.to_string()),
+            Err(_) => text.to_string(),
+        }
+    } else if content_type.contains("html") {
+        format!("[HTML {} bytes]\n\n{}", text.len(), text)
+    } else if content_type.contains("javascript") || content_type.contains("css") {
+        text.to_string()
+    } else {
+        text.to_string()
     }
 }
 
@@ -86,12 +159,22 @@ impl Focusable for PayloadPanel {
 }
 
 impl Render for PayloadPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .id("payload_content")
             .p_4()
             .size_full()
-            .gap_2()
-            .child("Payload content")
+            .gap_4()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Request Body"),
+            )
+            .child(self.render_request_body(cx))
+            .child(
+                div().h(px(1.)).w_full().bg(cx.theme().border),
+            )
+            .child(self.render_response_body(cx))
     }
 }

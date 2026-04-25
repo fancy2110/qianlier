@@ -5,7 +5,7 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
     div, prelude::FluentBuilder, px,
 };
-use gpui_component::{ActiveTheme, h_flex, tab::TabBar, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, tab::TabBar, v_flex};
 
 use crate::{
     model::Session,
@@ -16,80 +16,26 @@ pub mod http_request_content;
 pub mod overview_tab;
 pub mod payload_tab;
 
-//Tab content view for every tab
-trait TabPanel: Render + Sized {
-    fn title() -> &'static str;
-
-    fn new_view(window: &mut Window, cx: &mut App) -> Entity<impl Render>;
-}
-
-struct Tab {
-    pub name: SharedString,
-    panel: Option<AnyView>,
-    focus_handle: FocusHandle,
-}
-
-impl Tab {
-    pub fn new(_window: &mut Window, cx: &mut App) -> Self {
-        let focus_handle = cx.focus_handle();
-        Self {
-            focus_handle,
-            name: "".into(),
-            panel: None,
-        }
-    }
-
-    pub fn panel<S: TabPanel>(window: &mut Window, cx: &mut App) -> Entity<Self> {
-        let name = S::title();
-        let story = S::new_view(window, cx);
-
-        let view = cx.new(|cx| {
-            let mut story = Self::new(window, cx).set_panel(story.into());
-            story.focus_handle = cx.focus_handle();
-            story.name = name.into();
-            story
-        });
-
-        view
-    }
-
-    pub fn set_panel(mut self, story: AnyView) -> Self {
-        self.panel = Some(story);
-        self
-    }
-}
-
-impl Render for Tab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("panel-container")
-            .size_full()
-            .overflow_y_scroll()
-            .track_focus(&self.focus_handle)
-            .when_some(self.panel.clone(), |this, panel| {
-                this.child(v_flex().id("panel-children").w_full().flex_1().child(panel))
-            })
-    }
-}
-
 pub struct ContentPanel {
     focus_handle: FocusHandle,
-    tabs: Vec<Entity<Tab>>,
+    tab_names: Vec<SharedString>,
+    overview_panel: Entity<OverviewPanel>,
+    payload_panel: Entity<PayloadPanel>,
     session: Option<Rc<Session>>,
     active_tab_ix: usize,
 }
 
 impl ContentPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut App) -> Self {
-        let tabs = vec![
-            Tab::panel::<OverviewPanel>(window, cx),
-            Tab::panel::<PayloadPanel>(window, cx),
-        ];
+        let overview_panel = OverviewPanel::view(window, cx);
+        let payload_panel = PayloadPanel::view(window, cx);
 
         Self {
             focus_handle: cx.focus_handle(),
             session: None,
-            tabs,
+            tab_names: vec!["Overview".into(), "Payload".into()],
+            overview_panel,
+            payload_panel,
             active_tab_ix: 0,
         }
     }
@@ -98,9 +44,14 @@ impl ContentPanel {
         cx.new(|cx| Self::new(window, cx))
     }
 
-    /// Called by Home when SessionPanel emits a Selected event.
     pub fn set_session(&mut self, session: Rc<Session>, cx: &mut Context<Self>) {
-        self.session = Some(session);
+        self.session = Some(session.clone());
+        self.overview_panel.update(cx, |panel, _cx| {
+            panel.set_session(session.clone());
+        });
+        self.payload_panel.update(cx, |panel, _cx| {
+            panel.set_session(session);
+        });
         cx.notify();
     }
 
@@ -159,13 +110,11 @@ impl Render for ContentPanel {
         _: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
-        let tab_names = self
-            .tabs
-            .iter()
-            .map(|tab| tab.read(cx).name.clone())
-            .collect::<Vec<_>>();
-
-        let tab_panel = self.tabs.get(self.active_tab_ix).clone();
+        let panel_content: AnyView = match self.active_tab_ix {
+            0 => self.overview_panel.clone().into(),
+            1 => self.payload_panel.clone().into(),
+            _ => self.overview_panel.clone().into(),
+        };
 
         v_flex()
             .bg(cx.theme().accent)
@@ -181,7 +130,7 @@ impl Render for ContentPanel {
                     .on_click(cx.listener(|this, ix: &usize, window, cx| {
                         this.set_active_tab(*ix, window, cx);
                     }))
-                    .children(tab_names),
+                    .children(self.tab_names.clone()),
             )
             .child(
                 v_flex()
@@ -189,7 +138,7 @@ impl Render for ContentPanel {
                     .size_full()
                     .overflow_y_scroll()
                     .track_focus(&self.focus_handle)
-                    .when_some(tab_panel, |this, panel| this.child(panel.clone())),
+                    .child(panel_content),
             )
     }
 }

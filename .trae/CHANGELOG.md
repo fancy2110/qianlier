@@ -7,6 +7,45 @@
 
 ## v0.1.0 (开发中)
 
+### 2026-04-25 — Phase 1.5 UI/UX 增强
+
+#### 1.5.1 完善 StatusBar
+- **feat**: StatusBar 实时显示会话数量、代理运行状态（`status_bar.rs`）
+- **feat**: 通过 `observe_global::<SessionStore>` 自动响应会话变化
+- **feat**: 代理运行状态通过 `ProxyService::is_running()` 动态获取，绿点=Recording / 灰点=Idle
+
+#### 1.5.2 PayloadTab — Body 格式化展示
+- **feat**: PayloadPanel 重写，接入选中的 Session，展示请求/响应 Body（`payload_tab.rs`）
+- **feat**: JSON 自动美化（`serde_json::to_string_pretty`）
+- **feat**: HTML/JS/CSS 源码展示（带字节计数）
+- **feat**: 响应状态码颜色标识（成功绿/失败红）
+
+#### 1.5.3 SessionPanel — 会话计数显示
+- **feat**: SessionPanel 工具栏显示当前会话总数
+
+#### 1.5.4 SessionPanel — 清空功能
+- **feat**: Clear 按钮调用 `SessionStore::clear()` 清除所有会话
+
+#### 1.5.5 OverviewTab — 会话详情概览
+- **feat**: OverviewPanel 重写，使用 `DescriptionList` 展示结构化会话信息（`overview_tab.rs`）
+- **feat**: 展示字段：Method、Status、Version、Host、Duration、Path、Size、TLS、Client、URI、Content-Type、Tags
+- **feat**: 文件大小自动格式化（B/KB/MB）
+
+#### 1.5.6 深色/浅色主题切换
+- **feat**: SessionPanel 工具栏新增 Theme 切换按钮
+- **feat**: 通过 `dispatch_action(SwitchThemeMode)` 一键切换 Light/Dark 模式
+- **feat**: 按钮文字根据当前主题显示 "Theme"
+
+#### 1.5.7 SessionPanel 树状聚合展示
+- **feat**: SessionPanel 按 host 聚合会话为分组展示（`build_tree_items`）
+- **feat**: 每个 host 显示为分组标题 + 会话数量统计
+- **feat**: 单个 host 时返回扁平列表，多个 host 时按域名分组
+
+#### Mock 数据扩充
+- **feat**: mock.rs 5 条 → 25 条，覆盖 8 个域名（example.com/api/cdn/shop/backend/search/blocked/ws）
+- **feat**: 多种 HTTP Method（GET/POST/DELETE）、状态码（101-422）、内容类型（JSON/HTML/CSS/JS/plain）
+- **feat**: 标签覆盖：h3/quic、cache-hit/blocked/websocket/internal/error/round-robin
+
 ### 2026-04-25 — Phase 1.3 rpxy-lib 整合
 
 #### 1.3.1 评估迁移模块

@@ -6,32 +6,343 @@ use crate::record::{BodyRecord, RequestRecord, ResponseRecord, TrafficRecord};
 pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
     let client: SocketAddr = "192.168.1.100:54321".parse().unwrap();
     let server: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+    let mut records = Vec::new();
 
-    vec![
-        create_h3_record(client, server),
-        create_http2_record(client, server),
-        create_https_cached_record(client, server),
-        create_load_balanced_record(client, server),
-        create_blocked_record(client, server),
-        create_large_response_record(client, server),
-        create_websocket_upgrade_record(client, server),
-        create_api_post_record(client, server),
-    ]
+    // -- example.com (4 records) --
+    records.push(make_record(
+        "GET",
+        "https://example.com/",
+        200,
+        "text/html",
+        "<html><body><h1>Hello via HTTP/3!</h1></body></html>",
+        "HTTP/3.0",
+        true,
+        Some(45),
+        &["h3", "quic"],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "GET",
+        "https://example.com/about",
+        200,
+        "text/html",
+        "<html><body><h2>About Us</h2><p>Qianlier proxy tool.</p></body></html>",
+        "HTTP/2.0",
+        true,
+        Some(62),
+        &[],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "GET",
+        "https://example.com/contact",
+        301,
+        "text/plain",
+        "",
+        "HTTP/2.0",
+        true,
+        Some(12),
+        &[],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "POST",
+        "https://example.com/login",
+        200,
+        "application/json",
+        r#"{"token":"eyJhbGciOiJIUzI1NiIs...","expires":"3600"}"#,
+        "HTTP/1.1",
+        true,
+        Some(210),
+        &[],
+        client,
+        server,
+    ));
+
+    // -- api.example.com (5 records) --
+    records.push(make_record(
+        "GET", "https://api.example.com/users", 200, "application/json",
+        r#"{"users":[{"id":1,"name":"Alice","email":"alice@test.com"},{"id":2,"name":"Bob","email":"bob@test.com"}],"total":2}"#,
+        "HTTP/2.0", true, Some(120), &[],
+        client, server,
+    ));
+    records.push(make_record(
+        "GET",
+        "https://api.example.com/users?page=2&limit=20",
+        200,
+        "application/json",
+        r#"{"users":[{"id":21,"name":"Charlie"}],"total":21,"page":2}"#,
+        "HTTP/2.0",
+        true,
+        Some(95),
+        &[],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "POST",
+        "https://api.example.com/users",
+        201,
+        "application/json",
+        r#"{"id":42,"name":"NewUser","status":"created"}"#,
+        "HTTP/2.0",
+        true,
+        Some(230),
+        &[],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "DELETE",
+        "https://api.example.com/users/5",
+        204,
+        "text/plain",
+        "",
+        "HTTP/1.1",
+        true,
+        Some(88),
+        &[],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "POST",
+        "https://api.example.com/data",
+        422,
+        "application/json",
+        r#"{"error":"Validation failed","fields":[{"name":"email","message":"Invalid format"}]}"#,
+        "HTTP/2.0",
+        true,
+        Some(180),
+        &["error"],
+        client,
+        server,
+    ));
+
+    // -- cdn.example.com (3 records) --
+    records.push(make_record(
+        "GET",
+        "https://cdn.example.com/static/logo.png",
+        304,
+        "image/png",
+        "",
+        "HTTP/2.0",
+        true,
+        Some(5),
+        &["cache-hit"],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "GET", "https://cdn.example.com/static/style.css", 200, "text/css",
+        "body{margin:0;padding:0;font-family:sans-serif}.header{background:#333;color:#fff}.content{padding:20px}.footer{text-align:center}",
+        "HTTP/2.0", true, Some(18), &[],
+        client, server,
+    ));
+    records.push(make_record(
+        "GET",
+        "https://cdn.example.com/static/app.js",
+        200,
+        "application/javascript",
+        "app.js loaded",
+        "HTTP/2.0",
+        true,
+        Some(22),
+        &["cache-hit"],
+        client,
+        server,
+    ));
+
+    // -- shop.example.com (3 records) --
+    records.push(make_record(
+        "GET", "https://shop.example.com/products", 200, "application/json",
+        r#"{"products":[{"id":"p1","name":"Widget","price":9.99},{"id":"p2","name":"Gadget","price":19.99}]}"#,
+        "HTTP/1.1", true, Some(145), &[],
+        client, server,
+    ));
+    records.push(make_record(
+        "GET",
+        "https://shop.example.com/products/p1",
+        200,
+        "application/json",
+        r#"{"id":"p1","name":"Widget","price":9.99,"stock":42,"description":"A useful widget"}"#,
+        "HTTP/1.1",
+        true,
+        Some(110),
+        &[],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "POST",
+        "https://shop.example.com/cart",
+        200,
+        "application/json",
+        r#"{"cart_id":"c123","items":1,"total":9.99}"#,
+        "HTTP/1.1",
+        true,
+        Some(195),
+        &[],
+        client,
+        server,
+    ));
+
+    // -- backend.local (3 records, internal) --
+    records.push(make_record(
+        "GET",
+        "http://backend.local:3000/health",
+        200,
+        "application/json",
+        r#"{"status":"ok","uptime":86400,"version":"1.2.3"}"#,
+        "HTTP/1.1",
+        false,
+        Some(8),
+        &["internal"],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "POST",
+        "http://backend.local:3000/api/job",
+        202,
+        "application/json",
+        r#"{"job_id":"j456","status":"accepted","eta":30}"#,
+        "HTTP/1.1",
+        false,
+        Some(55),
+        &["lb-upstream-1", "round-robin"],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "GET", "http://backend.local:3000/metrics", 200, "text/plain",
+        "http_requests_total{method=\"GET\",status=\"200\"} 1234\nhttp_requests_total{method=\"POST\",status=\"200\"} 567",
+        "HTTP/1.1", false, Some(15), &["internal", "lb-upstream-2"],
+        client, server,
+    ));
+
+    // -- search.example.com (2 records) --
+    records.push(make_record(
+        "GET", "https://search.example.com/query?q=rust+proxy", 200, "application/json",
+        r#"{"results":[{"title":"Rust Proxy Guide","url":"https://docs.rs"},{"title":"Building a Proxy in Rust","url":"https://example.com"}],"took_ms":42}"#,
+        "HTTP/1.1", true, Some(95), &[],
+        client, server,
+    ));
+    records.push(make_record(
+        "GET",
+        "https://search.example.com/query?q=golang+gin",
+        200,
+        "application/json",
+        r#"{"results":[{"title":"Gin Web Framework","url":"https://gin-gonic.com"}],"took_ms":38}"#,
+        "HTTP/1.1",
+        true,
+        Some(72),
+        &[],
+        client,
+        server,
+    ));
+
+    // -- blocked / error requests (3 records) --
+    records.push(make_record(
+        "GET",
+        "https://blocked.ads.com/tracker.js",
+        403,
+        "application/json",
+        r#"{"error":"Request blocked by proxy rules","status":403}"#,
+        "HTTP/1.1",
+        true,
+        Some(1),
+        &["blocked", "filter-matched"],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "GET",
+        "https://malware.evil.com/payload.exe",
+        403,
+        "application/json",
+        r#"{"error":"Request blocked by proxy rules","status":403}"#,
+        "HTTP/1.1",
+        true,
+        Some(1),
+        &["blocked", "filter-matched"],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "GET",
+        "https://api.example.com/nonexistent",
+        404,
+        "application/json",
+        r#"{"error":"Not Found","path":"/nonexistent"}"#,
+        "HTTP/2.0",
+        true,
+        Some(35),
+        &["error"],
+        client,
+        server,
+    ));
+
+    // -- WebSocket and others (2 records) --
+    records.push(make_record(
+        "GET",
+        "wss://ws.example.com/chat",
+        101,
+        "text/plain",
+        "",
+        "HTTP/1.1",
+        true,
+        Some(80),
+        &["websocket"],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "GET", "https://example.com/form", 200, "text/html",
+        r#"<html><body><form method="POST" action="/submit"><input name="email" type="text"/><input name="password" type="password"/><button type="submit">Login</button></form></body></html>"#,
+        "HTTP/1.1", true, Some(48), &[],
+        client, server,
+    ));
+
+    records
 }
 
-fn create_h3_record(client: SocketAddr, server: SocketAddr) -> TrafficRecord {
+fn make_record(
+    method: &str,
+    uri: &str,
+    status: u16,
+    content_type: &str,
+    body_text: &str,
+    http_version: &str,
+    tls: bool,
+    duration_ms: Option<u64>,
+    tags: &[&str],
+    client: SocketAddr,
+    server: SocketAddr,
+) -> TrafficRecord {
+    let port = if uri.starts_with("https") || uri.starts_with("wss") {
+        443
+    } else {
+        80
+    };
+    let host = extract_host(uri);
+    let path = extract_path_and_query(uri);
+
     let mut record = TrafficRecord::new(
         RequestRecord {
-            method: "GET".to_string(),
-            uri: "https://example.com/".to_string(),
-            scheme: Some("https".to_string()),
-            host: Some("example.com".to_string()),
-            path: "/".to_string(),
+            method: method.to_string(),
+            uri: uri.to_string(),
+            scheme: Some(if tls { "https" } else { "http" }.to_string()),
+            host: Some(host.clone()),
+            path: path.clone(),
             query: None,
             headers: headers_from_pairs(&[
-                ("Host", "example.com"),
-                ("User-Agent", "Chrome/120"),
-                ("Accept", "text/html"),
+                ("Host", &format!("{host}:{port}")),
+                ("User-Agent", "Qianlier/1.0"),
+                ("Accept", "*/*"),
             ]),
             body: None,
             content_type: None,
@@ -41,333 +352,73 @@ fn create_h3_record(client: SocketAddr, server: SocketAddr) -> TrafficRecord {
         server,
     );
 
-    record.metadata.http_version = "HTTP/3.0".to_string();
-    record.metadata.tls_enabled = true;
-    record.metadata.tls_version = Some("TLS 1.3".to_string());
-    record.metadata.tags.push("h3".to_string());
-    record.metadata.tags.push("quic".to_string());
+    record.metadata.http_version = http_version.to_string();
+    record.metadata.tls_enabled = tls;
+    if tls {
+        record.metadata.tls_version = Some("TLS 1.3".to_string());
+    }
+    for tag in tags {
+        record.metadata.tags.push(tag.to_string());
+    }
+
+    let body_record = if body_text.is_empty() {
+        BodyRecord::empty()
+    } else if content_type.contains("json") {
+        BodyRecord::new_text(body_text.to_string(), false)
+    } else {
+        BodyRecord::new_text(body_text.to_string(), false)
+    };
 
     record.set_response(ResponseRecord {
-        status_code: 200,
-        status_text: "OK".to_string(),
+        status_code: status,
+        status_text: status_text(status).to_string(),
         headers: headers_from_pairs(&[
-            ("Content-Type", "text/html; charset=utf-8"),
-            ("Content-Length", "1256"),
+            ("Content-Type", content_type),
             ("Server", "qianlier-proxy"),
-            ("Alt-Svc", r#"h3=":443""#),
         ]),
-        body: Some(BodyRecord::new_text(
-            "<html><body><h1>Hello via HTTP/3!</h1></body></html>".to_string(),
-            false,
-        )),
-        content_type: Some("text/html; charset=utf-8".to_string()),
-        content_length: Some(1256),
+        body: Some(body_record),
+        content_type: Some(content_type.to_string()),
+        content_length: Some(body_text.len() as u64),
     });
 
-    record.timing.total_duration_ms = Some(45);
+    record.timing.total_duration_ms = duration_ms;
     record
 }
 
-fn create_http2_record(client: SocketAddr, server: SocketAddr) -> TrafficRecord {
-    let mut record = TrafficRecord::new(
-        RequestRecord {
-            method: "GET".to_string(),
-            uri: "https://api.example.com/users".to_string(),
-            scheme: Some("https".to_string()),
-            host: Some("api.example.com".to_string()),
-            path: "/users".to_string(),
-            query: Some("page=1&limit=20".to_string()),
-            headers: headers_from_pairs(&[
-                ("Host", "api.example.com"),
-                ("Authorization", "Bearer ***REDACTED***"),
-                ("Accept", "application/json"),
-            ]),
-            body: None,
-            content_type: None,
-            content_length: None,
-        },
-        client,
-        server,
-    );
-
-    record.metadata.http_version = "HTTP/2.0".to_string();
-    record.metadata.tls_enabled = true;
-
-    record.set_response(ResponseRecord {
-        status_code: 200,
-        status_text: "OK".to_string(),
-        headers: headers_from_pairs(&[
-            ("Content-Type", "application/json"),
-            ("Content-Length", "320"),
-        ]),
-        body: Some(BodyRecord::new_text(
-            r#"{"users":[{"id":1,"name":"Alice"},{"id":2,"name":"Bob"}],"total":2}"#.to_string(),
-            false,
-        )),
-        content_type: Some("application/json".to_string()),
-        content_length: Some(320),
-    });
-
-    record.timing.total_duration_ms = Some(120);
-    record
+fn extract_host(uri: &str) -> String {
+    uri.split("://")
+        .nth(1)
+        .and_then(|s| s.split('/').next())
+        .map(|s| s.split(':').next().unwrap_or(s))
+        .unwrap_or("unknown")
+        .to_string()
 }
 
-fn create_https_cached_record(client: SocketAddr, server: SocketAddr) -> TrafficRecord {
-    let mut record = TrafficRecord::new(
-        RequestRecord {
-            method: "GET".to_string(),
-            uri: "https://cdn.example.com/static/logo.png".to_string(),
-            scheme: Some("https".to_string()),
-            host: Some("cdn.example.com".to_string()),
-            path: "/static/logo.png".to_string(),
-            query: None,
-            headers: headers_from_pairs(&[("Host", "cdn.example.com"), ("Accept", "image/*")]),
-            body: None,
-            content_type: None,
-            content_length: None,
-        },
-        client,
-        server,
-    );
-
-    record.metadata.http_version = "HTTP/2.0".to_string();
-    record.metadata.tls_enabled = true;
-    record.metadata.tags.push("cache-hit".to_string());
-
-    record.set_response(ResponseRecord {
-        status_code: 304,
-        status_text: "Not Modified".to_string(),
-        headers: headers_from_pairs(&[
-            ("Content-Type", "image/png"),
-            ("X-Cache", "HIT"),
-            ("Cache-Control", "public, max-age=3600"),
-        ]),
-        body: Some(BodyRecord::empty()),
-        content_type: Some("image/png".to_string()),
-        content_length: Some(0),
-    });
-
-    record.timing.total_duration_ms = Some(5);
-    record
+fn extract_path_and_query(uri: &str) -> String {
+    let after_proto = uri.split("://").nth(1).unwrap_or(uri);
+    let after_host = after_proto
+        .find('/')
+        .map(|i| &after_proto[i..])
+        .unwrap_or("/");
+    after_host.to_string()
 }
 
-fn create_load_balanced_record(client: SocketAddr, server: SocketAddr) -> TrafficRecord {
-    let mut record = TrafficRecord::new(
-        RequestRecord {
-            method: "POST".to_string(),
-            uri: "http://backend.local:3000/api/task".to_string(),
-            scheme: Some("http".to_string()),
-            host: Some("backend.local".to_string()),
-            path: "/api/task".to_string(),
-            query: None,
-            headers: headers_from_pairs(&[
-                ("Host", "backend.local"),
-                ("Content-Type", "application/json"),
-            ]),
-            body: Some(BodyRecord::new_text(
-                r#"{"task":"process_data","priority":"high"}"#.to_string(),
-                false,
-            )),
-            content_type: Some("application/json".to_string()),
-            content_length: Some(42),
-        },
-        client,
-        server,
-    );
-
-    record.metadata.http_version = "HTTP/1.1".to_string();
-    record.metadata.tags.push("lb-upstream-2".to_string());
-    record.metadata.tags.push("round-robin".to_string());
-
-    record.set_response(ResponseRecord {
-        status_code: 201,
-        status_text: "Created".to_string(),
-        headers: headers_from_pairs(&[
-            ("Content-Type", "application/json"),
-            ("X-Upstream", "backend-2"),
-        ]),
-        body: Some(BodyRecord::new_text(
-            r#"{"task_id":"abc-123","status":"queued"}"#.to_string(),
-            false,
-        )),
-        content_type: Some("application/json".to_string()),
-        content_length: Some(45),
-    });
-
-    record.timing.total_duration_ms = Some(230);
-    record
-}
-
-fn create_blocked_record(client: SocketAddr, server: SocketAddr) -> TrafficRecord {
-    let mut record = TrafficRecord::new(
-        RequestRecord {
-            method: "GET".to_string(),
-            uri: "https://blocked.ads.com/tracker.js".to_string(),
-            scheme: Some("https".to_string()),
-            host: Some("blocked.ads.com".to_string()),
-            path: "/tracker.js".to_string(),
-            query: None,
-            headers: headers_from_pairs(&[
-                ("Host", "blocked.ads.com"),
-                ("User-Agent", "Mozilla/5.0"),
-            ]),
-            body: None,
-            content_type: None,
-            content_length: None,
-        },
-        client,
-        server,
-    );
-
-    record.metadata.http_version = "HTTP/1.1".to_string();
-    record.metadata.tags.push("blocked".to_string());
-    record.metadata.tags.push("filter-matched".to_string());
-
-    record.set_response(ResponseRecord {
-        status_code: 403,
-        status_text: "Forbidden".to_string(),
-        headers: headers_from_pairs(&[
-            ("Content-Type", "application/json"),
-            ("Server", "qianlier-proxy"),
-        ]),
-        body: Some(BodyRecord::new_text(
-            r#"{"error":"Request blocked by proxy rules","status":403}"#.to_string(),
-            false,
-        )),
-        content_type: Some("application/json".to_string()),
-        content_length: Some(51),
-    });
-
-    record.timing.total_duration_ms = Some(1);
-    record
-}
-
-fn create_large_response_record(client: SocketAddr, server: SocketAddr) -> TrafficRecord {
-    let mut record = TrafficRecord::new(
-        RequestRecord {
-            method: "GET".to_string(),
-            uri: "https://data.example.com/export.csv".to_string(),
-            scheme: Some("https".to_string()),
-            host: Some("data.example.com".to_string()),
-            path: "/export.csv".to_string(),
-            query: None,
-            headers: headers_from_pairs(&[("Host", "data.example.com"), ("Accept", "text/csv")]),
-            body: None,
-            content_type: None,
-            content_length: None,
-        },
-        client,
-        server,
-    );
-
-    record.metadata.http_version = "HTTP/2.0".to_string();
-    record.metadata.tls_enabled = true;
-
-    let csv_body = "id,name,value\n1,Alice,100\n2,Bob,200\n3,Charlie,300\n".to_string();
-    record.set_response(ResponseRecord {
-        status_code: 200,
-        status_text: "OK".to_string(),
-        headers: headers_from_pairs(&[
-            ("Content-Type", "text/csv"),
-            ("Content-Disposition", "attachment; filename=export.csv"),
-        ]),
-        body: Some(BodyRecord::new_text(csv_body, false)),
-        content_type: Some("text/csv".to_string()),
-        content_length: Some(200),
-    });
-
-    record.timing.total_duration_ms = Some(350);
-    record
-}
-
-fn create_websocket_upgrade_record(client: SocketAddr, server: SocketAddr) -> TrafficRecord {
-    let mut record = TrafficRecord::new(
-        RequestRecord {
-            method: "GET".to_string(),
-            uri: "wss://ws.example.com/chat".to_string(),
-            scheme: Some("wss".to_string()),
-            host: Some("ws.example.com".to_string()),
-            path: "/chat".to_string(),
-            query: None,
-            headers: headers_from_pairs(&[
-                ("Host", "ws.example.com"),
-                ("Upgrade", "websocket"),
-                ("Connection", "Upgrade"),
-                ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
-                ("Sec-WebSocket-Version", "13"),
-            ]),
-            body: None,
-            content_type: None,
-            content_length: None,
-        },
-        client,
-        server,
-    );
-
-    record.metadata.http_version = "HTTP/1.1".to_string();
-    record.metadata.tls_enabled = true;
-    record.metadata.tags.push("websocket".to_string());
-
-    record.set_response(ResponseRecord {
-        status_code: 101,
-        status_text: "Switching Protocols".to_string(),
-        headers: headers_from_pairs(&[
-            ("Upgrade", "websocket"),
-            ("Connection", "Upgrade"),
-            ("Sec-WebSocket-Accept", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
-        ]),
-        body: Some(BodyRecord::empty()),
-        content_type: None,
-        content_length: None,
-    });
-
-    record.timing.total_duration_ms = Some(80);
-    record
-}
-
-fn create_api_post_record(client: SocketAddr, server: SocketAddr) -> TrafficRecord {
-    let mut record = TrafficRecord::new(
-        RequestRecord {
-            method: "POST".to_string(),
-            uri: "https://api.example.com/data".to_string(),
-            scheme: Some("https".to_string()),
-            host: Some("api.example.com".to_string()),
-            path: "/data".to_string(),
-            query: None,
-            headers: headers_from_pairs(&[
-                ("Host", "api.example.com"),
-                ("Content-Type", "application/json"),
-                ("Authorization", "Bearer ***REDACTED***"),
-            ]),
-            body: Some(BodyRecord::new_text(
-                r#"{"name":"test","value":42}"#.to_string(),
-                false,
-            )),
-            content_type: Some("application/json".to_string()),
-            content_length: Some(25),
-        },
-        client,
-        server,
-    );
-
-    record.metadata.http_version = "HTTP/2.0".to_string();
-    record.metadata.tls_enabled = true;
-
-    record.set_response(ResponseRecord {
-        status_code: 422,
-        status_text: "Unprocessable Entity".to_string(),
-        headers: headers_from_pairs(&[("Content-Type", "application/json")]),
-        body: Some(BodyRecord::new_text(
-            r#"{"error":"Validation failed","field":"name","message":"Name already exists"}"#
-                .to_string(),
-            false,
-        )),
-        content_type: Some("application/json".to_string()),
-        content_length: Some(78),
-    });
-
-    record.timing.total_duration_ms = Some(180);
-    record
+fn status_text(code: u16) -> &'static str {
+    match code {
+        101 => "Switching Protocols",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        422 => "Unprocessable Entity",
+        500 => "Internal Server Error",
+        _ => "Unknown",
+    }
 }
 
 fn headers_from_pairs(pairs: &[(&str, &str)]) -> HashMap<String, Vec<String>> {
@@ -385,7 +436,7 @@ mod tests {
     #[test]
     fn test_mock_traffic_records_count() {
         let records = create_mock_traffic_records();
-        assert_eq!(records.len(), 8);
+        assert!(records.len() >= 24);
     }
 
     #[test]
@@ -416,5 +467,18 @@ mod tests {
             .find(|r| r.metadata.tags.contains(&"cache-hit".to_string()));
         assert!(cached.is_some());
         assert_eq!(cached.unwrap().response.as_ref().unwrap().status_code, 304);
+    }
+
+    #[test]
+    fn test_multiple_hosts_present() {
+        let records = create_mock_traffic_records();
+        let hosts: std::collections::HashSet<&str> = records
+            .iter()
+            .filter_map(|r| r.request.host.as_deref())
+            .collect();
+        assert!(hosts.contains("example.com"));
+        assert!(hosts.contains("api.example.com"));
+        assert!(hosts.contains("cdn.example.com"));
+        assert!(hosts.contains("shop.example.com"));
     }
 }

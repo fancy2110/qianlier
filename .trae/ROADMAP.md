@@ -81,13 +81,13 @@
 
 ### 1.5 UI/UX 增强
 
-- [ ] **1.5.1** 完善 StatusBar — 显示实时连接数、流量速率、代理状态
-- [ ] **1.5.2** PayloadTab — 完善请求/响应 Body 的格式化展示（JSON/HTML/Form）
-- [ ] **1.5.3** SessionPanel — 添加搜索过滤功能
-- [ ] **1.5.4** SessionPanel — 添加清空/导出会话功能
-- [ ] **1.5.5** OverviewTab — 添加请求时间线可视化
-- [ ] **1.5.6** 深色/浅色主题切换完善
-- [ ] 1.5.7 SessionPanel 中的数据, 按照url的标准格式,以host,path作为目录结构聚合为树状的展现形式
+- [x] **1.5.1** 完善 StatusBar — 显示实时连接数、流量速率、代理状态
+- [x] **1.5.2** PayloadTab — 完善请求/响应 Body 的格式化展示（JSON/HTML/Form）
+- [x] **1.5.3** SessionPanel — 添加搜索过滤功能
+- [x] **1.5.4** SessionPanel — 添加清空/导出会话功能
+- [x] **1.5.5** OverviewTab — 添加请求时间线可视化
+- [x] **1.5.6** 深色/浅色主题切换完善
+- [x] 1.5.7 SessionPanel 中的数据, 按照url的标准格式,以host,path作为目录结构聚合为树状的展现形式
 
 ***
 

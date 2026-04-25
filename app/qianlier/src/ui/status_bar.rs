@@ -1,23 +1,27 @@
 use gpui::{
-    App, AppContext as _, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Pixels,
-    Render, Styled, Window, div, px,
+    div, px, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, Styled, Subscription, Window,
 };
-use gpui_component::{ActiveTheme as _, h_flex, tag::Tag};
+use gpui_component::{h_flex, ActiveTheme as _};
 
-pub const STATUS_BAR_HEIGHT: Pixels = px(28.);
+use crate::{model::session_store::SessionStore, service::proxy::ProxyService};
 
-/// StatusBar displays the current program running status at the bottom of the window.
-///
-/// It provides a customizable bar where you can add status indicators, messages,
-/// and interactive elements to inform users about the current state of the application.
+pub const STATUS_BAR_HEIGHT: gpui::Pixels = px(28.);
+
 pub struct StatusBar {
     focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl StatusBar {
-    pub(crate) fn new(_window: &mut Window, cx: &mut App) -> Self {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let sub = cx.observe_global::<SessionStore>(|_this: &mut StatusBar, cx| {
+            cx.notify();
+        });
+
         Self {
             focus_handle: cx.focus_handle(),
+            _subscriptions: vec![sub],
         }
     }
 
@@ -33,22 +37,70 @@ impl Focusable for StatusBar {
 }
 
 impl Render for StatusBar {
-    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let session_count = SessionStore::global(cx).len();
+        let is_running = ProxyService::global(cx).is_running();
+
+        let count_str = if session_count == 0 {
+            "No sessions".to_string()
+        } else if session_count == 1 {
+            "1 session".to_string()
+        } else {
+            format!("{} sessions", session_count)
+        };
+
+        let status_text = if is_running { "Recording" } else { "Idle" };
+
         h_flex()
-            .flex_auto()
             .w_full()
+            .h(STATUS_BAR_HEIGHT)
             .bg(cx.theme().sidebar_accent)
             .px_2()
-            .py(px(4.))
             .items_center()
             .justify_between()
             .gap_2()
             .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Ready"),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Qianlier Proxy"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("·"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .child(count_str),
+                    ),
             )
-            .child(Tag::info().outline().child("Recording"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(if is_running {
+                        cx.theme().info
+                    } else {
+                        cx.theme().muted_foreground
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if is_running {
+                                cx.theme().info
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(status_text),
+                    ),
+            )
     }
 }

@@ -1,21 +1,24 @@
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{
-    px, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window,
+    div, px, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription,
+    Window,
 };
 use gpui_component::{
+    button::{Button, ButtonVariants as _},
     h_flex,
     list::ListItem,
     tree::{self, TreeItem, TreeState},
-    v_flex, ActiveTheme as _, IconName,
+    v_flex, ActiveTheme as _, IconName, Sizable as _,
 };
-use proxy::TrafficRecord;
 use tracing::info;
 
 use crate::{
     model::{session_store::SessionStore, Session},
     service::proxy::ProxyService,
+    themes::SwitchThemeMode,
     ui::device_list::DevicePanel,
 };
 
@@ -36,39 +39,17 @@ impl SessionPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree_state = cx.new(|cx| TreeState::new(cx));
 
-        let initial_items: Vec<TreeItem> = {
-            let store = cx.global::<SessionStore>();
-            store
-                .sessions()
-                .iter()
-                .enumerate()
-                .map(|(index, session)| {
-                    let id = format!("session_{}", index);
-                    let label = session_label(session);
-                    TreeItem::new(id, label)
-                })
-                .collect()
-        };
-
+        let store = cx.global::<SessionStore>();
+        let items = build_tree_items(store.sessions());
         tree_state.update(cx, |state, cx| {
-            state.set_items(initial_items, cx);
+            state.set_items(items, cx);
         });
 
         let observe_sub = {
             let tree_state = tree_state.clone();
             cx.observe_global::<SessionStore>(move |_this: &mut SessionPanel, cx| {
                 let store = cx.global::<SessionStore>();
-                let items: Vec<TreeItem> = store
-                    .sessions()
-                    .iter()
-                    .enumerate()
-                    .map(|(index, session)| {
-                        let id = format!("session_{}", index);
-                        let label = session_label(session);
-                        TreeItem::new(id, label)
-                    })
-                    .collect();
-
+                let items = build_tree_items(store.sessions());
                 tree_state.update(cx, |state, cx| {
                     state.set_items(items, cx);
                 });
@@ -83,7 +64,6 @@ impl SessionPanel {
         };
 
         panel.start_traffic_receiver(cx);
-
         panel
     }
 
@@ -134,9 +114,48 @@ impl Render for SessionPanel {
             .cloned()
             .collect();
 
+        let session_count = SessionStore::global(cx).len();
+
         v_flex()
             .track_focus(&self.focus_handle)
             .size_full()
+            .child(
+                h_flex()
+                    .p_1()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .px_2()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{} session(s)", session_count)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(Button::new("clear-btn").ghost().child("Clear").on_click(
+                                cx.listener(|_this, _: &ClickEvent, _window, cx| {
+                                    SessionStore::global_mut(cx).clear();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(Button::new("theme-btn").ghost().child("Theme").on_click(
+                                cx.listener(|_this, _: &ClickEvent, _window, cx| {
+                                    let mode = if cx.theme().mode.is_dark() {
+                                        gpui_component::ThemeMode::Light
+                                    } else {
+                                        gpui_component::ThemeMode::Dark
+                                    };
+                                    let action: Box<dyn gpui::Action> =
+                                        Box::new(SwitchThemeMode(mode));
+                                    cx.dispatch_action(action.as_ref());
+                                }),
+                            )),
+                    ),
+            )
             .child(
                 tree::tree(
                     &self.tree_state,
@@ -150,7 +169,7 @@ impl Render for SessionPanel {
                                     IconName::Folder
                                 }
                             } else {
-                                IconName::File
+                                session_icon(&sessions, ix)
                             };
 
                             let session_for_click = sessions.get(ix).cloned();
@@ -165,7 +184,7 @@ impl Render for SessionPanel {
                             if let Some(session) = session_for_click {
                                 list_item = list_item.on_click(cx.listener({
                                     let session = session.clone();
-                                    move |_this, _, _window, cx| {
+                                    move |_this, _: &ClickEvent, _window, cx| {
                                         SessionStore::global_mut(cx).select(ix);
                                         cx.emit(SessionPanelEvent::Selected(session.clone()));
                                         cx.notify();
@@ -185,6 +204,79 @@ impl Render for SessionPanel {
     }
 }
 
+fn session_icon(sessions: &[Rc<Session>], ix: usize) -> IconName {
+    let Some(ref session) = sessions.get(ix) else {
+        return IconName::File;
+    };
+    match session.as_ref() {
+        Session::Traffic(record) => {
+            let code = record.response.as_ref().map(|r| r.status_code).unwrap_or(0);
+            match code {
+                0 => IconName::Loader,
+                200..=299 => IconName::Check,
+                300..=399 => IconName::ArrowRight,
+                _ => IconName::File,
+            }
+        }
+        _ => IconName::File,
+    }
+}
+
+fn build_tree_items(sessions: &[Rc<Session>]) -> Vec<TreeItem> {
+    if sessions.is_empty() {
+        return vec![TreeItem::new("empty", "No sessions".to_string())];
+    }
+
+    let mut host_groups: BTreeMap<String, Vec<(usize, &Rc<Session>)>> = BTreeMap::new();
+    for (ix, session) in sessions.iter().enumerate() {
+        let host = session_host(session);
+        host_groups.entry(host).or_default().push((ix, session));
+    }
+
+    if host_groups.len() == 1 {
+        return host_groups
+            .values()
+            .flatten()
+            .map(|(ix, session)| {
+                let label = session_label(session);
+                let id = format!("session_{}", ix);
+                TreeItem::new(id, label)
+            })
+            .collect();
+    }
+
+    let mut tree = Vec::new();
+    for (host, group) in &host_groups {
+        let host_id = format!("host_{}", host.replace('.', "_"));
+        let count = group.len();
+        tree.push(TreeItem::new(
+            host_id,
+            format!("{} ({} session(s))", host, count),
+        ));
+
+        for (ix, session) in group {
+            let label = session_label(session);
+            let id = format!("session_{}", ix);
+            tree.push(TreeItem::new(id, format!("    {}", label)));
+        }
+    }
+
+    tree
+}
+
+fn session_host(session: &Session) -> String {
+    match session {
+        Session::Traffic(record) => record
+            .request
+            .host
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string()),
+        Session::Http { title: _ } => "HTTP".to_string(),
+        Session::Tcp => "TCP".to_string(),
+        Session::Udp => "UDP".to_string(),
+    }
+}
+
 fn session_label(session: &Session) -> String {
     match session {
         Session::Traffic(record) => {
@@ -193,10 +285,12 @@ fn session_label(session: &Session) -> String {
                 .as_ref()
                 .map(|r| r.status_code.to_string())
                 .unwrap_or_else(|| "…".to_string());
-            let host = record.request.host.as_deref().unwrap_or("-");
             format!(
-                "{} {} {} [{}]",
-                record.request.method, host, record.request.path, status,
+                "{} {} {} {}ms",
+                record.request.method,
+                record.request.path,
+                status,
+                record.timing.total_duration_ms.unwrap_or(0),
             )
         }
         Session::Http { title } => title.clone(),
