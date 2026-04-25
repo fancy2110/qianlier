@@ -182,4 +182,17 @@ impl SessionStore {
     pub fn clear_selection(&mut self) {
         self.selected_index = None;
     }
+
+    pub fn load_mock_data(&mut self) {
+        use proxy::mock::create_mock_traffic_records;
+        let records = create_mock_traffic_records();
+        info!(
+            "Loading {} mock traffic records for UI testing",
+            records.len()
+        );
+        for record in records {
+            self.sessions.push(Rc::new(Session::Traffic(record)));
+        }
+        self.dirty = true;
+    }
 }

@@ -6,6 +6,9 @@ use crate::constants::*;
 use crate::filter::ProxyFilter;
 use settings::DaoSettings;
 
+#[cfg(feature = "cache")]
+use crate::cache::CacheConfig as ProxyCacheConfig;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProxyProtocol {
     Http1,
@@ -29,94 +32,12 @@ impl std::fmt::Display for ProxyProtocol {
     }
 }
 
-#[cfg(feature = "cache")]
-#[derive(Debug, Clone)]
-pub struct CacheConfig {
-    pub cache_enabled: bool,
-    pub cache_dir: Option<PathBuf>,
-    pub cache_max_entry: usize,
-    pub cache_max_each_size: usize,
-    pub cache_max_each_size_on_memory: usize,
-}
-
-#[cfg(feature = "cache")]
-impl Default for CacheConfig {
-    fn default() -> Self {
-        Self {
-            cache_enabled: false,
-            cache_dir: None,
-            cache_max_entry: MAX_CACHE_ENTRY,
-            cache_max_each_size: MAX_CACHE_EACH_SIZE,
-            cache_max_each_size_on_memory: MAX_CACHE_EACH_SIZE_ON_MEMORY,
-        }
-    }
-}
-
-#[cfg(feature = "cache")]
-impl CacheConfig {
-    pub fn builder() -> CacheConfigBuilder {
-        CacheConfigBuilder::default()
-    }
-}
-
-#[cfg(feature = "cache")]
-#[derive(Default)]
-pub struct CacheConfigBuilder {
-    cache_enabled: Option<bool>,
-    cache_dir: Option<PathBuf>,
-    cache_max_entry: Option<usize>,
-    cache_max_each_size: Option<usize>,
-    cache_max_each_size_on_memory: Option<usize>,
-}
-
-#[cfg(feature = "cache")]
-impl CacheConfigBuilder {
-    pub fn cache_enabled(mut self, enabled: bool) -> Self {
-        self.cache_enabled = Some(enabled);
-        self
-    }
-
-    pub fn cache_dir(mut self, path: PathBuf) -> Self {
-        self.cache_dir = Some(path);
-        self
-    }
-
-    pub fn cache_max_entry(mut self, max: usize) -> Self {
-        self.cache_max_entry = Some(max);
-        self
-    }
-
-    pub fn cache_max_each_size(mut self, size: usize) -> Self {
-        self.cache_max_each_size = Some(size);
-        self
-    }
-
-    pub fn cache_max_each_size_on_memory(mut self, size: usize) -> Self {
-        self.cache_max_each_size_on_memory = Some(size);
-        self
-    }
-
-    pub fn build(self) -> CacheConfig {
-        let default = CacheConfig::default();
-        CacheConfig {
-            cache_enabled: self.cache_enabled.unwrap_or(default.cache_enabled),
-            cache_dir: self.cache_dir.or(default.cache_dir),
-            cache_max_entry: self.cache_max_entry.unwrap_or(default.cache_max_entry),
-            cache_max_each_size: self
-                .cache_max_each_size
-                .unwrap_or(default.cache_max_each_size),
-            cache_max_each_size_on_memory: self
-                .cache_max_each_size_on_memory
-                .unwrap_or(default.cache_max_each_size_on_memory),
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct ProxyConfig {
     pub listen_sockets: Vec<SocketAddr>,
     pub http_port: Option<u16>,
     pub https_port: Option<u16>,
+    pub h3_port: Option<u16>,
     pub tcp_listen_backlog: u32,
 
     pub proxy_protocol: ProxyProtocol,
@@ -139,7 +60,7 @@ pub struct ProxyConfig {
     pub storage_config: StorageConfig,
 
     #[cfg(feature = "cache")]
-    pub cache_config: CacheConfig,
+    pub cache_config: ProxyCacheConfig,
 }
 
 impl Default for ProxyConfig {
@@ -148,6 +69,7 @@ impl Default for ProxyConfig {
             listen_sockets: Vec::new(),
             http_port: Some(DEFAULT_HTTP_PORT),
             https_port: Some(DEFAULT_HTTPS_PORT),
+            h3_port: Some(DEFAULT_H3_PORT),
             tcp_listen_backlog: TCP_LISTEN_BACKLOG,
 
             proxy_protocol: ProxyProtocol::default(),
@@ -169,7 +91,7 @@ impl Default for ProxyConfig {
             storage_config: StorageConfig::default(),
 
             #[cfg(feature = "cache")]
-            cache_config: CacheConfig::default(),
+            cache_config: ProxyCacheConfig::default(),
         }
     }
 }
@@ -247,6 +169,7 @@ pub struct ProxyConfigBuilder {
     listen_sockets: Option<Vec<SocketAddr>>,
     http_port: Option<u16>,
     https_port: Option<u16>,
+    h3_port: Option<u16>,
     tcp_listen_backlog: Option<u32>,
     proxy_protocol: Option<ProxyProtocol>,
     filter: Option<ProxyFilter>,
@@ -262,7 +185,7 @@ pub struct ProxyConfigBuilder {
     storage_config: Option<StorageConfig>,
 
     #[cfg(feature = "cache")]
-    cache_config: Option<CacheConfig>,
+    cache_config: Option<ProxyCacheConfig>,
 }
 
 impl Default for ProxyConfigBuilder {
@@ -271,6 +194,7 @@ impl Default for ProxyConfigBuilder {
             listen_sockets: None,
             http_port: None,
             https_port: None,
+            h3_port: None,
             tcp_listen_backlog: None,
             proxy_protocol: None,
             filter: None,
@@ -303,6 +227,11 @@ impl ProxyConfigBuilder {
 
     pub fn https_port(mut self, port: u16) -> Self {
         self.https_port = Some(port);
+        self
+    }
+
+    pub fn h3_port(mut self, port: u16) -> Self {
+        self.h3_port = Some(port);
         self
     }
 
@@ -372,7 +301,7 @@ impl ProxyConfigBuilder {
     }
 
     #[cfg(feature = "cache")]
-    pub fn cache_config(mut self, config: CacheConfig) -> Self {
+    pub fn cache_config(mut self, config: ProxyCacheConfig) -> Self {
         self.cache_config = Some(config);
         self
     }
@@ -383,6 +312,7 @@ impl ProxyConfigBuilder {
             listen_sockets: self.listen_sockets.unwrap_or(default.listen_sockets),
             http_port: self.http_port.or(default.http_port),
             https_port: self.https_port.or(default.https_port),
+            h3_port: self.h3_port.or(default.h3_port),
             tcp_listen_backlog: self
                 .tcp_listen_backlog
                 .unwrap_or(default.tcp_listen_backlog),

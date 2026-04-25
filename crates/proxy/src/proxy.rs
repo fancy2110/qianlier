@@ -1,23 +1,30 @@
 mod body;
+pub mod cache;
 mod config;
 mod constants;
 mod error;
 mod executor;
 mod filter;
 mod forwarder;
+mod h3_server;
 mod handler;
+mod load_balance;
+pub mod mock;
 mod record;
 mod server;
 mod storage;
 
 pub use body::{BoxBody, CapturedBody, RequestBody, ResponseBody};
+pub use cache::{CacheConfig, CacheEntry, InMemoryCache, build_cache_key, extract_response_entry, is_cacheable};
 pub use config::{ProxyConfig, ProxyConfigBuilder, ProxyProtocol, StorageConfig, StorageConfigBuilder};
 pub use constants::*;
 pub use error::{ProxyError, ProxyResult};
 pub use executor::{LocalExecutor, TokioTimer};
 pub use filter::ProxyFilter;
 pub use forwarder::{ForwardRequest, HttpsForwarder, create_forwarder};
+pub use h3_server::{H3Server, H3ServerBuilder};
 pub use handler::{HttpMessageHandler, HttpMessageHandlerBuilder};
+pub use load_balance::{LoadBalance, LoadBalanceStrategy, RandomBalance, RoundRobin, Upstream, UpstreamConfig};
 pub use record::{
     BodyContent, BodyRecord, MetadataRecord, QueryOrderBy, QueryResult, RequestRecord,
     ResponseRecord, TimingRecord, TrafficQuery, TrafficQueryBuilder, TrafficRecord, TrafficSummary,

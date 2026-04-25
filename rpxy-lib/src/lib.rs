@@ -1,3 +1,10 @@
+//! # DEPRECATED
+//!
+//! This crate has been deprecated as its functionality has been migrated to `crates/proxy`.
+//! The HTTP/3 (QUIC), load balancing, and caching modules now live in `crates/proxy` directly.
+//!
+//! This crate remains as reference documentation only.
+
 mod backend;
 mod constants;
 mod count;

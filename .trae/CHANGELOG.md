@@ -7,6 +7,58 @@
 
 ## v0.1.0 (开发中)
 
+### 2026-04-25 — Phase 1.3 rpxy-lib 整合
+
+#### 1.3.1 评估迁移模块
+- **docs**: 完成 rpxy-lib → crates/proxy 迁移评估，确定三个模块：HTTP/3 QUIC、负载均衡、响应缓存
+
+#### 1.3.2 HTTP/3 (QUIC) 支持
+- **feat**: 新增 `h3_server` 模块（`crates/proxy/src/h3_server.rs`）— 基于 quinn + h3 的 HTTP/3 服务器
+  - QUIC UDP 端点（`quinn::Endpoint`），支持 TLS 1.3 + SNI 证书解析
+  - H3 连接循环 + 请求流处理（`h3::server::Connection`）
+  - H3 请求流自动转换为 HTTP Request，委托给 `HttpMessageHandler`
+  - 响应流式回写（send_response → send_data → send_trailers → finish）
+  - 优雅关闭（`CancellationToken` + `endpoint.wait_idle()`）
+  - `H3ServerBuilder` 构造器模式
+- **feat**: 新增 `http3` feature flag（`quinn` + `h3` + `h3-quinn` + `socket2`）
+- **feat**: `ProxyConfig` 新增 `h3_port: Option<u16>`，默认 `443`
+- **feat**: `ProxyServer::start()` — 自动检测 H3 端口配置，spawn H3 监听器
+- **feat**: 新增 `DEFAULT_H3_PORT` 常量（`constants.rs`）
+- **feat**: `ProxyConfigBuilder` 新增 `h3_port()` 方法
+- **chore**: proxy crate 添加 `quinn`/`h3`/`h3-quinn`/`socket2` 可选依赖
+
+#### 1.3.3 负载均衡模块
+- **feat**: 新增 `load_balance` 模块（`crates/proxy/src/load_balance.rs`）
+  - `Upstream` 结构体（host/port/weight/id）+ `UpstreamConfig` 配置容器
+  - `LoadBalanceStrategy` 枚举（FixToFirst / RoundRobin / Random）
+  - `LoadBalance` 枚举分发器（`select()` 方法）
+  - `RoundRobin` — `AtomicUsize` 无锁轮询指针
+  - `RandomBalance` — `rand::rng()` 随机选择
+  - `LoadBalanceStrategy::from_str()` 字符串解析
+- **test**: 8 个单元测试覆盖：Upstream 创建、RoundRobin 循环、Random 范围、LB 选择、策略解析、配置
+
+#### 1.3.4 缓存模块
+- **feat**: 新增 `cache` 模块（`crates/proxy/src/cache.rs`）
+  - `CacheConfig` 配置（enabled/max_entries/ttl/max_body_size）
+  - `CacheEntry` 缓存条目（status/headers/body/timestamp/ttl），自动过期检测
+  - `InMemoryCache` — 支持 LRU（`lru` crate）和 HashMap 双模式
+  - `put()`/`get()`/`evict()`/`clear()`/`len()` 操作
+  - `build_cache_key()` — 基于 Method + URI 的缓存键
+  - `is_cacheable()` — 可缓存状态码判断（200/304/301/308）
+  - `extract_response_entry()` — 从 HTTP Response 提取缓存条目
+- **feat**: `HttpMessageHandler` 集成缓存 — 转发前检查缓存命中（`feature = "cache"`）
+  - 缓存命中直接返回 `ResponseBody`，跳过上游转发
+  - 缓存自动从 `CacheConfig` 构建
+- **feat**: 简化 `ProxyConfig` — 统一使用 `cache::CacheConfig`，移除旧的 feature-gated `config::CacheConfig`
+- **test**: 5 个单元测试覆盖：增删查、过期、缓存键生成、可缓存判断
+
+#### 1.3.5 rpxy-lib 降级
+- **chore**: `rpxy-lib/Cargo.toml` 标记 `[DEPRECATED - migrated to crates/proxy]`
+- **chore**: `rpxy-lib/src/lib.rs` 添加弃用文档注释，声明模块已迁移至 `crates/proxy`
+- **feat**: `mock` 模块生成 8 条模拟流量记录（H3/HTTP2/cache-hit/lb/blocked/websocket/422 等场景）用于 UI 验证
+- **feat**: 新增 `TASK_MOCK_DATA` 启动任务 — 自动加载 mock 数据到 SessionStore
+- **test**: mock 模块 4 个单元测试覆盖：记录数量、H3 版本标签、403 阻塞、304 缓存命中
+
 ### 2026-04-24 — Phase 1.1 代理功能完善
 
 #### 1.1.1 pcap 抓包核心逻辑

@@ -2,6 +2,7 @@ use crate::config::{ProxyConfig, ProxyProtocol};
 use crate::error::ProxyResult;
 use crate::executor::{LocalExecutor, TokioTimer};
 use crate::forwarder::create_forwarder;
+use crate::h3_server::H3Server;
 use crate::handler::{HttpMessageHandler, HttpMessageHandlerBuilder};
 use crate::record::TrafficRecord;
 use crate::storage::TrafficStorage;
@@ -168,6 +169,17 @@ impl ProxyServer {
                 );
                 join_handles.push(handle);
             }
+        }
+
+        if let Some(h3_port) = self.config.h3_port {
+            let h3_addr = SocketAddr::from(([0, 0, 0, 0], h3_port));
+            let h3_server = H3Server::new(self.config.clone(), handler.clone(), h3_addr);
+            let h3_cancel = cancel_token.clone();
+            self.runtime_handle.spawn(async move {
+                if let Err(e) = h3_server.start(h3_cancel).await {
+                    warn!("H3 server error: {}", e);
+                }
+            });
         }
 
         if join_handles.is_empty() {

@@ -1,6 +1,6 @@
 [package]
 name = "rpxy-lib"
-description = "Library of `rpxy`: a simple and ultrafast http reverse proxy"
+description = "[DEPRECATED - migrated to crates/proxy] Library of `rpxy`: a simple and ultrafast http reverse proxy"
 version.workspace = true
 authors.workspace = true
 homepage.workspace = true

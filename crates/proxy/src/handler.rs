@@ -13,10 +13,15 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, error, warn};
 
+#[cfg(feature = "cache")]
+use crate::cache::{build_cache_key, is_cacheable, InMemoryCache};
+
 pub struct HttpMessageHandler {
     config: Arc<ProxyConfig>,
     forwarder: Arc<HttpsForwarder>,
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    #[cfg(feature = "cache")]
+    cache: Option<Arc<InMemoryCache>>,
 }
 
 impl HttpMessageHandler {
@@ -25,10 +30,19 @@ impl HttpMessageHandler {
         forwarder: Arc<HttpsForwarder>,
         traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
     ) -> Self {
+        #[cfg(feature = "cache")]
+        let cache = if config.cache_config.enabled {
+            Some(Arc::new(InMemoryCache::new(config.cache_config.clone())))
+        } else {
+            None
+        };
+
         Self {
             config,
             forwarder,
             traffic_sender,
+            #[cfg(feature = "cache")]
+            cache,
         }
     }
 
@@ -97,9 +111,7 @@ impl HttpMessageHandler {
 
         let target_uri = self.build_target_uri(&uri, tls_enabled)?;
 
-        let host_str = target_uri
-            .host()
-            .unwrap_or("");
+        let host_str = target_uri.host().unwrap_or("");
         let url_str = target_uri.to_string();
 
         if !self.config.filter.is_allowed(&url_str, host_str) {
@@ -111,6 +123,27 @@ impl HttpMessageHandler {
                 "host={} url={}",
                 host_str, url_str
             )));
+        }
+
+        // Check cache
+        #[cfg(feature = "cache")]
+        if let Some(cache) = &self.cache {
+            let cache_key = format!("{}:{}", method, target_uri);
+            if let Some(cached_entry) = cache.get(&cache_key) {
+                debug!("Cache hit for: {}", cache_key);
+                let mut response = Response::builder().status(cached_entry.status);
+                for (name, values) in &cached_entry.headers {
+                    if let Some(value) = values.first() {
+                        response = response.header(name.as_str(), value.as_str());
+                    }
+                }
+                if let Ok(response) = response
+                    .header(http::header::SERVER, RESPONSE_HEADER_SERVER)
+                    .body(ResponseBody::from_bytes(cached_entry.body.clone()))
+                {
+                    return Ok(response);
+                }
+            }
         }
 
         // SNI consistency check

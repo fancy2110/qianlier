@@ -8,6 +8,7 @@ pub const MAX_CONCURRENT_STREAMS: u32 = 64;
 
 pub const DEFAULT_HTTP_PORT: u16 = 8080;
 pub const DEFAULT_HTTPS_PORT: u16 = 8443;
+pub const DEFAULT_H3_PORT: u16 = 443;
 
 pub const MAX_BODY_CAPTURE_SIZE: usize = 10 * 1024 * 1024;
 

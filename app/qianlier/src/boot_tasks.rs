@@ -16,6 +16,7 @@ pub const TASK_KEY_BINDINGS: &str = "qianlier::key_bindings";
 pub const TASK_DAO_SETTINGS: &str = "qianlier::dao_settings";
 pub const TASK_PROXY_SERVICE: &str = "qianlier::proxy_service";
 pub const TASK_SESSION_STORE: &str = "qianlier::session_store";
+pub const TASK_MOCK_DATA: &str = "qianlier::mock_data";
 pub const TASK_ACTIONS: &str = "qianlier::actions";
 
 define_boot_task! {
@@ -111,6 +112,16 @@ define_boot_task! {
     dependencies: [TASK_SETTINGS],
     run: |cx: &mut App| {
         crate::model::session_store::SessionStore::init(cx);
+        None
+    },
+}
+
+define_boot_task! {
+    id: TASK_MOCK_DATA,
+    dependencies: [TASK_SESSION_STORE],
+    run: |cx: &mut App| {
+        let store = crate::model::session_store::SessionStore::global_mut(cx);
+        store.load_mock_data();
         None
     },
 }
