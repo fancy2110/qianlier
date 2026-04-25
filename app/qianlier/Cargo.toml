@@ -24,6 +24,7 @@ actions.workspace = true
 settings.workspace = true
 release_channel.workspace = true
 task_graph.workspace = true
+paths.workspace = true
 
 rust-i18n = {workspace = true}
 

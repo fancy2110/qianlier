@@ -43,6 +43,26 @@
 - **chore**: 为 proxy crate 添加 `regex` workspace 依赖
 - **test**: `ProxyFilter` 7 个单元测试覆盖：空过滤器、Host 允许/阻止、URL 允许/阻止、正则模式、通配符模式、优先级规则
 
+### 2026-04-24 — Phase 1.2 Session 管理重构
+
+- **feat**: 创建 `SessionStore` Global — 统一的会话状态管理，单一真相源（`model/session_store.rs`）
+  - `Vec<Rc<Session>>` 会话集合 + `Option<usize>` 选中索引
+  - `add_traffic_record()` / `select()` / `clear()` / `clear_selection()` 操作
+  - `sessions()` / `len()` / `get()` / `selected_session()` 只读查询
+  - `cx.observe_global` 自动触发 TreeState 重建 + JSON 持久化
+- **feat**: Session 数据持久化 — 应用重启后恢复历史会话（`session_store.json`）
+  - `PersistedSession` 摘要结构（id/method/host/path/status/tls/start_time）
+  - `observe_global` 钩子每次变更时自动序列化并写入磁盘
+  - 加载时解析恢复（当前恢复空列表，完整记录来自 live traffic 或 storage 查询）
+- **refactor**: 消除 `SessionPanel.sessions` 和 `tree_state.items` 的双重维护
+  - `SessionPanel` 不再持有 `sessions: Vec<Rc<Session>>` 和 `selected_session: Option<Rc<Session>>`
+  - 流量接收逻辑移至 `SessionPanel.start_traffic_receiver()`，推入 `SessionStore::global_mut(cx).add_traffic_record()`
+  - TreeState 重建通过 `cx.observe_global::<SessionStore>` 自动触发
+  - 点击选中事件同时调用 `SessionStore::global_mut(cx).select(ix)` + 发射 `SessionPanelEvent::Selected`
+- **refactor**: `SessionPanel` 结构体成员从 5 减至 4（移除 `sessions` 和 `selected_session`，新增 `_subscriptions`）
+- **chore**: 新增 `TASK_SESSION_STORE` 启动任务（依赖 `TASK_SETTINGS`）
+- **chore**: `app/qianlier` 添加 `paths` workspace 依赖（`config_dir()` 路径解析）
+
 ### 2026-04-24 — Phase 0.1 代码清理 + Phase 0.2 错误处理加固
 
 - **refactor**: 清理 `main.rs` — 移除注释死代码块、未使用的 watch channel、`println!` 替换为 `eprintln!`

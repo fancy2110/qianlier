@@ -59,10 +59,10 @@
 
 ### 1.2 Session 管理重构
 
-- [ ] **1.2.1** 创建 `SessionStore` Entity — 统一的会话状态管理
-- [ ] **1.2.2** SessionPanel 和 TreeState 统一 observe `SessionStore`
-- [ ] **1.2.3** 消除 `SessionPanel.sessions` 和 `tree_state.items` 的双重维护
-- [ ] **1.2.4** Session 数据持久化 — 应用重启后恢复历史会话
+- [x] **1.2.1** 创建 `SessionStore` Entity — 统一的会话状态管理
+- [x] **1.2.2** SessionPanel 和 TreeState 统一 observe `SessionStore`
+- [x] **1.2.3** 消除 `SessionPanel.sessions` 和 `tree_state.items` 的双重维护
+- [x] **1.2.4** Session 数据持久化 — 应用重启后恢复历史会话
 
 ### 1.3 rpxy-lib 整合
 

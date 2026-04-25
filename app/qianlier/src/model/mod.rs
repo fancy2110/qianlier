@@ -2,6 +2,8 @@ use std::fmt;
 
 use proxy::TrafficRecord;
 
+pub mod session_store;
+
 /// Session type
 /// describes all information about a specific connection protocol
 #[derive(Debug, Clone)]

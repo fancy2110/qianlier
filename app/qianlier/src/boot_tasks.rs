@@ -1,7 +1,7 @@
 use gpui::{App, KeyBinding};
 use task_graph::define_boot_task;
 
-use crate::{APP_NAME, app_menus, log::init_logger, service::Service, themes};
+use crate::{app_menus, log::init_logger, service::Service, themes, APP_NAME};
 
 pub const TASK_GPUI_COMPONENT: &str = "qianlier::gpui_component";
 pub const TASK_LOGGER: &str = "qianlier::logger";
@@ -15,6 +15,7 @@ pub const TASK_HTTP_CLIENT: &str = "qianlier::http_client";
 pub const TASK_KEY_BINDINGS: &str = "qianlier::key_bindings";
 pub const TASK_DAO_SETTINGS: &str = "qianlier::dao_settings";
 pub const TASK_PROXY_SERVICE: &str = "qianlier::proxy_service";
+pub const TASK_SESSION_STORE: &str = "qianlier::session_store";
 pub const TASK_ACTIONS: &str = "qianlier::actions";
 
 define_boot_task! {
@@ -101,6 +102,15 @@ define_boot_task! {
     dependencies: [TASK_DAO_SETTINGS],
     run: |cx: &mut App| {
         crate::service::proxy::ProxyService::init(cx);
+        None
+    },
+}
+
+define_boot_task! {
+    id: TASK_SESSION_STORE,
+    dependencies: [TASK_SETTINGS],
+    run: |cx: &mut App| {
+        crate::model::session_store::SessionStore::init(cx);
         None
     },
 }

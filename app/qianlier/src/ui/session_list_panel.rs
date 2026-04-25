@@ -1,59 +1,85 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window, px,
+    px, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window,
 };
 use gpui_component::{
-    ActiveTheme as _, IconName, h_flex,
+    h_flex,
     list::ListItem,
     tree::{self, TreeItem, TreeState},
-    v_flex,
+    v_flex, ActiveTheme as _, IconName,
 };
 use proxy::TrafficRecord;
-use tracing::{debug, info};
+use tracing::info;
 
-use crate::{model::Session, service::proxy::ProxyService, ui::device_list::DevicePanel};
+use crate::{
+    model::{session_store::SessionStore, Session},
+    service::proxy::ProxyService,
+    ui::device_list::DevicePanel,
+};
 
-/// Events emitted by SessionPanel to notify other components about user interactions.
 pub enum SessionPanelEvent {
     Selected(Rc<Session>),
 }
 
-/// SessionPanel displays a list of captured traffic sessions.
-///
-/// It polls a `tokio::sync::mpsc::UnboundedReceiver<TrafficRecord>` taken from
-/// `ProxyService` and converts each record into a `Session::Traffic` that is
-/// appended to an internal list.  When the user clicks an entry the panel emits
-/// `SessionPanelEvent::Selected` so that `Home` can forward it to
-/// `ContentPanel`.
 pub struct SessionPanel {
     focus_handle: FocusHandle,
     tree_state: Entity<TreeState>,
     device_view: Entity<DevicePanel>,
-
-    /// All sessions captured so far, newest first.
-    sessions: Vec<Rc<Session>>,
-    selected_session: Option<Rc<Session>>,
-
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<SessionPanelEvent> for SessionPanel {}
 
-const MAX_SESSIONS: usize = 5000;
-
 impl SessionPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree_state = cx.new(|cx| TreeState::new(cx));
+
+        let initial_items: Vec<TreeItem> = {
+            let store = cx.global::<SessionStore>();
+            store
+                .sessions()
+                .iter()
+                .enumerate()
+                .map(|(index, session)| {
+                    let id = format!("session_{}", index);
+                    let label = session_label(session);
+                    TreeItem::new(id, label)
+                })
+                .collect()
+        };
+
+        tree_state.update(cx, |state, cx| {
+            state.set_items(initial_items, cx);
+        });
+
+        let observe_sub = {
+            let tree_state = tree_state.clone();
+            cx.observe_global::<SessionStore>(move |_this: &mut SessionPanel, cx| {
+                let store = cx.global::<SessionStore>();
+                let items: Vec<TreeItem> = store
+                    .sessions()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, session)| {
+                        let id = format!("session_{}", index);
+                        let label = session_label(session);
+                        TreeItem::new(id, label)
+                    })
+                    .collect();
+
+                tree_state.update(cx, |state, cx| {
+                    state.set_items(items, cx);
+                });
+            })
+        };
 
         let mut panel = Self {
             tree_state,
             focus_handle: cx.focus_handle(),
             device_view: cx.new(|cx| DevicePanel::new(window, cx)),
-            sessions: Vec::new(),
-            selected_session: None,
-            _subscriptions: vec![],
+            _subscriptions: vec![observe_sub],
         };
 
         panel.start_traffic_receiver(cx);
@@ -61,9 +87,6 @@ impl SessionPanel {
         panel
     }
 
-    /// Take the traffic receiver from `ProxyService` and spawn an async task
-    /// that polls it on the foreground thread, pushing records into the session
-    /// list.
     fn start_traffic_receiver(&mut self, cx: &mut Context<Self>) {
         let receiver = ProxyService::global_mut(cx).take_traffic_receiver();
         let Some(mut receiver) = receiver else {
@@ -71,66 +94,24 @@ impl SessionPanel {
             return;
         };
 
-        cx.spawn(async move |this, cx| {
-            loop {
-                // `recv` is cancel-safe so we can just loop.
-                let record = receiver.recv().await;
-                let Some(record) = record else {
-                    info!("Traffic receiver channel closed");
-                    break;
-                };
+        cx.spawn(async move |this, cx| loop {
+            let record = receiver.recv().await;
+            let Some(record) = record else {
+                info!("Traffic receiver channel closed");
+                break;
+            };
 
-                let result = this.update(cx, |panel, cx| {
-                    panel.on_traffic_record(record, cx);
-                });
+            let result = this.update(cx, |_panel, cx| {
+                let store = SessionStore::global_mut(cx);
+                store.add_traffic_record(record);
+                cx.notify();
+            });
 
-                if result.is_err() {
-                    // Entity was dropped.
-                    break;
-                }
+            if result.is_err() {
+                break;
             }
         })
         .detach();
-    }
-
-    /// Called on the foreground thread for every incoming `TrafficRecord`.
-    fn on_traffic_record(&mut self, record: TrafficRecord, cx: &mut Context<Self>) {
-        let label = format!(
-            "{} {} {}",
-            record.request.method,
-            record.request.host.as_deref().unwrap_or("-"),
-            record.request.path,
-        );
-        debug!("SessionPanel received traffic: {}", label);
-
-        let session = Rc::new(Session::Traffic(record));
-        self.sessions.insert(0, session);
-
-        // Cap the list to avoid unbounded memory growth.
-        if self.sessions.len() > MAX_SESSIONS {
-            self.sessions.truncate(MAX_SESSIONS);
-        }
-
-        self.rebuild_tree(cx);
-        cx.notify();
-    }
-
-    /// Rebuild the `TreeState` items from the current session list.
-    fn rebuild_tree(&self, cx: &mut Context<Self>) {
-        let items: Vec<TreeItem> = self
-            .sessions
-            .iter()
-            .enumerate()
-            .map(|(index, session)| {
-                let id = format!("session_{}", index);
-                let label = session_label(session);
-                TreeItem::new(id, label)
-            })
-            .collect();
-
-        self.tree_state.update(cx, |state, cx| {
-            state.set_items(items, cx);
-        });
     }
 
     pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
@@ -147,7 +128,11 @@ impl Focusable for SessionPanel {
 impl Render for SessionPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
-        let sessions = self.sessions.clone();
+        let sessions: Vec<Rc<Session>> = SessionStore::global(cx)
+            .sessions()
+            .iter()
+            .cloned()
+            .collect();
 
         v_flex()
             .track_focus(&self.focus_handle)
@@ -156,7 +141,7 @@ impl Render for SessionPanel {
                 tree::tree(
                     &self.tree_state,
                     move |ix, entry, _selected, _window, cx| {
-                        view.update(cx, |_, cx| {
+                        view.update(cx, |_this, cx| {
                             let item = entry.item();
                             let icon = if entry.is_folder() {
                                 if entry.is_expanded() {
@@ -170,22 +155,25 @@ impl Render for SessionPanel {
 
                             let session_for_click = sessions.get(ix).cloned();
 
-                            ListItem::new(ix)
+                            let mut list_item = ListItem::new(ix)
                                 .w_full()
                                 .rounded(cx.theme().radius)
                                 .px_3()
                                 .pl(px(16.) * entry.depth() + px(12.))
-                                .child(h_flex().gap_2().child(icon).child(item.label.clone()))
-                                .on_click(cx.listener({
-                                    let session_for_click = session_for_click.clone();
-                                    move |this, _, _window, cx| {
-                                        if let Some(session) = &session_for_click {
-                                            this.selected_session = Some(session.clone());
-                                            cx.emit(SessionPanelEvent::Selected(session.clone()));
-                                            cx.notify();
-                                        }
+                                .child(h_flex().gap_2().child(icon).child(item.label.clone()));
+
+                            if let Some(session) = session_for_click {
+                                list_item = list_item.on_click(cx.listener({
+                                    let session = session.clone();
+                                    move |_this, _, _window, cx| {
+                                        SessionStore::global_mut(cx).select(ix);
+                                        cx.emit(SessionPanelEvent::Selected(session.clone()));
+                                        cx.notify();
                                     }
-                                }))
+                                }));
+                            }
+
+                            list_item
                         })
                     },
                 )
@@ -197,7 +185,6 @@ impl Render for SessionPanel {
     }
 }
 
-/// Build a short one-line label for a session, suitable for the tree view.
 fn session_label(session: &Session) -> String {
     match session {
         Session::Traffic(record) => {
