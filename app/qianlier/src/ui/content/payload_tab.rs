@@ -1,15 +1,16 @@
 use std::rc::Rc;
 
 use gpui::*;
-use gpui::{div, px, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable};
+use gpui::{App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, div, px};
 use gpui_component::{
+    ActiveTheme as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex, ActiveTheme as _,
+    h_flex, v_flex,
 };
 
 use crate::model::Session;
 
-use super::content_viewer::{render_formatted_content, ContentViewer, FormattedContent};
+use super::content_viewer::{ContentViewer, FormattedContent, render_formatted_content};
 
 #[derive(Debug, Clone, PartialEq)]
 enum ViewerMode {
@@ -27,7 +28,7 @@ pub struct PayloadPanel {
 }
 
 impl PayloadPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
             session: None,
@@ -104,7 +105,7 @@ impl PayloadPanel {
         &self,
         viewer: &Option<ContentViewer>,
         mode: &ViewerMode,
-        fallback: &str,
+        _fallback: &str,
         el_id: &'static str,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -171,7 +172,7 @@ fn body_to_bytes(content: &proxy::BodyContent) -> Vec<u8> {
     match content {
         proxy::BodyContent::Text(t) => t.as_bytes().to_vec(),
         proxy::BodyContent::Base64(s) => {
-            use base64::{engine::general_purpose::STANDARD, Engine};
+            use base64::{Engine, engine::general_purpose::STANDARD};
             STANDARD.decode(s).unwrap_or_default()
         }
         proxy::BodyContent::Binary(b) => b.clone(),

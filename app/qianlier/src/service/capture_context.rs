@@ -13,9 +13,7 @@ pub struct Offline {
 }
 
 impl Offline {
-    pub fn next_packet(
-        &mut self,
-    ) -> Result<pcap::Packet<'_>, pcap::Error> {
+    pub fn next_packet(&mut self) -> Result<pcap::Packet<'_>, pcap::Error> {
         self.cap.next_packet()
     }
 }
@@ -47,9 +45,8 @@ impl CaptureContext {
                 }))
             }
             CaptureSource::File(file_source) => {
-                let cap = Capture::from_file(&file_source.path).with_context(|| {
-                    format!("Failed to open pcap file: {}", file_source.path)
-                })?;
+                let cap = Capture::from_file(&file_source.path)
+                    .with_context(|| format!("Failed to open pcap file: {}", file_source.path))?;
                 Ok(CaptureContext::Offline(Offline { cap }))
             }
             CaptureSource::Proxy(_proxy) => {

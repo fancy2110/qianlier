@@ -1,7 +1,7 @@
 use gpui::{App, KeyBinding};
 use task_graph::define_boot_task;
 
-use crate::{app_menus, log::init_logger, service::Service, themes, APP_NAME};
+use crate::{APP_NAME, app_menus, log::init_logger, service::Service, themes};
 
 pub const TASK_GPUI_COMPONENT: &str = "qianlier::gpui_component";
 pub const TASK_LOGGER: &str = "qianlier::logger";
@@ -129,7 +129,7 @@ define_boot_task! {
 define_boot_task! {
     id: TASK_HTTP_CLIENT,
     run: |cx: &mut App| {
-        match reqwest_client::ReqwestClient::user_agent(APP_NAME.into()) {
+        match reqwest_client::ReqwestClient::user_agent(APP_NAME) {
             Ok(client) => {
                 cx.set_http_client(std::sync::Arc::new(client));
             }

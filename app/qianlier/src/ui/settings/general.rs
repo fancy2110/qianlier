@@ -1,9 +1,6 @@
-use gpui::{App, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _};
+use gpui::{App, Context, SharedString, Styled as _};
 use gpui_component::{
-    ActiveTheme, IconName, Sizable as _, Size, Theme, ThemeMode,
-    button::Button,
-    group_box::GroupBoxVariant,
-    h_flex,
+    ActiveTheme, Size, Theme, ThemeMode,
     setting::{NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage},
 };
 use settings::AppSettings;

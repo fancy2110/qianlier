@@ -16,8 +16,13 @@ mod server;
 mod storage;
 
 pub use body::{BoxBody, CapturedBody, RequestBody, ResponseBody};
-pub use cache::{CacheConfig, CacheEntry, InMemoryCache, build_cache_key, extract_response_entry, is_cacheable};
-pub use config::{ProxyConfig, ProxyConfigBuilder, ProxyProtocol, ReverseProxyConfig, RoutingRule, StorageConfig, StorageConfigBuilder};
+pub use cache::{
+    CacheConfig, CacheEntry, InMemoryCache, build_cache_key, extract_response_entry, is_cacheable,
+};
+pub use config::{
+    ProxyConfig, ProxyConfigBuilder, ProxyProtocol, ReverseProxyConfig, RoutingRule, StorageConfig,
+    StorageConfigBuilder,
+};
 pub use constants::*;
 pub use error::{ProxyError, ProxyResult};
 pub use executor::{LocalExecutor, TokioTimer};
@@ -25,14 +30,16 @@ pub use filter::ProxyFilter;
 pub use forwarder::{ForwardRequest, HttpsForwarder, create_forwarder};
 pub use h3_server::{H3Server, H3ServerBuilder};
 pub use handler::{HttpMessageHandler, HttpMessageHandlerBuilder};
-pub use load_balance::{LoadBalance, LoadBalanceStrategy, RandomBalance, RoundRobin, Upstream, UpstreamConfig};
+pub use load_balance::{
+    LoadBalance, LoadBalanceStrategy, RandomBalance, RoundRobin, Upstream, UpstreamConfig,
+};
 pub use record::{
     BodyContent, BodyRecord, MetadataRecord, QueryOrderBy, QueryResult, RequestRecord,
     ResponseRecord, TimingRecord, TrafficQuery, TrafficQueryBuilder, TrafficRecord, TrafficSummary,
 };
+pub use reverse_proxy::{ReverseProxyHandler, StaticFileServer, UpstreamHealth};
 pub use server::{ProxyServer, ProxyServerBuilder};
 pub use storage::TrafficStorage;
-pub use reverse_proxy::{ReverseProxyHandler, StaticFileServer, UpstreamHealth};
 
 pub mod reexports {
     pub use bytes::Bytes;

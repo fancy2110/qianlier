@@ -1,10 +1,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    self, div, prelude::FluentBuilder as _, px, App, AppContext, Context, Entity, FocusHandle,
-    Focusable, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    self, App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
+    Render, Styled, Window, div,
 };
-use gpui_component::{v_flex, ActiveTheme as _};
+use gpui_component::{ActiveTheme as _, v_flex};
 
 use crate::model::Session;
 

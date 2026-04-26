@@ -18,7 +18,7 @@ use {
     http::Response,
     http_body_util::BodyExt,
     hyper::body::Frame,
-    quinn::{crypto::rustls::QuicServerConfig, Endpoint, EndpointConfig, TransportConfig},
+    quinn::{Endpoint, EndpointConfig, TransportConfig, crypto::rustls::QuicServerConfig},
     socket2::{Domain, Protocol, Socket, Type},
     std::time::Duration,
     tracing::{debug, error, trace},

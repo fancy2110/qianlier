@@ -2,10 +2,10 @@ use std::rc::Rc;
 
 use crate::model::Session;
 use gpui::{
-    self, div, prelude::FluentBuilder as _, px, App, AppContext, Context, Entity, FocusHandle,
-    Focusable, FontWeight, Hsla, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    self, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement,
+    ParentElement, Render, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{h_flex, v_flex, ActiveTheme as _};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 pub(super) struct OverviewPanel {
     focus_handle: FocusHandle,

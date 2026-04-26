@@ -1,7 +1,7 @@
-use gpui::*;
-use gpui::{div, img, px, App, Context, Div, ElementId, IntoElement};
-use gpui_component::{scroll::ScrollableElement, v_flex, ActiveTheme as _};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use gpui::*;
+use gpui::{Context, ElementId, IntoElement, div, img, px};
+use gpui_component::{ActiveTheme as _, v_flex};
 
 // ── Content Type Detection ──
 
@@ -32,15 +32,38 @@ pub enum ImageType {
 
 #[derive(Debug, Clone)]
 pub enum FormattedContent {
-    Json { formatted: String, original: String },
-    Html { escaped: String, size: usize },
-    Text { content: String },
-    Xml { formatted: String },
-    Javascript { content: String },
-    Css { content: String },
-    Image { source: SharedUri, image_type: ImageType, size: usize },
-    Hex { dump: String, size: usize },
-    Binary { size: usize },
+    Json {
+        formatted: String,
+        original: String,
+    },
+    Html {
+        escaped: String,
+        size: usize,
+    },
+    Text {
+        content: String,
+    },
+    Xml {
+        formatted: String,
+    },
+    Javascript {
+        content: String,
+    },
+    Css {
+        content: String,
+    },
+    Image {
+        source: SharedUri,
+        image_type: ImageType,
+        size: usize,
+    },
+    Hex {
+        dump: String,
+        size: usize,
+    },
+    Binary {
+        size: usize,
+    },
     Empty,
 }
 
@@ -56,11 +79,18 @@ impl ContentViewer {
     pub fn new(content: &[u8], content_type: Option<&str>) -> Self {
         let auto_detected = detect_content_type(content, content_type);
         let formatted = format_content(content, &auto_detected);
-        Self { formatted, auto_detected }
+        Self {
+            formatted,
+            auto_detected,
+        }
     }
 
-    pub fn auto_detected(&self) -> &ContentType { &self.auto_detected }
-    pub fn formatted(&self) -> &FormattedContent { &self.formatted }
+    pub fn auto_detected(&self) -> &ContentType {
+        &self.auto_detected
+    }
+    pub fn formatted(&self) -> &FormattedContent {
+        &self.formatted
+    }
 
     pub fn size(&self) -> usize {
         match &self.formatted {
@@ -81,45 +111,89 @@ impl ContentViewer {
 // ── Detection Logic ──
 
 fn detect_content_type(bytes: &[u8], content_type: Option<&str>) -> ContentType {
-    if bytes.is_empty() { return ContentType::Text; }
+    if bytes.is_empty() {
+        return ContentType::Text;
+    }
     let ct = content_type.unwrap_or("").to_lowercase();
 
-    if ct.contains("application/json") || ct.contains("text/json") { return ContentType::Json; }
-    if ct.contains("text/html") || ct.contains("application/xhtml") { return ContentType::Html; }
-    if ct.contains("text/xml") || ct.contains("application/xml") { return ContentType::Xml; }
-    if ct.contains("text/javascript") || ct.contains("application/javascript") { return ContentType::Javascript; }
-    if ct.contains("text/css") || ct.contains("application/css") { return ContentType::Css; }
-    if ct.contains("application/pdf") { return ContentType::Pdf; }
-    if ct.contains("image/svg") || ct.contains("svg+xml") { return ContentType::Image(ImageType::Svg); }
+    if ct.contains("application/json") || ct.contains("text/json") {
+        return ContentType::Json;
+    }
+    if ct.contains("text/html") || ct.contains("application/xhtml") {
+        return ContentType::Html;
+    }
+    if ct.contains("text/xml") || ct.contains("application/xml") {
+        return ContentType::Xml;
+    }
+    if ct.contains("text/javascript") || ct.contains("application/javascript") {
+        return ContentType::Javascript;
+    }
+    if ct.contains("text/css") || ct.contains("application/css") {
+        return ContentType::Css;
+    }
+    if ct.contains("application/pdf") {
+        return ContentType::Pdf;
+    }
+    if ct.contains("image/svg") || ct.contains("svg+xml") {
+        return ContentType::Image(ImageType::Svg);
+    }
     if ct.starts_with("image/") {
-        if ct.contains("png") { return ContentType::Image(ImageType::Png); }
-        if ct.contains("jpeg") || ct.contains("jpg") { return ContentType::Image(ImageType::Jpeg); }
-        if ct.contains("gif") { return ContentType::Image(ImageType::Gif); }
-        if ct.contains("webp") { return ContentType::Image(ImageType::Webp); }
-        if ct.contains("icon") { return ContentType::Image(ImageType::Ico); }
+        if ct.contains("png") {
+            return ContentType::Image(ImageType::Png);
+        }
+        if ct.contains("jpeg") || ct.contains("jpg") {
+            return ContentType::Image(ImageType::Jpeg);
+        }
+        if ct.contains("gif") {
+            return ContentType::Image(ImageType::Gif);
+        }
+        if ct.contains("webp") {
+            return ContentType::Image(ImageType::Webp);
+        }
+        if ct.contains("icon") {
+            return ContentType::Image(ImageType::Ico);
+        }
     }
 
     if bytes.starts_with(b"{") || bytes.starts_with(b"[") {
-        if serde_json::from_slice::<serde_json::Value>(bytes).is_ok() { return ContentType::Json; }
+        if serde_json::from_slice::<serde_json::Value>(bytes).is_ok() {
+            return ContentType::Json;
+        }
     }
 
     if bytes.starts_with(b"<") {
         let preview = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]);
-        if preview.contains("<html") || preview.contains("<!DOCTYPE html") || preview.contains("<head") {
+        if preview.contains("<html")
+            || preview.contains("<!DOCTYPE html")
+            || preview.contains("<head")
+        {
             return ContentType::Html;
         }
-        if preview.contains("<svg") { return ContentType::Image(ImageType::Svg); }
-        if preview.contains("<?xml") { return ContentType::Xml; }
+        if preview.contains("<svg") {
+            return ContentType::Image(ImageType::Svg);
+        }
+        if preview.contains("<?xml") {
+            return ContentType::Xml;
+        }
     }
 
-    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) { return ContentType::Image(ImageType::Png); }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) { return ContentType::Image(ImageType::Jpeg); }
-    if bytes.starts_with(b"GIF8") { return ContentType::Image(ImageType::Gif); }
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        return ContentType::Image(ImageType::Png);
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return ContentType::Image(ImageType::Jpeg);
+    }
+    if bytes.starts_with(b"GIF8") {
+        return ContentType::Image(ImageType::Gif);
+    }
     if bytes.starts_with(b"RIFF") && bytes.len() > 8 && &bytes[8..12] == b"WEBP" {
         return ContentType::Image(ImageType::Webp);
     }
 
-    if bytes.iter().all(|&b| b.is_ascii_graphic() || b == b'\n' || b == b'\r' || b == b'\t' || b == b' ') {
+    if bytes
+        .iter()
+        .all(|&b| b.is_ascii_graphic() || b == b'\n' || b == b'\r' || b == b'\t' || b == b' ')
+    {
         return ContentType::Text;
     }
     ContentType::Binary
@@ -128,7 +202,9 @@ fn detect_content_type(bytes: &[u8], content_type: Option<&str>) -> ContentType 
 // ── Formatting Logic ──
 
 fn format_content(bytes: &[u8], content_type: &ContentType) -> FormattedContent {
-    if bytes.is_empty() { return FormattedContent::Empty; }
+    if bytes.is_empty() {
+        return FormattedContent::Empty;
+    }
 
     match content_type {
         ContentType::Json => {
@@ -144,28 +220,36 @@ fn format_content(bytes: &[u8], content_type: &ContentType) -> FormattedContent 
         }
         ContentType::Html => {
             let html = String::from_utf8_lossy(bytes).to_string();
-            FormattedContent::Html { escaped: escape_html(&html), size: bytes.len() }
+            FormattedContent::Html {
+                escaped: escape_html(&html),
+                size: bytes.len(),
+            }
         }
-        ContentType::Xml => {
-            FormattedContent::Xml { formatted: String::from_utf8_lossy(bytes).to_string() }
-        }
-        ContentType::Text => {
-            FormattedContent::Text { content: String::from_utf8_lossy(bytes).to_string() }
-        }
-        ContentType::Javascript => {
-            FormattedContent::Javascript { content: String::from_utf8_lossy(bytes).to_string() }
-        }
-        ContentType::Css => {
-            FormattedContent::Css { content: String::from_utf8_lossy(bytes).to_string() }
-        }
+        ContentType::Xml => FormattedContent::Xml {
+            formatted: String::from_utf8_lossy(bytes).to_string(),
+        },
+        ContentType::Text => FormattedContent::Text {
+            content: String::from_utf8_lossy(bytes).to_string(),
+        },
+        ContentType::Javascript => FormattedContent::Javascript {
+            content: String::from_utf8_lossy(bytes).to_string(),
+        },
+        ContentType::Css => FormattedContent::Css {
+            content: String::from_utf8_lossy(bytes).to_string(),
+        },
         ContentType::Image(image_type) => {
             let source = create_image_data_uri(bytes, image_type);
-            FormattedContent::Image { source, image_type: image_type.clone(), size: bytes.len() }
+            FormattedContent::Image {
+                source,
+                image_type: image_type.clone(),
+                size: bytes.len(),
+            }
         }
         ContentType::Pdf => FormattedContent::Binary { size: bytes.len() },
-        ContentType::Binary => {
-            FormattedContent::Hex { dump: hex_dump(bytes), size: bytes.len() }
-        }
+        ContentType::Binary => FormattedContent::Hex {
+            dump: hex_dump(bytes),
+            size: bytes.len(),
+        },
     }
 }
 
@@ -179,7 +263,10 @@ fn create_image_data_uri(bytes: &[u8], image_type: &ImageType) -> SharedUri {
         ImageType::Ico => "image/x-icon",
     };
     let encoded = STANDARD.encode(bytes);
-    SharedUri::from(SharedString::from(format!("data:{};base64,{}", mime, encoded)))
+    SharedUri::from(SharedString::from(format!(
+        "data:{};base64,{}",
+        mime, encoded
+    )))
 }
 
 fn escape_html(html: &str) -> String {
@@ -199,13 +286,22 @@ fn hex_dump(bytes: &[u8]) -> String {
         let chunk = &bytes[i..end];
         result.push_str(&format!("{:08x}  ", i));
         for j in 0..16 {
-            if i + j < end { result.push_str(&format!("{:02x} ", chunk[j])); }
-            else { result.push_str("   "); }
-            if j == 7 { result.push(' '); }
+            if i + j < end {
+                result.push_str(&format!("{:02x} ", chunk[j]));
+            } else {
+                result.push_str("   ");
+            }
+            if j == 7 {
+                result.push(' ');
+            }
         }
         result.push_str(" |");
         for &byte in chunk {
-            result.push(if byte.is_ascii_graphic() || byte == b' ' { byte as char } else { '.' });
+            result.push(if byte.is_ascii_graphic() || byte == b' ' {
+                byte as char
+            } else {
+                '.'
+            });
         }
         result.push_str("|\n");
     }
@@ -304,7 +400,11 @@ pub fn render_formatted_content(
                 .child(text)
         }
 
-        FormattedContent::Image { source, image_type, size } => v_flex()
+        FormattedContent::Image {
+            source,
+            image_type,
+            size,
+        } => v_flex()
             .id(element_id)
             .size_full()
             .gap_2()
@@ -370,7 +470,10 @@ mod tests {
 
     #[test]
     fn detect_json_by_ct() {
-        assert_eq!(detect_content_type(b"{}", Some("application/json")), ContentType::Json);
+        assert_eq!(
+            detect_content_type(b"{}", Some("application/json")),
+            ContentType::Json
+        );
     }
 
     #[test]
@@ -412,7 +515,10 @@ mod tests {
 
     #[test]
     fn detect_text() {
-        assert_eq!(detect_content_type(b"Hello, World!", None), ContentType::Text);
+        assert_eq!(
+            detect_content_type(b"Hello, World!", None),
+            ContentType::Text
+        );
     }
 
     #[test]

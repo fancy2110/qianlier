@@ -1,8 +1,8 @@
 use gpui::{
-    div, px, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Styled, Subscription, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
+    Render, Styled, Subscription, Window, div, px,
 };
-use gpui_component::{h_flex, ActiveTheme as _};
+use gpui_component::{ActiveTheme as _, h_flex};
 
 use crate::{model::session_store::SessionStore, service::proxy::ProxyService};
 
@@ -14,7 +14,7 @@ pub struct StatusBar {
 }
 
 impl StatusBar {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sub = cx.observe_global::<SessionStore>(|_this: &mut StatusBar, cx| {
             cx.notify();
         });

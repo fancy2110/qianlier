@@ -26,6 +26,7 @@ pub struct SessionStore {
     selected_index: Option<usize>,
     persist_path: std::path::PathBuf,
     dirty: bool,
+    pub focus_host: Option<String>,
 }
 
 impl Global for SessionStore {}
@@ -44,6 +45,7 @@ impl SessionStore {
             selected_index: None,
             persist_path: path,
             dirty: false,
+            focus_host: None,
         };
 
         cx.set_global::<SessionStore>(store);

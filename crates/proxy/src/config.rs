@@ -109,7 +109,7 @@ impl ProxyConfig {
 
     pub fn from_dao_settings(settings: &DaoSettings) -> Self {
         let mut config = Self::default();
-        
+
         config.http_port = settings.http_port;
         config.https_port = settings.https_port;
         config.proxy_protocol = match settings.proxy_protocol.as_str() {
@@ -131,7 +131,7 @@ impl ProxyConfig {
         config.sni_consistency = settings.sni_consistency;
         config.capture_body = settings.capture_body;
         config.max_body_capture_size = settings.max_body_capture_size;
-        
+
         config.storage_config = StorageConfig {
             enabled: settings.storage_enabled,
             storage_path: PathBuf::from("."),
@@ -159,16 +159,20 @@ impl ProxyConfig {
             static_file_root: PathBuf::from(&settings.static_file_root),
             default_internet_proxy: settings.default_internet_proxy_enabled,
         };
-        
+
         // Generate listen sockets based on ports
         config.listen_sockets = Vec::new();
         if let Some(http_port) = config.http_port {
-            config.listen_sockets.push(SocketAddr::from(([127, 0, 0, 1], http_port)));
+            config
+                .listen_sockets
+                .push(SocketAddr::from(([127, 0, 0, 1], http_port)));
         }
         if let Some(https_port) = config.https_port {
-            config.listen_sockets.push(SocketAddr::from(([127, 0, 0, 1], https_port)));
+            config
+                .listen_sockets
+                .push(SocketAddr::from(([127, 0, 0, 1], https_port)));
         }
-        
+
         config
     }
 }

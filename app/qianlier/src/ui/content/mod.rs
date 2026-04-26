@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    self, div, prelude::FluentBuilder as _, px, AnyView, App, AppContext, Context, Element, Entity,
-    FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    self, div, px, AnyView, App, AppContext, Context, Element, Entity, FocusHandle, FontWeight,
+    Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::{h_flex, tab::TabBar, v_flex, ActiveTheme as _};
 
@@ -11,7 +11,7 @@ use crate::{
     model::Session,
     ui::content::{
         notes_tab::NotesPanel, overview_tab::OverviewPanel, payload_tab::PayloadPanel,
-        summary_tab::SummaryPanel,
+        ssl_tab::SslPanel, summary_tab::SummaryPanel,
     },
 };
 
@@ -20,6 +20,7 @@ pub mod http_request_content;
 pub mod notes_tab;
 pub mod overview_tab;
 pub mod payload_tab;
+pub mod ssl_tab;
 pub mod summary_tab;
 
 fn status_color(code: u16, cx: &Context<ContentPanel>) -> Hsla {
@@ -48,6 +49,7 @@ pub struct ContentPanel {
     overview_panel: Entity<OverviewPanel>,
     payload_panel: Entity<PayloadPanel>,
     summary_panel: Entity<SummaryPanel>,
+    ssl_panel: Entity<SslPanel>,
     notes_panel: Entity<NotesPanel>,
     session: Option<Rc<Session>>,
     active_tab_ix: usize,
@@ -62,11 +64,13 @@ impl ContentPanel {
                 "Overview".into(),
                 "Payload".into(),
                 "Summary".into(),
+                "SSL".into(),
                 "Notes".into(),
             ],
             overview_panel: OverviewPanel::view(window, cx),
             payload_panel: PayloadPanel::view(window, cx),
             summary_panel: SummaryPanel::view(window, cx),
+            ssl_panel: SslPanel::view(window, cx),
             notes_panel: NotesPanel::view(window, cx),
             active_tab_ix: 0,
         }
@@ -83,6 +87,8 @@ impl ContentPanel {
         self.payload_panel
             .update(cx, |panel, _cx| panel.set_session(session.clone()));
         self.summary_panel
+            .update(cx, |panel, _cx| panel.set_session(session.clone()));
+        self.ssl_panel
             .update(cx, |panel, _cx| panel.set_session(session.clone()));
         self.notes_panel
             .update(cx, |panel, _cx| panel.set_session(session));
@@ -178,7 +184,8 @@ impl Render for ContentPanel {
             0 => self.overview_panel.clone().into(),
             1 => self.payload_panel.clone().into(),
             2 => self.summary_panel.clone().into(),
-            3 => self.notes_panel.clone().into(),
+            3 => self.ssl_panel.clone().into(),
+            4 => self.notes_panel.clone().into(),
             _ => self.overview_panel.clone().into(),
         };
 

@@ -37,7 +37,7 @@ impl SettingsWindow {
                                     .is_some_and(|value| value)
                             })
                         },
-                        |val: bool, cx: &mut App| {
+                        |_val: bool, _cx: &mut App| {
                             // AppSettings::global_mut(cx).auto_update = val;
                         },
                     )

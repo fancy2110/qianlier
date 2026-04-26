@@ -2,17 +2,11 @@
 #![feature(iter_collect_into)]
 
 use gpui::{
-    Action, App, AppContext, Context, Div, Edges, Entity, FocusHandle, Focusable,
-    InteractiveElement, ParentElement, Render, SharedString, Styled, Window, div, px,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, Render, Window, div,
 };
 
-use gpui_component::{
-    ActiveTheme, Disableable, Icon, IconName, IndexPath, Selectable, Sizable, StyledExt,
-    button::{Button, ButtonVariants, DropdownButton},
-    h_flex, v_flex,
-};
 
-use crate::service::{Service, device::DeviceInfo};
+use crate::service::Service;
 
 pub(crate) struct DevicePanel {
     focus_handle: FocusHandle,
@@ -28,10 +22,10 @@ impl Focusable for DevicePanel {
 }
 
 impl DevicePanel {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         let service = Service::global(cx);
-        let devices = service.all_devices();
+        let _devices = service.all_devices();
 
         // let state =
         //     cx.new(|cx| DropdownState::new(devices, Some(IndexPath::default()), window, cx));
@@ -75,10 +69,10 @@ impl DevicePanel {
 impl Render for DevicePanel {
     fn render(
         &mut self,
-        window: &mut gpui::Window,
+        _window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
-        let view = cx.entity();
+        let _view = cx.entity();
         div()
         // .child(
 

@@ -1,4 +1,4 @@
-use std::{f64::DIGITS, rc::Rc};
+use std::rc::Rc;
 
 use gpui::{ParentElement, Render, div};
 
@@ -19,8 +19,8 @@ impl HttpRequestContent {
 impl Render for HttpRequestContent {
     fn render(
         &mut self,
-        window: &mut gpui::Window,
-        cx: &mut gpui::Context<Self>,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
         div().child("hello, world")
     }

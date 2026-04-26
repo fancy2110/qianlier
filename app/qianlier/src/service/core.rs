@@ -1,8 +1,8 @@
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::{channel, Sender},
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Sender, channel},
     },
     thread,
 };
@@ -12,7 +12,7 @@ use pcap::Device;
 use tracing::{debug, error, info, warn};
 
 use crate::service::{
-    capture_context::CaptureContext, capture_source::CaptureSource, device::DeviceInfo, Message,
+    Message, capture_context::CaptureContext, capture_source::CaptureSource, device::DeviceInfo,
 };
 
 pub(crate) struct CoreService {

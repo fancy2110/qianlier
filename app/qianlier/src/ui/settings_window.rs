@@ -1,5 +1,5 @@
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
+    AppContext, Context, FocusHandle, Focusable, IntoElement, ParentElement, Render,
     Styled as _, Window, WindowHandle, div,
 };
 use gpui_component::{
@@ -20,7 +20,7 @@ pub struct SettingsWindow {
 }
 
 impl SettingsWindow {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Initialize the window
         cx.on_window_closed(|cx| {
             if let Some(existing_window) = cx
@@ -45,7 +45,7 @@ impl SettingsWindow {
         }
     }
 
-    fn setting_pages(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<SettingPage> {
+    fn setting_pages(&self, _window: &mut Window, cx: &mut Context<Self>) -> Vec<SettingPage> {
         // let resettable = cx.read_global(|settings: &SettingsStore, _| settings.resettable());
         let resettable = false;
         vec![

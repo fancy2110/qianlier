@@ -7,6 +7,47 @@
 
 ## v0.1.0 (开发中)
 
+### 2026-04-26 — Focus Host + SSL Tab + 交互增强
+
+#### Focus on Host (1.7.2.4)
+- **feat**: 工具栏新增 "Focus" 按钮，选中 Session 后点击可筛选同一 Host 的流量
+- **feat**: 再次点击取消 Focus，切换式 toggle
+- **feat**: `SessionStore` 新增 `focus_host` 字段管理聚焦状态
+- **feat**: `matches_focus_host` 过滤函数，与文本搜索 + 状态码快筛组合使用
+
+#### SSL Tab (1.6.4.3)
+- **feat**: 新增 `SSL` Tab (`ssl_tab.rs`)，显示 TLS 连接安全详情
+- **feat**: 连接安全状态指示器 (TLS Encrypted / Plain HTTP，带颜色标记)
+- **feat**: TLS Version / HTTP Version / Server Addr / Client Addr 展示
+- **feat**: Certificate 占位区 (MITM proxy 启用后填充证书链/Cipher Suite)
+- **feat**: Tab 数量从 4 个扩展到 5 个 (Overview / Payload / Summary / SSL / Notes)
+
+#### 工具栏增强
+- **refactor**: `Focus` 按钮集成到 SessionPanel 顶部工具栏
+- **refactor**: `cURL` 按钮优化，选中 Session 后生成完整 curl 命令
+
+### 2026-04-26 — Roadmap 重组 + CI/CD + 实用增强
+
+#### Roadmap 重组
+- **docs**: ROADMAP.md 全面重写为清晰的表格化可执行任务列表，包含 6 个 Phase、200+ 最小粒度任务，标注优先级和依赖关系
+
+#### Phase 0 完成 (代码健康 + CI)
+- **chore**: `cargo fmt --all` + `cargo clippy --fix` 全量自动修复
+- **ci**: 创建 `.github/workflows/ci.yml` (check / clippy / fmt / test 四阶段，含 rust-cache 缓存)
+
+#### cURL 复制 (1.7.2.2)
+- **feat**: 工具栏新增 "cURL" 按钮，选中 Session 后自动生成 curl 命令（方法/Header/Body）
+- 输出到 `~/qianlier_curl.sh`
+
+#### HAR 导出完善 (1.7.3.1)
+- **feat**: HAR 1.2 规范导出：headers / queryString / postData / response.content / timings
+- 使用 `{key} = value` 命名参数格式化，支持嵌套 JSON 正确转义
+
+#### 快速过滤按钮 (1.7.2.3)
+- **feat**: 底部 Filter 栏新增 2xx / 3xx / 4xx / 5xx 状态码快速过滤按钮
+- 点击切换激活/取消，与文本搜索组合使用
+- 新增 `matches_quick_filter` 过滤逻辑 + `quick_filter` 状态管理
+
 ### 2026-04-26 — Phase 1.6 对照设计图补齐 UI 功能
 
 #### SessionList 增强 (1.6.1)

@@ -8,8 +8,8 @@ use hyper::body::Incoming;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::RwLock;
 use tracing::debug;
@@ -192,7 +192,10 @@ impl ReverseProxyHandler {
             let mut sessions = self.sticky_sessions.write().await;
             let mut lb = self.load_balancer.write().await;
             let index = lb.select();
-            let client_id = format!("client_{}", self.client_counter.fetch_add(1, Ordering::Relaxed));
+            let client_id = format!(
+                "client_{}",
+                self.client_counter.fetch_add(1, Ordering::Relaxed)
+            );
             sessions.insert(client_id, index);
             return index;
         }
@@ -214,11 +217,7 @@ impl ReverseProxyHandler {
             })
     }
 
-    async fn add_sticky_cookie_header(
-        &self,
-        headers: &mut http::HeaderMap,
-        upstream_index: usize,
-    ) {
+    async fn add_sticky_cookie_header(&self, headers: &mut http::HeaderMap, upstream_index: usize) {
         let session_id = format!("session_{}", upstream_index);
         let cookie_value = format!(
             "{}={}; Path=/; HttpOnly",
@@ -226,9 +225,8 @@ impl ReverseProxyHandler {
         );
         headers.insert(
             http::header::SET_COOKIE,
-            http::HeaderValue::from_str(&cookie_value).unwrap_or_else(|_| {
-                http::HeaderValue::from_static("")
-            }),
+            http::HeaderValue::from_str(&cookie_value)
+                .unwrap_or_else(|_| http::HeaderValue::from_static("")),
         );
     }
 
@@ -247,9 +245,10 @@ impl ReverseProxyHandler {
                     Some("https") => http::uri::Scheme::HTTPS,
                     _ => http::uri::Scheme::HTTP,
                 });
-                parts.authority = Some(authority.parse().map_err(|e| {
-                    ProxyError::InvalidUri(format!("Invalid authority: {}", e))
-                })?);
+                parts.authority =
+                    Some(authority.parse().map_err(|e| {
+                        ProxyError::InvalidUri(format!("Invalid authority: {}", e))
+                    })?);
                 parts.path_and_query = Some(path_and_query.clone());
             }
             Uri::from_parts(parts).map_err(|e| ProxyError::InvalidUri(e.to_string()))?
@@ -264,7 +263,10 @@ impl ReverseProxyHandler {
                 scheme,
                 upstream.host,
                 upstream.port,
-                req.uri().path_and_query().map(|pq| pq.as_str()).unwrap_or("/")
+                req.uri()
+                    .path_and_query()
+                    .map(|pq| pq.as_str())
+                    .unwrap_or("/")
             )
             .parse::<Uri>()
             .map_err(|e| ProxyError::InvalidUri(e.to_string()))?
@@ -421,8 +423,14 @@ mod tests {
 
     #[test]
     fn test_guess_content_type() {
-        assert_eq!(guess_content_type(std::path::Path::new("test.html")), "text/html");
-        assert_eq!(guess_content_type(std::path::Path::new("style.css")), "text/css");
+        assert_eq!(
+            guess_content_type(std::path::Path::new("test.html")),
+            "text/html"
+        );
+        assert_eq!(
+            guess_content_type(std::path::Path::new("style.css")),
+            "text/css"
+        );
         assert_eq!(
             guess_content_type(std::path::Path::new("script.js")),
             "application/javascript"
@@ -431,7 +439,10 @@ mod tests {
             guess_content_type(std::path::Path::new("data.json")),
             "application/json"
         );
-        assert_eq!(guess_content_type(std::path::Path::new("image.png")), "image/png");
+        assert_eq!(
+            guess_content_type(std::path::Path::new("image.png")),
+            "image/png"
+        );
         assert_eq!(
             guess_content_type(std::path::Path::new("unknown.xyz")),
             "application/octet-stream"

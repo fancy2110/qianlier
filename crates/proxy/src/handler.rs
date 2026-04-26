@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, error, warn};
 
 #[cfg(feature = "cache")]
-use crate::cache::{build_cache_key, is_cacheable, InMemoryCache};
+use crate::cache::{InMemoryCache, build_cache_key, is_cacheable};
 
 pub struct HttpMessageHandler {
     config: Arc<ProxyConfig>,

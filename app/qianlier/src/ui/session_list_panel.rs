@@ -30,6 +30,7 @@ pub struct SessionPanel {
     tree_state: Entity<TreeState>,
     device_view: Entity<DevicePanel>,
     filter_text: SharedString,
+    quick_filter: Option<u16>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -40,7 +41,7 @@ impl SessionPanel {
         let tree_state = cx.new(|cx| TreeState::new(cx));
         let store = SessionStore::global(cx);
         {
-            let items = build_tree_items(store.sessions(), "");
+            let items = build_tree_items(store.sessions(), "", None, &None);
             tree_state.update(cx, |state, cx| {
                 state.set_items(items, cx);
             });
@@ -49,7 +50,12 @@ impl SessionPanel {
             let tree_state = tree_state.clone();
             cx.observe_global::<SessionStore>(move |this: &mut SessionPanel, cx| {
                 let store = SessionStore::global(cx);
-                let items = build_tree_items(store.sessions(), this.filter_text.as_ref());
+                let items = build_tree_items(
+                    store.sessions(),
+                    this.filter_text.as_ref(),
+                    this.quick_filter,
+                    &store.focus_host,
+                );
                 tree_state.update(cx, |state, cx| {
                     state.set_items(items, cx);
                 });
@@ -60,6 +66,7 @@ impl SessionPanel {
             focus_handle: cx.focus_handle(),
             device_view: cx.new(|cx| DevicePanel::new(window, cx)),
             filter_text: SharedString::default(),
+            quick_filter: None,
             _subscriptions: vec![observe_sub],
         };
         panel.start_traffic_receiver(cx);
@@ -93,8 +100,22 @@ impl SessionPanel {
 
     fn set_filter(&mut self, text: SharedString, cx: &mut Context<Self>) {
         self.filter_text = text;
+        self.rebuild_tree(cx);
+    }
+
+    fn set_quick_filter(&mut self, range: Option<u16>, cx: &mut Context<Self>) {
+        self.quick_filter = range;
+        self.rebuild_tree(cx);
+    }
+
+    fn rebuild_tree(&mut self, cx: &mut Context<Self>) {
         let store = SessionStore::global(cx);
-        let items = build_tree_items(store.sessions(), self.filter_text.as_ref());
+        let items = build_tree_items(
+            store.sessions(),
+            self.filter_text.as_ref(),
+            self.quick_filter,
+            &store.focus_host,
+        );
         self.tree_state.update(cx, |state, cx| {
             state.set_items(items, cx);
         });
@@ -129,7 +150,7 @@ impl Render for SessionPanel {
                     let item = entry.item();
                     let id_str = item.id.clone();
                     let depth = entry.depth();
-                    view.update(cx, |panel, cx| {
+                    view.update(cx, |_panel, cx| {
                         let mut li = render_tree_row(item, depth, &sessions, &filter, cx);
                         if let Some(idx) = parse_session_idx(id_str.as_ref()) {
                             if let Some(s) = sessions.get(idx).cloned() {
@@ -176,6 +197,24 @@ fn render_toolbar(cx: &mut Context<SessionPanel>, count: usize) -> impl IntoElem
                         .child("Clear")
                         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                             SessionStore::global_mut(cx).clear();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("copy-curl-btn")
+                        .ghost()
+                        .child("cURL")
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                            copy_curl(cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("focus-host-btn")
+                        .ghost()
+                        .child("Focus")
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                            focus_selected_host(cx);
                             cx.notify();
                         })),
                 )
@@ -228,6 +267,44 @@ fn render_filter_bar(cx: &mut Context<SessionPanel>, filter: SharedString) -> im
                 .child("✕")
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.set_filter(SharedString::default(), cx);
+                    this.set_quick_filter(None, cx);
+                })),
+        )
+        .child(div().w_4())
+        .child(
+            Button::new("q-2xx")
+                .ghost()
+                .child("2xx")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let cur = this.quick_filter;
+                    this.set_quick_filter(if cur == Some(200) { None } else { Some(200) }, cx);
+                })),
+        )
+        .child(
+            Button::new("q-3xx")
+                .ghost()
+                .child("3xx")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let cur = this.quick_filter;
+                    this.set_quick_filter(if cur == Some(300) { None } else { Some(300) }, cx);
+                })),
+        )
+        .child(
+            Button::new("q-4xx")
+                .ghost()
+                .child("4xx")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let cur = this.quick_filter;
+                    this.set_quick_filter(if cur == Some(400) { None } else { Some(400) }, cx);
+                })),
+        )
+        .child(
+            Button::new("q-5xx")
+                .ghost()
+                .child("5xx")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let cur = this.quick_filter;
+                    this.set_quick_filter(if cur == Some(500) { None } else { Some(500) }, cx);
                 })),
         )
 }
@@ -416,11 +493,20 @@ fn fmt_size(bytes: u64) -> String {
 }
 
 // ── Tree ──
-fn build_tree_items(sessions: &[Rc<Session>], filter: &str) -> Vec<TreeItem> {
+fn build_tree_items(
+    sessions: &[Rc<Session>],
+    filter: &str,
+    quick: Option<u16>,
+    focus_host: &Option<String>,
+) -> Vec<TreeItem> {
     let filtered: Vec<(usize, &Rc<Session>)> = sessions
         .iter()
         .enumerate()
-        .filter(|(_, s)| matches_filter(s, filter))
+        .filter(|(_, s)| {
+            matches_filter(s, filter)
+                && matches_quick_filter(s, quick)
+                && matches_focus_host(s, focus_host)
+        })
         .collect();
     if filtered.is_empty() {
         return if sessions.is_empty() {
@@ -468,6 +554,28 @@ fn matches_filter(session: &Session, filter: &str) -> bool {
         _ => session.title().to_string(),
     };
     label.to_lowercase().contains(&f)
+}
+
+fn matches_quick_filter(session: &Session, range: Option<u16>) -> bool {
+    let Some(range) = range else { return true };
+    let code = match session {
+        Session::Traffic(r) => r.response.as_ref().map(|rsp| rsp.status_code).unwrap_or(0),
+        _ => return false,
+    };
+    if code == 0 {
+        return false;
+    }
+    let lower = (code / 100) * 100;
+    lower == range
+}
+
+fn matches_focus_host(session: &Session, focus_host: &Option<String>) -> bool {
+    let Some(fh) = focus_host else { return true };
+    let host = match session {
+        Session::Traffic(r) => r.request.host.as_deref().unwrap_or(""),
+        _ => "",
+    };
+    host == fh.as_str()
 }
 
 fn build_session_children(sessions: &[(usize, &Rc<Session>)]) -> Vec<TreeItem> {
@@ -527,7 +635,7 @@ fn leaf(ix: usize, s: &Session) -> TreeItem {
                 .request
                 .path
                 .split('/')
-                .last()
+                .next_back()
                 .map(|s| if s.is_empty() { "/" } else { s })
                 .unwrap_or("/")
                 .to_string(),
@@ -550,22 +658,206 @@ fn session_host(session: &Session) -> String {
     }
 }
 
+// ── cURL Copy ──
+fn copy_curl(cx: &mut App) {
+    let store = SessionStore::global(cx);
+    let sessions = store.sessions();
+
+    let record = store
+        .selected_index()
+        .and_then(|i| sessions.get(i).cloned())
+        .and_then(|s| match s.as_ref() {
+            Session::Traffic(r) => Some(r.clone()),
+            _ => None,
+        });
+
+    let Some(r) = record else { return };
+
+    let mut cmd = format!("curl -X {}", r.request.method);
+    if r.request.method == "HEAD" {
+        cmd.push_str(" --head");
+    }
+    for (name, values) in &r.request.headers {
+        for val in values {
+            cmd.push_str(&format!(" -H '{}: {}'", name, val));
+        }
+    }
+    if let Some(body) = &r.request.body {
+        let body_str = match &body.content {
+            proxy::BodyContent::Text(t) => t.clone(),
+            proxy::BodyContent::Base64(s) => String::from_utf8_lossy(s.as_bytes()).to_string(),
+            proxy::BodyContent::Binary(_) => "[binary]".to_string(),
+            proxy::BodyContent::Empty => String::new(),
+        };
+        if !body_str.is_empty() {
+            cmd.push_str(&format!(" -d '{}'", body_str.replace('\'', "'\\''")));
+        }
+    }
+    cmd.push_str(&format!(" '{}'", r.request.uri));
+
+    if let Ok(home) = std::env::var("HOME") {
+        let _ = std::fs::write(format!("{}/qianlier_curl.sh", home), &cmd);
+    }
+}
+
+fn focus_selected_host(cx: &mut App) {
+    let store = SessionStore::global(cx);
+    let idx = store.selected_index();
+    let host = idx
+        .and_then(|i| store.sessions().get(i).cloned())
+        .and_then(|s| match s.as_ref() {
+            Session::Traffic(r) => r.request.host.clone(),
+            _ => None,
+        });
+
+    let store = SessionStore::global_mut(cx);
+    store.focus_host = if store.focus_host == host { None } else { host };
+}
+
 // ── HAR Export ──
 fn export_har(cx: &mut App) {
     let store = SessionStore::global(cx);
+    let sessions = store.sessions();
     let mut entries = String::new();
-    for s in store.sessions().iter() {
+
+    for s in sessions.iter() {
         if let Session::Traffic(r) = s.as_ref() {
+            let req_headers: Vec<String> = r
+                .request
+                .headers
+                .iter()
+                .flat_map(|(n, vs)| {
+                    vs.iter()
+                        .map(move |v| format!("{{\"name\":\"{}\",\"value\":\"{}\"}}", n, v))
+                })
+                .collect();
+
+            let qs_pairs: Vec<String> = r
+                .request
+                .uri
+                .split('?')
+                .nth(1)
+                .map(|qs| {
+                    qs.split('&')
+                        .map(|p| {
+                            let mut parts = p.splitn(2, '=');
+                            format!(
+                                "{{\"name\":\"{}\",\"value\":\"{}\"}}",
+                                parts.next().unwrap_or(""),
+                                parts.next().unwrap_or("")
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let post = match &r.request.body {
+                Some(b) => {
+                    let t = match &b.content {
+                        proxy::BodyContent::Text(t) => t.clone(),
+                        proxy::BodyContent::Base64(s) => {
+                            String::from_utf8_lossy(s.as_bytes()).to_string()
+                        }
+                        _ => String::new(),
+                    };
+                    if t.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            ",\"postData\":{{\"mimeType\":\"{}\",\"text\":\"{}\"}}",
+                            r.request.content_type.as_deref().unwrap_or("text/plain"),
+                            t.replace('\\', "\\\\").replace('"', "\\\"")
+                        )
+                    }
+                }
+                None => String::new(),
+            };
+
+            let resp_headers: Vec<String> = r
+                .response
+                .as_ref()
+                .map(|rsp| {
+                    rsp.headers
+                        .iter()
+                        .flat_map(|(n, vs)| {
+                            vs.iter()
+                                .map(move |v| format!("{{\"name\":\"{}\",\"value\":\"{}\"}}", n, v))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let resp_body = r
+                .response
+                .as_ref()
+                .and_then(|rsp| {
+                    rsp.body.as_ref().map(|b| match &b.content {
+                        proxy::BodyContent::Text(t) => t.clone(),
+                        proxy::BodyContent::Base64(s) => {
+                            String::from_utf8_lossy(s.as_bytes()).to_string()
+                        }
+                        _ => String::new(),
+                    })
+                })
+                .unwrap_or_default();
+
             let entry = format!(
-                r#"    {{{{"request":{{"method":"{}","url":"{}","httpVersion":"{}"}},"response":{{"status":{},"statusText":"{}"}}}}}}"#,
-                r.request.method,
-                r.request.uri,
-                r.metadata.http_version,
-                r.response.as_ref().map(|rsp| rsp.status_code).unwrap_or(0),
-                r.response
+                r#"    {{
+      "startedDateTime":"",
+      "time":{time},
+      "request":{{
+        "method":"{method}",
+        "url":"{url}",
+        "httpVersion":"{http_ver}",
+        "headers":[{req_hdrs}],
+        "queryString":[{qs}],
+        "headersSize":-1,
+        "bodySize":{req_size}
+        {post}
+      }},
+      "response":{{
+        "status":{status},
+        "statusText":"{status_text}",
+        "httpVersion":"{http_ver}",
+        "headers":[{resp_hdrs}],
+        "content":{{"size":{resp_size},"mimeType":"{mime}","text":"{resp_body}"}},
+        "redirectURL":"",
+        "headersSize":-1,
+        "bodySize":{resp_size}
+      }},
+      "cache":{{}},
+      "timings":{{"send":0,"wait":{time},"receive":0}}
+    }}"#,
+                time = r.timing.total_duration_ms.unwrap_or(0),
+                method = r.request.method,
+                url = r.request.uri,
+                http_ver = r.metadata.http_version,
+                req_hdrs = req_headers.join(","),
+                qs = qs_pairs.join(","),
+                req_size = r.request.body.as_ref().map(|b| b.size).unwrap_or(0),
+                post = post,
+                status = r.response.as_ref().map(|rsp| rsp.status_code).unwrap_or(0),
+                status_text = r
+                    .response
                     .as_ref()
                     .map(|rsp| rsp.status_text.as_str())
-                    .unwrap_or("")
+                    .unwrap_or(""),
+                resp_hdrs = resp_headers.join(","),
+                resp_size = r
+                    .response
+                    .as_ref()
+                    .and_then(|rsp| rsp.body.as_ref().map(|b| b.size))
+                    .unwrap_or(0),
+                mime = r
+                    .response
+                    .as_ref()
+                    .and_then(|rsp| rsp.content_type.as_deref())
+                    .unwrap_or("text/plain"),
+                resp_body = resp_body
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "\\n")
+                    .replace('\r', "\\r"),
             );
             if !entries.is_empty() {
                 entries.push_str(",\n");
@@ -573,10 +865,18 @@ fn export_har(cx: &mut App) {
             entries.push_str(&entry);
         }
     }
+
     let har = format!(
-        r#"{{{{"log":{{"version":"1.2","creator":{{"name":"Qianlier","version":"0.1.0"}},"entries":[\n{}\n]}}}}}}"#,
+        r#"{{
+  "log": {{
+    "version":"1.2",
+    "creator":{{"name":"Qianlier","version":"0.1.0"}},
+    "entries":[\n{}\n]
+  }}
+}}"#,
         entries
     );
+
     if let Ok(home) = std::env::var("HOME") {
         let path = format!("{}/qianlier_export.har", home);
         let _ = std::fs::write(&path, &har);

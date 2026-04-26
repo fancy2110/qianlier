@@ -35,7 +35,7 @@ use rust_i18n::t;
 
 impl AppTitleBar {
     pub fn new(
-        title: impl Into<SharedString>,
+        _title: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {

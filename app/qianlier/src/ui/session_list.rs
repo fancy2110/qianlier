@@ -1,10 +1,9 @@
 use std::rc::Rc;
 
-use gpui::{App, Context, Entity, Window};
+use gpui::{Context, Window};
 use gpui_component::{
     IndexPath,
     list::{ListDelegate, ListState},
-    tree::{TreeItem, TreeState},
 };
 
 use crate::{
@@ -44,20 +43,20 @@ impl SessionList {
 impl ListDelegate for SessionList {
     type Item = SessionItem;
 
-    fn sections_count(&self, cx: &gpui::App) -> usize {
+    fn sections_count(&self, _cx: &gpui::App) -> usize {
         // self._hosts.len()
         1
     }
 
-    fn items_count(&self, section: usize, cx: &gpui::App) -> usize {
+    fn items_count(&self, _section: usize, _cx: &gpui::App) -> usize {
         self._matched_sessions.len()
     }
 
     fn render_item(
         &mut self,
         ix: gpui_component::IndexPath,
-        window: &mut gpui::Window,
-        cx: &mut Context<ListState<Self>>,
+        _window: &mut gpui::Window,
+        _cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let selected = Some(ix) == self.selected_index;
         if let Some(session) = self._matched_sessions.get(ix.row) {
@@ -66,7 +65,7 @@ impl ListDelegate for SessionList {
         None
     }
 
-    fn load_more(&mut self, window: &mut Window, cx: &mut gpui::Context<ListState<Self>>) {}
+    fn load_more(&mut self, _window: &mut Window, _cx: &mut gpui::Context<ListState<Self>>) {}
 
     fn set_selected_index(
         &mut self,

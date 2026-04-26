@@ -41,7 +41,7 @@ impl Selectable for SessionItem {
 }
 
 impl RenderOnce for SessionItem {
-    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+    fn render(self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
         let session = self.session.as_ref();
         let title = match session {
             Session::Http { title } => title.clone(),
