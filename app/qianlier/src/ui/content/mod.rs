@@ -1,41 +1,73 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyView, App, AppContext, Context, Element, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder, px,
+    self, div, prelude::FluentBuilder as _, px, AnyView, App, AppContext, Context, Element, Entity,
+    FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window,
 };
-use gpui_component::{ActiveTheme as _, h_flex, tab::TabBar, v_flex};
+use gpui_component::{h_flex, tab::TabBar, v_flex, ActiveTheme as _};
 
 use crate::{
     model::Session,
-    ui::content::{overview_tab::OverviewPanel, payload_tab::PayloadPanel},
+    ui::content::{
+        notes_tab::NotesPanel, overview_tab::OverviewPanel, payload_tab::PayloadPanel,
+        summary_tab::SummaryPanel,
+    },
 };
 
+pub mod content_viewer;
 pub mod http_request_content;
+pub mod notes_tab;
 pub mod overview_tab;
 pub mod payload_tab;
+pub mod summary_tab;
+
+fn status_color(code: u16, cx: &Context<ContentPanel>) -> Hsla {
+    match code {
+        200..=299 => cx.theme().success,
+        300..=399 => cx.theme().info,
+        400..=499 => cx.theme().warning,
+        _ => cx.theme().danger,
+    }
+}
+
+fn method_color(method: &str, cx: &Context<ContentPanel>) -> Hsla {
+    match method.to_uppercase().as_str() {
+        "GET" => cx.theme().info,
+        "POST" => cx.theme().success,
+        "DELETE" => cx.theme().danger,
+        "PUT" | "PATCH" => cx.theme().warning,
+        "CONNECT" => cx.theme().danger_active,
+        _ => cx.theme().muted_foreground,
+    }
+}
 
 pub struct ContentPanel {
     focus_handle: FocusHandle,
     tab_names: Vec<SharedString>,
     overview_panel: Entity<OverviewPanel>,
     payload_panel: Entity<PayloadPanel>,
+    summary_panel: Entity<SummaryPanel>,
+    notes_panel: Entity<NotesPanel>,
     session: Option<Rc<Session>>,
     active_tab_ix: usize,
 }
 
 impl ContentPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut App) -> Self {
-        let overview_panel = OverviewPanel::view(window, cx);
-        let payload_panel = PayloadPanel::view(window, cx);
-
         Self {
             focus_handle: cx.focus_handle(),
             session: None,
-            tab_names: vec!["Overview".into(), "Payload".into()],
-            overview_panel,
-            payload_panel,
+            tab_names: vec![
+                "Overview".into(),
+                "Payload".into(),
+                "Summary".into(),
+                "Notes".into(),
+            ],
+            overview_panel: OverviewPanel::view(window, cx),
+            payload_panel: PayloadPanel::view(window, cx),
+            summary_panel: SummaryPanel::view(window, cx),
+            notes_panel: NotesPanel::view(window, cx),
             active_tab_ix: 0,
         }
     }
@@ -46,12 +78,14 @@ impl ContentPanel {
 
     pub fn set_session(&mut self, session: Rc<Session>, cx: &mut Context<Self>) {
         self.session = Some(session.clone());
-        self.overview_panel.update(cx, |panel, _cx| {
-            panel.set_session(session.clone());
-        });
-        self.payload_panel.update(cx, |panel, _cx| {
-            panel.set_session(session);
-        });
+        self.overview_panel
+            .update(cx, |panel, _cx| panel.set_session(session.clone()));
+        self.payload_panel
+            .update(cx, |panel, _cx| panel.set_session(session.clone()));
+        self.summary_panel
+            .update(cx, |panel, _cx| panel.set_session(session.clone()));
+        self.notes_panel
+            .update(cx, |panel, _cx| panel.set_session(session));
         cx.notify();
     }
 
@@ -63,31 +97,61 @@ impl ContentPanel {
     fn render_session_header(&self, cx: &Context<Self>) -> impl IntoElement {
         match &self.session {
             Some(session) => {
-                let protocol = session.protocol_name();
-                let title = session.title();
+                let method = session.method().to_string();
+                let title = session.title().to_string();
+                let code = session.status_code();
+                let protocol = session.protocol_name().to_string();
 
-                h_flex()
+                let mut header = h_flex()
                     .p_2()
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .gap_3()
-                    .items_center()
-                    .child(
+                    .items_center();
+
+                header = header.child(
+                    div()
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(cx.theme().radius)
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .child(SharedString::from(method.clone())),
+                );
+
+                header = header.child(
+                    div()
+                        .text_xs()
+                        .font_family("monospace")
+                        .text_color(cx.theme().muted_foreground)
+                        .child(SharedString::from(title)),
+                );
+
+                if let Some(c) = code {
+                    header = header.child(
                         div()
-                            .px_2()
-                            .py(px(2.))
-                            .rounded(cx.theme().radius)
-                            .bg(cx.theme().accent)
-                            .text_color(cx.theme().accent_foreground)
                             .text_xs()
-                            .child(protocol.to_string()),
-                    )
-                    .child(
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(status_color(c, cx))
+                            .child(SharedString::from(format!("→ {}", c))),
+                    );
+                }
+
+                let conn_icon = if protocol.contains("HTTPS") {
+                    "🔒"
+                } else {
+                    ""
+                };
+                if !conn_icon.is_empty() {
+                    header = header.child(
                         div()
-                            .text_sm()
-                            .text_color(cx.theme().foreground)
-                            .child(title.to_string()),
-                    )
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(SharedString::from(conn_icon)),
+                    );
+                }
+
+                header
             }
             None => h_flex()
                 .p_2()
@@ -113,6 +177,8 @@ impl Render for ContentPanel {
         let panel_content: AnyView = match self.active_tab_ix {
             0 => self.overview_panel.clone().into(),
             1 => self.payload_panel.clone().into(),
+            2 => self.summary_panel.clone().into(),
+            3 => self.notes_panel.clone().into(),
             _ => self.overview_panel.clone().into(),
         };
 

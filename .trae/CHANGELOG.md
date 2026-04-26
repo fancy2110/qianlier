@@ -7,7 +7,70 @@
 
 ## v0.1.0 (开发中)
 
-### 2026-04-26 — Phase 1.4 反向代理功能
+### 2026-04-26 — Phase 1.6 对照设计图补齐 UI 功能
+
+#### SessionList 增强 (1.6.1)
+- **feat**: 状态码颜色标识 — 2xx 绿 / 3xx 蓝 / 4xx 橙 / 5xx 红（`session_list_panel.rs`）
+- **feat**: Method 颜色标识 — GET 蓝 / POST 绿 / DELETE 红 / CONNECT 紫（使用 ThemeColor API）
+- **feat**: 条目显示 Request/Response 大小 — "890B / 2.1K" 格式
+- **feat**: SSL/TLS 会话显示锁图标（HTTPS 标识 S）
+- **feat**: CONNECT 方法特殊标识 — ↑ 箭头替代方法名
+- **feat**: Session 条目 Hover 高亮 + 选中高亮样式
+- **feat**: 条目间分割线（border_b_1 + with_alpha 半透明）
+- **feat**: 搜索高亮匹配文本 — 筛选后匹配词用 【】 包裹
+
+#### 标题栏增强 (1.6.2)
+- **feat**: ContentPanel 标题栏显示 "METHOD path → STATUS" 格式，带 Method/Status 颜色编码（`mod.rs`）
+- **feat**: Connection established/failed 指示器
+
+#### OverviewTab 完善 (1.6.3)
+- **feat**: 添加 Failure 信息展示（4xx/5xx 时显示错误详情）
+- **feat**: 添加 Notes 字段展示（来自 MetadataRecord.notes）
+- **feat**: 添加 Remote Address（IP:Port）
+- **feat**: 添加 Connection 状态指示器（Established / Failed）
+- **feat**: Method/Status 颜色编码（与 SessionList 一致）
+- **feat**: Content-Type（Req + Resp）双端展示
+
+#### 新增 Tabs (1.6.4)
+- **feat**: Summary Tab — 请求/响应头 Key-Value 摘要展示（`summary_tab.rs`）
+- **feat**: Notes Tab — 用户备注占位框架（`notes_tab.rs`）
+- **refactor**: Tab 数量从 2 个扩展到 4 个（Overview / Payload / Summary / Notes）
+
+#### SessionList 底部工具栏 (1.6.5)
+- **feat**: Filter 搜索过滤栏 — 底部文本筛选 + 清除按钮
+- **feat**: HAR 导出 — Export 按钮 → ~/qianlier_export.har（JSON 格式）
+
+#### ROADMAP 新增
+- **plan**: 对比 Charles/Postman/Proxyman/Wireshark 补充 27 项需求（Phase 1.7）
+
+### 2026-04-26 — 智能内容查看器（参考 Zedis）
+
+- **feat**: 新增 `content_viewer` 模块 (`content_viewer.rs`)
+  - **自动内容检测**：基于 Content-Type + Magic Bytes（文件幻数）的多层级识别
+    - 层1: 优先使用 HTTP Content-Type 头
+    - 层2: JSON 识别 (`{`/`[` 开头 + serde_json 验证)
+    - 层3: HTML/XML/SVG 识别 (`<` 开头 + 文本特征匹配)
+    - 层4: 图片 Magic Bytes 识别 (PNG: `89 50 4E 47`, JPEG: `FF D8 FF`, GIF: `GIF8`, WebP: `RIFF...WEBP`)
+    - 层5: ASCII 文本检测 (可打印字符全覆盖)
+    - 层6: 兜底 binary
+  - **JSON 格式化**: `serde_json::to_string_pretty` 自动美化，解析失败回退 raw text
+  - **HTML 预览**: XSS 安全的 HTML 转义展示 (`&lt;` / `&gt;` / `&#39;` 等)
+  - **图片预览**: PNG/JPEG/GIF/SVG/WebP/ICO → base64 data URI → `img()` 组件内嵌渲染
+  - **Hex 十六进制视图**: 标准 hexdump 格式化 (偏移量 + 16列 hex + ASCII 文本列)，4096 字节分页
+  - **文本视图**: monospace 等宽字体 + 滚动容器展示
+
+- **feat**: PayloadTab 新增 **Auto / Raw / Hex 三模式切换** (`payload_tab.rs`)
+  - **Auto**: 自动检测并选择最佳视图 (JSON pretty-print / Image / Hex dump / HTML escaped)
+  - **Raw**: 显示原始内容 (JSON 原始字符串 / 其他内容原样)
+  - **Hex**: 强制十六进制视图
+  - 顶部工具栏类型标签 (如 "JSON (128 bytes)" / "PNG Image (4.2 KB)")
+  - ghost + compact 样式的模式按钮，激活状态 primary 高亮
+
+- **test**: `content_viewer` 完整单元测试 (11个测试用例)
+  - 内容检测: JSON/HTML/PNG/JPEG/GIF/Text/Binary by content-type + magic bytes
+  - 格式化: JSON pretty-print, HTML escape, hex dump, empty content
+
+- **deps**: 新增依赖 `base64` (workspace), `image` 0.25
 
 #### 1.4.1 反向代理配置UI
 - **feat**: DaoSettings 新增反向代理相关配置字段（`dao_settings.rs`）

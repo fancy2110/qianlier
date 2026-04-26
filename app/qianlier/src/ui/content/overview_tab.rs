@@ -1,16 +1,11 @@
 use std::rc::Rc;
 
-use gpui::*;
-use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    Styled, Window,
-};
-use gpui_component::{
-    description_list::{DescriptionItem, DescriptionList},
-    v_flex, ActiveTheme as _,
-};
-
 use crate::model::Session;
+use gpui::{
+    self, div, prelude::FluentBuilder as _, px, App, AppContext, Context, Entity, FocusHandle,
+    Focusable, FontWeight, Hsla, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+};
+use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 
 pub(super) struct OverviewPanel {
     focus_handle: FocusHandle,
@@ -24,115 +19,11 @@ impl OverviewPanel {
             session: None,
         }
     }
-
     pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| Self::new(window, cx))
     }
-
     pub fn set_session(&mut self, session: Rc<Session>) {
         self.session = Some(session);
-    }
-
-    fn build_items(&self) -> Vec<DescriptionItem> {
-        let Some(ref session) = self.session else {
-            return vec![DescriptionItem::new("Status")
-                .value("No session selected".to_string())
-                .span(3)];
-        };
-
-        match session.traffic_record() {
-            Some(record) => {
-                let status = record
-                    .response
-                    .as_ref()
-                    .map(|r| format!("{} {}", r.status_code, r.status_text))
-                    .unwrap_or_else(|| "Pending".to_string());
-
-                let tls = if record.metadata.tls_enabled {
-                    record
-                        .metadata
-                        .tls_version
-                        .clone()
-                        .unwrap_or_else(|| "TLS".to_string())
-                } else {
-                    "No".to_string()
-                };
-
-                let duration = record
-                    .timing
-                    .total_duration_ms
-                    .map(|d| format!("{}ms", d))
-                    .unwrap_or_else(|| "—".to_string());
-
-                let size = record
-                    .response
-                    .as_ref()
-                    .and_then(|r| r.content_length)
-                    .map(format_size)
-                    .unwrap_or_else(|| "—".to_string());
-
-                let tags_str = if record.metadata.tags.is_empty() {
-                    "—".to_string()
-                } else {
-                    record.metadata.tags.join(", ")
-                };
-
-                vec![
-                    DescriptionItem::new("Method")
-                        .value(record.request.method.clone())
-                        .span(1),
-                    DescriptionItem::new("Status").value(status).span(1),
-                    DescriptionItem::new("Version")
-                        .value(record.metadata.http_version.clone())
-                        .span(1),
-                    DescriptionItem::new("Host")
-                        .value(record.request.host.clone().unwrap_or_default())
-                        .span(2),
-                    DescriptionItem::new("Duration").value(duration).span(1),
-                    DescriptionItem::new("Path")
-                        .value(record.request.path.clone())
-                        .span(2),
-                    DescriptionItem::new("Size").value(size).span(1),
-                    DescriptionItem::new("TLS").value(tls).span(2),
-                    DescriptionItem::new("Client")
-                        .value(record.metadata.client_addr.clone())
-                        .span(1),
-                    DescriptionItem::new("URI")
-                        .value(record.request.uri.clone())
-                        .span(3),
-                    DescriptionItem::new("Content-Type")
-                        .value(
-                            record
-                                .response
-                                .as_ref()
-                                .and_then(|r| r.content_type.clone())
-                                .unwrap_or_else(|| "—".to_string()),
-                        )
-                        .span(2),
-                    DescriptionItem::new("Tags").value(tags_str).span(1),
-                ]
-            }
-            None => {
-                vec![
-                    DescriptionItem::new("Title")
-                        .value(session.title().to_string())
-                        .span(2),
-                    DescriptionItem::new("Protocol")
-                        .value(session.protocol_name().to_string())
-                        .span(1),
-                ]
-            }
-        }
-    }
-}
-
-fn format_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{} B", bytes)
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
     }
 }
 
@@ -144,18 +35,222 @@ impl Focusable for OverviewPanel {
 
 impl Render for OverviewPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let items = self.build_items();
+        let record = self.session.as_ref().and_then(|s| s.traffic_record());
+
+        let method = record.map(|r| r.request.method.clone()).unwrap_or_default();
+        let path = record
+            .map(|r| SharedString::from(r.request.path.clone()))
+            .unwrap_or_default();
+        let host = record
+            .and_then(|r| r.request.host.clone())
+            .unwrap_or_default();
+        let protocol = record
+            .map(|r| SharedString::from(r.metadata.http_version.clone()))
+            .unwrap_or_default();
+        let code = record.and_then(|r| r.response.as_ref().map(|rsp| rsp.status_code));
+        let st = record
+            .and_then(|r| {
+                r.response
+                    .as_ref()
+                    .map(|rsp| SharedString::from(rsp.status_text.clone()))
+            })
+            .unwrap_or_default();
+        let dur = SharedString::from(
+            record
+                .and_then(|r| r.timing.total_duration_ms)
+                .map(|d| format!("{}ms", d))
+                .unwrap_or_else(|| "—".to_string()),
+        );
+        let tls = SharedString::from(
+            record
+                .map(|r| {
+                    if r.metadata.tls_enabled {
+                        r.metadata
+                            .tls_version
+                            .clone()
+                            .unwrap_or_else(|| "TLS".into())
+                    } else {
+                        "No".into()
+                    }
+                })
+                .unwrap_or_else(|| "No".into()),
+        );
+        let client = record
+            .map(|r| SharedString::from(r.metadata.client_addr.clone()))
+            .unwrap_or_default();
+        let server_addr = record
+            .map(|r| SharedString::from(r.metadata.server_addr.clone()))
+            .unwrap_or_default();
+        let notes = SharedString::from(
+            record
+                .and_then(|r| r.metadata.notes.clone())
+                .unwrap_or_else(|| "—".to_string()),
+        );
+
+        let has_failure = code.map(|c| c >= 400).unwrap_or(false);
+        let connection_ok = self.session.is_some();
+
+        let sc = code.unwrap_or(0);
+        let status_str = SharedString::from(if sc > 0 {
+            format!("{} {}", sc, st)
+        } else {
+            "—".to_string()
+        });
+
+        let mut items: Vec<gpui::AnyElement> = Vec::new();
+
+        items.push(
+            row(
+                "Method",
+                div()
+                    .px_2()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(method_color(&method, cx))
+                    .child(SharedString::from(method)),
+                cx,
+            )
+            .into_any_element(),
+        );
+        items.push(
+            row(
+                "Status",
+                div()
+                    .px_2()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(status_color(sc, cx))
+                    .child(status_str),
+                cx,
+            )
+            .into_any_element(),
+        );
+        items.push(
+            row(
+                "Version",
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().foreground)
+                    .child(protocol),
+                cx,
+            )
+            .into_any_element(),
+        );
+        items.push(
+            row("Host", div().text_sm().child(SharedString::from(host)), cx).into_any_element(),
+        );
+        items.push(row("Duration", div().text_sm().child(dur), cx).into_any_element());
+        items.push(
+            row(
+                "Path",
+                div().text_xs().font_family("monospace").child(path),
+                cx,
+            )
+            .into_any_element(),
+        );
+        items.push(row("TLS", div().text_sm().child(tls), cx).into_any_element());
+        items.push(row("Client", div().text_sm().child(client), cx).into_any_element());
+
+        if record.is_some() {
+            let failure = SharedString::from(if sc >= 400 {
+                format!("HTTP {} {}", sc, st)
+            } else {
+                "—".to_string()
+            });
+            items.push(row("Failure", div().text_sm().child(failure), cx).into_any_element());
+            items.push(
+                row("Remote Addr", div().text_sm().child(server_addr), cx).into_any_element(),
+            );
+            items.push(row("Notes", div().text_sm().child(notes), cx).into_any_element());
+        }
 
         v_flex()
-            .id("overview_list")
             .p_4()
             .size_full()
-            .gap_2()
-            .child(
-                DescriptionList::new()
-                    .columns(3)
-                    .bordered(true)
-                    .children(items),
-            )
+            .gap_4()
+            .child(render_connection_bar(connection_ok, has_failure, cx))
+            .child(v_flex().gap_3().children(items))
     }
+}
+
+fn method_color(method: &str, cx: &Context<OverviewPanel>) -> Hsla {
+    match method.to_uppercase().as_str() {
+        "GET" => cx.theme().info,
+        "POST" => cx.theme().success,
+        "DELETE" => cx.theme().danger,
+        "PUT" | "PATCH" => cx.theme().warning,
+        "CONNECT" => cx.theme().danger_active,
+        _ => cx.theme().muted_foreground,
+    }
+}
+
+fn status_color(code: u16, cx: &Context<OverviewPanel>) -> Hsla {
+    match code {
+        200..=299 => cx.theme().success,
+        300..=399 => cx.theme().info,
+        400..=499 => cx.theme().warning,
+        _ => cx.theme().danger,
+    }
+}
+
+fn render_connection_bar(
+    ok: bool,
+    has_failure: bool,
+    cx: &Context<OverviewPanel>,
+) -> impl IntoElement {
+    let (label, bg, fg) = if has_failure {
+        (
+            "Connection Failed",
+            cx.theme().danger,
+            cx.theme().danger_foreground,
+        )
+    } else if ok {
+        (
+            "Connection Established",
+            cx.theme().success,
+            cx.theme().success,
+        )
+    } else {
+        (
+            "No Connection",
+            cx.theme().muted_foreground,
+            cx.theme().muted_foreground,
+        )
+    };
+    h_flex()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded(cx.theme().radius)
+        .bg(bg)
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .child(SharedString::from(label)),
+        )
+}
+
+fn label(text: &str, cx: &Context<OverviewPanel>) -> impl IntoElement {
+    let t = SharedString::from(text.to_owned());
+    div()
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(cx.theme().muted_foreground)
+        .w(px(100.))
+        .child(t)
+}
+
+fn row(
+    label_text: &str,
+    content: impl IntoElement,
+    cx: &Context<OverviewPanel>,
+) -> impl IntoElement {
+    h_flex()
+        .gap_2()
+        .items_center()
+        .child(label(label_text, cx))
+        .child(content)
 }
