@@ -80,11 +80,12 @@ pub enum LoadBalanceStrategy {
     FixToFirst,
     RoundRobin,
     Random,
+    StickyCookie,
 }
 
 impl Default for LoadBalanceStrategy {
     fn default() -> Self {
-        Self::FixToFirst
+        Self::RoundRobin
     }
 }
 
@@ -93,6 +94,7 @@ impl LoadBalanceStrategy {
         match s.to_lowercase().as_str() {
             "round_robin" | "roundrobin" => Self::RoundRobin,
             "random" => Self::Random,
+            "sticky_cookie" | "stickycookie" => Self::StickyCookie,
             _ => Self::FixToFirst,
         }
     }
@@ -104,6 +106,7 @@ impl std::fmt::Display for LoadBalanceStrategy {
             Self::FixToFirst => write!(f, "FixToFirst"),
             Self::RoundRobin => write!(f, "RoundRobin"),
             Self::Random => write!(f, "Random"),
+            Self::StickyCookie => write!(f, "StickyCookie"),
         }
     }
 }
@@ -125,12 +128,9 @@ impl LoadBalance {
     pub fn new(strategy: LoadBalanceStrategy, num_upstreams: usize) -> Self {
         match strategy {
             LoadBalanceStrategy::FixToFirst => Self::FixToFirst,
-            LoadBalanceStrategy::RoundRobin => {
-                Self::RoundRobin(RoundRobin::new(num_upstreams))
-            }
-            LoadBalanceStrategy::Random => {
-                Self::Random(RandomBalance::new(num_upstreams))
-            }
+            LoadBalanceStrategy::RoundRobin => Self::RoundRobin(RoundRobin::new(num_upstreams)),
+            LoadBalanceStrategy::Random => Self::Random(RandomBalance::new(num_upstreams)),
+            LoadBalanceStrategy::StickyCookie => Self::RoundRobin(RoundRobin::new(num_upstreams)),
         }
     }
 
@@ -246,9 +246,22 @@ mod tests {
 
     #[test]
     fn test_load_balance_strategy_from_str() {
-        assert_eq!(LoadBalanceStrategy::from_str("round_robin"), LoadBalanceStrategy::RoundRobin);
-        assert_eq!(LoadBalanceStrategy::from_str("random"), LoadBalanceStrategy::Random);
-        assert_eq!(LoadBalanceStrategy::from_str("unknown"), LoadBalanceStrategy::FixToFirst);
+        assert_eq!(
+            LoadBalanceStrategy::from_str("round_robin"),
+            LoadBalanceStrategy::RoundRobin
+        );
+        assert_eq!(
+            LoadBalanceStrategy::from_str("random"),
+            LoadBalanceStrategy::Random
+        );
+        assert_eq!(
+            LoadBalanceStrategy::from_str("sticky_cookie"),
+            LoadBalanceStrategy::StickyCookie
+        );
+        assert_eq!(
+            LoadBalanceStrategy::from_str("unknown"),
+            LoadBalanceStrategy::FixToFirst
+        );
     }
 
     #[test]

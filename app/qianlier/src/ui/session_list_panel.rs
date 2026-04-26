@@ -40,10 +40,12 @@ impl SessionPanel {
         let tree_state = cx.new(|cx| TreeState::new(cx));
 
         let store = cx.global::<SessionStore>();
-        let items = build_tree_items(store.sessions());
-        tree_state.update(cx, |state, cx| {
-            state.set_items(items, cx);
-        });
+        {
+            let items = build_tree_items(store.sessions());
+            tree_state.update(cx, |state, cx| {
+                state.set_items(items, cx);
+            });
+        }
 
         let observe_sub = {
             let tree_state = tree_state.clone();
@@ -113,83 +115,33 @@ impl Render for SessionPanel {
             .iter()
             .cloned()
             .collect();
-
         let session_count = SessionStore::global(cx).len();
 
         v_flex()
             .track_focus(&self.focus_handle)
             .size_full()
-            .child(
-                h_flex()
-                    .p_1()
-                    .gap_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .px_2()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{} session(s)", session_count)),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(Button::new("clear-btn").ghost().child("Clear").on_click(
-                                cx.listener(|_this, _: &ClickEvent, _window, cx| {
-                                    SessionStore::global_mut(cx).clear();
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(Button::new("theme-btn").ghost().child("Theme").on_click(
-                                cx.listener(|_this, _: &ClickEvent, _window, cx| {
-                                    let mode = if cx.theme().mode.is_dark() {
-                                        gpui_component::ThemeMode::Light
-                                    } else {
-                                        gpui_component::ThemeMode::Dark
-                                    };
-                                    let action: Box<dyn gpui::Action> =
-                                        Box::new(SwitchThemeMode(mode));
-                                    cx.dispatch_action(action.as_ref());
-                                }),
-                            )),
-                    ),
-            )
+            .child(render_toolbar(cx, session_count))
             .child(
                 tree::tree(
                     &self.tree_state,
-                    move |ix, entry, _selected, _window, cx| {
-                        view.update(cx, |_this, cx| {
-                            let item = entry.item();
-                            let icon = if entry.is_folder() {
-                                if entry.is_expanded() {
-                                    IconName::FolderOpen
-                                } else {
-                                    IconName::Folder
+                    move |_tree_ix, entry, _selected, _window, cx| {
+                        let item = entry.item();
+                        let id_str = item.id.clone();
+                        let depth = entry.depth();
+
+                        view.update(cx, |panel, cx| {
+                            let mut list_item = render_tree_row(item, depth, &sessions, cx);
+
+                            if let Some(idx) = parse_session_idx(id_str.as_ref()) {
+                                if let Some(session) = sessions.get(idx).cloned() {
+                                    list_item = list_item.on_click(cx.listener(
+                                        move |_this, _: &ClickEvent, _window, cx| {
+                                            SessionStore::global_mut(cx).select(idx);
+                                            cx.emit(SessionPanelEvent::Selected(session.clone()));
+                                            cx.notify();
+                                        },
+                                    ));
                                 }
-                            } else {
-                                session_icon(&sessions, ix)
-                            };
-
-                            let session_for_click = sessions.get(ix).cloned();
-
-                            let mut list_item = ListItem::new(ix)
-                                .w_full()
-                                .rounded(cx.theme().radius)
-                                .px_3()
-                                .pl(px(16.) * entry.depth() + px(12.))
-                                .child(h_flex().gap_2().child(icon).child(item.label.clone()));
-
-                            if let Some(session) = session_for_click {
-                                list_item = list_item.on_click(cx.listener({
-                                    let session = session.clone();
-                                    move |_this, _: &ClickEvent, _window, cx| {
-                                        SessionStore::global_mut(cx).select(ix);
-                                        cx.emit(SessionPanelEvent::Selected(session.clone()));
-                                        cx.notify();
-                                    }
-                                }));
                             }
 
                             list_item
@@ -204,11 +156,96 @@ impl Render for SessionPanel {
     }
 }
 
-fn session_icon(sessions: &[Rc<Session>], ix: usize) -> IconName {
-    let Some(ref session) = sessions.get(ix) else {
-        return IconName::File;
-    };
-    match session.as_ref() {
+fn render_toolbar(cx: &mut Context<SessionPanel>, session_count: usize) -> impl IntoElement {
+    h_flex()
+        .p_1()
+        .gap_1()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .justify_between()
+        .child(
+            div()
+                .text_xs()
+                .px_2()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("{} session(s)", session_count)),
+        )
+        .child(
+            h_flex()
+                .gap_1()
+                .child(
+                    Button::new("clear-btn")
+                        .ghost()
+                        .child("Clear")
+                        .on_click(cx.listener(|_this, _: &ClickEvent, _window, cx| {
+                            SessionStore::global_mut(cx).clear();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("theme-btn")
+                        .ghost()
+                        .child("Theme")
+                        .on_click(cx.listener(|_this, _: &ClickEvent, _window, cx| {
+                            let mode = if cx.theme().mode.is_dark() {
+                                gpui_component::ThemeMode::Light
+                            } else {
+                                gpui_component::ThemeMode::Dark
+                            };
+                            let action: Box<dyn gpui::Action> = Box::new(SwitchThemeMode(mode));
+                            cx.dispatch_action(action.as_ref());
+                        })),
+                ),
+        )
+}
+
+fn render_tree_row(
+    item: &TreeItem,
+    depth: usize,
+    sessions: &[Rc<Session>],
+    cx: &mut gpui::App,
+) -> ListItem {
+    if item.is_folder() {
+        let icon = if item.is_expanded() {
+            IconName::FolderOpen
+        } else {
+            IconName::Folder
+        };
+        let count = item.children.len();
+        let label = format!("{}  ({})", item.label, count);
+
+        return ListItem::new(item.id.clone())
+            .w_full()
+            .rounded(cx.theme().radius)
+            .px_3()
+            .pl(px(16.) * depth + px(12.))
+            .child(h_flex().gap_2().child(icon).child(label));
+    }
+
+    let id_str = item.id.as_ref();
+    let session = parse_session_idx(id_str).and_then(|i| sessions.get(i));
+
+    let icon = session
+        .map(|s| session_icon(s.as_ref()))
+        .unwrap_or(IconName::File);
+    let label = session
+        .map(|s| session_label(s.as_ref()))
+        .unwrap_or_else(|| item.label.to_string());
+
+    ListItem::new(item.id.clone())
+        .w_full()
+        .rounded(cx.theme().radius)
+        .px_3()
+        .pl(px(16.) * depth + px(12.))
+        .child(h_flex().gap_2().child(icon).child(label))
+}
+
+fn parse_session_idx(id: &str) -> Option<usize> {
+    id.strip_prefix("session_")?.parse().ok()
+}
+
+fn session_icon(session: &Session) -> IconName {
+    match session {
         Session::Traffic(record) => {
             let code = record.response.as_ref().map(|r| r.status_code).unwrap_or(0);
             match code {
@@ -224,7 +261,7 @@ fn session_icon(sessions: &[Rc<Session>], ix: usize) -> IconName {
 
 fn build_tree_items(sessions: &[Rc<Session>]) -> Vec<TreeItem> {
     if sessions.is_empty() {
-        return vec![TreeItem::new("empty", "No sessions".to_string())];
+        return vec![TreeItem::new("empty", "No sessions")];
     }
 
     let mut host_groups: BTreeMap<String, Vec<(usize, &Rc<Session>)>> = BTreeMap::new();
@@ -234,34 +271,77 @@ fn build_tree_items(sessions: &[Rc<Session>]) -> Vec<TreeItem> {
     }
 
     if host_groups.len() == 1 {
-        return host_groups
+        let group = host_groups.values().next().unwrap();
+        return build_session_children(group);
+    }
+
+    host_groups
+        .into_iter()
+        .map(|(host, group)| {
+            let host_id = sanitize_host_id(&host);
+            let children = build_session_children(&group);
+            TreeItem::new(host_id, host)
+                .expanded(true)
+                .children(children)
+        })
+        .collect()
+}
+
+fn build_session_children(sessions: &[(usize, &Rc<Session>)]) -> Vec<TreeItem> {
+    let mut dir_groups: BTreeMap<String, Vec<(usize, &Rc<Session>)>> = BTreeMap::new();
+    for (ix, session) in sessions {
+        let dir = path_top_dir(session);
+        dir_groups.entry(dir).or_default().push((*ix, session));
+    }
+
+    if dir_groups.len() == 1 {
+        return dir_groups
             .values()
             .flatten()
-            .map(|(ix, session)| {
-                let label = session_label(session);
-                let id = format!("session_{}", ix);
-                TreeItem::new(id, label)
-            })
+            .map(|(ix, s)| leaf(*ix, s))
             .collect();
     }
 
-    let mut tree = Vec::new();
-    for (host, group) in &host_groups {
-        let host_id = format!("host_{}", host.replace('.', "_"));
-        let count = group.len();
-        tree.push(TreeItem::new(
-            host_id,
-            format!("{} ({} session(s))", host, count),
-        ));
+    dir_groups
+        .into_iter()
+        .map(|(dir, group)| {
+            if group.len() == 1 {
+                let (ix, s) = group[0];
+                leaf(ix, s)
+            } else {
+                let seg_id = sanitize_dir_id(&dir);
+                let children: Vec<TreeItem> = group.iter().map(|(ix, s)| leaf(*ix, s)).collect();
+                TreeItem::new(seg_id, dir).expanded(true).children(children)
+            }
+        })
+        .collect()
+}
 
-        for (ix, session) in group {
-            let label = session_label(session);
-            let id = format!("session_{}", ix);
-            tree.push(TreeItem::new(id, format!("    {}", label)));
+fn path_top_dir(session: &Session) -> String {
+    match session {
+        Session::Traffic(record) => {
+            let path = &record.request.path;
+            let seg = path.trim_start_matches('/').split('/').next().unwrap_or("");
+            if seg.is_empty() {
+                "/".to_string()
+            } else {
+                format!("/{}/", seg)
+            }
         }
+        _ => "/".to_string(),
     }
+}
 
-    tree
+fn leaf(ix: usize, session: &Session) -> TreeItem {
+    TreeItem::new(format!("session_{}", ix), session_label(session))
+}
+
+fn sanitize_host_id(host: &str) -> String {
+    format!("host_{}", host.replace(['.', ':'], "_"))
+}
+
+fn sanitize_dir_id(dir: &str) -> String {
+    format!("dir_{}", dir.replace(['/', '.'], "_"))
 }
 
 fn session_host(session: &Session) -> String {

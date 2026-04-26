@@ -7,6 +7,67 @@
 
 ## v0.1.0 (开发中)
 
+### 2026-04-26 — Phase 1.4 反向代理功能
+
+#### 1.4.1 反向代理配置UI
+- **feat**: DaoSettings 新增反向代理相关配置字段（`dao_settings.rs`）
+  - `reverse_proxy_enabled`: 启用/禁用反向代理模式
+  - `upstream_servers`: 上游服务器列表（host:port 格式）
+  - `load_balance_strategy`: 负载均衡策略
+  - `sticky_cookie_name`: 粘性会话 Cookie 名称
+  - `routing_rules`: 路径路由规则列表
+  - `health_check_interval_secs`: 健康检查间隔
+  - `health_check_path`: 健康检查路径
+  - `static_file_server_enabled`: 静态文件服务器开关
+  - `static_file_root`: 静态文件根目录
+  - `default_internet_proxy_enabled`: 默认互联网代理开关
+- **feat**: ProxyConfig 新增 `ReverseProxyConfig` 结构体（`config.rs`）
+- **feat**: 设置页面新增反向代理、路由规则、静态文件服务器、默认代理等配置分组（`settings/proxy.rs`）
+  - 上游服务器列表输入（逗号分隔）
+  - 负载均衡策略下拉选择（Round Robin / Random / Sticky Cookie）
+  - 健康检查配置（间隔 + 路径）
+  - 路由规则配置（path_prefix -> upstream_index 格式）
+  - 静态文件服务器开关 + 根目录配置
+  - 默认互联网代理开关
+
+#### 1.4.2 负载均衡器（Round Robin / Sticky Cookie）
+- **feat**: `LoadBalanceStrategy` 新增 `StickyCookie` 变体（`load_balance.rs`）
+- **feat**: 实现 Sticky Cookie 会话亲和性逻辑（`reverse_proxy.rs`）
+  - 基于 Cookie 的会话粘性路由
+  - 自动维护 client -> upstream 映射表
+  - 健康检查失败时自动切换
+- **feat**: 支持路径级路由规则（`RoutingRule`）
+  - 根据 path_prefix 将请求路由到指定 upstream
+  - 支持多级路由规则配置
+
+#### 1.4.3 上游健康检查
+- **feat**: `UpstreamHealth` 结构体跟踪每个 upstream 的健康状态（`reverse_proxy.rs`）
+  - `healthy`: 当前健康状态
+  - `last_check`: 最后检查时间
+  - `response_time_ms`: 响应时间
+  - `consecutive_failures`: 连续失败次数
+- **feat**: 定时健康检查任务自动启动（`start_health_checks`）
+  - 向每个 upstream 发送 GET /health 请求
+  - 根据响应状态码更新健康状态
+  - 可配置检查间隔和路径
+- **feat**: 路由时自动跳过不健康的 upstream
+
+#### 1.4.4 简单 WebServer 模式（静态文件服务）
+- **feat**: `StaticFileServer` 实现静态文件服务（`reverse_proxy.rs`）
+  - 根据文件扩展名自动推断 Content-Type
+  - 支持 HTML/CSS/JS/JSON/图片等常见格式
+  - 自动处理 / 请求为 index.html
+  - 文件不存在时返回 404
+
+#### 1.4.5 默认代理（无上游时直接访问互联网）
+- **feat**: `default_internet_proxy` 配置项（`config.rs`）
+- **feat**: 当未配置上游服务器且启用默认代理时，直接转发请求到目标 URI
+- **feat**: 反向代理处理器根据配置动态选择目标上游
+
+#### 配置持久化
+- **feat**: 所有反向代理配置通过 DaoSettings 自动序列化到 JSON
+- **feat**: 应用重启后配置自动恢复
+
 ### 2026-04-25 — Phase 1.5 UI/UX 增强
 
 #### 1.5.1 完善 StatusBar

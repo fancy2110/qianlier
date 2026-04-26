@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, path::PathBuf, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +8,8 @@ use settings::DaoSettings;
 
 #[cfg(feature = "cache")]
 use crate::cache::CacheConfig as ProxyCacheConfig;
+
+use crate::load_balance::{LoadBalanceStrategy, Upstream};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProxyProtocol {
@@ -61,6 +63,8 @@ pub struct ProxyConfig {
 
     #[cfg(feature = "cache")]
     pub cache_config: ProxyCacheConfig,
+
+    pub reverse_proxy_config: ReverseProxyConfig,
 }
 
 impl Default for ProxyConfig {
@@ -92,6 +96,8 @@ impl Default for ProxyConfig {
 
             #[cfg(feature = "cache")]
             cache_config: ProxyCacheConfig::default(),
+
+            reverse_proxy_config: ReverseProxyConfig::default(),
         }
     }
 }
@@ -128,9 +134,30 @@ impl ProxyConfig {
         
         config.storage_config = StorageConfig {
             enabled: settings.storage_enabled,
-            storage_path: PathBuf::from("."), // Default path
+            storage_path: PathBuf::from("."),
             retention_days: settings.storage_retention_days,
             max_records: settings.storage_max_records,
+        };
+
+        config.reverse_proxy_config = ReverseProxyConfig {
+            enabled: settings.reverse_proxy_enabled,
+            upstreams: settings
+                .upstream_servers
+                .iter()
+                .filter_map(|s| parse_upstream(s))
+                .collect(),
+            strategy: LoadBalanceStrategy::from_str(&settings.load_balance_strategy),
+            sticky_cookie_name: settings.sticky_cookie_name.clone(),
+            routing_rules: parse_routing_rules(&settings.routing_rules),
+            health_check_interval: if settings.health_check_interval_secs > 0 {
+                Some(Duration::from_secs(settings.health_check_interval_secs))
+            } else {
+                None
+            },
+            health_check_path: settings.health_check_path.clone(),
+            static_file_server: settings.static_file_server_enabled,
+            static_file_root: PathBuf::from(&settings.static_file_root),
+            default_internet_proxy: settings.default_internet_proxy_enabled,
         };
         
         // Generate listen sockets based on ports
@@ -339,6 +366,7 @@ impl ProxyConfigBuilder {
 
             #[cfg(feature = "cache")]
             cache_config: self.cache_config.unwrap_or(default.cache_config),
+            reverse_proxy_config: default.reverse_proxy_config,
         }
     }
 }
@@ -397,5 +425,113 @@ impl StorageConfigBuilder {
 impl StorageConfig {
     pub fn builder() -> StorageConfigBuilder {
         StorageConfigBuilder::default()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RoutingRule {
+    pub path_prefix: String,
+    pub upstream_index: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReverseProxyConfig {
+    pub enabled: bool,
+    pub upstreams: Vec<Upstream>,
+    pub strategy: LoadBalanceStrategy,
+    pub sticky_cookie_name: String,
+    pub routing_rules: Vec<RoutingRule>,
+    pub health_check_interval: Option<Duration>,
+    pub health_check_path: String,
+    pub static_file_server: bool,
+    pub static_file_root: PathBuf,
+    pub default_internet_proxy: bool,
+}
+
+impl Default for ReverseProxyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            upstreams: Vec::new(),
+            strategy: LoadBalanceStrategy::RoundRobin,
+            sticky_cookie_name: "qianlier_sticky".to_string(),
+            routing_rules: Vec::new(),
+            health_check_interval: Some(Duration::from_secs(30)),
+            health_check_path: "/health".to_string(),
+            static_file_server: false,
+            static_file_root: PathBuf::from("."),
+            default_internet_proxy: false,
+        }
+    }
+}
+
+fn parse_upstream(s: &str) -> Option<Upstream> {
+    let s = s.trim();
+    if let Some(pos) = s.rfind(':') {
+        let host = &s[..pos];
+        let port_str = &s[pos + 1..];
+        if let Ok(port) = port_str.parse::<u16>() {
+            return Some(Upstream::new(host, port));
+        }
+    }
+    None
+}
+
+fn parse_routing_rules(rules: &[String]) -> Vec<RoutingRule> {
+    rules
+        .iter()
+        .filter_map(|rule| {
+            let parts: Vec<&str> = rule.split("->").collect();
+            if parts.len() == 2 {
+                let path_prefix = parts[0].trim().to_string();
+                if let Ok(index) = parts[1].trim().parse::<usize>() {
+                    return Some(RoutingRule {
+                        path_prefix,
+                        upstream_index: index,
+                    });
+                }
+            }
+            None
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod reverse_proxy_tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_upstream() {
+        let upstream = parse_upstream("localhost:8080");
+        assert!(upstream.is_some());
+        let upstream = upstream.unwrap();
+        assert_eq!(upstream.host, "localhost");
+        assert_eq!(upstream.port, 8080);
+
+        assert!(parse_upstream("invalid").is_none());
+        assert!(parse_upstream("localhost:invalid_port").is_none());
+    }
+
+    #[test]
+    fn test_parse_routing_rules() {
+        let rules = parse_routing_rules(&[
+            "/api -> 0".to_string(),
+            "/static -> 1".to_string(),
+            "invalid_rule".to_string(),
+        ]);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].path_prefix, "/api");
+        assert_eq!(rules[0].upstream_index, 0);
+        assert_eq!(rules[1].path_prefix, "/static");
+        assert_eq!(rules[1].upstream_index, 1);
+    }
+
+    #[test]
+    fn test_reverse_proxy_config_default() {
+        let config = ReverseProxyConfig::default();
+        assert!(!config.enabled);
+        assert!(config.upstreams.is_empty());
+        assert_eq!(config.strategy, LoadBalanceStrategy::RoundRobin);
+        assert_eq!(config.sticky_cookie_name, "qianlier_sticky");
     }
 }

@@ -1,4 +1,4 @@
-use gpui::{App, Context};
+use gpui::{App, Context, SharedString};
 use gpui_component::setting::{
     NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage,
 };
@@ -234,6 +234,163 @@ impl SettingsWindow {
                     )
                     .description("Maximum number of traffic records to store."),
                 ]),
+                SettingGroup::new()
+                    .title("Reverse Proxy")
+                    .items(vec![
+                        SettingItem::new(
+                            "Enable Reverse Proxy",
+                            SettingField::switch(
+                                |cx: &App| DaoSettings::global(cx).reverse_proxy_enabled,
+                                |val: bool, cx: &mut App| {
+                                    debug!("Setting reverse_proxy_enabled to {}", val);
+                                    DaoSettings::global_mut(cx).reverse_proxy_enabled = val;
+                                },
+                            )
+                            .default_value(false),
+                        )
+                        .description("Enable reverse proxy mode to forward requests to upstream servers."),
+                        SettingItem::new(
+                            "Upstream Servers",
+                            SettingField::input(
+                                |cx: &App| {
+                                    SharedString::from(DaoSettings::global(cx).upstream_servers.join(", "))
+                                },
+                                |val: SharedString, cx: &mut App| {
+                                    let servers: Vec<String> = val
+                                        .split(',')
+                                        .map(|s| s.trim().to_string())
+                                        .filter(|s| !s.is_empty())
+                                        .collect();
+                                    debug!("Setting upstream_servers to {:?}", servers);
+                                    DaoSettings::global_mut(cx).upstream_servers = servers;
+                                },
+                            ),
+                        )
+                        .description(
+                            "Comma-separated list of upstream servers in 'host:port' format.",
+                        ),
+                        SettingItem::new(
+                            "Load Balance Strategy",
+                            SettingField::dropdown(
+                                vec![
+                                    ("Round Robin".into(), "round_robin".into()),
+                                    ("Random".into(), "random".into()),
+                                    ("Sticky Cookie".into(), "sticky_cookie".into()),
+                                ],
+                                |cx: &App| SharedString::from(DaoSettings::global(cx).load_balance_strategy.clone()),
+                                |val: SharedString, cx: &mut App| {
+                                    debug!("Setting load_balance_strategy to {}", val);
+                                    DaoSettings::global_mut(cx).load_balance_strategy = val.to_string();
+                                },
+                            ),
+                        )
+                        .description("Load balancing strategy for distributing requests."),
+                        SettingItem::new(
+                            "Sticky Cookie Name",
+                            SettingField::input(
+                                |cx: &App| SharedString::from(DaoSettings::global(cx).sticky_cookie_name.clone()),
+                                |val: SharedString, cx: &mut App| {
+                                    debug!("Setting sticky_cookie_name to {}", val);
+                                    DaoSettings::global_mut(cx).sticky_cookie_name = val.to_string();
+                                },
+                            ),
+                        )
+                        .description("Cookie name for sticky session affinity."),
+                        SettingItem::new(
+                            "Health Check Interval (s)",
+                            SettingField::number_input(
+                                NumberFieldOptions {
+                                    min: 0.0,
+                                    max: 3600.0,
+                                    ..Default::default()
+                                },
+                                |cx: &App| {
+                                    DaoSettings::global(cx).health_check_interval_secs as f64
+                                },
+                                |val: f64, cx: &mut App| {
+                                    let secs = val as u64;
+                                    debug!("Setting health_check_interval_secs to {}", secs);
+                                    DaoSettings::global_mut(cx).health_check_interval_secs = secs;
+                                },
+                            )
+                            .default_value(30.0),
+                        )
+                        .description(
+                            "Health check interval in seconds (0 = disabled).",
+                        ),
+                        SettingItem::new(
+                            "Health Check Path",
+                            SettingField::input(
+                                |cx: &App| SharedString::from(DaoSettings::global(cx).health_check_path.clone()),
+                                |val: SharedString, cx: &mut App| {
+                                    debug!("Setting health_check_path to {}", val);
+                                    DaoSettings::global_mut(cx).health_check_path = val.to_string();
+                                },
+                            ),
+                        )
+                        .description("Path for upstream health check requests."),
+                    ]),
+                SettingGroup::new()
+                    .title("Routing Rules")
+                    .items(vec![SettingItem::new(
+                        "Routing Rules",
+                        SettingField::input(
+                            |cx: &App| SharedString::from(DaoSettings::global(cx).routing_rules.join("\n")),
+                            |val: SharedString, cx: &mut App| {
+                                let rules: Vec<String> = val
+                                    .split('\n')
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                                debug!("Setting routing_rules to {:?}", rules);
+                                DaoSettings::global_mut(cx).routing_rules = rules;
+                            },
+                        ),
+                    )
+                    .description("Path-based routing rules in format 'path_prefix -> upstream_index'.")]),
+                SettingGroup::new()
+                    .title("Static File Server")
+                    .items(vec![
+                        SettingItem::new(
+                            "Enable Static File Server",
+                            SettingField::switch(
+                                |cx: &App| DaoSettings::global(cx).static_file_server_enabled,
+                                |val: bool, cx: &mut App| {
+                                    debug!("Setting static_file_server_enabled to {}", val);
+                                    DaoSettings::global_mut(cx).static_file_server_enabled = val;
+                                },
+                            )
+                            .default_value(false),
+                        )
+                        .description("Enable serving static files from a directory."),
+                        SettingItem::new(
+                            "Static File Root",
+                            SettingField::input(
+                                |cx: &App| SharedString::from(DaoSettings::global(cx).static_file_root.clone()),
+                                |val: SharedString, cx: &mut App| {
+                                    debug!("Setting static_file_root to {}", val);
+                                    DaoSettings::global_mut(cx).static_file_root = val.to_string();
+                                },
+                            ),
+                        )
+                        .description("Root directory for static file serving."),
+                    ]),
+                SettingGroup::new()
+                    .title("Default Internet Proxy")
+                    .items(vec![SettingItem::new(
+                        "Enable Default Internet Proxy",
+                        SettingField::switch(
+                            |cx: &App| DaoSettings::global(cx).default_internet_proxy_enabled,
+                            |val: bool, cx: &mut App| {
+                                debug!("Setting default_internet_proxy_enabled to {}", val);
+                                DaoSettings::global_mut(cx).default_internet_proxy_enabled = val;
+                            },
+                        )
+                        .default_value(false),
+                    )
+                    .description(
+                        "When no upstream servers are configured, proxy requests directly to the internet.",
+                    )]),
             ])
     }
 }

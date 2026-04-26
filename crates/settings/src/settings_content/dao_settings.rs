@@ -51,6 +51,28 @@ pub struct DaoSettings {
     pub storage_retention_days: u32,
     /// Maximum number of stored records (default: 100_000)
     pub storage_max_records: usize,
+
+    // --- Reverse Proxy Settings ---
+    /// Enable reverse proxy mode (default: false)
+    pub reverse_proxy_enabled: bool,
+    /// Upstream server list (format: "host:port")
+    pub upstream_servers: Vec<String>,
+    /// Load balancing strategy: "round_robin", "sticky_cookie" (default: "round_robin")
+    pub load_balance_strategy: String,
+    /// Sticky cookie name for session affinity (default: "qianlier_sticky")
+    pub sticky_cookie_name: String,
+    /// Routing rules in format "path_prefix -> upstream_index"
+    pub routing_rules: Vec<String>,
+    /// Upstream health check interval in seconds (default: 30, 0 = disabled)
+    pub health_check_interval_secs: u64,
+    /// Upstream health check path (default: "/health")
+    pub health_check_path: String,
+    /// Enable static file server mode (default: false)
+    pub static_file_server_enabled: bool,
+    /// Root directory for static files
+    pub static_file_root: String,
+    /// Enable default internet proxy when no upstream configured (default: false)
+    pub default_internet_proxy_enabled: bool,
 }
 
 impl Default for DaoSettings {
@@ -74,6 +96,17 @@ impl Default for DaoSettings {
             storage_enabled: true,
             storage_retention_days: 7,
             storage_max_records: 100_000,
+
+            reverse_proxy_enabled: false,
+            upstream_servers: Vec::new(),
+            load_balance_strategy: "round_robin".to_string(),
+            sticky_cookie_name: "qianlier_sticky".to_string(),
+            routing_rules: Vec::new(),
+            health_check_interval_secs: 30,
+            health_check_path: "/health".to_string(),
+            static_file_server_enabled: false,
+            static_file_root: ".".to_string(),
+            default_internet_proxy_enabled: false,
         }
     }
 }

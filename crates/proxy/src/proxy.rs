@@ -11,12 +11,13 @@ mod handler;
 mod load_balance;
 pub mod mock;
 mod record;
+mod reverse_proxy;
 mod server;
 mod storage;
 
 pub use body::{BoxBody, CapturedBody, RequestBody, ResponseBody};
 pub use cache::{CacheConfig, CacheEntry, InMemoryCache, build_cache_key, extract_response_entry, is_cacheable};
-pub use config::{ProxyConfig, ProxyConfigBuilder, ProxyProtocol, StorageConfig, StorageConfigBuilder};
+pub use config::{ProxyConfig, ProxyConfigBuilder, ProxyProtocol, ReverseProxyConfig, RoutingRule, StorageConfig, StorageConfigBuilder};
 pub use constants::*;
 pub use error::{ProxyError, ProxyResult};
 pub use executor::{LocalExecutor, TokioTimer};
@@ -31,6 +32,7 @@ pub use record::{
 };
 pub use server::{ProxyServer, ProxyServerBuilder};
 pub use storage::TrafficStorage;
+pub use reverse_proxy::{ReverseProxyHandler, StaticFileServer, UpstreamHealth};
 
 pub mod reexports {
     pub use bytes::Bytes;
