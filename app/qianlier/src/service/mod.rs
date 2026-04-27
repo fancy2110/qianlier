@@ -1,9 +1,9 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gpui::{App, Global};
 use tracing::{debug, error};
 
-use crate::service::{core::CoreService, device::DeviceInfo};
+use crate::service::{core::CoreService, device::DeviceInfo, proxy::ProxyService};
 
 pub mod capture_context;
 pub mod capture_source;
@@ -30,6 +30,7 @@ impl Global for Service {}
 impl Service {
     pub fn init(cx: &mut App) {
         let _core = CoreService::init();
+        ProxyService::init(cx);
         let service = Self::new(_core);
         cx.set_global::<Service>(service);
     }
@@ -53,7 +54,9 @@ impl Service {
     }
 
     pub fn send(&self, message: Message) {
-        self.service.send(message);
+        // if let Err(err) = self.tx.send(message) {
+        //     error!("Failed to send message: {}", err);
+        // }
     }
 
     pub fn all_devices(&self) -> Vec<DeviceInfo> {

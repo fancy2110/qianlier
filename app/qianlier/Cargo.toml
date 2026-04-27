@@ -21,6 +21,7 @@ reqwest_client = {workspace = true}
 util.workspace = true
 watch.workspace = true
 # settings_ui.workspace = true
+base64.workspace = true
 paths.workspace = true
 release_channel.workspace = true
 settings.workspace = true
@@ -29,11 +30,9 @@ task_graph.workspace = true
 rust-i18n = {workspace = true}
 
 autocorrect = "2.14.2"
-base64.workspace = true
 chrono = "0.4"
 color-lsp = "0.2.0"
 fake = {version = "2.10.0", features = ["dummy"]}
-image = "0.25"
 itertools = "0.14.0"
 lsp-types.workspace = true
 pcap = "2.3.0"
@@ -44,7 +43,6 @@ rust-embed = {version = "8.7.2", features = ["interpolate-folder-path"]}
 serde = "1"
 serde_json = "1"
 smol.workspace = true
-tokio = {version = "1", features = ["rt", "sync"]}
 tracing-subscriber = {version = "0.3.19", features = ["env-filter"]}
 tracing.workspace = true
 tree-sitter-navi = "0.2.2"

@@ -9,7 +9,7 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
     let mut records = Vec::new();
 
     // -- example.com (4 records) --
-    records.push(make_record(
+    records.push(make_record_with_phases(
         "GET",
         "https://example.com/",
         200,
@@ -21,8 +21,11 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
         &["h3", "quic"],
         client,
         server,
+        Some(8),
+        Some(35),
+        None,
     ));
-    records.push(make_record(
+    records.push(make_record_with_phases(
         "GET",
         "https://example.com/about",
         200,
@@ -34,6 +37,9 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
         &[],
         client,
         server,
+        Some(12),
+        Some(48),
+        None,
     ));
     records.push(make_record(
         "GET",
@@ -48,7 +54,7 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
         client,
         server,
     ));
-    records.push(make_record(
+    records.push(make_record_with_phases(
         "POST",
         "https://example.com/login",
         200,
@@ -60,16 +66,22 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
         &[],
         client,
         server,
+        Some(25),
+        Some(180),
+        None,
     ));
 
     // -- api.example.com (5 records) --
-    records.push(make_record(
+    records.push(make_record_with_phases(
         "GET", "https://api.example.com/users", 200, "application/json",
         r#"{"users":[{"id":1,"name":"Alice","email":"alice@test.com"},{"id":2,"name":"Bob","email":"bob@test.com"}],"total":2}"#,
         "HTTP/2.0", true, Some(120), &[],
         client, server,
+        Some(15),
+        Some(95),
+        None,
     ));
-    records.push(make_record(
+    records.push(make_record_with_phases(
         "GET",
         "https://api.example.com/users?page=2&limit=20",
         200,
@@ -81,8 +93,11 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
         &[],
         client,
         server,
+        Some(10),
+        Some(70),
+        None,
     ));
-    records.push(make_record(
+    records.push(make_record_with_phases(
         "POST",
         "https://api.example.com/users",
         201,
@@ -94,6 +109,9 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
         &[],
         client,
         server,
+        Some(30),
+        Some(200),
+        None,
     ));
     records.push(make_record(
         "DELETE",
@@ -157,13 +175,16 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
     ));
 
     // -- shop.example.com (3 records) --
-    records.push(make_record(
+    records.push(make_record_with_phases(
         "GET", "https://shop.example.com/products", 200, "application/json",
         r#"{"products":[{"id":"p1","name":"Widget","price":9.99},{"id":"p2","name":"Gadget","price":19.99}]}"#,
         "HTTP/1.1", true, Some(145), &[],
         client, server,
+        Some(20),
+        Some(120),
+        None,
     ));
-    records.push(make_record(
+    records.push(make_record_with_phases(
         "GET",
         "https://shop.example.com/products/p1",
         200,
@@ -175,6 +196,9 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
         &[],
         client,
         server,
+        Some(18),
+        Some(90),
+        None,
     ));
     records.push(make_record(
         "POST",
@@ -225,13 +249,16 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
     ));
 
     // -- search.example.com (2 records) --
-    records.push(make_record(
+    records.push(make_record_with_phases(
         "GET", "https://search.example.com/query?q=rust+proxy", 200, "application/json",
         r#"{"results":[{"title":"Rust Proxy Guide","url":"https://docs.rs"},{"title":"Building a Proxy in Rust","url":"https://example.com"}],"took_ms":42}"#,
         "HTTP/1.1", true, Some(95), &[],
         client, server,
+        Some(12),
+        Some(80),
+        None,
     ));
-    records.push(make_record(
+    records.push(make_record_with_phases(
         "GET",
         "https://search.example.com/query?q=golang+gin",
         200,
@@ -243,6 +270,9 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
         &[],
         client,
         server,
+        Some(10),
+        Some(55),
+        None,
     ));
 
     // -- blocked / error requests (3 records) --
@@ -287,7 +317,7 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
     ));
 
     // -- WebSocket and others (2 records) --
-    records.push(make_record(
+    records.push(make_record_with_phases(
         "GET",
         "wss://ws.example.com/chat",
         101,
@@ -299,6 +329,9 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
         &["websocket"],
         client,
         server,
+        Some(15),
+        Some(60),
+        None,
     ));
     records.push(make_record(
         "GET", "https://example.com/form", 200, "text/html",
@@ -322,6 +355,40 @@ fn make_record(
     tags: &[&str],
     client: SocketAddr,
     server: SocketAddr,
+) -> TrafficRecord {
+    make_record_with_phases(
+        method,
+        uri,
+        status,
+        content_type,
+        body_text,
+        http_version,
+        tls,
+        duration_ms,
+        tags,
+        client,
+        server,
+        None,
+        None,
+        None,
+    )
+}
+
+fn make_record_with_phases(
+    method: &str,
+    uri: &str,
+    status: u16,
+    content_type: &str,
+    body_text: &str,
+    http_version: &str,
+    tls: bool,
+    duration_ms: Option<u64>,
+    tags: &[&str],
+    client: SocketAddr,
+    server: SocketAddr,
+    request_offset_ms: Option<u64>,
+    response_offset_ms: Option<u64>,
+    _connect_offset_ms: Option<u64>,
 ) -> TrafficRecord {
     let port = if uri.starts_with("https") || uri.starts_with("wss") {
         443
@@ -382,6 +449,20 @@ fn make_record(
     });
 
     record.timing.total_duration_ms = duration_ms;
+
+    if let Some(dur) = duration_ms {
+        let start = record.timing.start_time;
+        let end = start + dur;
+        record.timing.end_time = Some(end);
+
+        if let Some(offset) = request_offset_ms {
+            record.timing.request_time = Some(start + offset);
+        }
+        if let Some(offset) = response_offset_ms {
+            record.timing.response_time = Some(start + offset);
+        }
+    }
+
     record
 }
 

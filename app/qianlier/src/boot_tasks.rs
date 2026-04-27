@@ -1,7 +1,10 @@
 use gpui::{App, KeyBinding};
 use task_graph::define_boot_task;
 
-use crate::{APP_NAME, app_menus, log::init_logger, service::Service, themes};
+use crate::{
+    APP_NAME, app_menus, log::init_logger, model::session_store::SessionStore, service::Service,
+    themes,
+};
 
 pub const TASK_GPUI_COMPONENT: &str = "qianlier::gpui_component";
 pub const TASK_LOGGER: &str = "qianlier::logger";
@@ -14,10 +17,9 @@ pub const TASK_APP_SETTINGS: &str = "qianlier::app_settings";
 pub const TASK_HTTP_CLIENT: &str = "qianlier::http_client";
 pub const TASK_KEY_BINDINGS: &str = "qianlier::key_bindings";
 pub const TASK_DAO_SETTINGS: &str = "qianlier::dao_settings";
-pub const TASK_PROXY_SERVICE: &str = "qianlier::proxy_service";
+pub const TASK_ACTIONS: &str = "qianlier::actions";
 pub const TASK_SESSION_STORE: &str = "qianlier::session_store";
 pub const TASK_MOCK_DATA: &str = "qianlier::mock_data";
-pub const TASK_ACTIONS: &str = "qianlier::actions";
 
 define_boot_task! {
     id: TASK_GPUI_COMPONENT,
@@ -99,44 +101,13 @@ define_boot_task! {
 }
 
 define_boot_task! {
-    id: TASK_PROXY_SERVICE,
-    dependencies: [TASK_DAO_SETTINGS],
-    run: |cx: &mut App| {
-        crate::service::proxy::ProxyService::init(cx);
-        None
-    },
-}
-
-define_boot_task! {
-    id: TASK_SESSION_STORE,
-    dependencies: [TASK_SETTINGS],
-    run: |cx: &mut App| {
-        crate::model::session_store::SessionStore::init(cx);
-        None
-    },
-}
-
-define_boot_task! {
-    id: TASK_MOCK_DATA,
-    dependencies: [TASK_SESSION_STORE],
-    run: |cx: &mut App| {
-        let store = crate::model::session_store::SessionStore::global_mut(cx);
-        store.load_mock_data();
-        None
-    },
-}
-
-define_boot_task! {
     id: TASK_HTTP_CLIENT,
     run: |cx: &mut App| {
-        match reqwest_client::ReqwestClient::user_agent(APP_NAME) {
-            Ok(client) => {
-                cx.set_http_client(std::sync::Arc::new(client));
-            }
-            Err(err) => {
-                tracing::error!("Failed to create HTTP client: {}", err);
-            }
-        }
+        let http_client = std::sync::Arc::new(
+            reqwest_client::ReqwestClient::user_agent(APP_NAME.into())
+                .expect("failed to create http client"),
+        );
+        cx.set_http_client(http_client);
         None
     },
 }
@@ -175,6 +146,24 @@ define_boot_task! {
         cx.on_action(|_: &OpenSettings, cx: &mut App| {
             crate::open_settings_editor(cx);
         });
+        None
+    },
+}
+
+define_boot_task! {
+    id: TASK_SESSION_STORE,
+    dependencies: [TASK_SETTINGS],
+    run: |cx: &mut App| {
+        SessionStore::init(cx);
+        None
+    },
+}
+
+define_boot_task! {
+    id: TASK_MOCK_DATA,
+    dependencies: [TASK_SESSION_STORE],
+    run: |cx: &mut App| {
+        SessionStore::global_mut(cx).load_mock_data();
         None
     },
 }

@@ -15,7 +15,6 @@ path = "src/proxy.rs"
 [features]
 cache = ["lru", "sha2"]
 default = ["rustls-backend"]
-http3 = ["quinn", "h3", "h3-quinn", "socket2"]
 native-tls-backend = ["hyper-tls"]
 rustls-backend = ["hyper-rustls"]
 
@@ -47,14 +46,10 @@ hyper-rustls = {workspace = true, optional = true}
 hyper-tls = {workspace = true, optional = true}
 
 # tls and cert management for server
-rustls = {workspace = true, features = ["aws-lc-rs"]}
-rustls-pemfile = "1.0"
-rustls-pki-types = "1.0"
+rustls.workspace = true
 tokio-rustls.workspace = true
 
 # logging
-
-tracing-subscriber = {version = "0.3.19", features = ["env-filter"]}
 tracing.workspace = true
 
 # Serialization
@@ -70,18 +65,9 @@ chrono.workspace = true
 regex.workspace = true
 uuid = {workspace = true, features = ["v4"]}
 
-# Settings
-settings = {path = "../settings"}
-
 # Cache
 lru = {workspace = true, optional = true}
 sha2 = {workspace = true, optional = true}
-
-# HTTP/3
-h3 = {workspace = true, optional = true}
-h3-quinn = {workspace = true, optional = true}
-quinn = {workspace = true, optional = true}
-socket2 = {workspace = true, optional = true}
 
 [dev-dependencies]
 tokio-test.workspace = true
