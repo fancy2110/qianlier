@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, px, AnyElement, App, AppContext, ClickEvent, Context, Corner, Entity, EventEmitter,
-    FocusHandle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window,
+    div, px, Action, AnyElement, App, AppContext, ClickEvent, Context, Corner, Entity,
+    EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
 };
 use gpui_component::{
     badge::Badge,
@@ -12,8 +12,14 @@ use gpui_component::{
     switch::Switch,
     ActiveTheme as _, IconName, PixelsExt, Sizable as _, Theme, TitleBar, WindowExt,
 };
+use serde::Deserialize;
+use settings::DaoSettings;
 
 use crate::{app_menus, service::Service, AppState, SelectFont, SelectRadius, SelectScrollbarShow};
+
+#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
+#[action(namespace = story, no_json)]
+pub struct SelectNetworkMode(SharedString);
 
 #[derive(Debug, Clone)]
 pub enum TitleBarEvent {
@@ -25,6 +31,7 @@ pub enum TitleBarEvent {
 pub struct AppTitleBar {
     font_size_selector: Entity<FontSizeSelector>,
     service_switch: Entity<ServiceSwitch>,
+    network_mode_selector: Entity<NetworkModeSelector>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -40,10 +47,12 @@ impl AppTitleBar {
     ) -> Self {
         let font_size_selector = cx.new(|cx| FontSizeSelector::new(window, cx));
         let service_switch = cx.new(|cx| ServiceSwitch::new(window, cx));
+        let network_mode_selector = cx.new(|cx| NetworkModeSelector::new(window, cx));
 
         Self {
             font_size_selector,
             service_switch,
+            network_mode_selector,
             _subscriptions: vec![],
         }
     }
@@ -72,6 +81,7 @@ impl Render for AppTitleBar {
                     .gap_2()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(self.service_switch.clone())
+                    .child(self.network_mode_selector.clone())
                     .child(self.font_size_selector.clone())
                     .child(
                         div().relative().child(
@@ -116,13 +126,11 @@ impl Render for ServiceSwitch {
                     .checked(is_service_active)
                     .label(t!("Connnect").to_string())
                     .on_click(cx.listener(move |_, checked, _, cx| {
-                        let service = Service::global_mut(cx);
                         if *checked {
-                            service.connect();
+                            Service::connect_global(cx);
                         } else {
-                            service.disconnect();
+                            Service::disconnect_global(cx);
                         }
-                        // view.switch1 = *checked;
                         cx.notify();
                     })),
             )
@@ -227,6 +235,67 @@ impl Render for FontSizeSelector {
                                 scroll_show == ScrollbarShow::Always,
                                 Box::new(SelectScrollbarShow(ScrollbarShow::Always)),
                             )
+                    }),
+            )
+    }
+}
+
+struct NetworkModeSelector {
+    focus_handle: FocusHandle,
+}
+
+impl NetworkModeSelector {
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+        }
+    }
+
+    fn on_select_mode(
+        &mut self,
+        mode: &SelectNetworkMode,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        DaoSettings::global_mut(cx).network_mode = mode.0.to_string();
+        cx.notify();
+    }
+}
+
+impl Render for NetworkModeSelector {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focus_handle = self.focus_handle.clone();
+        let current_mode = DaoSettings::global(cx).network_mode.clone();
+        let mode_pcap = crate::service::NETWORK_MODE_PCAP;
+        let mode_proxy = crate::service::NETWORK_MODE_PROXY;
+        let is_pcap = current_mode == mode_pcap;
+
+        let mode_label = if is_pcap { "Pcap" } else { "Proxy" };
+
+        div()
+            .id("network-mode-selector")
+            .track_focus(&focus_handle)
+            .on_action(cx.listener(Self::on_select_mode))
+            .child(
+                DropdownButton::new("mode-btn")
+                    .small()
+                    .ghost()
+                    .button(
+                        Button::new("mode-btn-inner")
+                            .label(mode_label)
+                            .icon(IconName::Globe),
+                    )
+                    .dropdown_menu_with_anchor(Corner::TopRight, move |this, _, _| {
+                        this.menu_with_check(
+                            "Pcap Capture (Device)",
+                            is_pcap,
+                            Box::new(SelectNetworkMode(mode_pcap.into())),
+                        )
+                        .menu_with_check(
+                            "HTTP Proxy Service",
+                            !is_pcap,
+                            Box::new(SelectNetworkMode(mode_proxy.into())),
+                        )
                     }),
             )
     }

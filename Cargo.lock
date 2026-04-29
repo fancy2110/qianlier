@@ -37,6 +37,8 @@ dependencies = [
  "settings",
  "smol",
  "task_graph",
+ "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "tree-sitter-navi",

@@ -1,7 +1,8 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use gpui::{App, Global};
-use tracing::{debug, error};
+use settings::DaoSettings;
+use tracing::{debug, error, info};
 
 use crate::service::{core::CoreService, device::DeviceInfo, proxy::ProxyService};
 
@@ -10,6 +11,9 @@ pub mod capture_source;
 pub mod core;
 pub mod device;
 pub mod proxy;
+
+pub const NETWORK_MODE_PCAP: &str = "pcap";
+pub const NETWORK_MODE_PROXY: &str = "proxy";
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -43,17 +47,14 @@ impl Service {
         cx.global_mut::<Self>()
     }
 
-    // Service methods
-    //
     fn new(service: Arc<CoreService>) -> Self {
         Self {
             is_active: false,
-            service: service,
-            // Initialize fields
+            service,
         }
     }
 
-    pub fn send(&self, message: Message) {
+    pub fn send(&self, _message: Message) {
         // if let Err(err) = self.tx.send(message) {
         //     error!("Failed to send message: {}", err);
         // }
@@ -71,18 +72,71 @@ impl Service {
         self.service.set_target_device(device);
     }
 
-    /// Start the service.
-    pub fn connect(&mut self) {
-        self.is_active = true;
-        if let Err(err) = self.service.connect() {
-            error!("Failed to connect: {}", err);
+    pub fn connect_global(cx: &mut App) {
+        let mode = DaoSettings::global(cx).network_mode.clone();
+
+        if Service::global(cx).is_active {
+            debug!("Service is already active, disconnecting first");
+            Self::disconnect_global(cx);
         }
-        debug!("connect to selected device")
+
+        info!("Connecting with network mode: {}", mode);
+
+        match mode.as_str() {
+            NETWORK_MODE_PROXY => {
+                let dao = DaoSettings::global(cx);
+                let config = ::proxy::ProxyConfig::builder()
+                    .http_port(dao.http_port.unwrap_or(8080))
+                    .https_port(dao.https_port.unwrap_or(8443))
+                    .keepalive(dao.keepalive)
+                    .sni_consistency(dao.sni_consistency)
+                    .max_clients(dao.max_clients)
+                    .max_concurrent_streams(dao.max_concurrent_streams)
+                    .capture_body(dao.capture_body)
+                    .max_body_capture_size(dao.max_body_capture_size)
+                    .build();
+
+                let start_result = ProxyService::global_mut(cx).start(config);
+                match start_result {
+                    Ok(()) => {
+                        Service::global_mut(cx).is_active = true;
+                        debug!("Proxy service started");
+                    }
+                    Err(err) => {
+                        error!("Failed to start proxy service: {}", err);
+                    }
+                }
+            }
+            _ => {
+                let service = Service::global_mut(cx);
+                service.is_active = true;
+                if let Err(err) = service.service.connect() {
+                    error!("Failed to connect pcap: {}", err);
+                }
+                debug!("Pcap capture started");
+            }
+        }
     }
 
-    pub fn disconnect(&mut self) {
-        self.is_active = false;
-        self.service.disconnect();
-        debug!("disconnect from selected device")
+    pub fn disconnect_global(cx: &mut App) {
+        if !Service::global(cx).is_active {
+            return;
+        }
+
+        let mode = DaoSettings::global(cx).network_mode.clone();
+        info!("Disconnecting from mode: {}", mode);
+
+        match mode.as_str() {
+            NETWORK_MODE_PROXY => {
+                ProxyService::global_mut(cx).stop();
+            }
+            _ => {
+                let service = Service::global_mut(cx);
+                service.service.disconnect();
+            }
+        }
+
+        Service::global_mut(cx).is_active = false;
+        debug!("Service disconnected");
     }
 }

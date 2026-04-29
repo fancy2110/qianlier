@@ -73,6 +73,11 @@ pub struct DaoSettings {
     pub static_file_root: String,
     /// Enable default internet proxy when no upstream configured (default: false)
     pub default_internet_proxy_enabled: bool,
+
+    // --- Network Mode ---
+    /// Network monitoring mode: "pcap" (device capture) or "proxy" (HTTP proxy service)
+    /// Default: "pcap"
+    pub network_mode: String,
 }
 
 impl Default for DaoSettings {
@@ -107,6 +112,8 @@ impl Default for DaoSettings {
             static_file_server_enabled: false,
             static_file_root: ".".to_string(),
             default_internet_proxy_enabled: false,
+
+            network_mode: "pcap".to_string(),
         }
     }
 }
