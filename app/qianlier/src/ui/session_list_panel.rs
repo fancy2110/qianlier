@@ -2,19 +2,19 @@ use std::{ops::Range, rc::Rc};
 
 use autocorrect::ignorer::Ignorer;
 use gpui::{
-    div, px, size, App, AppContext, ClickEvent, Context, Div, Edges, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
-    ScrollStrategy, Size, Styled, Subscription, Window,
+    App, AppContext, ClickEvent, Context, Div, Edges, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollStrategy, Size, Styled,
+    Subscription, Window, div, px, size,
 };
 use gpui_component::{
+    ActiveTheme as _, Icon, IconName, Selectable, Sizable, StyledExt, VirtualListScrollHandle,
     button::{Button, ButtonGroup, ButtonVariants},
     divider::Divider,
     h_flex,
     list::{List, ListItem, ListState},
     scroll::{Scrollbar, ScrollbarAxis},
     tree::{self, TreeItem, TreeState},
-    v_flex, v_virtual_list, ActiveTheme as _, Icon, IconName, Selectable, Sizable, StyledExt,
-    VirtualListScrollHandle,
+    v_flex, v_virtual_list,
 };
 
 use crate::{
@@ -142,7 +142,7 @@ impl Render for SessionPanel {
                     },
                 )
                 .p_1()
-                .border_1()
+                .border_b_1()
                 .border_color(cx.theme().border),
             )
             .child(self.mode_panel.clone())
