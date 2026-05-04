@@ -12,8 +12,7 @@ pub mod core;
 pub mod device;
 pub mod proxy;
 
-pub const NETWORK_MODE_PCAP: &str = "pcap";
-pub const NETWORK_MODE_PROXY: &str = "proxy";
+pub use settings::NetworkMode;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -73,7 +72,7 @@ impl Service {
     }
 
     pub fn connect_global(cx: &mut App) {
-        let mode = DaoSettings::global(cx).network_mode.clone();
+        let mode = DaoSettings::global(cx).network_mode;
 
         if Service::global(cx).is_active {
             debug!("Service is already active, disconnecting first");
@@ -82,8 +81,8 @@ impl Service {
 
         info!("Connecting with network mode: {}", mode);
 
-        match mode.as_str() {
-            NETWORK_MODE_PROXY => {
+        match mode {
+            NetworkMode::Proxy => {
                 let dao = DaoSettings::global(cx);
                 let config = ::proxy::ProxyConfig::builder()
                     .http_port(dao.http_port.unwrap_or(8080))
@@ -107,7 +106,7 @@ impl Service {
                     }
                 }
             }
-            _ => {
+            NetworkMode::Pcap => {
                 let service = Service::global_mut(cx);
                 service.is_active = true;
                 if let Err(err) = service.service.connect() {
@@ -123,14 +122,14 @@ impl Service {
             return;
         }
 
-        let mode = DaoSettings::global(cx).network_mode.clone();
+        let mode = DaoSettings::global(cx).network_mode;
         info!("Disconnecting from mode: {}", mode);
 
-        match mode.as_str() {
-            NETWORK_MODE_PROXY => {
+        match mode {
+            NetworkMode::Proxy => {
                 ProxyService::global_mut(cx).stop();
             }
-            _ => {
+            NetworkMode::Pcap => {
                 let service = Service::global_mut(cx);
                 service.service.disconnect();
             }

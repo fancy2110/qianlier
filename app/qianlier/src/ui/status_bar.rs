@@ -7,7 +7,7 @@ use settings::DaoSettings;
 
 use crate::{
     model::session_store::SessionStore,
-    service::{proxy::ProxyService, Service, NETWORK_MODE_PROXY},
+    service::{proxy::ProxyService, NetworkMode, Service},
 };
 
 pub const STATUS_BAR_HEIGHT: gpui::Pixels = px(28.);
@@ -48,7 +48,7 @@ impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let session_count = SessionStore::global(cx).len();
         let is_running = ProxyService::global(cx).is_running() || Service::global(cx).is_active;
-        let mode = DaoSettings::global(cx).network_mode.clone();
+        let mode = DaoSettings::global(cx).network_mode;
 
         let count_str = if session_count == 0 {
             "No sessions".to_string()
@@ -58,8 +58,8 @@ impl Render for StatusBar {
             format!("{} sessions", session_count)
         };
 
-        let (mode_label, status_text) = match mode.as_str() {
-            NETWORK_MODE_PROXY => {
+        let (mode_label, status_text) = match mode {
+            NetworkMode::Proxy => {
                 if is_running {
                     ("Proxy", "Proxy Active")
                 } else {

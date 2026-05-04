@@ -15,11 +15,15 @@ use gpui_component::{
 use serde::Deserialize;
 use settings::DaoSettings;
 
-use crate::{app_menus, service::Service, AppState, SelectFont, SelectRadius, SelectScrollbarShow};
+use crate::{
+    app_menus,
+    service::{NetworkMode, Service},
+    AppState, SelectFont, SelectRadius, SelectScrollbarShow,
+};
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = story, no_json)]
-pub struct SelectNetworkMode(SharedString);
+pub struct SelectNetworkMode(NetworkMode);
 
 #[derive(Debug, Clone)]
 pub enum TitleBarEvent {
@@ -257,7 +261,7 @@ impl NetworkModeSelector {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        DaoSettings::global_mut(cx).network_mode = mode.0.to_string();
+        DaoSettings::global_mut(cx).network_mode = mode.0;
         cx.notify();
     }
 }
@@ -265,12 +269,10 @@ impl NetworkModeSelector {
 impl Render for NetworkModeSelector {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus_handle = self.focus_handle.clone();
-        let current_mode = DaoSettings::global(cx).network_mode.clone();
-        let mode_pcap = crate::service::NETWORK_MODE_PCAP;
-        let mode_proxy = crate::service::NETWORK_MODE_PROXY;
-        let is_pcap = current_mode == mode_pcap;
+        let current_mode = DaoSettings::global(cx).network_mode;
+        let is_pcap = current_mode == NetworkMode::Pcap;
 
-        let mode_label = if is_pcap { "Pcap" } else { "Proxy" };
+        let mode_label = current_mode.label();
 
         div()
             .id("network-mode-selector")
@@ -289,12 +291,12 @@ impl Render for NetworkModeSelector {
                         this.menu_with_check(
                             "Pcap Capture (Device)",
                             is_pcap,
-                            Box::new(SelectNetworkMode(mode_pcap.into())),
+                            Box::new(SelectNetworkMode(NetworkMode::Pcap)),
                         )
                         .menu_with_check(
                             "HTTP Proxy Service",
                             !is_pcap,
-                            Box::new(SelectNetworkMode(mode_proxy.into())),
+                            Box::new(SelectNetworkMode(NetworkMode::Proxy)),
                         )
                     }),
             )

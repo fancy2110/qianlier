@@ -2,6 +2,34 @@ use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
+/// Network monitoring mode for Qianlier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkMode {
+    /// Pcap device capture mode
+    Pcap,
+    /// HTTP/HTTPS proxy service mode
+    Proxy,
+}
+
+impl std::fmt::Display for NetworkMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NetworkMode::Pcap => write!(f, "pcap"),
+            NetworkMode::Proxy => write!(f, "proxy"),
+        }
+    }
+}
+
+impl NetworkMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            NetworkMode::Pcap => "Pcap",
+            NetworkMode::Proxy => "Proxy",
+        }
+    }
+}
+
 const DAO_SETTINGS_FILE: &str = "dao_settings.json";
 
 /// DaoSettings manages application-level configuration for Qianlier,
@@ -75,9 +103,9 @@ pub struct DaoSettings {
     pub default_internet_proxy_enabled: bool,
 
     // --- Network Mode ---
-    /// Network monitoring mode: "pcap" (device capture) or "proxy" (HTTP proxy service)
-    /// Default: "pcap"
-    pub network_mode: String,
+    /// Network monitoring mode: Pcap (device capture) or Proxy (HTTP proxy service)
+    /// Default: Pcap
+    pub network_mode: NetworkMode,
 }
 
 impl Default for DaoSettings {
@@ -113,7 +141,7 @@ impl Default for DaoSettings {
             static_file_root: ".".to_string(),
             default_internet_proxy_enabled: false,
 
-            network_mode: "pcap".to_string(),
+            network_mode: NetworkMode::Pcap,
         }
     }
 }

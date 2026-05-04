@@ -1,15 +1,15 @@
 use gpui::{
-    div, App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
-    Render, SharedString, Styled, Subscription, Window,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, div,
 };
 use gpui_component::{
-    h_flex,
+    ActiveTheme as _, Sizable, Size, h_flex,
     select::{Select, SelectEvent, SelectItem, SelectState},
-    v_flex, ActiveTheme as _, Sizable,
+    v_flex,
 };
 use settings::DaoSettings;
 
-use crate::service::{device::DeviceInfo, Service, NETWORK_MODE_PCAP, NETWORK_MODE_PROXY};
+use crate::service::{NetworkMode, Service, device::DeviceInfo};
 
 impl SelectItem for DeviceInfo {
     type Value = DeviceInfo;
@@ -107,35 +107,33 @@ impl ModePanel {
 
 impl Render for ModePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        let mode = DaoSettings::global(cx).network_mode.clone();
+        let mode = DaoSettings::global(cx).network_mode;
 
-        v_flex()
-            .p_2()
-            .gap_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(match mode.as_str() {
-                NETWORK_MODE_PCAP => div()
-                    .child(
-                        h_flex().items_center().gap_2().child(
-                            Select::new(&self.device_select)
-                                .small()
-                                .placeholder("Select a device...")
-                                .title_prefix("Device: "),
-                        ),
-                    )
-                    .into_any_element(),
-                NETWORK_MODE_PROXY => div()
-                    .child(
-                        h_flex().items_center().gap_2().child(
-                            Select::new(&self.filter_select)
-                                .small()
-                                .placeholder("Select a filter...")
-                                .title_prefix("Filter: "),
-                        ),
-                    )
-                    .into_any_element(),
-                _ => div().into_any_element(),
-            })
+        v_flex().child(match mode {
+            NetworkMode::Pcap => div()
+                .child(
+                    h_flex().items_center().child(
+                        Select::new(&self.device_select)
+                            .border_0()
+                            .appearance(false)
+                            .with_size(Size::Medium)
+                            .placeholder("Select a device...")
+                            .title_prefix("Device: "),
+                    ),
+                )
+                .into_any_element(),
+            NetworkMode::Proxy => div()
+                .child(
+                    h_flex().items_center().child(
+                        Select::new(&self.filter_select)
+                            .border_0()
+                            .appearance(false)
+                            .with_size(Size::Medium)
+                            .placeholder("Select a filter...")
+                            .title_prefix("Filter: "),
+                    ),
+                )
+                .into_any_element(),
+        })
     }
 }
