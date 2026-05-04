@@ -19,7 +19,7 @@ use gpui_component::{
 
 use crate::{
     model::Session,
-    ui::{device_list::DevicePanel, session_list::SessionList},
+    ui::{device_list::ModePanel, session_list::SessionList},
 };
 
 /// SessionPanel is a panel that displays a list of sessions.
@@ -37,7 +37,7 @@ pub struct SessionPanel {
     tree_state: Entity<TreeState>,
     items: Vec<TreeItem>,
     session_list: Entity<ListState<SessionList>>,
-    deivce_view: Entity<DevicePanel>,
+    mode_panel: Entity<ModePanel>,
     selected_session: Option<Rc<Session>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -69,7 +69,7 @@ impl SessionPanel {
             items: vec![],
             focus_handle: cx.focus_handle(),
             session_list,
-            deivce_view: cx.new(|cx| DevicePanel::new(window, cx)),
+            mode_panel: cx.new(|cx| ModePanel::new(window, cx)),
             selected_session: None,
             _subscriptions: vec![],
         }
@@ -145,7 +145,7 @@ impl Render for SessionPanel {
                 .border_1()
                 .border_color(cx.theme().border),
             )
-            .child(self.deivce_view.clone())
+            .child(self.mode_panel.clone())
     }
 }
 
