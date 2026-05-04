@@ -15,6 +15,7 @@ members = [
     "crates/sum_tree",
     "crates/settings",
     "crates/clock",
+    "crates/icons",
     "crates/askpass",
     "crates/net",
     "crates/settings_json",
@@ -111,7 +112,9 @@ pin-project-lite = "0.2.16"
 async-trait = "0.1.89"
 git2 = { version = "0.20.1", default-features = false }
 
-strum = { version = "0.27.2", features = ["derive"] }
+strum = { version = "0.28", features = ["derive"] }
+strum_macros = "0.28"
+
 indoc = "2"
 unicase = "2.6"
 unicode-script = "0.5.7"
@@ -206,6 +209,8 @@ watch = {path = "crates/watch", version = "0.1.0"}
 http_client = {path = "crates/http_client", version = "0.1.0"}
 http_client_tls = {path = "crates/http_client_tls", version = "0.1.0"}
 task_graph = {path = "crates/task_graph", version = "0.0.1"}
+icons = {path = "crates/icons", version = "0.1.0"}
+
 
 release_channel = { path = "crates/release_channel", default-features = false }
 

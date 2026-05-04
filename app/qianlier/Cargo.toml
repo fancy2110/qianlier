@@ -17,6 +17,7 @@ gpui-component-macros = {workspace = true}
 gpui-macros = {workspace = true}
 gpui.workspace = true
 proxy = {workspace = true}
+icons = {workspace = true}
 reqwest_client = {workspace = true}
 util.workspace = true
 watch.workspace = true

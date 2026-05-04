@@ -71,12 +71,12 @@ impl Service {
         self.service.set_target_device(device);
     }
 
-    pub fn connect_global(cx: &mut App) {
+    pub fn connect(cx: &mut App) {
         let mode = DaoSettings::global(cx).network_mode;
 
         if Service::global(cx).is_active {
             debug!("Service is already active, disconnecting first");
-            Self::disconnect_global(cx);
+            Self::disconnect(cx);
         }
 
         info!("Connecting with network mode: {}", mode);
@@ -114,10 +114,12 @@ impl Service {
                 }
                 debug!("Pcap capture started");
             }
+
+            NetworkMode::Vpn => {}
         }
     }
 
-    pub fn disconnect_global(cx: &mut App) {
+    pub fn disconnect(cx: &mut App) {
         if !Service::global(cx).is_active {
             return;
         }
@@ -133,6 +135,7 @@ impl Service {
                 let service = Service::global_mut(cx);
                 service.service.disconnect();
             }
+            NetworkMode::Vpn => {}
         }
 
         Service::global_mut(cx).is_active = false;

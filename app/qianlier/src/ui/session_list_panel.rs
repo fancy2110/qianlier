@@ -1,13 +1,12 @@
 use std::{ops::Range, rc::Rc};
 
-use autocorrect::ignorer::Ignorer;
 use gpui::{
     App, AppContext, ClickEvent, Context, Div, Edges, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollStrategy, Size, Styled,
-    Subscription, Window, div, px, size,
+    Subscription, Window, div, prelude::FluentBuilder, px, size,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, Selectable, Sizable, StyledExt, VirtualListScrollHandle,
+    ActiveTheme as _, Icon, Selectable, Sizable, StyledExt, VirtualListScrollHandle,
     button::{Button, ButtonGroup, ButtonVariants},
     divider::Divider,
     h_flex,
@@ -16,6 +15,7 @@ use gpui_component::{
     tree::{self, TreeItem, TreeState},
     v_flex, v_virtual_list,
 };
+use icons::IconName;
 
 use crate::{
     model::Session,
@@ -118,20 +118,27 @@ impl Render for SessionPanel {
                     move |ix, entry, _selected, _window, cx| {
                         view.update(cx, |_, cx| {
                             let item = entry.item();
-                            let icon = if !entry.is_folder() {
-                                IconName::File
-                            } else if entry.is_expanded() {
-                                IconName::FolderOpen
+                            let icon: Option<IconName> = if !entry.is_folder() {
+                                // Some(IconName::Slash)
+                                None
+                            } else if entry.depth() == 0 {
+                                Some(IconName::Globe)
                             } else {
-                                IconName::Folder
+                                None
                             };
 
                             ListItem::new(ix)
                                 .w_full()
-                                .rounded(cx.theme().radius)
                                 .px_3()
                                 .pl(px(16.) * entry.depth() + px(12.))
-                                .child(h_flex().gap_2().child(icon).child(item.label.clone()))
+                                .child(if let Some(icon) = icon {
+                                    h_flex()
+                                        .gap_2()
+                                        .child(Icon::new(icon).text_color(cx.theme().blue_light))
+                                        .child(item.label.clone())
+                                } else {
+                                    div().child(item.label.clone())
+                                })
                                 .on_click(cx.listener({
                                     let item = item.clone();
                                     move |_, _, _window, _| {
@@ -141,7 +148,6 @@ impl Render for SessionPanel {
                         })
                     },
                 )
-                .p_1()
                 .border_b_1()
                 .border_color(cx.theme().border),
             )

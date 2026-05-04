@@ -1,24 +1,24 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, px, Action, AnyElement, App, AppContext, ClickEvent, Context, Corner, Entity,
-    EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    Action, AnyElement, App, AppContext, ClickEvent, Context, Corner, Entity, EventEmitter,
+    FocusHandle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
+    ActiveTheme as _, PixelsExt, Sizable as _, Theme, TitleBar, WindowExt,
     badge::Badge,
     button::{Button, ButtonVariants as _, DropdownButton},
     scroll::ScrollbarShow,
     switch::Switch,
-    ActiveTheme as _, IconName, PixelsExt, Sizable as _, Theme, TitleBar, WindowExt,
 };
+use icons::IconName;
 use serde::Deserialize;
 use settings::DaoSettings;
 
 use crate::{
-    app_menus,
+    AppState, SelectFont, SelectRadius, SelectScrollbarShow, app_menus,
     service::{NetworkMode, Service},
-    AppState, SelectFont, SelectRadius, SelectScrollbarShow,
 };
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
@@ -116,24 +116,22 @@ impl ServiceSwitch {
 
 impl Render for ServiceSwitch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let app_state = AppState::global(cx);
         let service = Service::global(cx);
 
         let focus_handle = self.focus_handle.clone();
         let is_service_active = service.is_active;
 
         div()
-            .id("font-size-selector")
+            .id("service_switch_container")
             .track_focus(&focus_handle)
             .child(
-                Switch::new("switch1")
+                Switch::new("service-switch")
                     .checked(is_service_active)
-                    .label(t!("Connnect").to_string())
                     .on_click(cx.listener(move |_, checked, _, cx| {
                         if *checked {
-                            Service::connect_global(cx);
+                            Service::connect(cx);
                         } else {
-                            Service::disconnect_global(cx);
+                            Service::disconnect(cx);
                         }
                         cx.notify();
                     })),
@@ -270,9 +268,13 @@ impl Render for NetworkModeSelector {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus_handle = self.focus_handle.clone();
         let current_mode = DaoSettings::global(cx).network_mode;
-        let is_pcap = current_mode == NetworkMode::Pcap;
 
         let mode_label = current_mode.label();
+        let icon = match current_mode {
+            NetworkMode::Pcap => IconName::Telescope,
+            NetworkMode::Proxy => IconName::Globe,
+            NetworkMode::Vpn => IconName::ChevronsLeftRightEllipsis,
+        };
 
         div()
             .id("network-mode-selector")
@@ -282,21 +284,22 @@ impl Render for NetworkModeSelector {
                 DropdownButton::new("mode-btn")
                     .small()
                     .ghost()
-                    .button(
-                        Button::new("mode-btn-inner")
-                            .label(mode_label)
-                            .icon(IconName::Globe),
-                    )
+                    .button(Button::new("mode-btn-inner").icon(icon).label(mode_label))
                     .dropdown_menu_with_anchor(Corner::TopRight, move |this, _, _| {
                         this.menu_with_check(
-                            "Pcap Capture (Device)",
-                            is_pcap,
+                            NetworkMode::Pcap.label(),
+                            current_mode == NetworkMode::Pcap,
                             Box::new(SelectNetworkMode(NetworkMode::Pcap)),
                         )
                         .menu_with_check(
-                            "HTTP Proxy Service",
-                            !is_pcap,
+                            NetworkMode::Proxy.label(),
+                            current_mode == NetworkMode::Proxy,
                             Box::new(SelectNetworkMode(NetworkMode::Proxy)),
+                        )
+                        .menu_with_check(
+                            NetworkMode::Vpn.label(),
+                            current_mode == NetworkMode::Vpn,
+                            Box::new(SelectNetworkMode(NetworkMode::Vpn)),
                         )
                     }),
             )

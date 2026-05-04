@@ -1,11 +1,11 @@
 use std::{sync::OnceLock, time::Instant};
 
-use Qianlier::{APP_NAME, create_new_window_with_size};
 use crashes::InitCrashHandler;
 use gpui::*;
-use gpui_component_assets::Assets;
+use icons::Assets;
 use release_channel::{AppCommitSha, AppVersion};
 use tracing::debug;
+use Qianlier::{create_new_window_with_size, APP_NAME};
 
 pub static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 

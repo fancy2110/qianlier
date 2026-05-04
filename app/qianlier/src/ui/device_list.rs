@@ -134,6 +134,9 @@ impl Render for ModePanel {
                     ),
                 )
                 .into_any_element(),
+            NetworkMode::Vpn => div()
+                .child("VPN mode is not yet supported")
+                .into_any_element(),
         })
     }
 }

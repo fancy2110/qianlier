@@ -43,11 +43,11 @@ impl Home {
             &title_bar,
             |_this, _emitter, event: &TitleBarEvent, cx| match event {
                 TitleBarEvent::Connect => {
-                    Service::connect_global(cx);
+                    Service::connect(cx);
                     tracing::info!("Home received TitleBarEvent::Connect");
                 }
                 TitleBarEvent::Disconnect => {
-                    Service::disconnect_global(cx);
+                    Service::disconnect(cx);
                     tracing::info!("Home received TitleBarEvent::Disconnect");
                 }
                 TitleBarEvent::Close => {
