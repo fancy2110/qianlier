@@ -21,6 +21,7 @@ dependencies = [
  "gpui-macros",
  "gtk",
  "icons",
+ "inventory",
  "itertools 0.14.0",
  "lsp-types 0.97.0",
  "paths",

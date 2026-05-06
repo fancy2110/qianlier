@@ -16,13 +16,14 @@ gpui-component-assets = {workspace = true}
 gpui-component-macros = {workspace = true}
 gpui-macros = {workspace = true}
 gpui.workspace = true
-proxy = {workspace = true}
 icons = {workspace = true}
+proxy = {workspace = true}
 reqwest_client = {workspace = true}
 util.workspace = true
 watch.workspace = true
 # settings_ui.workspace = true
 base64.workspace = true
+inventory.workspace = true
 paths.workspace = true
 release_channel.workspace = true
 settings.workspace = true
@@ -44,8 +45,8 @@ rust-embed = {version = "8.7.2", features = ["interpolate-folder-path"]}
 serde = "1"
 serde_json = "1"
 smol.workspace = true
-tokio.workspace = true
 tokio-util.workspace = true
+tokio.workspace = true
 tracing-subscriber = {version = "0.3.19", features = ["env-filter"]}
 tracing.workspace = true
 tree-sitter-navi = "0.2.2"

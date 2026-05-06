@@ -4,7 +4,7 @@ use strum_macros::EnumIter;
 use tracing::{error, info, warn};
 
 /// Network monitoring mode for Qianlier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, EnumIter)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, EnumIter)]
 #[serde(rename_all = "snake_case")]
 pub enum NetworkMode {
     /// Pcap device capture mode

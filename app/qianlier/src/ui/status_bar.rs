@@ -7,7 +7,7 @@ use settings::DaoSettings;
 
 use crate::{
     model::session_store::SessionStore,
-    service::{proxy::ProxyService, NetworkMode, Service},
+    service::{NetworkMode, Service},
 };
 
 pub const STATUS_BAR_HEIGHT: gpui::Pixels = px(28.);
@@ -47,7 +47,7 @@ impl Focusable for StatusBar {
 impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let session_count = SessionStore::global(cx).len();
-        let is_running = ProxyService::global(cx).is_running() || Service::global(cx).is_active;
+        let is_running = Service::global(cx).is_running() || Service::global(cx).is_active;
         let mode = DaoSettings::global(cx).network_mode;
 
         let count_str = if session_count == 0 {

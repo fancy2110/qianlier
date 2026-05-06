@@ -110,7 +110,6 @@ impl Render for SessionPanel {
         let view = cx.entity();
         v_flex()
             .track_focus(&self.focus_handle)
-            // .on_action(cx.listener(Self::selected_session))
             .size_full()
             .child(
                 tree::tree(

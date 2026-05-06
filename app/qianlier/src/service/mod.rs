@@ -1,41 +1,73 @@
-use std::sync::Arc;
+use std::collections::HashMap;
 
 use gpui::{App, Global};
 use settings::DaoSettings;
+use tokio::sync::broadcast;
 use tracing::{debug, error, info};
 
-use crate::service::{core::CoreService, device::DeviceInfo, proxy::ProxyService};
+use crate::service::{
+    agent::NetAgent,
+    agent_registry::{AgentEntry, AgentFactory},
+    device::{DeviceEvent, DeviceInfo},
+    filter::FilterConfig,
+    traffic::TrafficRecord,
+};
 
+pub mod agent;
+pub(crate) mod agent_registry;
 pub mod capture_context;
 pub mod capture_source;
-pub mod core;
-pub mod device;
-pub mod proxy;
+pub(crate) mod device;
+mod filter;
+pub(crate) mod pcap;
+pub(crate) mod proxy;
+mod traffic;
+mod vpn;
 
 pub use settings::NetworkMode;
 
-#[derive(Debug, Clone)]
-pub enum Message {
-    Init,            //initialize command for system
-    Connect(String), //connect to a device
-    Disconnect,      //disconnect from a device
-    Refresh,         //refresh the device list
-}
-
 pub struct Service {
-    // Service fields
     pub is_active: bool,
-    service: Arc<CoreService>,
+    current_mode: NetworkMode,
+    agents: HashMap<NetworkMode, Box<dyn NetAgent>>,
+    factories: HashMap<NetworkMode, AgentFactory>,
+    device_tx: broadcast::Sender<DeviceEvent>,
+    traffic_tx: broadcast::Sender<TrafficRecord>,
+    filter_config: FilterConfig,
+    rt: tokio::runtime::Runtime,
 }
 
 impl Global for Service {}
 
 impl Service {
     pub fn init(cx: &mut App) {
-        let _core = CoreService::init();
-        ProxyService::init(cx);
-        let service = Self::new(_core);
+        let (device_tx, _) = broadcast::channel(64);
+        let (traffic_tx, _) = broadcast::channel(64);
+
+        let rt =
+            tokio::runtime::Runtime::new().expect("failed to create device bridge tokio runtime");
+
+        let mut service = Self {
+            is_active: false,
+            current_mode: DaoSettings::global(cx).network_mode,
+            agents: HashMap::new(),
+            factories: HashMap::new(),
+            device_tx,
+            traffic_tx,
+            filter_config: FilterConfig::default(),
+            rt: rt,
+        };
+
+        for entry in inventory::iter::<AgentEntry> {
+            service.register_factory(entry.mode, entry.factory);
+        }
+
         cx.set_global::<Service>(service);
+    }
+
+    /// Registers a factory for creating agents for the given network mode.
+    fn register_factory(&mut self, mode: NetworkMode, factory: AgentFactory) {
+        self.factories.insert(mode, factory);
     }
 
     pub fn global(cx: &App) -> &Self {
@@ -46,29 +78,45 @@ impl Service {
         cx.global_mut::<Self>()
     }
 
-    fn new(service: Arc<CoreService>) -> Self {
-        Self {
-            is_active: false,
-            service,
-        }
+    pub fn observe_devices(&self) -> broadcast::Receiver<DeviceEvent> {
+        return self.device_tx.subscribe();
     }
 
-    pub fn send(&self, _message: Message) {
-        // if let Err(err) = self.tx.send(message) {
-        //     error!("Failed to send message: {}", err);
-        // }
+    pub fn subscribe(&self) -> broadcast::Receiver<TrafficRecord> {
+        return self.traffic_tx.subscribe();
     }
 
     pub fn all_devices(&self) -> Vec<DeviceInfo> {
-        let Ok(devices) = self.service.devices.lock() else {
-            return Vec::new();
-        };
+        self.agent().map(|a| a.all_devices()).unwrap_or_default()
+    }
 
-        devices.as_slice().to_vec()
+    pub fn set_filter(&mut self, config: FilterConfig) {
+        self.filter_config = config;
+    }
+
+    pub fn current_mode(&self) -> NetworkMode {
+        self.current_mode
+    }
+
+    fn agent(&self) -> Option<&dyn NetAgent> {
+        self.agents.get(&self.current_mode).map(|b| b.as_ref())
+    }
+
+    fn require_agent(&mut self, dao: &DaoSettings) -> &mut dyn NetAgent {
+        self.agents
+            .entry(self.current_mode)
+            .or_insert_with(|| {
+                self.factories
+                    .get(&self.current_mode)
+                    .expect("missing factory for network mode")(Some(dao))
+            })
+            .as_mut()
     }
 
     pub fn set_target_device(&mut self, device: Option<DeviceInfo>) {
-        self.service.set_target_device(device);
+        if let Some(agent) = self.agents.get_mut(&self.current_mode) {
+            agent.set_target_device(device);
+        }
     }
 
     pub fn connect(cx: &mut App) {
@@ -79,43 +127,36 @@ impl Service {
             Self::disconnect(cx);
         }
 
+        let dao = DaoSettings::global(cx).clone();
+
+        let service = Service::global_mut(cx);
+
+        service.current_mode = mode;
         info!("Connecting with network mode: {}", mode);
 
-        match mode {
-            NetworkMode::Proxy => {
-                let dao = DaoSettings::global(cx);
-                let config = ::proxy::ProxyConfig::builder()
-                    .http_port(dao.http_port.unwrap_or(8080))
-                    .https_port(dao.https_port.unwrap_or(8443))
-                    .keepalive(dao.keepalive)
-                    .sni_consistency(dao.sni_consistency)
-                    .max_clients(dao.max_clients)
-                    .max_concurrent_streams(dao.max_concurrent_streams)
-                    .capture_body(dao.capture_body)
-                    .max_body_capture_size(dao.max_body_capture_size)
-                    .build();
+        service.connect_inner(&dao);
+        service.is_active = true;
+    }
 
-                let start_result = ProxyService::global_mut(cx).start(config);
-                match start_result {
-                    Ok(()) => {
-                        Service::global_mut(cx).is_active = true;
-                        debug!("Proxy service started");
-                    }
-                    Err(err) => {
-                        error!("Failed to start proxy service: {}", err);
-                    }
-                }
-            }
-            NetworkMode::Pcap => {
-                let service = Service::global_mut(cx);
-                service.is_active = true;
-                if let Err(err) = service.service.connect() {
-                    error!("Failed to connect pcap: {}", err);
-                }
-                debug!("Pcap capture started");
-            }
+    fn connect_inner(&mut self, dao: &DaoSettings) {
+        let service_tx = self.device_tx.clone();
+        let handle = self.rt.handle().clone();
 
-            NetworkMode::Vpn => {}
+        let agent = self.require_agent(dao);
+
+        let mut agent_rx = agent.observe_devices();
+        std::thread::spawn(move || {
+            handle.block_on(async move {
+                while let Ok(event) = agent_rx.recv().await {
+                    let _ = service_tx.send(event);
+                }
+            });
+        });
+
+        if let Err(err) = agent.start() {
+            error!("Failed to start {} agent: {}", agent.name(), err);
+        } else {
+            info!("{} agent started", agent.name());
         }
     }
 
@@ -124,21 +165,21 @@ impl Service {
             return;
         }
 
-        let mode = DaoSettings::global(cx).network_mode;
+        let service = Service::global_mut(cx);
+        service.disconnect_inner();
+        service.is_active = false;
+    }
+
+    fn disconnect_inner(&mut self) {
+        let mode = self.current_mode;
         info!("Disconnecting from mode: {}", mode);
 
-        match mode {
-            NetworkMode::Proxy => {
-                ProxyService::global_mut(cx).stop();
-            }
-            NetworkMode::Pcap => {
-                let service = Service::global_mut(cx);
-                service.service.disconnect();
-            }
-            NetworkMode::Vpn => {}
+        if let Some(agent) = self.agents.get_mut(&mode) {
+            agent.stop();
         }
+    }
 
-        Service::global_mut(cx).is_active = false;
-        debug!("Service disconnected");
+    pub fn is_running(&self) -> bool {
+        self.agent().map(|a| a.is_running()).unwrap_or(false)
     }
 }

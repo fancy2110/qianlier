@@ -25,21 +25,12 @@ use crate::{
 #[action(namespace = story, no_json)]
 pub struct SelectNetworkMode(NetworkMode);
 
-#[derive(Debug, Clone)]
-pub enum TitleBarEvent {
-    Connect,
-    Disconnect,
-    Close,
-}
-
 pub struct AppTitleBar {
     font_size_selector: Entity<FontSizeSelector>,
     service_switch: Entity<ServiceSwitch>,
     network_mode_selector: Entity<NetworkModeSelector>,
     _subscriptions: Vec<Subscription>,
 }
-
-impl EventEmitter<TitleBarEvent> for AppTitleBar {}
 
 use rust_i18n::t;
 

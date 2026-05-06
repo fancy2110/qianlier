@@ -26,8 +26,12 @@ pub enum CaptureContext {
 impl CaptureContext {
     pub fn from_source(source: &CaptureSource, save_file: Option<String>) -> Result<Self, Error> {
         match source {
-            CaptureSource::Device(device) => {
-                let inactive = Capture::from_device(device.clone())?;
+            CaptureSource::Device(device_info) => {
+                let pcap_dev = device_info
+                    .clone()
+                    .into_pcap()
+                    .ok_or_else(|| anyhow::anyhow!("Not a pcap device"))?;
+                let inactive = Capture::from_device(pcap_dev)?;
                 let cap = inactive
                     .promisc(true)
                     .buffer_size(2_000_000)
@@ -40,7 +44,7 @@ impl CaptureContext {
                     .timeout(150)
                     .open()?;
                 Ok(CaptureContext::Live(Live {
-                    cap: cap,
+                    cap,
                     save_file: None,
                 }))
             }

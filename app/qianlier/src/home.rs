@@ -9,8 +9,7 @@ use gpui_component::{
 };
 
 use crate::{
-    service::Service,
-    title_bar::{AppTitleBar, TitleBarEvent},
+    title_bar::AppTitleBar,
     ui::{
         content::ContentPanel,
         session_list_panel::{SessionPanel, SessionPanelEvent},
@@ -39,23 +38,6 @@ impl Home {
         let status_bar = StatusBar::view(window, cx);
         let content_panel = ContentPanel::view(window, cx);
 
-        let titlebar_subscription = cx.subscribe(
-            &title_bar,
-            |_this, _emitter, event: &TitleBarEvent, cx| match event {
-                TitleBarEvent::Connect => {
-                    Service::connect(cx);
-                    tracing::info!("Home received TitleBarEvent::Connect");
-                }
-                TitleBarEvent::Disconnect => {
-                    Service::disconnect(cx);
-                    tracing::info!("Home received TitleBarEvent::Disconnect");
-                }
-                TitleBarEvent::Close => {
-                    tracing::info!("Home received TitleBarEvent::Close");
-                }
-            },
-        );
-
         let session_subscription = cx.subscribe(&session_panel, {
             let content_panel = content_panel.clone();
             move |_this, _emitter, event: &SessionPanelEvent, cx| match event {
@@ -75,7 +57,7 @@ impl Home {
             content_panel,
             status_bar,
             focus_handle,
-            _subscriptions: vec![session_subscription, titlebar_subscription],
+            _subscriptions: vec![session_subscription],
         }
     }
 

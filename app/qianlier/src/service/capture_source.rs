@@ -2,8 +2,6 @@ use std::net::SocketAddr;
 
 use crate::service::device::DeviceInfo;
 
-/// Capture source
-/// include http/tcp proxy or local device capture data
 #[derive(Clone)]
 pub enum CaptureSource {
     Device(DeviceInfo),
@@ -58,7 +56,7 @@ impl CaptureSource {
 impl std::fmt::Display for CaptureSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CaptureSource::Device(device) => write!(f, "Device: {}", device.name),
+            CaptureSource::Device(device) => write!(f, "{}", device),
             CaptureSource::Proxy(proxy) => write!(f, "Proxy[{}]", proxy.addr),
             CaptureSource::File(file) => write!(f, "File[{}]", file.path),
             CaptureSource::None => write!(f, "None"),
