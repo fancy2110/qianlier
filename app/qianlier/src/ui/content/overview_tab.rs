@@ -1,29 +1,29 @@
 use std::rc::Rc;
 
-use crate::model::Session;
+use crate::model::traffic::TrafficRecord;
 use gpui::{
-    self, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement,
-    ParentElement, Render, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px,
+    self, div, prelude::FluentBuilder as _, px, App, AppContext, Context, Entity, FocusHandle,
+    Focusable, FontWeight, Hsla, IntoElement, ParentElement, Render, SharedString, Styled, Window,
 };
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 
 pub(super) struct OverviewPanel {
     focus_handle: FocusHandle,
-    session: Option<Rc<Session>>,
+    record: Option<Rc<TrafficRecord>>,
 }
 
 impl OverviewPanel {
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
-            session: None,
+            record: None,
         }
     }
     pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| Self::new(window, cx))
     }
-    pub fn set_session(&mut self, session: Rc<Session>) {
-        self.session = Some(session);
+    pub fn set_record(&mut self, record: Rc<TrafficRecord>) {
+        self.record = Some(record);
     }
 }
 
@@ -35,7 +35,7 @@ impl Focusable for OverviewPanel {
 
 impl Render for OverviewPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let record = self.session.as_ref().and_then(|s| s.traffic_record());
+        let record = self.record.as_ref().and_then(|r| r.as_proxy());
 
         let method = record.map(|r| r.request.method.clone()).unwrap_or_default();
         let path = record
@@ -88,7 +88,7 @@ impl Render for OverviewPanel {
         );
 
         let has_failure = code.map(|c| c >= 400).unwrap_or(false);
-        let connection_ok = self.session.is_some();
+        let connection_ok = self.record.is_some();
 
         let sc = code.unwrap_or(0);
         let status_str = SharedString::from(if sc > 0 {

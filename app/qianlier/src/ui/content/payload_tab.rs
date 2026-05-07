@@ -1,16 +1,14 @@
 use std::rc::Rc;
 
+use crate::model::traffic::TrafficRecord;
 use gpui::*;
-use gpui::{App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable, div, px};
+use gpui::{div, px, App, AppContext, ClickEvent, Context, Entity, FocusHandle, Focusable};
 use gpui_component::{
-    ActiveTheme as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex, v_flex, ActiveTheme as _,
 };
 
-use crate::model::Session;
-
-use super::content_viewer::{ContentViewer, FormattedContent, render_formatted_content};
+use super::content_viewer::{render_formatted_content, ContentViewer, FormattedContent};
 
 #[derive(Debug, Clone, PartialEq)]
 enum ViewerMode {
@@ -21,7 +19,7 @@ enum ViewerMode {
 
 pub struct PayloadPanel {
     focus_handle: FocusHandle,
-    session: Option<Rc<Session>>,
+    record: Option<Rc<TrafficRecord>>,
     request_viewer: Option<ContentViewer>,
     response_viewer: Option<ContentViewer>,
     response_viewer_mode: ViewerMode,
@@ -31,7 +29,7 @@ impl PayloadPanel {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
-            session: None,
+            record: None,
             request_viewer: None,
             response_viewer: None,
             response_viewer_mode: ViewerMode::Auto,
@@ -42,16 +40,16 @@ impl PayloadPanel {
         cx.new(|cx| Self::new(window, cx))
     }
 
-    pub fn set_session(&mut self, session: Rc<Session>) {
-        self.session = Some(session);
+    pub fn set_record(&mut self, record: Rc<TrafficRecord>) {
+        self.record = Some(record);
         self.rebuild_viewers();
     }
 
     fn rebuild_viewers(&mut self) {
         self.request_viewer = None;
         self.response_viewer = None;
-        if let Some(s) = &self.session {
-            if let Session::Traffic(r) = s.as_ref() {
+        if let Some(record) = &self.record {
+            if let Some(r) = record.as_proxy() {
                 if let Some(body) = &r.request.body {
                     self.request_viewer = Some(ContentViewer::new(
                         &body_to_bytes(&body.content),
@@ -172,7 +170,7 @@ fn body_to_bytes(content: &proxy::BodyContent) -> Vec<u8> {
     match content {
         proxy::BodyContent::Text(t) => t.as_bytes().to_vec(),
         proxy::BodyContent::Base64(s) => {
-            use base64::{Engine, engine::general_purpose::STANDARD};
+            use base64::{engine::general_purpose::STANDARD, Engine};
             STANDARD.decode(s).unwrap_or_default()
         }
         proxy::BodyContent::Binary(b) => b.clone(),

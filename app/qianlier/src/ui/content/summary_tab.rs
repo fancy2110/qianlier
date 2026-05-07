@@ -6,25 +6,25 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use crate::model::Session;
+use crate::model::traffic::TrafficRecord;
 
 pub(super) struct SummaryPanel {
     focus_handle: FocusHandle,
-    session: Option<Rc<Session>>,
+    record: Option<Rc<TrafficRecord>>,
 }
 
 impl SummaryPanel {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
-            session: None,
+            record: None,
         }
     }
     pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| Self::new(window, cx))
     }
-    pub fn set_session(&mut self, session: Rc<Session>) {
-        self.session = Some(session);
+    pub fn set_record(&mut self, record: Rc<TrafficRecord>) {
+        self.record = Some(record);
     }
 }
 
@@ -36,7 +36,7 @@ impl Focusable for SummaryPanel {
 
 impl Render for SummaryPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let record = self.session.as_ref().and_then(|s| s.traffic_record());
+        let record = self.record.as_ref().and_then(|r| r.as_proxy());
         v_flex()
             .p_4()
             .size_full()

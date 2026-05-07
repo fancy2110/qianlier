@@ -1,77 +1,93 @@
-use std::{ops::Range, rc::Rc};
+use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Div, Edges, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollStrategy, Size, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px, size,
+    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Div, Edges,
+    Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Render, ScrollStrategy, Size, Styled, Subscription, Window,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, Selectable, Sizable, StyledExt, VirtualListScrollHandle,
     button::{Button, ButtonGroup, ButtonVariants},
     divider::Divider,
     h_flex,
     list::{List, ListItem, ListState},
     scroll::{Scrollbar, ScrollbarAxis},
     tree::{self, TreeItem, TreeState},
-    v_flex, v_virtual_list,
+    v_flex, v_virtual_list, ActiveTheme as _, Icon, Selectable, Sizable, StyledExt,
+    VirtualListScrollHandle,
 };
 use icons::IconName;
 
 use crate::{
-    model::Session,
-    ui::{device_list::ModePanel, session_list::SessionList},
+    model::traffic::TrafficRecord,
+    model::traffic::TrafficStore,
+    service::Service,
+    ui::{device_list::ModePanel, session_list::TrafficList},
 };
 
-/// SessionPanel is a panel that displays a list of sessions.
-/// include the basic functionality of a panel.
-/// 1. show the list of sessions
-/// 2. allow user filt session with keyword
-
 #[derive(Debug, Clone)]
-pub enum SessionPanelEvent {
-    Selected(Rc<Session>),
+pub enum TrafficPanelEvent {
+    Selected(Rc<TrafficRecord>),
 }
 
-pub struct SessionPanel {
+pub struct TrafficPanel {
     focus_handle: FocusHandle,
     tree_state: Entity<TreeState>,
     items: Vec<TreeItem>,
-    session_list: Entity<ListState<SessionList>>,
+    record_list: Entity<ListState<TrafficList>>,
     mode_panel: Entity<ModePanel>,
-    selected_session: Option<Rc<Session>>,
+    selected_record: Option<Rc<TrafficRecord>>,
     _subscriptions: Vec<Subscription>,
+    _traffic_task: gpui::Task<()>,
 }
 
-impl EventEmitter<SessionPanelEvent> for SessionPanel {}
+impl EventEmitter<TrafficPanelEvent> for TrafficPanel {}
 
 const ITEM_SIZE: Size<Pixels> = size(px(100.), px(30.));
 
-impl SessionPanel {
+impl TrafficPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let items = (0..5000)
-            .map(|i| {
-                Rc::new(Session::Http {
-                    title: format!("Item {}", i),
-                })
-            })
-            .collect::<Vec<_>>();
+        let store = TrafficStore::global(cx);
+        let records: Vec<Rc<TrafficRecord>> = store.records().to_vec();
+        let items = Self::build_items_from_records(&records);
 
-        let delegate = SessionList::new(vec![], items);
-        // delegate.extend_more(100);
-
-        let session_list = cx.new(|cx| ListState::new(delegate, window, cx));
+        let delegate = TrafficList::new(vec![], records);
+        let record_list = cx.new(|cx| ListState::new(delegate, window, cx));
         let tree_state = cx.new(|cx| TreeState::new(cx));
 
-        Self::load_sessions(tree_state.clone(), cx);
+        let mut subscriptions = Vec::new();
+
+        let store_sub = cx.observe_global::<TrafficStore>(move |this: &mut TrafficPanel, cx| {
+            let store = TrafficStore::global(cx);
+            let records: Vec<Rc<TrafficRecord>> = store.records().to_vec();
+            this.items = Self::build_items_from_records(&records);
+            cx.notify();
+        });
+        subscriptions.push(store_sub);
+
+        let mut traffic_rx = Service::global(cx).subscribe();
+        let traffic_task = cx.spawn(
+            async move |weak_self: gpui::WeakEntity<TrafficPanel>, cx: &mut gpui::AsyncApp| {
+                while let Ok(record) = traffic_rx.recv().await {
+                    if let Some(this) = weak_self.upgrade() {
+                        _ = this.update(cx, |_this, cx| {
+                            let store = TrafficStore::global_mut(cx);
+                            store.add_traffic_record(record);
+                            cx.notify();
+                        });
+                    }
+                }
+            },
+        );
 
         Self {
             tree_state,
-            items: vec![],
+            items,
             focus_handle: cx.focus_handle(),
-            session_list,
+            record_list,
             mode_panel: cx.new(|cx| ModePanel::new(window, cx)),
-            selected_session: None,
-            _subscriptions: vec![],
+            selected_record: None,
+            _subscriptions: subscriptions,
+            _traffic_task: traffic_task,
         }
     }
 
@@ -79,29 +95,26 @@ impl SessionPanel {
         cx.new(|cx| Self::new(window, cx))
     }
 
-    fn load_sessions(state: Entity<TreeState>, cx: &mut Context<Self>) {
-        cx.spawn(async move |weak_self, cx| {
-            let items = build_file_items(100, true);
-            _ = state.update(cx, |state, cx| {
-                state.set_items(items.clone(), cx);
-            });
-
-            _ = weak_self.update(cx, |this, cx| {
-                this.items = items;
-                cx.notify();
+    fn build_items_from_records(records: &[Rc<TrafficRecord>]) -> Vec<TreeItem> {
+        records
+            .iter()
+            .enumerate()
+            .map(|(i, record)| {
+                let id = format!("record_{}", i);
+                let title = record.title().to_string();
+                TreeItem::new(id, title)
             })
-        })
-        .detach();
+            .collect()
     }
 }
 
-impl Focusable for SessionPanel {
+impl Focusable for TrafficPanel {
     fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
         self.focus_handle.clone()
     }
 }
 
-impl Render for SessionPanel {
+impl Render for TrafficPanel {
     fn render(
         &mut self,
         _: &mut gpui::Window,
@@ -118,7 +131,6 @@ impl Render for SessionPanel {
                         view.update(cx, |_, cx| {
                             let item = entry.item();
                             let icon: Option<IconName> = if !entry.is_folder() {
-                                // Some(IconName::Slash)
                                 None
                             } else if entry.depth() == 0 {
                                 Some(IconName::Globe)
@@ -152,23 +164,4 @@ impl Render for SessionPanel {
             )
             .child(self.mode_panel.clone())
     }
-}
-
-///构建测试数据
-fn build_file_items(count: i32, with_child: bool) -> Vec<TreeItem> {
-    let mut items = Vec::new();
-
-    for index in 0..count {
-        let id = format!("item_{}", index);
-        let title = format!("Item {}", index);
-        let item = TreeItem::new(id, title);
-        let item = if with_child {
-            item.children(build_file_items(50, false))
-        } else {
-            item
-        };
-        items.push(item);
-    }
-
-    items
 }

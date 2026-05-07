@@ -1,29 +1,29 @@
 use std::rc::Rc;
 
-use crate::model::Session;
+use crate::model::traffic::TrafficRecord;
 use gpui::{
-    self, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement,
-    ParentElement, Render, SharedString, Styled, Window, div, px,
+    self, div, px, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
+    IntoElement, ParentElement, Render, SharedString, Styled, Window,
 };
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 
 pub(super) struct ChartPanel {
     focus_handle: FocusHandle,
-    session: Option<Rc<Session>>,
+    record: Option<Rc<TrafficRecord>>,
 }
 
 impl ChartPanel {
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
-            session: None,
+            record: None,
         }
     }
     pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| Self::new(window, cx))
     }
-    pub fn set_session(&mut self, session: Rc<Session>) {
-        self.session = Some(session);
+    pub fn set_record(&mut self, record: Rc<TrafficRecord>) {
+        self.record = Some(record);
     }
 }
 
@@ -93,7 +93,7 @@ fn tbar(
 
 impl Render for ChartPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let record = self.session.as_ref().and_then(|s| s.traffic_record());
+        let record = self.record.as_ref().and_then(|r| r.as_proxy());
 
         let timing = record.map(|r| &r.timing);
         let total_ms = timing.and_then(|t| t.total_duration_ms).unwrap_or(0);
@@ -150,8 +150,14 @@ impl Render for ChartPanel {
 
                 if request_ms > 0 {
                     items.push(
-                        tbar("Connect / DNS", connect_ms, total_ms, cx.theme().warning, cx)
-                            .into_any_element(),
+                        tbar(
+                            "Connect / DNS",
+                            connect_ms,
+                            total_ms,
+                            cx.theme().warning,
+                            cx,
+                        )
+                        .into_any_element(),
                     );
                 }
 
@@ -214,8 +220,14 @@ impl Render for ChartPanel {
                 );
 
                 items.push(
-                    tbar("→ DNS/Connect", connect_est, total_ms, cx.theme().warning, cx)
-                        .into_any_element(),
+                    tbar(
+                        "→ DNS/Connect",
+                        connect_est,
+                        total_ms,
+                        cx.theme().warning,
+                        cx,
+                    )
+                    .into_any_element(),
                 );
                 items.push(
                     tbar("→ Request Send", request_est, total_ms, cx.theme().info, cx)
@@ -303,19 +315,15 @@ impl Render for ChartPanel {
                     .text_color(cx.theme().foreground)
                     .child("Request Timing Chart"),
             )
-            .child(
-                v_flex()
-                    .gap_4()
-                    .children(if has_timing {
-                        items
-                    } else {
-                        vec![div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("No timing data available for this session")
-                            .into_any_element()]
-                    }),
-            )
+            .child(v_flex().gap_4().children(if has_timing {
+                items
+            } else {
+                vec![div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No timing data available for this session")
+                    .into_any_element()]
+            }))
     }
 }
 

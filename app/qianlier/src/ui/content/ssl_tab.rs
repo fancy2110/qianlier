@@ -3,21 +3,21 @@ use std::rc::Rc;
 use gpui::{self, div, prelude::FluentBuilder as _, px, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement, ParentElement, Render, SharedString, Styled, Window};
 use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 
-use crate::model::Session;
+use crate::model::traffic::TrafficRecord;
 
 pub(super) struct SslPanel {
     focus_handle: FocusHandle,
-    session: Option<Rc<Session>>,
+    record: Option<Rc<TrafficRecord>>,
 }
 
 impl SslPanel {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { focus_handle: cx.focus_handle(), session: None }
+        Self { focus_handle: cx.focus_handle(), record: None }
     }
     pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| Self::new(window, cx))
     }
-    pub fn set_session(&mut self, session: Rc<Session>) { self.session = Some(session); }
+    pub fn set_record(&mut self, record: Rc<TrafficRecord>) { self.record = Some(record); }
 }
 
 impl Focusable for SslPanel {
@@ -40,7 +40,7 @@ fn section_header(title: &str, cx: &Context<SslPanel>) -> impl IntoElement {
 
 impl Render for SslPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let record = self.session.as_ref().and_then(|s| s.traffic_record());
+        let record = self.record.as_ref().and_then(|r| r.as_proxy());
 
         let tls_enabled = record.map(|r| r.metadata.tls_enabled).unwrap_or(false);
         let tls_version = record.and_then(|r| r.metadata.tls_version.clone()).unwrap_or_else(|| "—".to_string());

@@ -3,33 +3,33 @@ use std::rc::Rc;
 use gpui::{ElementId, IntoElement, ParentElement, RenderOnce, Styled, div};
 use gpui_component::{ActiveTheme, IndexPath, Selectable, list::ListItem};
 
-use crate::model::Session;
+use crate::model::traffic::TrafficRecord;
 
 #[derive(IntoElement)]
-pub struct SessionItem {
-    session: Rc<Session>,
+pub struct TrafficItem {
+    record: Rc<TrafficRecord>,
     base: ListItem,
     ix: IndexPath,
     selected: bool,
 }
 
-impl SessionItem {
+impl TrafficItem {
     pub(super) fn new(
         id: impl Into<ElementId>,
-        session: Rc<Session>,
+        record: Rc<TrafficRecord>,
         ix: IndexPath,
         selected: bool,
     ) -> Self {
         Self {
-            session,
+            record,
             base: ListItem::new(id),
-            ix: ix,
-            selected: selected,
+            ix,
+            selected,
         }
     }
 }
 
-impl Selectable for SessionItem {
+impl Selectable for TrafficItem {
     fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
@@ -40,22 +40,18 @@ impl Selectable for SessionItem {
     }
 }
 
-impl RenderOnce for SessionItem {
+impl RenderOnce for TrafficItem {
     fn render(self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
-        let session = self.session.as_ref();
-        let title = match session {
-            Session::Http { title } => title.clone(),
-            Session::Traffic(record) => {
-                let status = record
-                    .response
-                    .as_ref()
-                    .map(|r| r.status_code.to_string())
-                    .unwrap_or_else(|| "…".to_string());
-                let host = record.request.host.as_deref().unwrap_or("-");
-                format!("{} {} [{}]", record.request.method, host, status)
-            }
-            Session::Tcp => "Tcp".to_string(),
-            Session::Udp => "Udp".to_string(),
+        let title = if let Some(r) = self.record.as_proxy() {
+            let status = r
+                .response
+                .as_ref()
+                .map(|resp| resp.status_code.to_string())
+                .unwrap_or_else(|| "…".to_string());
+            let host = r.request.host.as_deref().unwrap_or("-");
+            format!("{} {} [{}]", r.request.method, host, status)
+        } else {
+            self.record.title().to_string()
         };
         let bg = if self.is_selected() {
             cx.theme().secondary_active

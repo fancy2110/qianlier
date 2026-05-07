@@ -12,14 +12,14 @@ use crate::{
     title_bar::AppTitleBar,
     ui::{
         content::ContentPanel,
-        session_list_panel::{SessionPanel, SessionPanelEvent},
+        session_list_panel::{TrafficPanel, TrafficPanelEvent},
         status_bar::StatusBar,
     },
 };
 /// App主页, 包含整个App的主要框架
 pub struct Home {
     title_bar: Entity<AppTitleBar>,
-    session_panel: Entity<SessionPanel>,
+    session_panel: Entity<TrafficPanel>,
     content_panel: Entity<ContentPanel>,
     status_bar: Entity<StatusBar>,
     pub focus_handle: gpui::FocusHandle,
@@ -34,17 +34,17 @@ impl Home {
     ) -> Self {
         let title_bar = cx.new(|cx| AppTitleBar::new(title, window, cx));
 
-        let session_panel = SessionPanel::view(window, cx);
+        let session_panel = TrafficPanel::view(window, cx);
         let status_bar = StatusBar::view(window, cx);
         let content_panel = ContentPanel::view(window, cx);
 
         let session_subscription = cx.subscribe(&session_panel, {
             let content_panel = content_panel.clone();
-            move |_this, _emitter, event: &SessionPanelEvent, cx| match event {
-                SessionPanelEvent::Selected(session) => {
-                    let session = session.clone();
+            move |_this, _emitter, event: &TrafficPanelEvent, cx| match event {
+                TrafficPanelEvent::Selected(record) => {
+                    let record = record.clone();
                     content_panel.update(cx, |panel, cx| {
-                        panel.set_session(session, cx);
+                        panel.set_record(record, cx);
                     });
                 }
             }

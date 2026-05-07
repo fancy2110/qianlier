@@ -1,55 +1,44 @@
 use std::rc::Rc;
 
 use gpui::{Context, Window};
-use gpui_component::{
-    IndexPath,
-    list::{ListDelegate, ListState},
-};
+use gpui_component::{IndexPath, list::{ListDelegate, ListState}};
 
 use crate::{
-    model::{Host, Session},
-    ui::session_item::SessionItem,
+    model::{Host, traffic::TrafficRecord},
+    ui::session_item::TrafficItem,
 };
 
-pub struct Filter {
-    // Implement filter logic here
-}
+pub struct Filter {}
 
-pub struct SessionList {
+pub struct TrafficList {
     _hosts: Vec<Host>,
-    // original sessions include all http/tcp/udp etc connections
-    _sessions: Vec<Rc<Session>>,
-    // matched session with filter
-    _matched_sessions: Vec<Rc<Session>>,
-    // selected session, should show details about it in the right panel
+    _records: Vec<Rc<TrafficRecord>>,
+    _matched_records: Vec<Rc<TrafficRecord>>,
     selected_index: Option<IndexPath>,
-    // filter for session list
     filter: Option<Filter>,
 }
 
-impl SessionList {
-    // Implement methods here
-    pub fn new(_hosts: Vec<Host>, _sessions: Vec<Rc<Session>>) -> Self {
+impl TrafficList {
+    pub fn new(_hosts: Vec<Host>, _records: Vec<Rc<TrafficRecord>>) -> Self {
         Self {
             _hosts,
-            _sessions: _sessions.clone(),
-            _matched_sessions: _sessions,
+            _records: _records.clone(),
+            _matched_records: _records,
             selected_index: None,
             filter: None,
         }
     }
 }
 
-impl ListDelegate for SessionList {
-    type Item = SessionItem;
+impl ListDelegate for TrafficList {
+    type Item = TrafficItem;
 
     fn sections_count(&self, _cx: &gpui::App) -> usize {
-        // self._hosts.len()
         1
     }
 
     fn items_count(&self, _section: usize, _cx: &gpui::App) -> usize {
-        self._matched_sessions.len()
+        self._matched_records.len()
     }
 
     fn render_item(
@@ -59,8 +48,8 @@ impl ListDelegate for SessionList {
         _cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let selected = Some(ix) == self.selected_index;
-        if let Some(session) = self._matched_sessions.get(ix.row) {
-            return Some(SessionItem::new(ix, session.clone(), ix, selected));
+        if let Some(record) = self._matched_records.get(ix.row) {
+            return Some(TrafficItem::new(ix, record.clone(), ix, selected));
         }
         None
     }

@@ -6,25 +6,25 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, v_flex};
 
-use crate::model::Session;
+use crate::model::traffic::TrafficRecord;
 
 pub(super) struct NotesPanel {
     focus_handle: FocusHandle,
-    session: Option<Rc<Session>>,
+    record: Option<Rc<TrafficRecord>>,
 }
 
 impl NotesPanel {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
-            session: None,
+            record: None,
         }
     }
     pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| Self::new(window, cx))
     }
-    pub fn set_session(&mut self, session: Rc<Session>) {
-        self.session = Some(session);
+    pub fn set_record(&mut self, record: Rc<TrafficRecord>) {
+        self.record = Some(record);
     }
 }
 

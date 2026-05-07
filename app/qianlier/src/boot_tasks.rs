@@ -2,8 +2,7 @@ use gpui::{App, KeyBinding};
 use task_graph::define_boot_task;
 
 use crate::{
-    APP_NAME, app_menus, log::init_logger, model::session_store::SessionStore, service::Service,
-    themes,
+    app_menus, log::init_logger, model::traffic::TrafficStore, service::Service, themes, APP_NAME,
 };
 
 pub const TASK_GPUI_COMPONENT: &str = "qianlier::gpui_component";
@@ -154,7 +153,7 @@ define_boot_task! {
     id: TASK_SESSION_STORE,
     dependencies: [TASK_SETTINGS],
     run: |cx: &mut App| {
-        SessionStore::init(cx);
+        TrafficStore::init(cx);
         None
     },
 }
@@ -163,7 +162,7 @@ define_boot_task! {
     id: TASK_MOCK_DATA,
     dependencies: [TASK_SESSION_STORE],
     run: |cx: &mut App| {
-        SessionStore::global_mut(cx).load_mock_data();
+        TrafficStore::global_mut(cx).load_mock_data();
         None
     },
 }

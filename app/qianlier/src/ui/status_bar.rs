@@ -6,7 +6,7 @@ use gpui_component::{h_flex, ActiveTheme as _};
 use settings::DaoSettings;
 
 use crate::{
-    model::session_store::SessionStore,
+    model::traffic::TrafficStore,
     service::{NetworkMode, Service},
 };
 
@@ -19,7 +19,7 @@ pub struct StatusBar {
 
 impl StatusBar {
     pub(crate) fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let store_sub = cx.observe_global::<SessionStore>(|_this: &mut StatusBar, cx| {
+        let store_sub = cx.observe_global::<TrafficStore>(|_this: &mut StatusBar, cx| {
             cx.notify();
         });
 
@@ -46,16 +46,16 @@ impl Focusable for StatusBar {
 
 impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let session_count = SessionStore::global(cx).len();
+        let record_count = TrafficStore::global(cx).len();
         let is_running = Service::global(cx).is_running() || Service::global(cx).is_active;
         let mode = DaoSettings::global(cx).network_mode;
 
-        let count_str = if session_count == 0 {
-            "No sessions".to_string()
-        } else if session_count == 1 {
-            "1 session".to_string()
+        let count_str = if record_count == 0 {
+            "No records".to_string()
+        } else if record_count == 1 {
+            "1 record".to_string()
         } else {
-            format!("{} sessions", session_count)
+            format!("{} records", record_count)
         };
 
         let (mode_label, status_text) = match mode {

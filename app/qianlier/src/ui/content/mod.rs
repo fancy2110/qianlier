@@ -8,7 +8,7 @@ use gpui::{
 use gpui_component::{h_flex, tab::TabBar, v_flex, ActiveTheme as _};
 
 use crate::{
-    model::Session,
+    model::traffic::TrafficRecord,
     ui::content::{
         chart_tab::ChartPanel, notes_tab::NotesPanel, overview_tab::OverviewPanel,
         payload_tab::PayloadPanel, ssl_tab::SslPanel, summary_tab::SummaryPanel,
@@ -53,7 +53,7 @@ pub struct ContentPanel {
     ssl_panel: Entity<SslPanel>,
     notes_panel: Entity<NotesPanel>,
     chart_panel: Entity<ChartPanel>,
-    session: Option<Rc<Session>>,
+    record: Option<Rc<TrafficRecord>>,
     active_tab_ix: usize,
 }
 
@@ -61,7 +61,7 @@ impl ContentPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
-            session: None,
+            record: None,
             tab_names: vec![
                 "Overview".into(),
                 "Payload".into(),
@@ -84,20 +84,20 @@ impl ContentPanel {
         cx.new(|cx| Self::new(window, cx))
     }
 
-    pub fn set_session(&mut self, session: Rc<Session>, cx: &mut Context<Self>) {
-        self.session = Some(session.clone());
+    pub fn set_record(&mut self, record: Rc<TrafficRecord>, cx: &mut Context<Self>) {
+        self.record = Some(record.clone());
         self.overview_panel
-            .update(cx, |panel, _cx| panel.set_session(session.clone()));
+            .update(cx, |panel, _cx| panel.set_record(record.clone()));
         self.payload_panel
-            .update(cx, |panel, _cx| panel.set_session(session.clone()));
+            .update(cx, |panel, _cx| panel.set_record(record.clone()));
         self.summary_panel
-            .update(cx, |panel, _cx| panel.set_session(session.clone()));
+            .update(cx, |panel, _cx| panel.set_record(record.clone()));
         self.ssl_panel
-            .update(cx, |panel, _cx| panel.set_session(session.clone()));
+            .update(cx, |panel, _cx| panel.set_record(record.clone()));
         self.notes_panel
-            .update(cx, |panel, _cx| panel.set_session(session.clone()));
+            .update(cx, |panel, _cx| panel.set_record(record.clone()));
         self.chart_panel
-            .update(cx, |panel, _cx| panel.set_session(session));
+            .update(cx, |panel, _cx| panel.set_record(record));
         cx.notify();
     }
 
@@ -106,13 +106,13 @@ impl ContentPanel {
         cx.notify();
     }
 
-    fn render_session_header(&self, cx: &Context<Self>) -> impl IntoElement {
-        match &self.session {
-            Some(session) => {
-                let method = session.method().to_string();
-                let title = session.title().to_string();
-                let code = session.status_code();
-                let protocol = session.protocol_name().to_string();
+    fn render_record_header(&self, cx: &Context<Self>) -> impl IntoElement {
+        match &self.record {
+            Some(record) => {
+                let method = record.method().to_string();
+                let title = record.title().to_string();
+                let code = record.status_code();
+                let protocol = record.protocol_name().to_string();
 
                 let mut header = h_flex()
                     .p_2()
@@ -174,7 +174,7 @@ impl ContentPanel {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Select a session to view details"),
+                        .child("Select a record to view details"),
                 ),
         }
     }
@@ -199,7 +199,7 @@ impl Render for ContentPanel {
         v_flex()
             .bg(cx.theme().accent)
             .w_full()
-            .child(self.render_session_header(cx))
+            .child(self.render_record_header(cx))
             .child(
                 TabBar::new("segmented")
                     .border_0()

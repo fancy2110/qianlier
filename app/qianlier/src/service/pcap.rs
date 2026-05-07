@@ -275,9 +275,14 @@ fn capture_loop_live(
         match live.cap.next_packet() {
             Ok(packet) => {
                 debug!("Captured packet: {} bytes from device", packet.data.len());
-                let mut record = TrafficRecord::new();
-                record.size = packet.data.len() as u64;
-                record.protocol = "TCP".into();
+                let record = TrafficRecord::Pcap {
+                    timestamp: chrono::Utc::now(),
+                    source: String::new(),
+                    destination: String::new(),
+                    protocol: "TCP".into(),
+                    size: packet.data.len() as u64,
+                    metadata: std::collections::HashMap::new(),
+                };
                 let _ = traffic_tx.send(record);
             }
             Err(pcap::Error::TimeoutExpired) => {
@@ -306,9 +311,14 @@ fn capture_loop_offline(
                     packet_count,
                     packet.data.len()
                 );
-                let mut record = TrafficRecord::new();
-                record.size = packet.data.len() as u64;
-                record.protocol = "TCP".into();
+                let record = TrafficRecord::Pcap {
+                    timestamp: chrono::Utc::now(),
+                    source: String::new(),
+                    destination: String::new(),
+                    protocol: "TCP".into(),
+                    size: packet.data.len() as u64,
+                    metadata: std::collections::HashMap::new(),
+                };
                 let _ = traffic_tx.send(record);
             }
             Err(pcap::Error::NoMorePackets) => {

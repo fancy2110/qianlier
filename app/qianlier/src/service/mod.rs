@@ -140,7 +140,9 @@ impl Service {
 
     fn connect_inner(&mut self, dao: &DaoSettings) {
         let service_tx = self.device_tx.clone();
+        let service_traffic_tx = self.traffic_tx.clone();
         let handle = self.rt.handle().clone();
+        let handle2 = self.rt.handle().clone();
 
         let agent = self.require_agent(dao);
 
@@ -149,6 +151,15 @@ impl Service {
             handle.block_on(async move {
                 while let Ok(event) = agent_rx.recv().await {
                     let _ = service_tx.send(event);
+                }
+            });
+        });
+
+        let mut agent_traffic_rx = agent.subscribe();
+        std::thread::spawn(move || {
+            handle2.block_on(async move {
+                while let Some(record) = agent_traffic_rx.recv().await {
+                    let _ = service_traffic_tx.send(record);
                 }
             });
         });

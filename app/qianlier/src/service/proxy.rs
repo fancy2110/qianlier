@@ -66,39 +66,7 @@ impl ProxyService {
     }
 
     fn convert_record(record: proxy::TrafficRecord) -> TrafficRecord {
-        let host = record
-            .request
-            .headers
-            .get("host")
-            .and_then(|v| v.first())
-            .cloned()
-            .or(record.request.host.clone());
-
-        let protocol = record
-            .request
-            .scheme
-            .as_deref()
-            .unwrap_or("http")
-            .to_uppercase();
-
-        let destination = format!(
-            "{}://{}{}",
-            record.request.scheme.as_deref().unwrap_or("http"),
-            host.as_deref().unwrap_or("unknown"),
-            record.request.path
-        );
-
-        TrafficRecord {
-            timestamp: chrono::Utc::now(),
-            source: record.metadata.client_addr.clone(),
-            destination,
-            protocol,
-            method: Some(record.request.method.clone()),
-            path: Some(record.request.path.clone()),
-            status_code: record.response.as_ref().map(|r| r.status_code),
-            size: 0,
-            metadata: std::collections::HashMap::new(),
-        }
+        TrafficRecord::Proxy(record)
     }
 }
 

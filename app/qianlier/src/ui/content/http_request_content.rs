@@ -2,17 +2,17 @@ use std::rc::Rc;
 
 use gpui::{ParentElement, Render, div};
 
-use crate::model::Session;
+use crate::model::traffic::TrafficRecord;
 
 // HttpRequestContent represents the content of an HTTP request.
 //
 pub struct HttpRequestContent {
-    session: Rc<Session>,
+    record: Rc<TrafficRecord>,
 }
 
 impl HttpRequestContent {
-    pub fn new(session: Rc<Session>) -> Self {
-        HttpRequestContent { session }
+    pub fn new(record: Rc<TrafficRecord>) -> Self {
+        HttpRequestContent { record }
     }
 }
 
