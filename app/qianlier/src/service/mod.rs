@@ -158,7 +158,7 @@ impl Service {
         let mut agent_traffic_rx = agent.subscribe();
         std::thread::spawn(move || {
             handle2.block_on(async move {
-                while let Some(record) = agent_traffic_rx.recv().await {
+                while let Ok(record) = agent_traffic_rx.recv().await {
                     let _ = service_traffic_tx.send(record);
                 }
             });

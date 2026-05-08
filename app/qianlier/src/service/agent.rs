@@ -1,6 +1,6 @@
 use anyhow::Result;
 use settings::NetworkMode;
-use tokio::sync::{broadcast, mpsc::Receiver};
+use tokio::sync::broadcast;
 
 use crate::service::{
     device::{DeviceEvent, DeviceInfo},
@@ -15,7 +15,7 @@ pub(crate) trait NetAgent: Send + Sync {
 
     fn is_running(&self) -> bool;
 
-    fn subscribe(&self) -> Receiver<TrafficRecord>;
+    fn subscribe(&self) -> broadcast::Receiver<TrafficRecord>;
 
     fn set_filter(&mut self, filter: FilterConfig);
 

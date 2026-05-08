@@ -2,10 +2,7 @@ use std::{collections::HashMap, sync::Mutex};
 
 use anyhow::Result;
 use settings::NetworkMode;
-use tokio::sync::{
-    broadcast,
-    mpsc::{self, Receiver},
-};
+use tokio::sync::broadcast;
 use tracing::info;
 
 use crate::{
@@ -20,8 +17,7 @@ use crate::{
 
 pub(crate) struct VpnService {
     running: bool,
-    traffic_rx: Receiver<TrafficRecord>,
-    _traffic_tx: mpsc::Sender<TrafficRecord>,
+    traffic_tx: broadcast::Sender<TrafficRecord>,
     device_cache: Mutex<HashMap<String, DeviceInfo>>,
     device_tx: broadcast::Sender<DeviceEvent>,
     target_device: Mutex<Option<DeviceInfo>>,
@@ -29,13 +25,12 @@ pub(crate) struct VpnService {
 
 impl VpnService {
     pub fn new() -> Self {
-        let (tx, rx) = mpsc::channel(256);
+        let (traffic_tx, _) = broadcast::channel(256);
         let (device_tx, _) = broadcast::channel(64);
 
         Self {
             running: false,
-            traffic_rx: rx,
-            _traffic_tx: tx,
+            traffic_tx,
             device_cache: Mutex::new(HashMap::new()),
             device_tx,
             target_device: Mutex::new(None),
@@ -89,8 +84,8 @@ impl NetAgent for VpnService {
         self.running
     }
 
-    fn subscribe(&self) -> Receiver<TrafficRecord> {
-        mpsc::channel(256).1
+    fn subscribe(&self) -> broadcast::Receiver<TrafficRecord> {
+        self.traffic_tx.subscribe()
     }
 
     fn set_filter(&mut self, _filter: FilterConfig) {}

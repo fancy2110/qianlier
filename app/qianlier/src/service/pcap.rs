@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::Error;
 use pcap::Device;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::broadcast;
 use tracing::{debug, error, info, warn};
 
 use crate::{
@@ -193,21 +193,8 @@ impl NetAgent for PcapService {
         self.capture_running.load(Ordering::SeqCst)
     }
 
-    fn subscribe(&self) -> mpsc::Receiver<TrafficRecord> {
-        let mut rx = self.traffic_tx.subscribe();
-        let (tx, mpsc_rx) = mpsc::channel(1024);
-        std::thread::spawn(move || {
-            let rt =
-                tokio::runtime::Runtime::new().expect("failed to create subscriber tokio runtime");
-            rt.block_on(async move {
-                while let Ok(record) = rx.recv().await {
-                    if tx.send(record).await.is_err() {
-                        break;
-                    }
-                }
-            });
-        });
-        mpsc_rx
+    fn subscribe(&self) -> broadcast::Receiver<TrafficRecord> {
+        self.traffic_tx.subscribe()
     }
 
     fn set_filter(&mut self, filter: FilterConfig) {
