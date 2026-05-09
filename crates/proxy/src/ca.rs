@@ -150,6 +150,52 @@ impl RootCa {
     pub fn export_pem(&self) -> Vec<u8> {
         self.cert_pem.as_bytes().to_vec()
     }
+
+    pub fn export_der(&self) -> Result<Vec<u8>, anyhow::Error> {
+        let lines: Vec<&str> = self.cert_pem.lines().collect();
+        let base64_data: String = lines
+            .iter()
+            .filter(|l| !l.starts_with("-----"))
+            .map(|l| *l)
+            .collect::<Vec<_>>()
+            .join("");
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .decode(&base64_data)
+            .map_err(|e| anyhow::anyhow!("Failed to decode DER from PEM: {}", e))
+    }
+
+    pub fn export_p12(&self, password: &str) -> Result<Vec<u8>, anyhow::Error> {
+        let cert_path = self.cert_path();
+        let key_path = self.key_path();
+        let out_path = self.ca_dir.join("temp.p12");
+
+        let status = std::process::Command::new("openssl")
+            .arg("pkcs12")
+            .arg("-export")
+            .arg("-in")
+            .arg(&cert_path)
+            .arg("-inkey")
+            .arg(&key_path)
+            .arg("-out")
+            .arg(&out_path)
+            .arg("-passout")
+            .arg(format!("pass:{}", password))
+            .arg("-name")
+            .arg("Qianlier Root CA")
+            .status();
+
+        match status {
+            Ok(s) if s.success() => {
+                let data = fs::read(&out_path)?;
+                let _ = fs::remove_file(&out_path);
+                Ok(data)
+            }
+            _ => {
+                anyhow::bail!("openssl command failed. Is openssl installed?");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -192,6 +238,14 @@ mod tests {
         let pem = ca.export_pem();
         assert!(!pem.is_empty());
         assert!(std::str::from_utf8(&pem).unwrap().contains("BEGIN CERTIFICATE"));
+    }
+
+    #[test]
+    fn test_export_der() {
+        let (ca, _dir) = generate_ca_in_temp(CaAlgorithm::Rsa2048);
+        let der = ca.export_der().unwrap();
+        assert!(!der.is_empty());
+        assert!(der.len() > 100);
     }
 
     #[test]
