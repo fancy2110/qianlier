@@ -1,24 +1,25 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, AnyElement, App, AppContext, ClickEvent, Context, Corner, Entity, EventEmitter,
-    FocusHandle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    div, px, Action, AnyElement, App, AppContext, ClickEvent, Context, Corner, Entity,
+    EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
 };
 use gpui_component::{
-    ActiveTheme as _, PixelsExt, Sizable as _, Theme, TitleBar, WindowExt,
     badge::Badge,
     button::{Button, ButtonVariants as _, DropdownButton},
     scroll::ScrollbarShow,
     switch::Switch,
+    ActiveTheme as _, PixelsExt, Sizable as _, Theme, TitleBar, WindowExt,
 };
 use icons::IconName;
 use serde::Deserialize;
 use settings::DaoSettings;
 
 use crate::{
-    AppState, SelectFont, SelectRadius, SelectScrollbarShow, app_menus,
+    app_menus,
     service::{NetworkMode, Service},
+    AppState, SelectFont, SelectRadius, SelectScrollbarShow,
 };
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
@@ -29,6 +30,7 @@ pub struct AppTitleBar {
     font_size_selector: Entity<FontSizeSelector>,
     service_switch: Entity<ServiceSwitch>,
     network_mode_selector: Entity<NetworkModeSelector>,
+    breakpoint_switch: Entity<BreakpointSwitch>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -43,11 +45,13 @@ impl AppTitleBar {
         let font_size_selector = cx.new(|cx| FontSizeSelector::new(window, cx));
         let service_switch = cx.new(|cx| ServiceSwitch::new(window, cx));
         let network_mode_selector = cx.new(|cx| NetworkModeSelector::new(window, cx));
+        let breakpoint_switch = cx.new(|cx| BreakpointSwitch::new(window, cx));
 
         Self {
             font_size_selector,
             service_switch,
             network_mode_selector,
+            breakpoint_switch,
             _subscriptions: vec![],
         }
     }
@@ -76,6 +80,7 @@ impl Render for AppTitleBar {
                     .gap_2()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(self.service_switch.clone())
+                    .child(self.breakpoint_switch.clone())
                     .child(self.network_mode_selector.clone())
                     .child(self.font_size_selector.clone())
                     .child(
@@ -89,6 +94,37 @@ impl Render for AppTitleBar {
                             ),
                         ),
                     ),
+            )
+    }
+}
+
+struct BreakpointSwitch {
+    focus_handle: FocusHandle,
+}
+
+impl BreakpointSwitch {
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+        }
+    }
+}
+
+impl Render for BreakpointSwitch {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = DaoSettings::global(cx).breakpoints_enabled;
+        let focus_handle = self.focus_handle.clone();
+
+        div()
+            .id("breakpoint-switch")
+            .track_focus(&focus_handle)
+            .child(
+                Switch::new("bp-switch")
+                    .checked(enabled)
+                    .on_click(cx.listener(move |_, checked, _, cx| {
+                        DaoSettings::global_mut(cx).breakpoints_enabled = *checked;
+                        cx.notify();
+                    })),
             )
     }
 }

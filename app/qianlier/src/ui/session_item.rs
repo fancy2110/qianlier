@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use gpui::{ElementId, IntoElement, ParentElement, RenderOnce, Styled, div};
-use gpui_component::{ActiveTheme, IndexPath, Selectable, list::ListItem};
+use gpui::{div, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled};
+use gpui_component::{h_flex, list::ListItem, ActiveTheme, IndexPath, Selectable};
 
 use crate::model::traffic::TrafficRecord;
 
@@ -58,6 +58,22 @@ impl RenderOnce for TrafficItem {
         } else {
             cx.theme().secondary
         };
-        div().bg(bg).child(title)
+
+        let has_breakpoint =
+            self.record.has_tag("breakpoint-request") || self.record.has_tag("breakpoint-response");
+
+        let mut container = h_flex().gap_2().items_center().bg(bg).w_full();
+
+        if has_breakpoint {
+            container = container.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().warning)
+                    .child(SharedString::from("⏸")),
+            );
+        }
+
+        container = container.child(div().child(title));
+        container
     }
 }

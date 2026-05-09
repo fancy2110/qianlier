@@ -142,6 +142,13 @@ impl TrafficRecord {
             _ => None,
         }
     }
+
+    pub fn has_tag(&self, tag: &str) -> bool {
+        match self {
+            TrafficRecord::Proxy(record) => record.metadata.tags.iter().any(|t| t == tag),
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for TrafficRecord {

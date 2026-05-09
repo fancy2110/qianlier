@@ -117,6 +117,10 @@ pub struct DaoSettings {
     pub ssl_proxying_enabled: bool,
     /// Hosts to intercept with MITM (empty = all hosts)
     pub ssl_proxying_hosts: Vec<String>,
+
+    // --- Breakpoints ---
+    /// Enable breakpoint interception (default: false)
+    pub breakpoints_enabled: bool,
 }
 
 impl Default for DaoSettings {
@@ -156,6 +160,8 @@ impl Default for DaoSettings {
 
             ssl_proxying_enabled: false,
             ssl_proxying_hosts: Vec::new(),
+
+            breakpoints_enabled: false,
         }
     }
 }
