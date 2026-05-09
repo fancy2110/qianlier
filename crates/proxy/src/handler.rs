@@ -6,6 +6,7 @@ use crate::constants::RESPONSE_HEADER_SERVER;
 use crate::error::{ProxyError, ProxyResult};
 use crate::forwarder::{ForwardRequest, HttpsForwarder};
 use crate::record::{BodyRecord, RequestRecord, ResponseRecord, TrafficRecord};
+use crate::rewrite::RewriteEngine;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode, Uri};
 use http_body_util::BodyExt;
@@ -23,6 +24,7 @@ pub struct HttpMessageHandler {
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
     cert_cache: Option<Arc<CertCache>>,
     breakpoint_engine: Arc<std::sync::Mutex<BreakpointEngine>>,
+    rewrite_engine: Arc<std::sync::Mutex<RewriteEngine>>,
 }
 
 impl HttpMessageHandler {
@@ -37,6 +39,7 @@ impl HttpMessageHandler {
             traffic_sender,
             cert_cache: None,
             breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
+            rewrite_engine: Arc::new(std::sync::Mutex::new(RewriteEngine::new())),
         }
     }
 
@@ -154,6 +157,7 @@ impl HttpMessageHandler {
             traffic_sender: self.traffic_sender.clone(),
             cert_cache: self.cert_cache.clone(),
             breakpoint_engine: self.breakpoint_engine.clone(),
+            rewrite_engine: self.rewrite_engine.clone(),
         }
     }
 
@@ -178,6 +182,14 @@ impl HttpMessageHandler {
             {
                 traffic_record.add_tag("breakpoint-request".to_string());
                 debug!("Breakpoint hit for request: {} {}", method_str, uri_str);
+            }
+        }
+
+        {
+            let engine = self.rewrite_engine.lock().unwrap();
+            if !engine.find_matching(&method_str, &uri_str).is_empty() {
+                traffic_record.add_tag("rewritten".to_string());
+                debug!("Rewrite matched for request: {} {}", method_str, uri_str);
             }
         }
 
@@ -443,6 +455,7 @@ impl HttpMessageHandlerBuilder {
             traffic_sender,
             cert_cache: self.cert_cache,
             breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
+            rewrite_engine: Arc::new(std::sync::Mutex::new(RewriteEngine::new())),
         })
     }
 }

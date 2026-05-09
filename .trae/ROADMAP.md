@@ -151,12 +151,12 @@
 
 | # | 任务 | 状态 | 依赖 |
 |---|------|------|------|
-| 2.3.1 | RewriteRule 模型 (name/url/method/actions) | ⬜ | - |
-| 2.3.2 | RewriteAction 枚举 (Header/URL/Body/Status/Query) | ⬜ | 2.3.1 |
-| 2.3.3 | 重写引擎 (handler 管道中应用规则) | ⬜ | 2.3.2 |
+| 2.3.1 | RewriteRule 模型 (name/url/method/actions) | ✅ | - |
+| 2.3.2 | RewriteAction 枚举 (Header/URL/Body/Status/Query) | ✅ | 2.3.1 |
+| 2.3.3 | 重写引擎 (handler 管道中应用规则) | ✅ | 2.3.2 |
 | 2.3.4 | 重写规则管理 UI (列表+编辑表单) | ⬜ | 2.3.1 |
 | 2.3.5 | 重写规则持久化 (~/.qianlier/rewrite_rules.json) | ⬜ | 2.3.4 |
-| 2.3.6 | 被重写请求标记 (✏️ 图标) | ⬜ | 2.3.3 |
+| 2.3.6 | 被重写请求标记 (✏️ 图标) | ✅ | 2.3.3 |
 
 ### 2.4 Map Local / Map Remote — 8 项
 

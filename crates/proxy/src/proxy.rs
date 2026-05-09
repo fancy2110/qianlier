@@ -14,6 +14,7 @@ mod load_balance;
 pub mod mock;
 mod record;
 mod reverse_proxy;
+mod rewrite;
 mod server;
 mod storage;
 mod tunnel;

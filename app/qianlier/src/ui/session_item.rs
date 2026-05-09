@@ -62,6 +62,8 @@ impl RenderOnce for TrafficItem {
         let has_breakpoint =
             self.record.has_tag("breakpoint-request") || self.record.has_tag("breakpoint-response");
 
+        let has_rewrite = self.record.has_tag("rewritten");
+
         let mut container = h_flex().gap_2().items_center().bg(bg).w_full();
 
         if has_breakpoint {
@@ -70,6 +72,15 @@ impl RenderOnce for TrafficItem {
                     .text_xs()
                     .text_color(cx.theme().warning)
                     .child(SharedString::from("⏸")),
+            );
+        }
+
+        if has_rewrite {
+            container = container.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().info)
+                    .child(SharedString::from("✏")),
             );
         }
 
