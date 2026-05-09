@@ -1,0 +1,204 @@
+use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, BasicConstraints, KeyPair};
+use rcgen::KeyUsagePurpose;
+use std::path::{Path, PathBuf};
+use std::fs;
+use tracing::info;
+
+const CA_DIR: &str = ".qianlier/ca";
+const CA_CERT_FILE: &str = "root-ca.pem";
+const CA_KEY_FILE: &str = "root-ca-key.pem";
+const CA_ALGO_FILE: &str = "ca-algorithm.txt";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaAlgorithm {
+    Rsa2048,
+    EcdsaP256,
+}
+
+impl CaAlgorithm {
+    fn from_str(s: &str) -> Option<Self> {
+        match s.trim() {
+            "rsa2048" => Some(CaAlgorithm::Rsa2048),
+            "ecdsa-p256" => Some(CaAlgorithm::EcdsaP256),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            CaAlgorithm::Rsa2048 => "rsa2048",
+            CaAlgorithm::EcdsaP256 => "ecdsa-p256",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RootCa {
+    pub cert_pem: String,
+    pub key_pem: String,
+    pub algorithm: CaAlgorithm,
+    ca_dir: PathBuf,
+}
+
+impl RootCa {
+    fn ca_dir_path() -> PathBuf {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(CA_DIR)
+    }
+
+    pub fn load_or_create(algorithm: CaAlgorithm) -> Result<Self, anyhow::Error> {
+        let ca_dir = Self::ca_dir_path();
+        fs::create_dir_all(&ca_dir)?;
+
+        let cert_path = ca_dir.join(CA_CERT_FILE);
+        let key_path = ca_dir.join(CA_KEY_FILE);
+
+        if cert_path.exists() && key_path.exists() {
+            info!("Loading existing Root CA from {:?}", ca_dir);
+            let cert_pem = fs::read_to_string(&cert_path)?;
+            let key_pem = fs::read_to_string(&key_path)?;
+            let algo = Self::read_algorithm(&ca_dir).unwrap_or(algorithm);
+            Ok(Self { cert_pem, key_pem, algorithm: algo, ca_dir })
+        } else {
+            info!("Generating new Root CA ({:?}) in {:?}", algorithm, ca_dir);
+            let ca = Self::generate(algorithm, &ca_dir, &cert_path, &key_path)?;
+            Ok(ca)
+        }
+    }
+
+    fn generate(
+        algorithm: CaAlgorithm,
+        ca_dir: &Path,
+        cert_path: &Path,
+        key_path: &Path,
+    ) -> Result<Self, anyhow::Error> {
+        let mut params = CertificateParams::default();
+
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "Qianlier Proxy Root CA");
+        dn.push(DnType::OrganizationName, "Qianlier");
+        dn.push(DnType::OrganizationalUnitName, "Qianlier HTTPS Proxy");
+        params.distinguished_name = dn;
+
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::CrlSign,
+            KeyUsagePurpose::DigitalSignature,
+        ];
+
+        params.not_before = time::OffsetDateTime::now_utc();
+        params.not_after = params.not_before + time::Duration::days(3650);
+
+        let key_pair = match algorithm {
+            CaAlgorithm::Rsa2048 => {
+                KeyPair::generate_rsa_for(
+                    &rcgen::PKCS_RSA_SHA256,
+                    rcgen::RsaKeySize::_2048,
+                )?
+            }
+            CaAlgorithm::EcdsaP256 => {
+                KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?
+            }
+        };
+
+        let cert = params.self_signed(&key_pair)?;
+
+        let cert_pem = cert.pem();
+        let key_pem = key_pair.serialize_pem();
+
+        fs::write(cert_path, &cert_pem)?;
+        fs::write(key_path, &key_pem)?;
+        fs::write(ca_dir.join(CA_ALGO_FILE), algorithm.as_str())?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(key_path, fs::Permissions::from_mode(0o600));
+        }
+
+        info!("Root CA generated successfully");
+
+        Ok(Self {
+            cert_pem,
+            key_pem,
+            algorithm,
+            ca_dir: ca_dir.to_path_buf(),
+        })
+    }
+
+    fn read_algorithm(ca_dir: &Path) -> Option<CaAlgorithm> {
+        let path = ca_dir.join(CA_ALGO_FILE);
+        fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| CaAlgorithm::from_str(&s))
+    }
+
+    pub fn ca_dir(&self) -> &Path {
+        &self.ca_dir
+    }
+
+    pub fn cert_path(&self) -> PathBuf {
+        self.ca_dir.join(CA_CERT_FILE)
+    }
+
+    pub fn key_path(&self) -> PathBuf {
+        self.ca_dir.join(CA_KEY_FILE)
+    }
+
+    pub fn export_pem(&self) -> Vec<u8> {
+        self.cert_pem.as_bytes().to_vec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn generate_ca_in_temp(
+        algo: CaAlgorithm,
+    ) -> (RootCa, TempDir) {
+        let ca_dir = TempDir::new().unwrap();
+        let cert_path = ca_dir.path().join(CA_CERT_FILE);
+        let key_path = ca_dir.path().join(CA_KEY_FILE);
+
+        let ca = RootCa::generate(algo, ca_dir.path(), &cert_path, &key_path).unwrap();
+        (ca, ca_dir)
+    }
+
+    #[test]
+    fn test_generate_rsa2048_ca() {
+        let (ca, _dir) = generate_ca_in_temp(CaAlgorithm::Rsa2048);
+        assert!(!ca.cert_pem.is_empty());
+        assert!(!ca.key_pem.is_empty());
+        assert!(ca.cert_pem.contains("BEGIN CERTIFICATE"));
+        assert!(ca.key_pem.contains("BEGIN PRIVATE KEY"));
+        assert_eq!(ca.algorithm, CaAlgorithm::Rsa2048);
+    }
+
+    #[test]
+    fn test_generate_ecdsa_p256_ca() {
+        let (ca, _dir) = generate_ca_in_temp(CaAlgorithm::EcdsaP256);
+        assert!(!ca.cert_pem.is_empty());
+        assert!(!ca.key_pem.is_empty());
+        assert_eq!(ca.algorithm, CaAlgorithm::EcdsaP256);
+    }
+
+    #[test]
+    fn test_export_pem() {
+        let (ca, _dir) = generate_ca_in_temp(CaAlgorithm::EcdsaP256);
+        let pem = ca.export_pem();
+        assert!(!pem.is_empty());
+        assert!(std::str::from_utf8(&pem).unwrap().contains("BEGIN CERTIFICATE"));
+    }
+
+    #[test]
+    fn test_ca_algorithm_roundtrip() {
+        assert_eq!(CaAlgorithm::from_str("rsa2048").unwrap(), CaAlgorithm::Rsa2048);
+        assert_eq!(CaAlgorithm::from_str("ecdsa-p256").unwrap(), CaAlgorithm::EcdsaP256);
+        assert_eq!(CaAlgorithm::Rsa2048.as_str(), "rsa2048");
+        assert_eq!(CaAlgorithm::from_str("unknown"), None);
+    }
+}

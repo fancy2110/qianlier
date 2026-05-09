@@ -1,5 +1,6 @@
 mod body;
 pub mod cache;
+pub mod ca;
 mod config;
 mod constants;
 mod error;

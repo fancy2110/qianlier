@@ -46,8 +46,13 @@ hyper-rustls = {workspace = true, optional = true}
 hyper-tls = {workspace = true, optional = true}
 
 # tls and cert management for server
+rcgen.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
+
+# CA management
+dirs.workspace = true
+time.workspace = true
 
 # logging
 tracing.workspace = true
@@ -70,6 +75,7 @@ lru = {workspace = true, optional = true}
 sha2 = {workspace = true, optional = true}
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio-test.workspace = true
 tracing-subscriber = "0.3"
 
