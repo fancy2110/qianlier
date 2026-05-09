@@ -1,4 +1,5 @@
 use crate::body::{RequestBody, ResponseBody};
+use crate::ca::CertCache;
 use crate::config::ProxyConfig;
 use crate::constants::RESPONSE_HEADER_SERVER;
 use crate::error::{ProxyError, ProxyResult};
@@ -13,10 +14,13 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, error, warn};
 
+use crate::tunnel;
+
 pub struct HttpMessageHandler {
     config: Arc<ProxyConfig>,
     forwarder: Arc<HttpsForwarder>,
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    cert_cache: Option<Arc<CertCache>>,
 }
 
 impl HttpMessageHandler {
@@ -29,7 +33,13 @@ impl HttpMessageHandler {
             config,
             forwarder,
             traffic_sender,
+            cert_cache: None,
         }
+    }
+
+    pub fn with_cert_cache(mut self, cert_cache: Arc<CertCache>) -> Self {
+        self.cert_cache = Some(cert_cache);
+        self
     }
 
     pub async fn handle_request(
@@ -39,6 +49,9 @@ impl HttpMessageHandler {
         server_addr: SocketAddr,
         tls_enabled: bool,
     ) -> ProxyResult<Response<ResponseBody>> {
+        if req.method() == http::Method::CONNECT {
+            return self.handle_connect(req, client_addr, server_addr).await;
+        }
         let request_record = RequestRecord::from_request(&req);
         let mut traffic_record = TrafficRecord::new(request_record, client_addr, server_addr);
         traffic_record.set_tls_info(tls_enabled, None);
@@ -81,6 +94,62 @@ impl HttpMessageHandler {
                 let status = StatusCode::from(e);
                 Ok(self.synthetic_error_response(status))
             }
+        }
+    }
+
+    async fn handle_connect(
+        &self,
+        req: Request<Incoming>,
+        client_addr: SocketAddr,
+        server_addr: SocketAddr,
+    ) -> ProxyResult<Response<ResponseBody>> {
+        use http_body_util::Full;
+
+        if let Some(ref cert_cache) = self.cert_cache {
+            let result = tunnel::handle_connect_tunnel(
+                req,
+                client_addr,
+                server_addr,
+                cert_cache.clone(),
+                Arc::new(self.clone_handler()),
+                self.traffic_sender.clone(),
+            )
+            .await;
+
+            match result {
+                Ok(response) => {
+                    let (parts, body) = response.into_parts();
+                    let bytes = body
+                        .collect()
+                        .await
+                        .map(|b| b.to_bytes())
+                        .unwrap_or_default();
+                    let resp_body = ResponseBody::from_bytes(bytes);
+                    Ok(Response::from_parts(parts, resp_body))
+                }
+                Err(e) => Err(ProxyError::FailedToTlsHandshake(format!(
+                    "CONNECT tunnel error: {}",
+                    e
+                ))),
+            }
+        } else {
+            warn!("CONNECT received but no cert cache configured");
+            let resp = Response::builder()
+                .status(StatusCode::NOT_IMPLEMENTED)
+                .body(ResponseBody::from_string(
+                    "CONNECT tunneling not configured".to_string(),
+                ))
+                .unwrap();
+            Ok(resp)
+        }
+    }
+
+    fn clone_handler(&self) -> Self {
+        Self {
+            config: self.config.clone(),
+            forwarder: self.forwarder.clone(),
+            traffic_sender: self.traffic_sender.clone(),
+            cert_cache: self.cert_cache.clone(),
         }
     }
 
@@ -290,6 +359,7 @@ pub struct HttpMessageHandlerBuilder {
     config: Option<Arc<ProxyConfig>>,
     forwarder: Option<Arc<HttpsForwarder>>,
     traffic_sender: Option<mpsc::UnboundedSender<TrafficRecord>>,
+    cert_cache: Option<Arc<CertCache>>,
 }
 
 impl Default for HttpMessageHandlerBuilder {
@@ -304,6 +374,7 @@ impl HttpMessageHandlerBuilder {
             config: None,
             forwarder: None,
             traffic_sender: None,
+            cert_cache: None,
         }
     }
 
@@ -322,6 +393,11 @@ impl HttpMessageHandlerBuilder {
         self
     }
 
+    pub fn cert_cache(mut self, cert_cache: Arc<CertCache>) -> Self {
+        self.cert_cache = Some(cert_cache);
+        self
+    }
+
     pub fn build(self) -> ProxyResult<HttpMessageHandler> {
         let config = self
             .config
@@ -333,7 +409,12 @@ impl HttpMessageHandlerBuilder {
             .traffic_sender
             .ok_or_else(|| ProxyError::ConfigError("traffic_sender is required".to_string()))?;
 
-        Ok(HttpMessageHandler::new(config, forwarder, traffic_sender))
+        Ok(HttpMessageHandler {
+            config,
+            forwarder,
+            traffic_sender,
+            cert_cache: self.cert_cache,
+        })
     }
 }
 

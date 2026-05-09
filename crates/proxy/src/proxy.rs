@@ -15,6 +15,7 @@ mod record;
 mod reverse_proxy;
 mod server;
 mod storage;
+mod tunnel;
 
 pub use body::{BoxBody, CapturedBody, RequestBody, ResponseBody};
 pub use cache::{

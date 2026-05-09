@@ -47,6 +47,7 @@ hyper-tls = {workspace = true, optional = true}
 
 # tls and cert management for server
 rcgen.workspace = true
+rustls-pemfile = "2"
 rustls.workspace = true
 tokio-rustls.workspace = true
 
