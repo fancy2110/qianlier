@@ -175,9 +175,9 @@
 
 | # | 任务 | 状态 | 依赖 |
 |---|------|------|------|
-| 2.5.1 | Repeat 请求 (克隆 RequestRecord → Forwarder) | ⬜ | 2.1 |
+| 2.5.1 | Repeat 请求 (克隆 RequestRecord → Forwarder) | ✅ | 2.1 |
 | 2.5.2 | Advanced Repeat (迭代次数/间隔/并发) | ⬜ | 2.5.1 |
-| 2.5.3 | Compose 请求 UI (Method/URL/Headers/Body) | ⬜ | - |
+| 2.5.3 | Compose 请求 UI (Method/URL/Headers/Body) | ✅ | - |
 | 2.5.4 | Compose 请求执行 | ⬜ | 2.5.3 |
 | 2.5.5 | 右键快捷操作 (Repeat/Edit & Resend/Copy as cURL) | ⬜ | 2.5.1 |
 
@@ -197,7 +197,7 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 2.7.1 | DnsSpoofRule 模型 | ⬜ |
+| 2.7.1 | DnsSpoofRule 模型 | ✅ | - |
 | 2.7.2 | DNS 解析 hook (Forwarder 连接前检查) | ⬜ |
 | 2.7.3 | DNS Spoofing 管理 UI | ⬜ |
 | 2.7.4 | DNS Spoofing 持久化 | ⬜ |
@@ -238,7 +238,7 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 2.11.1 | No Caching 引擎 (移除缓存头) | ⬜ |
+| 2.11.1 | No Caching 引擎 (移除缓存头) | ✅ | - |
 | 2.11.2 | No Caching 工具栏开关 | ⬜ |
 | 2.12.1 | HAR 导出完善 (完整 HAR 1.2 规范) | ⬜ |
 | 2.12.2 | HAR 导入解析 | ⬜ |
