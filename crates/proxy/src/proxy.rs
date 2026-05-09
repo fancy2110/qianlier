@@ -11,6 +11,7 @@ mod forwarder;
 mod h3_server;
 mod handler;
 mod load_balance;
+mod map;
 pub mod mock;
 mod record;
 mod reverse_proxy;
