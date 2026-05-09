@@ -33,6 +33,7 @@ impl TrafficRecord {
                 server_addr: server_addr.to_string(),
                 tls_enabled: false,
                 tls_version: None,
+                cipher_suite: None,
                 http_version: "HTTP/1.1".to_string(),
                 tags: Vec::new(),
                 notes: None,
@@ -50,6 +51,10 @@ impl TrafficRecord {
     pub fn set_tls_info(&mut self, enabled: bool, version: Option<String>) {
         self.metadata.tls_enabled = enabled;
         self.metadata.tls_version = version;
+    }
+
+    pub fn set_tls_cipher(&mut self, cipher_suite: String) {
+        self.metadata.cipher_suite = Some(cipher_suite);
     }
 
     pub fn set_http_version(&mut self, version: &http::Version) {
@@ -269,6 +274,7 @@ pub struct MetadataRecord {
     pub server_addr: String,
     pub tls_enabled: bool,
     pub tls_version: Option<String>,
+    pub cipher_suite: Option<String>,
     pub http_version: String,
     pub tags: Vec<String>,
     pub notes: Option<String>,

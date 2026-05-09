@@ -44,6 +44,7 @@ impl Render for SslPanel {
 
         let tls_enabled = record.map(|r| r.metadata.tls_enabled).unwrap_or(false);
         let tls_version = record.and_then(|r| r.metadata.tls_version.clone()).unwrap_or_else(|| "—".to_string());
+        let cipher_suite = record.and_then(|r| r.metadata.cipher_suite.clone()).unwrap_or_else(|| "—".to_string());
         let server_addr = record.map(|r| r.metadata.server_addr.clone()).unwrap_or_else(|| "—".to_string());
         let client_addr = record.map(|r| r.metadata.client_addr.clone()).unwrap_or_else(|| "—".to_string());
         let http_version = record.map(|r| r.metadata.http_version.clone()).unwrap_or_else(|| "—".to_string());
@@ -64,6 +65,12 @@ impl Render for SslPanel {
             "Connection is not encrypted. Data is transmitted in plain text and may be intercepted."
         };
 
+        let cert_desc = if tls_enabled {
+            format!("TLS {} • {}", tls_version, cipher_suite)
+        } else {
+            "Certificate details are available when TLS is enabled and the HTTPS MITM proxy captures the handshake.".to_string()
+        };
+
         v_flex().p_4().size_full().gap_6()
             .child(section_header("Connection Security", cx))
             .child(h_flex().items_center().gap_3().px_4().py_3().rounded(cx.theme().radius).bg(cx.theme().secondary)
@@ -75,13 +82,14 @@ impl Render for SslPanel {
             .child(section_header("TLS Details", cx))
             .child(v_flex().gap_3()
                 .child(row("TLS Version", div().text_sm().child(SharedString::from(tls_version.clone())), cx))
+                .child(row("Cipher Suite", div().text_sm().font_family("monospace").child(SharedString::from(cipher_suite.clone())), cx))
                 .child(row("HTTP Version", div().text_sm().child(SharedString::from(http_version.clone())), cx))
                 .child(row("Server Address", div().text_xs().font_family("monospace").child(SharedString::from(server_addr.clone())), cx))
                 .child(row("Client Address", div().text_xs().font_family("monospace").child(SharedString::from(client_addr.clone())), cx))
             )
             .child(section_header("Certificate", cx))
             .child(div().text_sm().text_color(cx.theme().muted_foreground).p_4().rounded(cx.theme().radius).bg(cx.theme().secondary)
-                .child("Certificate details are available when TLS is enabled and the HTTPS MITM proxy captures the handshake. This section will display Issuer, Subject, Validity Period, SANs, Key Info, and Cipher Suite once the MITM proxy is active.")
+                .child(SharedString::from(cert_desc))
             )
     }
 }

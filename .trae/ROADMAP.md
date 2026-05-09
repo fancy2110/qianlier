@@ -131,8 +131,8 @@
 | 2.1.5 | 动态证书铸造 (SNI→实时签发→Root CA 签名) | ✅ | 2.1.1 |
 | 2.1.6 | 证书 LRU 缓存 (避免重复生成) | ✅ | 2.1.5 |
 | 2.1.7 | SSL Proxying 域名配置 UI (白名单) | ⬜ | 2.1.4 |
-| 2.1.8 | TLS 版本/Cipher Suite 记录到 MetadataRecord | ⬜ | 2.1.4 |
-| 2.1.9 | SSL Tab 数据源 (证书链/协议/密码套件) | ⬜ | 2.1.8 |
+| 2.1.8 | TLS 版本/Cipher Suite 记录到 MetadataRecord | ✅ | 2.1.4 |
+| 2.1.9 | SSL Tab 数据源 (证书链/协议/密码套件) | ✅ | 2.1.8 |
 
 ### 2.2 Breakpoints 断点调试 — 8 项
 

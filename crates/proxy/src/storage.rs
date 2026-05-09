@@ -482,6 +482,7 @@ impl TrafficStorage {
             server_addr,
             tls_enabled: tls_enabled != 0,
             tls_version,
+            cipher_suite: None,
             http_version,
             tags,
             notes,
