@@ -196,6 +196,41 @@ impl RootCa {
             }
         }
     }
+
+    pub fn install_to_system_trust_store(&self) -> Result<(), anyhow::Error> {
+        let cert_path = self.cert_path();
+
+        #[cfg(target_os = "macos")]
+        {
+            let status = std::process::Command::new("security")
+                .arg("add-trusted-cert")
+                .arg("-d")
+                .arg("-r")
+                .arg("trustRoot")
+                .arg("-k")
+                .arg("/Library/Keychains/System.keychain")
+                .arg(&cert_path)
+                .status();
+
+            match status {
+                Ok(s) if s.success() => {
+                    info!("Root CA installed to macOS System Keychain");
+                    Ok(())
+                }
+                Ok(s) => {
+                    anyhow::bail!("security command exited with status: {}", s);
+                }
+                Err(e) => {
+                    anyhow::bail!("Failed to run security command: {}", e);
+                }
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            anyhow::bail!("System trust store installation is only supported on macOS");
+        }
+    }
 }
 
 #[cfg(test)]
