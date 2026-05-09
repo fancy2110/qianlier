@@ -124,6 +124,24 @@ impl TrafficRecord {
             _ => None,
         }
     }
+
+    pub fn host(&self) -> Option<&str> {
+        match self {
+            TrafficRecord::Proxy(record) => record.request.host.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn response_size(&self) -> Option<u64> {
+        match self {
+            TrafficRecord::Proxy(record) => {
+                let resp = record.response.as_ref()?;
+                resp.content_length
+                    .or_else(|| resp.body.as_ref().map(|b| b.size as u64))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for TrafficRecord {

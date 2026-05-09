@@ -1,19 +1,16 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Div, Edges,
-    Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Render, ScrollStrategy, Size, Styled, Subscription, Window,
+    div, prelude::FluentBuilder, px, App, AppContext, ClickEvent, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, SharedString, Styled, Subscription, Window,
 };
 use gpui_component::{
-    button::{Button, ButtonGroup, ButtonVariants},
-    divider::Divider,
+    button::Button,
     h_flex,
-    list::{List, ListItem, ListState},
-    scroll::{Scrollbar, ScrollbarAxis},
+    list::{ListItem, ListState},
     tree::{self, TreeItem, TreeState},
-    v_flex, v_virtual_list, ActiveTheme as _, Icon, Selectable, Sizable, StyledExt,
-    VirtualListScrollHandle,
+    v_flex, ActiveTheme as _, Icon, Selectable, Sizable,
 };
 use icons::IconName;
 
@@ -29,28 +26,59 @@ pub enum TrafficPanelEvent {
     Selected(Rc<TrafficRecord>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ViewMode {
+    Structure,
+    Sequence,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SortColumn {
+    Method,
+    Host,
+    Path,
+    Status,
+    Size,
+    Duration,
+}
+
+impl SortColumn {
+    fn label(&self) -> &str {
+        match self {
+            SortColumn::Method => "Method",
+            SortColumn::Host => "Host",
+            SortColumn::Path => "Path",
+            SortColumn::Status => "Status",
+            SortColumn::Size => "Size",
+            SortColumn::Duration => "Time",
+        }
+    }
+}
+
 pub struct TrafficPanel {
     focus_handle: FocusHandle,
     tree_state: Entity<TreeState>,
     items: Vec<TreeItem>,
+    records: Vec<Rc<TrafficRecord>>,
     record_list: Entity<ListState<TrafficList>>,
     mode_panel: Entity<ModePanel>,
     selected_record: Option<Rc<TrafficRecord>>,
+    view_mode: ViewMode,
+    sort_column: SortColumn,
+    sort_ascending: bool,
     _subscriptions: Vec<Subscription>,
     _traffic_task: gpui::Task<()>,
 }
 
 impl EventEmitter<TrafficPanelEvent> for TrafficPanel {}
 
-const ITEM_SIZE: Size<Pixels> = size(px(100.), px(30.));
-
 impl TrafficPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = TrafficStore::global(cx);
         let records: Vec<Rc<TrafficRecord>> = store.records().to_vec();
-        let items = Self::build_items_from_records(&records);
+        let items = Self::build_items_from_records(&records, SortColumn::Duration, true);
 
-        let delegate = TrafficList::new(vec![], records);
+        let delegate = TrafficList::new(vec![], records.clone());
         let record_list = cx.new(|cx| ListState::new(delegate, window, cx));
         let tree_state = cx.new(|cx| TreeState::new(cx));
 
@@ -59,7 +87,9 @@ impl TrafficPanel {
         let store_sub = cx.observe_global::<TrafficStore>(move |this: &mut TrafficPanel, cx| {
             let store = TrafficStore::global(cx);
             let records: Vec<Rc<TrafficRecord>> = store.records().to_vec();
-            this.items = Self::build_items_from_records(&records);
+            this.items =
+                Self::build_items_from_records(&records, this.sort_column, this.sort_ascending);
+            this.records = records;
             cx.notify();
         });
         subscriptions.push(store_sub);
@@ -82,10 +112,14 @@ impl TrafficPanel {
         Self {
             tree_state,
             items,
+            records,
             focus_handle: cx.focus_handle(),
             record_list,
             mode_panel: cx.new(|cx| ModePanel::new(window, cx)),
             selected_record: None,
+            view_mode: ViewMode::Structure,
+            sort_column: SortColumn::Duration,
+            sort_ascending: true,
             _subscriptions: subscriptions,
             _traffic_task: traffic_task,
         }
@@ -95,8 +129,36 @@ impl TrafficPanel {
         cx.new(|cx| Self::new(window, cx))
     }
 
-    fn build_items_from_records(records: &[Rc<TrafficRecord>]) -> Vec<TreeItem> {
-        records
+    fn sort_records(
+        records: &mut [Rc<TrafficRecord>],
+        sort_column: SortColumn,
+        sort_ascending: bool,
+    ) {
+        records.sort_by(|a, b| {
+            let cmp = match sort_column {
+                SortColumn::Method => a.method().cmp(b.method()),
+                SortColumn::Host => a.host().cmp(&b.host()),
+                SortColumn::Path => a.path().cmp(b.path()),
+                SortColumn::Status => a.status_code().cmp(&b.status_code()),
+                SortColumn::Size => a.response_size().cmp(&b.response_size()),
+                SortColumn::Duration => a.duration_ms().cmp(&b.duration_ms()),
+            };
+            if sort_ascending {
+                cmp
+            } else {
+                cmp.reverse()
+            }
+        });
+    }
+
+    fn build_items_from_records(
+        records: &[Rc<TrafficRecord>],
+        sort_column: SortColumn,
+        sort_ascending: bool,
+    ) -> Vec<TreeItem> {
+        let mut sorted: Vec<Rc<TrafficRecord>> = records.to_vec();
+        Self::sort_records(&mut sorted, sort_column, sort_ascending);
+        sorted
             .iter()
             .enumerate()
             .map(|(i, record)| {
@@ -105,6 +167,23 @@ impl TrafficPanel {
                 TreeItem::new(id, title)
             })
             .collect()
+    }
+
+    fn toggle_sort(&mut self, column: SortColumn, cx: &mut Context<Self>) {
+        if self.sort_column == column {
+            self.sort_ascending = !self.sort_ascending;
+        } else {
+            self.sort_column = column;
+            self.sort_ascending = true;
+        }
+        self.items =
+            Self::build_items_from_records(&self.records, self.sort_column, self.sort_ascending);
+        cx.notify();
+    }
+
+    fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        self.view_mode = mode;
+        cx.notify();
     }
 }
 
@@ -121,47 +200,353 @@ impl Render for TrafficPanel {
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
         let view = cx.entity();
+        let view_mode = self.view_mode;
+        let sort_column = self.sort_column;
+        let sort_ascending = self.sort_ascending;
+
         v_flex()
             .track_focus(&self.focus_handle)
             .size_full()
+            .child(self.render_view_toggle(cx))
+            .child(match view_mode {
+                ViewMode::Structure => self
+                    .render_structure_view(view.clone(), cx)
+                    .into_any_element(),
+                ViewMode::Sequence => self
+                    .render_sequence_view(view.clone(), cx)
+                    .into_any_element(),
+            })
+            .child(self.mode_panel.clone())
+    }
+}
+
+impl TrafficPanel {
+    fn render_view_toggle(&self, cx: &Context<Self>) -> impl IntoElement {
+        h_flex()
+            .gap_1()
+            .px_1()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(self.view_button("Structure", ViewMode::Structure, cx))
+            .child(self.view_button("Sequence", ViewMode::Sequence, cx))
+    }
+
+    fn view_button(&self, label: &str, mode: ViewMode, cx: &Context<Self>) -> gpui::AnyElement {
+        let is_active = self.view_mode == mode;
+        let id = if label == "Structure" {
+            "view-toggle-structure"
+        } else {
+            "view-toggle-sequence"
+        };
+        Button::new(id)
+            .px_2()
+            .py(px(2.))
+            .text_xs()
+            .font_weight(if is_active {
+                FontWeight::BOLD
+            } else {
+                FontWeight::NORMAL
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.set_view_mode(mode, cx);
+            }))
+            .child(SharedString::from(label.to_string()))
+            .into_any_element()
+    }
+
+    fn render_structure_view(&self, view: Entity<Self>, cx: &Context<Self>) -> impl IntoElement {
+        tree::tree(
+            &self.tree_state,
+            move |ix, entry, _selected, _window, cx| {
+                view.update(cx, |this, cx| {
+                    let item = entry.item();
+                    let icon: Option<IconName> = if !entry.is_folder() {
+                        None
+                    } else if entry.depth() == 0 {
+                        Some(IconName::Globe)
+                    } else {
+                        None
+                    };
+
+                    let record = this.records.get(ix);
+
+                    ListItem::new(ix)
+                        .w_full()
+                        .px_3()
+                        .pl(px(16.) * entry.depth() + px(12.))
+                        .child(if let Some(icon) = icon {
+                            h_flex()
+                                .gap_2()
+                                .child(Icon::new(icon).text_color(cx.theme().blue_light))
+                                .child(item.label.clone())
+                        } else {
+                            div().child(item.label.clone())
+                        })
+                        .on_click({
+                            let record = record.cloned();
+                            let view = view.clone();
+                            cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                if let Some(ref r) = record {
+                                    this.selected_record = Some(r.clone());
+                                    cx.emit(TrafficPanelEvent::Selected(r.clone()));
+                                }
+                            })
+                        })
+                })
+            },
+        )
+        .border_b_1()
+        .border_color(cx.theme().border)
+    }
+
+    fn render_sequence_view(&self, view: Entity<Self>, cx: &Context<Self>) -> impl IntoElement {
+        let sort_column = self.sort_column;
+        let sort_ascending = self.sort_ascending;
+
+        v_flex()
+            .size_full()
+            .child(self.render_column_headers(cx))
             .child(
                 tree::tree(
                     &self.tree_state,
                     move |ix, entry, _selected, _window, cx| {
-                        view.update(cx, |_, cx| {
-                            let item = entry.item();
-                            let icon: Option<IconName> = if !entry.is_folder() {
-                                None
-                            } else if entry.depth() == 0 {
-                                Some(IconName::Globe)
-                            } else {
-                                None
+                        view.update(cx, |this, cx| {
+                            let record = this.records.get(ix);
+
+                            let method = record.map(|r| r.method().to_string()).unwrap_or_default();
+                            let host = record
+                                .and_then(|r| r.host().map(|h| h.to_string()))
+                                .unwrap_or_else(|| "-".to_string());
+                            let path = record.map(|r| r.path().to_string()).unwrap_or_default();
+                            let status = record
+                                .and_then(|r| r.status_code())
+                                .map(|c| c.to_string())
+                                .unwrap_or_else(|| "-".to_string());
+                            let size = record
+                                .and_then(|r| r.response_size())
+                                .map(|s| format_size(s))
+                                .unwrap_or_else(|| "-".to_string());
+                            let duration = record
+                                .and_then(|r| r.duration_ms())
+                                .map(|d| format!("{}ms", d))
+                                .unwrap_or_else(|| "-".to_string());
+
+                            let method_color = match method.as_str() {
+                                "GET" => cx.theme().info,
+                                "POST" => cx.theme().success,
+                                "DELETE" => cx.theme().danger,
+                                "PUT" | "PATCH" => cx.theme().warning,
+                                _ => cx.theme().muted_foreground,
+                            };
+
+                            let status_color = match status.parse::<u16>() {
+                                Ok(c) if (200..=299).contains(&c) => cx.theme().success,
+                                Ok(c) if (300..=399).contains(&c) => cx.theme().info,
+                                Ok(c) if (400..=499).contains(&c) => cx.theme().warning,
+                                Ok(_) => cx.theme().danger,
+                                Err(_) => cx.theme().muted_foreground,
                             };
 
                             ListItem::new(ix)
                                 .w_full()
-                                .px_3()
-                                .pl(px(16.) * entry.depth() + px(12.))
-                                .child(if let Some(icon) = icon {
+                                .px_2()
+                                .child(
                                     h_flex()
-                                        .gap_2()
-                                        .child(Icon::new(icon).text_color(cx.theme().blue_light))
-                                        .child(item.label.clone())
-                                } else {
-                                    div().child(item.label.clone())
+                                        .w_full()
+                                        .gap_1()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .w(px(52.))
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(method_color)
+                                                .child(SharedString::from(method)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .text_xs()
+                                                .truncate()
+                                                .text_color(cx.theme().foreground)
+                                                .child(SharedString::from(host)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .text_xs()
+                                                .font_family("monospace")
+                                                .truncate()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(SharedString::from(path)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(40.))
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(status_color)
+                                                .child(SharedString::from(status)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(48.))
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(SharedString::from(size)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(52.))
+                                                .text_xs()
+                                                .font_family("monospace")
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(SharedString::from(duration)),
+                                        ),
+                                )
+                                .on_click({
+                                    let record = record.cloned();
+                                    let view = view.clone();
+                                    cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                        if let Some(ref r) = record {
+                                            this.selected_record = Some(r.clone());
+                                            cx.emit(TrafficPanelEvent::Selected(r.clone()));
+                                        }
+                                    })
                                 })
-                                .on_click(cx.listener({
-                                    let item = item.clone();
-                                    move |_, _, _window, _| {
-                                        println!("Clicked on item: {} ({})", item.label, item.id);
-                                    }
-                                }))
                         })
                     },
                 )
                 .border_b_1()
                 .border_color(cx.theme().border),
             )
-            .child(self.mode_panel.clone())
+    }
+
+    fn render_column_headers(&self, cx: &Context<Self>) -> impl IntoElement {
+        let columns = [
+            SortColumn::Method,
+            SortColumn::Host,
+            SortColumn::Path,
+            SortColumn::Status,
+            SortColumn::Size,
+            SortColumn::Duration,
+        ];
+
+        let sort_arrow = if self.sort_ascending { " ▲" } else { " ▼" };
+
+        let mut row = h_flex()
+            .w_full()
+            .px_2()
+            .py(px(4.))
+            .gap_1()
+            .bg(cx.theme().muted)
+            .border_b_1()
+            .border_color(cx.theme().border);
+
+        for col in &columns {
+            let is_active = self.sort_column == *col;
+            let label_text = if is_active {
+                format!("{}{}", col.label(), sort_arrow)
+            } else {
+                col.label().to_string()
+            };
+            let col_val = *col;
+
+            let btn = match col {
+                SortColumn::Method => {
+                    let mut b = Button::new("col-method")
+                        .w(px(52.))
+                        .text_xs()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.toggle_sort(col_val, cx);
+                        }))
+                        .child(SharedString::from(label_text));
+                    if is_active {
+                        b = b.font_weight(FontWeight::BOLD);
+                    }
+                    b.into_any_element()
+                }
+                SortColumn::Host => {
+                    let mut b = Button::new("col-host")
+                        .flex_1()
+                        .text_xs()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.toggle_sort(col_val, cx);
+                        }))
+                        .child(SharedString::from(label_text));
+                    if is_active {
+                        b = b.font_weight(FontWeight::BOLD);
+                    }
+                    b.into_any_element()
+                }
+                SortColumn::Path => {
+                    let mut b = Button::new("col-path")
+                        .flex_1()
+                        .text_xs()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.toggle_sort(col_val, cx);
+                        }))
+                        .child(SharedString::from(label_text));
+                    if is_active {
+                        b = b.font_weight(FontWeight::BOLD);
+                    }
+                    b.into_any_element()
+                }
+                SortColumn::Status => {
+                    let mut b = Button::new("col-status")
+                        .w(px(40.))
+                        .text_xs()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.toggle_sort(col_val, cx);
+                        }))
+                        .child(SharedString::from(label_text));
+                    if is_active {
+                        b = b.font_weight(FontWeight::BOLD);
+                    }
+                    b.into_any_element()
+                }
+                SortColumn::Size => {
+                    let mut b = Button::new("col-size")
+                        .w(px(48.))
+                        .text_xs()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.toggle_sort(col_val, cx);
+                        }))
+                        .child(SharedString::from(label_text));
+                    if is_active {
+                        b = b.font_weight(FontWeight::BOLD);
+                    }
+                    b.into_any_element()
+                }
+                SortColumn::Duration => {
+                    let mut b = Button::new("col-duration")
+                        .w(px(52.))
+                        .text_xs()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.toggle_sort(col_val, cx);
+                        }))
+                        .child(SharedString::from(label_text));
+                    if is_active {
+                        b = b.font_weight(FontWeight::BOLD);
+                    }
+                    b.into_any_element()
+                }
+            };
+
+            row = row.child(btn);
+        }
+
+        row
+    }
+}
+
+fn format_size(bytes: u64) -> String {
+    if bytes >= 1_048_576 {
+        format!("{:.1}MB", bytes as f64 / 1_048_576.0)
+    } else if bytes >= 1024 {
+        format!("{:.1}KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{}B", bytes)
     }
 }
