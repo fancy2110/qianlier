@@ -111,6 +111,12 @@ pub struct DaoSettings {
     /// Network monitoring mode: Pcap (device capture) or Proxy (HTTP proxy service)
     /// Default: Pcap
     pub network_mode: NetworkMode,
+
+    // --- SSL Proxying ---
+    /// Enable SSL/TLS MITM proxying (default: false)
+    pub ssl_proxying_enabled: bool,
+    /// Hosts to intercept with MITM (empty = all hosts)
+    pub ssl_proxying_hosts: Vec<String>,
 }
 
 impl Default for DaoSettings {
@@ -147,6 +153,9 @@ impl Default for DaoSettings {
             default_internet_proxy_enabled: false,
 
             network_mode: NetworkMode::Pcap,
+
+            ssl_proxying_enabled: false,
+            ssl_proxying_hosts: Vec::new(),
         }
     }
 }

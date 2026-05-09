@@ -150,6 +150,40 @@ impl SettingsWindow {
                     )
                     .description("Idle timeout in seconds before closing an upstream connection."),
                 ]),
+                SettingGroup::new()
+                    .title("SSL Proxying (MITM)")
+                    .items(vec![
+                        SettingItem::new(
+                            "Enable SSL Proxying",
+                            SettingField::switch(
+                                |cx: &App| DaoSettings::global(cx).ssl_proxying_enabled,
+                                |val: bool, cx: &mut App| {
+                                    debug!("Setting ssl_proxying_enabled to {}", val);
+                                    DaoSettings::global_mut(cx).ssl_proxying_enabled = val;
+                                },
+                            )
+                            .default_value(false),
+                        )
+                        .description("Enable SSL/TLS MITM proxying to decrypt and inspect HTTPS traffic. Requires Root CA to be trusted."),
+                        SettingItem::new(
+                            "MITM Hosts",
+                            SettingField::input(
+                                |cx: &App| {
+                                    SharedString::from(DaoSettings::global(cx).ssl_proxying_hosts.join(", "))
+                                },
+                                |val: SharedString, cx: &mut App| {
+                                    let hosts: Vec<String> = val
+                                        .split(',')
+                                        .map(|s| s.trim().to_string())
+                                        .filter(|s| !s.is_empty())
+                                        .collect();
+                                    debug!("Setting ssl_proxying_hosts to {:?}", hosts);
+                                    DaoSettings::global_mut(cx).ssl_proxying_hosts = hosts;
+                                },
+                            ),
+                        )
+                        .description("Comma-separated list of hosts to intercept with MITM. Leave empty to intercept all HTTPS traffic."),
+                    ]),
                 SettingGroup::new().title("Body Capture").items(vec![
                     SettingItem::new(
                         "Capture Body",
