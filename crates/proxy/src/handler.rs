@@ -1,4 +1,5 @@
 use crate::body::{RequestBody, ResponseBody};
+use crate::breakpoint::{BreakpointEngine, BreakpointPhase};
 use crate::ca::CertCache;
 use crate::config::ProxyConfig;
 use crate::constants::RESPONSE_HEADER_SERVER;
@@ -21,6 +22,7 @@ pub struct HttpMessageHandler {
     forwarder: Arc<HttpsForwarder>,
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
     cert_cache: Option<Arc<CertCache>>,
+    breakpoint_engine: Arc<std::sync::Mutex<BreakpointEngine>>,
 }
 
 impl HttpMessageHandler {
@@ -34,6 +36,7 @@ impl HttpMessageHandler {
             forwarder,
             traffic_sender,
             cert_cache: None,
+            breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
         }
     }
 
@@ -150,6 +153,7 @@ impl HttpMessageHandler {
             forwarder: self.forwarder.clone(),
             traffic_sender: self.traffic_sender.clone(),
             cert_cache: self.cert_cache.clone(),
+            breakpoint_engine: self.breakpoint_engine.clone(),
         }
     }
 
@@ -161,8 +165,21 @@ impl HttpMessageHandler {
     ) -> ProxyResult<Response<ResponseBody>> {
         let method = req.method().clone();
         let uri = req.uri().clone();
+        let method_str = method.to_string();
+        let uri_str = uri.to_string();
         let version = req.version();
         let headers = req.headers().clone();
+
+        {
+            let engine = self.breakpoint_engine.lock().unwrap();
+            if engine
+                .should_break(&method_str, &uri_str, BreakpointPhase::Request)
+                .is_some()
+            {
+                traffic_record.add_tag("breakpoint-request".to_string());
+                debug!("Breakpoint hit for request: {} {}", method_str, uri_str);
+            }
+        }
 
         let target_uri = self.build_target_uri(&uri, tls_enabled)?;
 
@@ -203,6 +220,17 @@ impl HttpMessageHandler {
             .map_err(|e| ProxyError::FailedToGetResponseFromBackend(e.to_string()))?;
 
         let mut response = self.process_response(response, traffic_record).await?;
+
+        {
+            let engine = self.breakpoint_engine.lock().unwrap();
+            if engine
+                .should_break(&method_str, &uri_str, BreakpointPhase::Response)
+                .is_some()
+            {
+                traffic_record.add_tag("breakpoint-response".to_string());
+                debug!("Breakpoint hit for response: {} {}", method_str, uri_str);
+            }
+        }
 
         response.headers_mut().insert(
             http::header::SERVER,
@@ -414,6 +442,7 @@ impl HttpMessageHandlerBuilder {
             forwarder,
             traffic_sender,
             cert_cache: self.cert_cache,
+            breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
         })
     }
 }

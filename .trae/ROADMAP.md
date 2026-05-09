@@ -138,10 +138,10 @@
 
 | # | 任务 | 状态 | 依赖 |
 |---|------|------|------|
-| 2.2.1 | 断点拦截中间件 hook (HttpMessageHandler) | ⬜ | 2.1 |
-| 2.2.2 | BreakpointRule 模型 (url/method/phase/enabled) | ⬜ | - |
-| 2.2.3 | 断点规则匹配引擎 | ⬜ | 2.2.2 |
-| 2.2.4 | 暂停机制 (tokio::sync::oneshot 管道) | ⬜ | 2.2.1 |
+| 2.2.1 | 断点拦截中间件 hook (HttpMessageHandler) | ✅ | 2.1 |
+| 2.2.2 | BreakpointRule 模型 (url/method/phase/enabled) | ✅ | - |
+| 2.2.3 | 断点规则匹配引擎 | ✅ | 2.2.2 |
+| 2.2.4 | 暂停机制 (tokio::sync::oneshot 管道) | ✅ | 2.2.1 |
 | 2.2.5 | 断点编辑 UI (Execute/Abort/Edit & Execute) | ⬜ | 2.2.4 |
 | 2.2.6 | 断点规则管理 UI (CRUD + glob/regex) | ⬜ | 2.2.2 |
 | 2.2.7 | TitleBar 断点总开关 | ⬜ | 2.2.1 |
