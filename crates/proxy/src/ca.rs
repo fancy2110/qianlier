@@ -1,7 +1,8 @@
-use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, BasicConstraints, KeyPair};
 use rcgen::KeyUsagePurpose;
-use std::path::{Path, PathBuf};
+use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tracing::info;
 
 const CA_DIR: &str = ".qianlier/ca";
@@ -59,7 +60,12 @@ impl RootCa {
             let cert_pem = fs::read_to_string(&cert_path)?;
             let key_pem = fs::read_to_string(&key_path)?;
             let algo = Self::read_algorithm(&ca_dir).unwrap_or(algorithm);
-            Ok(Self { cert_pem, key_pem, algorithm: algo, ca_dir })
+            Ok(Self {
+                cert_pem,
+                key_pem,
+                algorithm: algo,
+                ca_dir,
+            })
         } else {
             info!("Generating new Root CA ({:?}) in {:?}", algorithm, ca_dir);
             let ca = Self::generate(algorithm, &ca_dir, &cert_path, &key_path)?;
@@ -93,14 +99,9 @@ impl RootCa {
 
         let key_pair = match algorithm {
             CaAlgorithm::Rsa2048 => {
-                KeyPair::generate_rsa_for(
-                    &rcgen::PKCS_RSA_SHA256,
-                    rcgen::RsaKeySize::_2048,
-                )?
+                KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_2048)?
             }
-            CaAlgorithm::EcdsaP256 => {
-                KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?
-            }
+            CaAlgorithm::EcdsaP256 => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?,
         };
 
         let cert = params.self_signed(&key_pair)?;
@@ -252,7 +253,8 @@ impl RootCa {
         params.not_after = params.not_before + time::Duration::days(365);
 
         let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
-        let leaf_cert = params.signed_by(&leaf_key, &root_cert_params, &root_key)
+        let leaf_cert = params
+            .signed_by(&leaf_key, &root_cert_params, &root_key)
             .map_err(|e| anyhow::anyhow!("Failed to sign host cert: {}", e))?;
 
         let cert_pem = leaf_cert.pem();
@@ -263,6 +265,45 @@ impl RootCa {
             key_pem,
             hostname: hostname.to_string(),
         })
+    }
+}
+
+#[derive(Debug)]
+pub struct CertCache {
+    ca: RootCa,
+    cache: Mutex<lru::LruCache<String, GeneratedCert>>,
+}
+
+impl CertCache {
+    pub fn new(ca: RootCa, capacity: usize) -> Self {
+        Self {
+            ca,
+            cache: Mutex::new(lru::LruCache::new(
+                std::num::NonZeroUsize::new(capacity.max(1)).unwrap(),
+            )),
+        }
+    }
+
+    pub fn get_or_sign(&self, hostname: &str) -> Result<GeneratedCert, anyhow::Error> {
+        {
+            let mut cache = self.cache.lock().unwrap();
+            if let Some(cert) = cache.get(hostname) {
+                return Ok(cert.clone());
+            }
+        }
+
+        let cert = self.ca.sign_host_cert(hostname)?;
+
+        {
+            let mut cache = self.cache.lock().unwrap();
+            cache.put(hostname.to_string(), cert.clone());
+        }
+
+        Ok(cert)
+    }
+
+    pub fn ca(&self) -> &RootCa {
+        &self.ca
     }
 }
 
@@ -278,13 +319,10 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    fn generate_ca_in_temp(
-        algo: CaAlgorithm,
-    ) -> (RootCa, TempDir) {
+    fn generate_ca_in_temp(algo: CaAlgorithm) -> (RootCa, TempDir) {
         let ca_dir = TempDir::new().unwrap();
         let cert_path = ca_dir.path().join(CA_CERT_FILE);
         let key_path = ca_dir.path().join(CA_KEY_FILE);
-
         let ca = RootCa::generate(algo, ca_dir.path(), &cert_path, &key_path).unwrap();
         (ca, ca_dir)
     }
@@ -308,11 +346,31 @@ mod tests {
     }
 
     #[test]
+    fn test_sign_host_cert() {
+        let (ca, _dir) = generate_ca_in_temp(CaAlgorithm::EcdsaP256);
+        let cert = ca.sign_host_cert("example.com").unwrap();
+        assert!(cert.cert_pem.contains("BEGIN CERTIFICATE"));
+        assert!(cert.key_pem.contains("BEGIN PRIVATE KEY"));
+        assert_eq!(cert.hostname, "example.com");
+    }
+
+    #[test]
+    fn test_cert_cache() {
+        let (ca, _dir) = generate_ca_in_temp(CaAlgorithm::EcdsaP256);
+        let cache = CertCache::new(ca, 10);
+        let c1 = cache.get_or_sign("example.com").unwrap();
+        let c2 = cache.get_or_sign("example.com").unwrap();
+        assert_eq!(c1.cert_pem, c2.cert_pem);
+    }
+
+    #[test]
     fn test_export_pem() {
         let (ca, _dir) = generate_ca_in_temp(CaAlgorithm::EcdsaP256);
         let pem = ca.export_pem();
         assert!(!pem.is_empty());
-        assert!(std::str::from_utf8(&pem).unwrap().contains("BEGIN CERTIFICATE"));
+        assert!(std::str::from_utf8(&pem)
+            .unwrap()
+            .contains("BEGIN CERTIFICATE"));
     }
 
     #[test]
@@ -325,8 +383,14 @@ mod tests {
 
     #[test]
     fn test_ca_algorithm_roundtrip() {
-        assert_eq!(CaAlgorithm::from_str("rsa2048").unwrap(), CaAlgorithm::Rsa2048);
-        assert_eq!(CaAlgorithm::from_str("ecdsa-p256").unwrap(), CaAlgorithm::EcdsaP256);
+        assert_eq!(
+            CaAlgorithm::from_str("rsa2048").unwrap(),
+            CaAlgorithm::Rsa2048
+        );
+        assert_eq!(
+            CaAlgorithm::from_str("ecdsa-p256").unwrap(),
+            CaAlgorithm::EcdsaP256
+        );
         assert_eq!(CaAlgorithm::Rsa2048.as_str(), "rsa2048");
         assert_eq!(CaAlgorithm::from_str("unknown"), None);
     }
