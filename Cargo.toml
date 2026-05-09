@@ -180,7 +180,7 @@ hot_reload = "0.3.5"
 rustls = { version = "0.23.35", default-features = false }
 rustls-post-quantum = { version = "0.2.4" }
 tokio-rustls = { version = "0.26.4", features = ["early-data"] }
-rcgen = { version = "0.13", default-features = false, features = ["pem", "crypto", "aws_lc_rs"] }
+rcgen = { version = "0.13", default-features = false, features = ["pem", "crypto", "aws_lc_rs", "x509-parser"] }
 
 
 perf = { path = "tooling/perf" }

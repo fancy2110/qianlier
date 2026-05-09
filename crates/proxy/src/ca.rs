@@ -231,6 +231,46 @@ impl RootCa {
             anyhow::bail!("System trust store installation is only supported on macOS");
         }
     }
+
+    pub fn sign_host_cert(&self, hostname: &str) -> Result<GeneratedCert, anyhow::Error> {
+        let root_key = rcgen::KeyPair::from_pem(&self.key_pem)
+            .map_err(|e| anyhow::anyhow!("Failed to parse CA key: {}", e))?;
+
+        let root_cert_params = rcgen::CertificateParams::from_ca_cert_pem(&self.cert_pem)
+            .map_err(|e| anyhow::anyhow!("Failed to parse CA cert: {}", e))?
+            .self_signed(&root_key)
+            .map_err(|e| anyhow::anyhow!("Failed to load CA cert: {}", e))?;
+
+        let mut params = rcgen::CertificateParams::new(vec![hostname.to_string()])
+            .map_err(|e| anyhow::anyhow!("Failed to create cert params: {}", e))?;
+
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, hostname);
+        params.distinguished_name = dn;
+
+        params.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
+        params.not_after = params.not_before + time::Duration::days(365);
+
+        let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+        let leaf_cert = params.signed_by(&leaf_key, &root_cert_params, &root_key)
+            .map_err(|e| anyhow::anyhow!("Failed to sign host cert: {}", e))?;
+
+        let cert_pem = leaf_cert.pem();
+        let key_pem = leaf_key.serialize_pem();
+
+        Ok(GeneratedCert {
+            cert_pem,
+            key_pem,
+            hostname: hostname.to_string(),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GeneratedCert {
+    pub cert_pem: String,
+    pub key_pem: String,
+    pub hostname: String,
 }
 
 #[cfg(test)]
