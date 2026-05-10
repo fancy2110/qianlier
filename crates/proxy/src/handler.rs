@@ -95,8 +95,18 @@ impl HttpMessageHandler {
 
         match &result {
             Ok(response) => {
+                let cl = response
+                    .headers()
+                    .get(http::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
                 let response_record = ResponseRecord::from_response(response);
                 traffic_record.set_response(response_record);
+
+                let upload = traffic_record.request.content_length.unwrap_or(0);
+                crate::metrics::add_upload(upload);
+                crate::metrics::add_download(cl);
 
                 debug!(
                     "Request handled: {} {} -> {}",

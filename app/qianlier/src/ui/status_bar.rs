@@ -88,6 +88,15 @@ impl Render for StatusBar {
         } else {
             format!("{} conns", active_conns)
         };
+        let up = metrics::bytes_uploaded();
+        let down = metrics::bytes_downloaded();
+        let up_str = metrics::format_bytes(up);
+        let down_str = metrics::format_bytes(down);
+        let traffic_str = if up > 0 || down > 0 {
+            format!("↑ {} ↓ {}", up_str, down_str)
+        } else {
+            "No traffic".to_string()
+        };
 
         let mut badges = vec![];
         if throttle_on {
@@ -130,6 +139,19 @@ impl Render for StatusBar {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(cx.theme().foreground)
                             .child(conn_str),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("·"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().info)
+                            .child(SharedString::from(traffic_str)),
                     )
                     .child(
                         div()

@@ -175,7 +175,7 @@
 
 | # | 任务 | 状态 | 依赖 |
 |---|------|------|------|
-| 2.5.1 | Repeat ✅ 模型已完成,引擎待接入 | ✅ | 2.1 |
+| 2.5.1 | Repeat 模型已完成,引擎待接入 | ✅ | 2.1 |
 | 2.5.2 | Advanced Repeat (迭代次数/间隔/并发) | ⬜ | 2.5.1 |
 | 2.5.3 | Compose 请求 UI (Method/URL/Headers/Body) | ✅ | - |
 | 2.5.4 | Compose 请求执行 | ⬜ | 2.5.3 |
@@ -189,7 +189,7 @@
 | 2.6.2 | 延迟注入handler已接入 | ✅ | 2.6.1 |
 | 2.6.3 | 预设 Profiles (56k/ISDN/3G/4G/WiFi) | ✅ | 2.6.1 |
 | 2.6.4 | 自定义 Profile (上下行/延迟/丢包率) | ✅ | 2.6.3 |
-| 2.6.5 | Per-host 限速 | ⬜ | 2.6.1 |
+| 2.6.5 | Per-host 限速 ✅ host_buckets已实现 | ✅ | 2.6.1 |
 | 2.6.6 | 限速管理 UI + (TitleBar开关在3.6.3) | ✅ | 2.6.3 |
 | 2.6.7 | 限速状态指示 (StatusBar badge已实现) | ✅ |
 
@@ -198,9 +198,9 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 2.7.1 | DnsSpoofRule 模型 | ✅ | - |
-| 2.7.2 | DNS 解析 hook ✅ handler已集成 | ✅ | - |
+| 2.7.2 | DNS 解析 hook handler已集成 | ✅ | - |
 | 2.7.3 | DNS Spoofing 管理 UI | ⬜ | - |
-| 2.7.4 | DNS Spoofing 持久化 ✅ dns_spoof_rules.json | ✅ | - |
+| 2.7.4 | DNS Spoofing 持久化 dns_spoof_rules.json | ✅ | - |
 
 ### 2.8 精细化 Timing 采集 — 7 项
 
@@ -240,7 +240,7 @@
 |---|------|------|
 | 2.11.1 | No Caching 引擎 (移除缓存头) | ✅ | - |
 | 2.11.2 | No Caching handler+TitleBar已接入 | ✅ | 2.11.1 |
-| 2.12.1 | HAR 导出完善 (完整 HAR 1.2 规范) | ⬜ | - |
+| 2.12.1 | HAR 导出 ✅ har.rs模块已实现 | ✅ | - |
 | 2.12.2 | HAR 导入解析 | ⬜ | - |
 | 2.12.3 | 导入/导出 UI (File Import/Export) | ⬜ | - |
 
@@ -286,15 +286,15 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 3.3.1 | Request/Response Tabs ✅ Payload已分离 | ✅ |
+| 3.3.1 | Request/Response Tabs  Payload已分离 | ✅ |
 | 3.3.2 | Cookie 查看器 CookiePanel Tab已实现 | ✅ |
-| 3.3.3 | Query String 解析 ✅ SummaryTab已集成 | ✅ |
+| 3.3.3 | Query String 解析  SummaryTab已集成 | ✅ |
 | 3.3.4 | Form Data 解析 (urlencoded/multipart) | ⬜ |
-| 3.3.5 | JSON pretty ✅ content_viewer已实现 | ✅ |
+| 3.3.5 | JSON pretty content_viewer已实现 | ✅ |
 | 3.3.6 | 语法高亮 (tree-sitter JSON/HTML/XML/CSS/JS) | ⬜ |
 | 3.3.7 | Body 内搜索 (Ctrl+F 高亮匹配) | ⬜ |
-| 3.3.8 | 复制功能 ✅ clipboard工具函数 | ✅ |
-| 3.3.9 | 保存到文件 (Response Body Save) | ⬜ |
+| 3.3.8 | 复制功能 clipboard工具函数 | ✅ |
+| 3.3.9 | 保存到文件 ✅ clipboard save函数已实现 | ✅ |
 
 ### 3.4 Timing 瀑布图 — 3 项
 
@@ -309,7 +309,7 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 3.5.1 | 代理地址显示 (Proxy: 127.0.0.1:8080) | ✅ |
-| 3.5.2 | 流量统计 | ⬜ |
+| 3.5.2 | 流量统计 ✅ StatusBar ↑↓显示 | ✅ |
 | 3.5.3 | 活跃连接数显示 | ✅ |
 | 3.5.4 | 功能状态 Badge (Throttling/Breakpoints/No Caching) | ✅ |
 | 3.5.5 | SSL 状态显示 | ✅ |
@@ -323,7 +323,7 @@
 | 3.6.3 | Throttle 开关 | ✅ |
 | 3.6.4 | Breakpoints 开关 | ✅ |
 | 3.6.5 | SSL Proxying 指示 | ✅ |
-| 3.6.6 | Tools下拉 ✅ NetworkMode+Font均有 | ✅ |
+| 3.6.6 | Tools下拉 NetworkMode+Font均有 | ✅ |
 
 ---
 

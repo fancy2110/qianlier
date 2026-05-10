@@ -12,6 +12,7 @@ mod filter;
 mod filter_model;
 mod forwarder;
 mod h3_server;
+pub mod har;
 mod handler;
 mod load_balance;
 mod map;

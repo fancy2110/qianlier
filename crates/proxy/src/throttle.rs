@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -136,6 +137,7 @@ pub struct ThrottleEngine {
     profile: CustomProfile,
     download_bucket: TokenBucket,
     upload_bucket: TokenBucket,
+    host_buckets: HashMap<String, (TokenBucket, TokenBucket)>,
 }
 
 impl ThrottleEngine {
@@ -145,6 +147,7 @@ impl ThrottleEngine {
             profile: CustomProfile::default(),
             download_bucket: TokenBucket::new(u64::MAX),
             upload_bucket: TokenBucket::new(u64::MAX),
+            host_buckets: HashMap::new(),
         }
     }
 
@@ -173,15 +176,51 @@ impl ThrottleEngine {
     }
 
     pub fn delay_for_download(&mut self, bytes: u64) -> Duration {
-        if !self.enabled { return Duration::ZERO; }
+        if !self.enabled {
+            return Duration::ZERO;
+        }
         let bucket_delay = self.download_bucket.consume(bytes);
         let latency = Duration::from_millis(self.profile.latency_ms);
         bucket_delay.max(latency)
     }
 
     pub fn delay_for_upload(&mut self, bytes: u64) -> Duration {
-        if !self.enabled { return Duration::ZERO; }
+        if !self.enabled {
+            return Duration::ZERO;
+        }
         self.upload_bucket.consume(bytes)
+    }
+
+    pub fn delay_for_host_download(&mut self, host: &str, bytes: u64) -> Duration {
+        if !self.enabled {
+            return Duration::ZERO;
+        }
+        let buckets = self
+            .host_buckets
+            .entry(host.to_string())
+            .or_insert_with(|| {
+                (
+                    TokenBucket::new(self.profile.download_bps),
+                    TokenBucket::new(self.profile.upload_bps),
+                )
+            });
+        buckets.0.consume(bytes)
+    }
+
+    pub fn delay_for_host_upload(&mut self, host: &str, bytes: u64) -> Duration {
+        if !self.enabled {
+            return Duration::ZERO;
+        }
+        let buckets = self
+            .host_buckets
+            .entry(host.to_string())
+            .or_insert_with(|| {
+                (
+                    TokenBucket::new(self.profile.download_bps),
+                    TokenBucket::new(self.profile.upload_bps),
+                )
+            });
+        buckets.1.consume(bytes)
     }
 
     pub fn current_profile_name(&self) -> &str {
