@@ -23,9 +23,13 @@ impl TrafficRecord {
             response: None,
             timing: TimingRecord {
                 start_time,
-                end_time: None,
+                dns_end: None,
+                connect_end: None,
+                tls_end: None,
                 request_time: None,
+                ttfb: None,
                 response_time: None,
+                end_time: None,
                 total_duration_ms: None,
             },
             metadata: MetadataRecord {
@@ -55,6 +59,25 @@ impl TrafficRecord {
 
     pub fn set_tls_cipher(&mut self, cipher_suite: String) {
         self.metadata.cipher_suite = Some(cipher_suite);
+    }
+
+    pub fn set_dns_end(&mut self, timestamp_ms: u64) {
+        self.timing.dns_end = Some(timestamp_ms);
+    }
+    pub fn set_connect_end(&mut self, timestamp_ms: u64) {
+        self.timing.connect_end = Some(timestamp_ms);
+    }
+    pub fn set_tls_end(&mut self, timestamp_ms: u64) {
+        self.timing.tls_end = Some(timestamp_ms);
+    }
+    pub fn set_request_time(&mut self, timestamp_ms: u64) {
+        self.timing.request_time = Some(timestamp_ms);
+    }
+    pub fn set_ttfb(&mut self, timestamp_ms: u64) {
+        self.timing.ttfb = Some(timestamp_ms);
+    }
+    pub fn set_response_time(&mut self, timestamp_ms: u64) {
+        self.timing.response_time = Some(timestamp_ms);
     }
 
     pub fn set_http_version(&mut self, version: &http::Version) {
@@ -262,10 +285,44 @@ pub enum BodyContent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimingRecord {
     pub start_time: u64,
-    pub end_time: Option<u64>,
+    pub dns_end: Option<u64>,
+    pub connect_end: Option<u64>,
+    pub tls_end: Option<u64>,
     pub request_time: Option<u64>,
+    pub ttfb: Option<u64>,
     pub response_time: Option<u64>,
+    pub end_time: Option<u64>,
     pub total_duration_ms: Option<u64>,
+}
+
+impl TimingRecord {
+    pub fn dns_duration_ms(&self) -> Option<u64> {
+        self.dns_end.map(|e| e.saturating_sub(self.start_time))
+    }
+    pub fn connect_duration_ms(&self) -> Option<u64> {
+        self.connect_end
+            .map(|e| e.saturating_sub(self.dns_end.unwrap_or(self.start_time)))
+    }
+    pub fn tls_duration_ms(&self) -> Option<u64> {
+        self.tls_end.map(|e| {
+            e.saturating_sub(
+                self.connect_end
+                    .unwrap_or(self.dns_end.unwrap_or(self.start_time)),
+            )
+        })
+    }
+    pub fn ttfb_ms(&self) -> Option<u64> {
+        match (self.ttfb, self.request_time) {
+            (Some(t), Some(r)) => Some(t.saturating_sub(r)),
+            _ => None,
+        }
+    }
+    pub fn transfer_ms(&self) -> Option<u64> {
+        match (self.end_time, self.ttfb) {
+            (Some(e), Some(t)) => Some(e.saturating_sub(t)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

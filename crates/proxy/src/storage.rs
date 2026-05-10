@@ -469,9 +469,13 @@ impl TrafficStorage {
 
         let timing = TimingRecord {
             start_time: start_time as u64,
-            end_time: end_time.map(|v| v as u64),
+            dns_end: None,
+            connect_end: None,
+            tls_end: None,
             request_time: None,
+            ttfb: None,
             response_time: None,
+            end_time: end_time.map(|v| v as u64),
             total_duration_ms: duration_ms.map(|v| v as u64),
         };
 

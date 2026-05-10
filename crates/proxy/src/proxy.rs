@@ -21,6 +21,7 @@ mod reverse_proxy;
 mod rewrite;
 mod server;
 mod storage;
+mod throttle;
 mod tunnel;
 
 pub use body::{BoxBody, CapturedBody, RequestBody, ResponseBody};
