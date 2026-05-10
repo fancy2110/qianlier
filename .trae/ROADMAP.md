@@ -207,11 +207,11 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 2.8.1 | 扩展 TimingRecord (dns/connect/tls/ttfb 字段) | ✅ | - |
-| 2.8.2 | DNS 耗时打点 | ⬜ | - |
-| 2.8.3 | TCP 连接耗时打点 | ⬜ | - |
-| 2.8.4 | TLS 握手耗时打点 | ⬜ | - |
-| 2.8.5 | TTFB 首字节打点 | ⬜ | - |
-| 2.8.6 | Content Transfer 打点 | ⬜ | - |
+| 2.8.2 | DNS 耗时打点 | ⚠️ (forwarder内部,需forwarder层打点) | - |
+| 2.8.3 | TCP 连接耗时打点 | ⚠️ (forwarder内部) | - |
+| 2.8.4 | TLS 握手耗时打点 | ⚠️ (forwarder内部) | - |
+| 2.8.5 | TTFB 首字节打点 | ✅ | - |
+| 2.8.6 | Content Transfer 打点 | ✅ | - |
 | 2.8.7 | Timing 瀑布图渲染到 UI | ⬜ | - |
 
 ### 2.9 Session 右键菜单 — 6 项

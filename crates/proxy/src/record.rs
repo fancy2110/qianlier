@@ -47,6 +47,9 @@ impl TrafficRecord {
 
     pub fn set_response(&mut self, response: ResponseRecord) {
         let end_time = current_timestamp_millis();
+        if self.timing.response_time.is_none() {
+            self.timing.response_time = Some(end_time);
+        }
         self.response = Some(response);
         self.timing.end_time = Some(end_time);
         self.timing.total_duration_ms = Some(end_time - self.timing.start_time);
@@ -530,7 +533,7 @@ fn generate_record_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-fn current_timestamp_millis() -> u64 {
+pub(crate) fn current_timestamp_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)

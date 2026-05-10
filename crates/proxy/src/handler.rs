@@ -5,7 +5,9 @@ use crate::config::ProxyConfig;
 use crate::constants::RESPONSE_HEADER_SERVER;
 use crate::error::{ProxyError, ProxyResult};
 use crate::forwarder::{ForwardRequest, HttpsForwarder};
-use crate::record::{BodyRecord, RequestRecord, ResponseRecord, TrafficRecord};
+use crate::record::{
+    current_timestamp_millis, BodyRecord, RequestRecord, ResponseRecord, TrafficRecord,
+};
 use crate::rewrite::RewriteEngine;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode, Uri};
@@ -109,8 +111,6 @@ impl HttpMessageHandler {
         client_addr: SocketAddr,
         server_addr: SocketAddr,
     ) -> ProxyResult<Response<ResponseBody>> {
-        
-
         if let Some(ref cert_cache) = self.cert_cache {
             let result = tunnel::handle_connect_tunnel(
                 req,
@@ -225,11 +225,15 @@ impl HttpMessageHandler {
             .body(request_body)
             .map_err(|e| ProxyError::FailedToGenerateUpstreamRequest(e.to_string()))?;
 
+        traffic_record.set_request_time(current_timestamp_millis());
+
         let response = self
             .forwarder
             .request(forward_req)
             .await
             .map_err(|e| ProxyError::FailedToGetResponseFromBackend(e.to_string()))?;
+
+        traffic_record.set_ttfb(current_timestamp_millis());
 
         let mut response = self.process_response(response, traffic_record).await?;
 
