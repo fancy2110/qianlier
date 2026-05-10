@@ -31,6 +31,7 @@ pub struct AppTitleBar {
     service_switch: Entity<ServiceSwitch>,
     network_mode_selector: Entity<NetworkModeSelector>,
     breakpoint_switch: Entity<BreakpointSwitch>,
+    no_cache_switch: Entity<NoCacheSwitch>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -46,12 +47,14 @@ impl AppTitleBar {
         let service_switch = cx.new(|cx| ServiceSwitch::new(window, cx));
         let network_mode_selector = cx.new(|cx| NetworkModeSelector::new(window, cx));
         let breakpoint_switch = cx.new(|cx| BreakpointSwitch::new(window, cx));
+        let no_cache_switch = cx.new(|cx| NoCacheSwitch::new(window, cx));
 
         Self {
             font_size_selector,
             service_switch,
             network_mode_selector,
             breakpoint_switch,
+            no_cache_switch,
             _subscriptions: vec![],
         }
     }
@@ -81,6 +84,7 @@ impl Render for AppTitleBar {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(self.service_switch.clone())
                     .child(self.breakpoint_switch.clone())
+                    .child(self.no_cache_switch.clone())
                     .child(self.network_mode_selector.clone())
                     .child(self.font_size_selector.clone())
                     .child(
@@ -123,6 +127,37 @@ impl Render for BreakpointSwitch {
                     .checked(enabled)
                     .on_click(cx.listener(move |_, checked, _, cx| {
                         DaoSettings::global_mut(cx).breakpoints_enabled = *checked;
+                        cx.notify();
+                    })),
+            )
+    }
+}
+
+struct NoCacheSwitch {
+    focus_handle: FocusHandle,
+}
+
+impl NoCacheSwitch {
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+        }
+    }
+}
+
+impl Render for NoCacheSwitch {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = DaoSettings::global(cx).no_cache_enabled;
+        let focus_handle = self.focus_handle.clone();
+
+        div()
+            .id("no-cache-switch")
+            .track_focus(&focus_handle)
+            .child(
+                Switch::new("nc-switch")
+                    .checked(enabled)
+                    .on_click(cx.listener(move |_, checked, _, cx| {
+                        DaoSettings::global_mut(cx).no_cache_enabled = *checked;
                         cx.notify();
                     })),
             )

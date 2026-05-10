@@ -5,6 +5,7 @@ use crate::config::ProxyConfig;
 use crate::constants::RESPONSE_HEADER_SERVER;
 use crate::error::{ProxyError, ProxyResult};
 use crate::forwarder::{ForwardRequest, HttpsForwarder};
+use crate::no_cache::apply_no_caching;
 use crate::record::{
     current_timestamp_millis, BodyRecord, RequestRecord, ResponseRecord, TrafficRecord,
 };
@@ -29,6 +30,7 @@ pub struct HttpMessageHandler {
     breakpoint_engine: Arc<std::sync::Mutex<BreakpointEngine>>,
     rewrite_engine: Arc<std::sync::Mutex<RewriteEngine>>,
     throttle_engine: Arc<std::sync::Mutex<ThrottleEngine>>,
+    no_cache_enabled: bool,
 }
 
 impl HttpMessageHandler {
@@ -45,6 +47,7 @@ impl HttpMessageHandler {
             breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
             rewrite_engine: Arc::new(std::sync::Mutex::new(RewriteEngine::new())),
             throttle_engine: Arc::new(std::sync::Mutex::new(ThrottleEngine::new())),
+            no_cache_enabled: false,
         }
     }
 
@@ -62,6 +65,10 @@ impl HttpMessageHandler {
         {
             engine.set_preset(preset);
         }
+    }
+
+    pub fn set_no_cache(&mut self, enabled: bool) {
+        self.no_cache_enabled = enabled;
     }
 
     pub async fn handle_request(
@@ -173,6 +180,7 @@ impl HttpMessageHandler {
             breakpoint_engine: self.breakpoint_engine.clone(),
             rewrite_engine: self.rewrite_engine.clone(),
             throttle_engine: self.throttle_engine.clone(),
+            no_cache_enabled: self.no_cache_enabled,
         }
     }
 
@@ -226,9 +234,14 @@ impl HttpMessageHandler {
         }
 
         let mut forward_req = Request::builder()
-            .method(method)
+            .method(&method)
             .uri(&target_uri)
             .version(version);
+
+        let mut headers = headers.clone();
+        if self.no_cache_enabled {
+            apply_no_caching(&method_str, &mut headers);
+        }
 
         for (name, value) in headers.iter() {
             if !is_hop_by_hop_header(name.as_str()) {
@@ -508,6 +521,7 @@ impl HttpMessageHandlerBuilder {
             throttle_engine: self
                 .throttle_engine
                 .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(ThrottleEngine::new()))),
+            no_cache_enabled: false,
         })
     }
 }

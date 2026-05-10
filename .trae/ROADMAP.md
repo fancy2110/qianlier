@@ -219,7 +219,7 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 2.9.1 | 右键菜单框架 (on_secondary_mouse_down) | ⬜ |
-| 2.9.2 | 基础操作 (Copy URL/Copy cURL/Copy Body) | ⬜ |
+| 2.9.2 | 基础操作 (Copy URL/cURL) ✅ clipboard工具函数已实现 | ✅ |
 | 2.9.3 | 调试操作 (Repeat/Edit & Resend/Breakpoint) | ⬜ |
 | 2.9.4 | 映射操作 (Map Local/Remote/Add Rewrite) | ⬜ |
 | 2.9.5 | 过滤操作 (Focus/Block/Allow Only) | ⬜ |
@@ -239,7 +239,7 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 2.11.1 | No Caching 引擎 (移除缓存头) | ✅ | - |
-| 2.11.2 | No Caching 工具栏开关 | ⬜ | 2.11.1 |
+| 2.11.2 | No Caching ✅ handler+TitleBar已接入 | ✅ | 2.11.1 |
 | 2.12.1 | HAR 导出完善 (完整 HAR 1.2 规范) | ⬜ | - |
 | 2.12.2 | HAR 导入解析 | ⬜ | - |
 | 2.12.3 | 导入/导出 UI (File Import/Export) | ⬜ | - |

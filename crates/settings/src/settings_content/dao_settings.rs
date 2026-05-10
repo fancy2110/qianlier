@@ -127,6 +127,10 @@ pub struct DaoSettings {
     pub throttle_enabled: bool,
     /// Selected throttle profile name
     pub throttle_profile: String,
+
+    // --- No Caching ---
+    /// Enable no-caching mode (strips cache headers) (default: false)
+    pub no_cache_enabled: bool,
 }
 
 impl Default for DaoSettings {
@@ -171,6 +175,8 @@ impl Default for DaoSettings {
 
             throttle_enabled: false,
             throttle_profile: "No Limit".to_string(),
+
+            no_cache_enabled: false,
         }
     }
 }
