@@ -1,6 +1,6 @@
 use gpui::{
-    div, px, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Styled, Subscription, Window,
+    div, px, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window,
 };
 use gpui_component::{h_flex, ActiveTheme as _};
 use settings::DaoSettings;
@@ -49,6 +49,11 @@ impl Render for StatusBar {
         let record_count = TrafficStore::global(cx).len();
         let is_running = Service::global(cx).is_running() || Service::global(cx).is_active;
         let mode = DaoSettings::global(cx).network_mode;
+        let settings = DaoSettings::global(cx);
+        let http_port = settings.http_port.unwrap_or(8080);
+        let throttle_on = settings.throttle_enabled;
+        let bp_on = settings.breakpoints_enabled;
+        let ssl_on = settings.ssl_proxying_enabled;
 
         let count_str = if record_count == 0 {
             "No records".to_string()
@@ -74,6 +79,19 @@ impl Render for StatusBar {
                 }
             }
         };
+
+        let proxy_addr = format!("127.0.0.1:{}", http_port);
+
+        let mut badges = vec![];
+        if throttle_on {
+            badges.push(("🐢", "Throttle", cx.theme().warning));
+        }
+        if bp_on {
+            badges.push(("⏸", "BP", cx.theme().warning));
+        }
+        if ssl_on {
+            badges.push(("🔒", "SSL", cx.theme().success));
+        }
 
         h_flex()
             .w_full()
@@ -102,14 +120,34 @@ impl Render for StatusBar {
                     .child(
                         div()
                             .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(cx.theme().foreground)
                             .child(count_str),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("·"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family("monospace")
+                            .text_color(cx.theme().info)
+                            .child(SharedString::from(proxy_addr.clone())),
                     ),
             )
             .child(
                 h_flex()
                     .gap_2()
                     .items_center()
+                    .children(badges.iter().map(|(icon, _label, color)| {
+                        div()
+                            .text_xs()
+                            .text_color(*color)
+                            .child(SharedString::from(*icon))
+                    }))
                     .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(if is_running {
                         cx.theme().info
                     } else {
