@@ -66,6 +66,7 @@ pub struct TrafficPanel {
     view_mode: ViewMode,
     sort_column: SortColumn,
     sort_ascending: bool,
+    status_filter: Option<u16>,
     _subscriptions: Vec<Subscription>,
     _traffic_task: gpui::Task<()>,
 }
@@ -120,6 +121,7 @@ impl TrafficPanel {
             view_mode: ViewMode::Structure,
             sort_column: SortColumn::Duration,
             sort_ascending: true,
+            status_filter: None,
             _subscriptions: subscriptions,
             _traffic_task: traffic_task,
         }
@@ -207,6 +209,7 @@ impl Render for TrafficPanel {
         v_flex()
             .track_focus(&self.focus_handle)
             .size_full()
+            .child(self.render_filter_bar(cx))
             .child(self.render_view_toggle(cx))
             .child(match view_mode {
                 ViewMode::Structure => self
@@ -221,6 +224,66 @@ impl Render for TrafficPanel {
 }
 
 impl TrafficPanel {
+    fn filtered_records(&self) -> Vec<Rc<TrafficRecord>> {
+        let filter = self.status_filter;
+        self.records
+            .iter()
+            .filter(|r| match filter {
+                None => true,
+                Some(code) => r.status_code().map_or(false, |s| s / 100 == code / 100),
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn render_filter_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let filter = self.status_filter;
+        let filter_buttons: Vec<_> = [
+            (None, "All"),
+            (Some(200), "2xx"),
+            (Some(300), "3xx"),
+            (Some(400), "4xx"),
+            (Some(500), "5xx"),
+        ]
+        .iter()
+        .map(|(code, label)| {
+            let active = filter == *code;
+            let code = *code;
+            let mut btn = Button::new(SharedString::from(*label))
+                .px_2()
+                .py(px(1.))
+                .text_xs()
+                .font_weight(if active {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.status_filter = code;
+                    this.rebuild_items(cx);
+                    cx.notify();
+                }));
+            btn
+        })
+        .collect();
+
+        h_flex().gap_1().p_1().children(filter_buttons)
+    }
+
+    fn rebuild_items(&mut self, cx: &mut Context<Self>) {
+        let store = TrafficStore::global(cx);
+        let all: Vec<Rc<TrafficRecord>> = store.records().to_vec();
+        self.records = match self.status_filter {
+            None => all,
+            Some(code) => all
+                .into_iter()
+                .filter(|r| r.status_code().map_or(false, |s| s / 100 == code / 100))
+                .collect(),
+        };
+        self.items =
+            Self::build_items_from_records(&self.records, self.sort_column, self.sort_ascending);
+    }
+
     fn render_view_toggle(&self, cx: &Context<Self>) -> impl IntoElement {
         h_flex()
             .gap_1()
