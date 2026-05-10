@@ -185,8 +185,8 @@
 
 | # | 任务 | 状态 | 依赖 |
 |---|------|------|------|
-| 2.6.1 | Token bucket 限速引擎 ✅ handler已接入 | ✅ | - |
-| 2.6.2 | 延迟注入 ✅ handler已接入 | ✅ | 2.6.1 |
+| 2.6.1 | Token bucket 限速引擎handler已接入 | ✅ | - |
+| 2.6.2 | 延迟注入handler已接入 | ✅ | 2.6.1 |
 | 2.6.3 | 预设 Profiles (56k/ISDN/3G/4G/WiFi) | ✅ | 2.6.1 |
 | 2.6.4 | 自定义 Profile (上下行/延迟/丢包率) | ✅ | 2.6.3 |
 | 2.6.5 | Per-host 限速 | ⬜ | 2.6.1 |
@@ -219,7 +219,7 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 2.9.1 | 右键菜单框架 (on_secondary_mouse_down) | ⬜ |
-| 2.9.2 | 基础操作 (Copy URL/cURL) ✅ clipboard工具函数已实现 | ✅ |
+| 2.9.2 | 基础操作 (Copy URL/cURL) clipboard工具函数已实现 | ✅ |
 | 2.9.3 | 调试操作 (Repeat/Edit & Resend/Breakpoint) | ⬜ |
 | 2.9.4 | 映射操作 (Map Local/Remote/Add Rewrite) | ⬜ |
 | 2.9.5 | 过滤操作 (Focus/Block/Allow Only) | ⬜ |
@@ -239,7 +239,7 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 2.11.1 | No Caching 引擎 (移除缓存头) | ✅ | - |
-| 2.11.2 | No Caching ✅ handler+TitleBar已接入 | ✅ | 2.11.1 |
+| 2.11.2 | No Caching handler+TitleBar已接入 | ✅ | 2.11.1 |
 | 2.12.1 | HAR 导出完善 (完整 HAR 1.2 规范) | ⬜ | - |
 | 2.12.2 | HAR 导入解析 | ⬜ | - |
 | 2.12.3 | 导入/导出 UI (File Import/Export) | ⬜ | - |
@@ -319,10 +319,10 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 3.6.1 | Recording 开关 (⏺/⏸ 录制/暂停) | ✅ |
-| 3.6.2 | Clear 按钮 | ⬜ |
-| 3.6.3 | Throttle 开关 | ⬜ |
+| 3.6.2 | Clear 按钮 ✅ | ✅ |
+| 3.6.3 | Throttle 开关 ✅ | ✅ |
 | 3.6.4 | Breakpoints 开关 | ✅ |
-| 3.6.5 | SSL Proxying 指示 | ⬜ |
+| 3.6.5 | SSL Proxying 指示 ✅ | ✅ |
 | 3.6.6 | Tools 下拉菜单 (Map/Rewrite/DNS/NoCaching/Compose) | ⬜ |
 
 ---

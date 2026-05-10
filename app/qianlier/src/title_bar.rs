@@ -18,6 +18,7 @@ use settings::DaoSettings;
 
 use crate::{
     app_menus,
+    model::traffic::TrafficStore,
     service::{NetworkMode, Service},
     AppState, SelectFont, SelectRadius, SelectScrollbarShow,
 };
@@ -32,6 +33,8 @@ pub struct AppTitleBar {
     network_mode_selector: Entity<NetworkModeSelector>,
     breakpoint_switch: Entity<BreakpointSwitch>,
     no_cache_switch: Entity<NoCacheSwitch>,
+    throttle_switch: Entity<ThrottleSwitch>,
+    ssl_indicator: Entity<SslIndicator>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -48,6 +51,8 @@ impl AppTitleBar {
         let network_mode_selector = cx.new(|cx| NetworkModeSelector::new(window, cx));
         let breakpoint_switch = cx.new(|cx| BreakpointSwitch::new(window, cx));
         let no_cache_switch = cx.new(|cx| NoCacheSwitch::new(window, cx));
+        let throttle_switch = cx.new(|cx| ThrottleSwitch::new(window, cx));
+        let ssl_indicator = cx.new(|cx| SslIndicator::new(window, cx));
 
         Self {
             font_size_selector,
@@ -55,6 +60,8 @@ impl AppTitleBar {
             network_mode_selector,
             breakpoint_switch,
             no_cache_switch,
+            throttle_switch,
+            ssl_indicator,
             _subscriptions: vec![],
         }
     }
@@ -85,8 +92,21 @@ impl Render for AppTitleBar {
                     .child(self.service_switch.clone())
                     .child(self.breakpoint_switch.clone())
                     .child(self.no_cache_switch.clone())
+                    .child(self.throttle_switch.clone())
+                    .child(self.ssl_indicator.clone())
                     .child(self.network_mode_selector.clone())
                     .child(self.font_size_selector.clone())
+                    .child(
+                        Button::new("clear-btn")
+                            .small()
+                            .ghost()
+                            .compact()
+                            .icon(IconName::Trash)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                TrafficStore::global_mut(cx).clear();
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         div().relative().child(
                             Badge::new().count(notifications_count).max(99).child(
@@ -161,6 +181,63 @@ impl Render for NoCacheSwitch {
                         cx.notify();
                     })),
             )
+    }
+}
+
+struct ThrottleSwitch {
+    focus_handle: FocusHandle,
+}
+
+impl ThrottleSwitch {
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+        }
+    }
+}
+
+impl Render for ThrottleSwitch {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = DaoSettings::global(cx).throttle_enabled;
+        let focus_handle = self.focus_handle.clone();
+        div()
+            .id("throttle-switch")
+            .track_focus(&focus_handle)
+            .child(
+                Switch::new("th-switch")
+                    .checked(enabled)
+                    .on_click(cx.listener(move |_, checked, _, cx| {
+                        DaoSettings::global_mut(cx).throttle_enabled = *checked;
+                        cx.notify();
+                    })),
+            )
+    }
+}
+
+struct SslIndicator {
+    focus_handle: FocusHandle,
+}
+
+impl SslIndicator {
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+        }
+    }
+}
+
+impl Render for SslIndicator {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = DaoSettings::global(cx).ssl_proxying_enabled;
+        let focus_handle = self.focus_handle.clone();
+        div().id("ssl-indicator").track_focus(&focus_handle).child(
+            Switch::new("ssl-switch")
+                .checked(enabled)
+                .on_click(cx.listener(move |_, checked, _, cx| {
+                    DaoSettings::global_mut(cx).ssl_proxying_enabled = *checked;
+                    cx.notify();
+                })),
+        )
     }
 }
 
