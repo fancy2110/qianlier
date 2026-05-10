@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::FluentBuilder, px, App, AppContext, ClickEvent, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Render, SharedString, Styled, Subscription, Window,
+    div, point, prelude::FluentBuilder, px, App, AppContext, ClickEvent, Context, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, Render, SharedString, Styled, Subscription, Window,
 };
 use gpui_component::{
     button::Button,
@@ -67,6 +67,8 @@ pub struct TrafficPanel {
     sort_column: SortColumn,
     sort_ascending: bool,
     status_filter: Option<u16>,
+    context_menu_pos: Option<Point<Pixels>>,
+    context_menu_record: Option<Rc<TrafficRecord>>,
     _subscriptions: Vec<Subscription>,
     _traffic_task: gpui::Task<()>,
 }
@@ -122,6 +124,8 @@ impl TrafficPanel {
             sort_column: SortColumn::Duration,
             sort_ascending: true,
             status_filter: None,
+            context_menu_pos: None,
+            context_menu_record: None,
             _subscriptions: subscriptions,
             _traffic_task: traffic_task,
         }
@@ -209,6 +213,14 @@ impl Render for TrafficPanel {
         v_flex()
             .track_focus(&self.focus_handle)
             .size_full()
+            .on_mouse_down(MouseButton::Right, {
+                let selected = self.selected_record.clone();
+                cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                    if let Some(ref rec) = selected {
+                        this.show_context_menu(rec.clone(), point(px(120.), px(40.)), cx);
+                    }
+                })
+            })
             .child(self.render_filter_bar(cx))
             .child(self.render_view_toggle(cx))
             .child(match view_mode {
@@ -220,6 +232,7 @@ impl Render for TrafficPanel {
                     .into_any_element(),
             })
             .child(self.mode_panel.clone())
+            .child(self.render_context_menu(cx))
     }
 }
 
@@ -268,6 +281,71 @@ impl TrafficPanel {
         .collect();
 
         h_flex().gap_1().p_1().children(filter_buttons)
+    }
+
+    fn show_context_menu(
+        &mut self,
+        record: Rc<TrafficRecord>,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_record = Some(record);
+        self.context_menu_pos = Some(position);
+        cx.notify();
+    }
+
+    fn dismiss_context_menu(&mut self, cx: &mut Context<Self>) {
+        self.context_menu_pos = None;
+        self.context_menu_record = None;
+        cx.notify();
+    }
+
+    fn render_context_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        let pos = match self.context_menu_pos {
+            Some(p) => p,
+            None => return div().into_any_element(),
+        };
+        let record = match &self.context_menu_record {
+            Some(r) => r.clone(),
+            None => return div().into_any_element(),
+        };
+
+        let copy_url_rec = record.clone();
+        let copy_curl_rec = record.clone();
+
+        div()
+            .absolute()
+            .left(pos.x)
+            .top(pos.y)
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .shadow_lg()
+            .w(px(180.))
+            .child(v_flex().children(vec![
+                Button::new("ctx-copy-url")
+                    .w_full()
+                    .small()
+                    .icon(IconName::Copy)
+                    .child(div().text_xs().child("Copy URL"))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        let _ = crate::util::clipboard::copy_url(&copy_url_rec);
+                        this.dismiss_context_menu(cx);
+                    }))
+                    .into_any_element(),
+                Button::new("ctx-copy-curl")
+                    .w_full()
+                    .small()
+                    .icon(IconName::Terminal)
+                    .child(div().text_xs().child("Copy as cURL"))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        let _ = crate::util::clipboard::copy_as_curl(&copy_curl_rec);
+                        this.dismiss_context_menu(cx);
+                    }))
+                    .into_any_element(),
+            ]))
+            .into_any_element()
     }
 
     fn rebuild_items(&mut self, cx: &mut Context<Self>) {

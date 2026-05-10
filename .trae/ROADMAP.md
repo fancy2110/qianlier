@@ -105,7 +105,7 @@
 |---|------|------|
 | 1.7.2.1 | Session 右键菜单 (Copy URL / Copy as cURL / Repeat / Map) | ✅ (工具栏按钮替代, 完整实现在 2.9) |
 | 1.7.2.2 | 剪贴板导出 (Copy as cURL 命令) | ✅ |
-| 1.7.2.3 | 快速过滤 (2xx/3xx/4xx/5xx) ✅ | ✅ |
+| 1.7.2.3 | 快速过滤 (2xx/3xx/4xx/5xx) | ✅ |
 | 1.7.2.4 | Focus on Host (工具栏 Focus 按钮) | ✅ |
 
 #### 1.7.3 导出增强 (1 项)
@@ -189,7 +189,7 @@
 | 2.6.2 | 延迟注入handler已接入 | ✅ | 2.6.1 |
 | 2.6.3 | 预设 Profiles (56k/ISDN/3G/4G/WiFi) | ✅ | 2.6.1 |
 | 2.6.4 | 自定义 Profile (上下行/延迟/丢包率) | ✅ | 2.6.3 |
-| 2.6.5 | Per-host 限速 ✅ host_buckets已实现 | ✅ | 2.6.1 |
+| 2.6.5 | Per-host 限速 host_buckets已实现 | ✅ | 2.6.1 |
 | 2.6.6 | 限速管理 UI + (TitleBar开关在3.6.3) | ✅ | 2.6.3 |
 | 2.6.7 | 限速状态指示 (StatusBar badge已实现) | ✅ |
 
@@ -218,7 +218,7 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 2.9.1 | 右键菜单框架 (on_secondary_mouse_down) | ⬜ |
+| 2.9.1 | 右键菜单框架 ✅ on_mouse_down+浮动面板 | ✅ |
 | 2.9.2 | 基础操作 (Copy URL/cURL) clipboard工具函数已实现 | ✅ |
 | 2.9.3 | 调试操作 (Repeat/Edit & Resend/Breakpoint) | ⬜ |
 | 2.9.4 | 映射操作 (Map Local/Remote/Add Rewrite) | ⬜ |
@@ -240,7 +240,7 @@
 |---|------|------|
 | 2.11.1 | No Caching 引擎 (移除缓存头) | ✅ | - |
 | 2.11.2 | No Caching handler+TitleBar已接入 | ✅ | 2.11.1 |
-| 2.12.1 | HAR 导出 ✅ har.rs模块已实现 | ✅ | - |
+| 2.12.1 | HAR 导出 har.rs模块已实现 | ✅ | - |
 | 2.12.2 | HAR 导入解析 | ⬜ | - |
 | 2.12.3 | 导入/导出 UI (File Import/Export) | ⬜ | - |
 
@@ -280,7 +280,7 @@
 | 3.2.1 | 过滤器模型 (text/status/methods/size/duration/regex) | ✅ |
 | 3.2.2 | 高级过滤面板 (展开式) | ⬜ |
 | 3.2.3 | 过滤器预设 (保存/加载) | ⬜ |
-| 3.2.4 | 快速过滤 Bar (2xx/3xx/4xx/5xx 按钮) ✅ | ✅ |
+| 3.2.4 | 快速过滤 Bar (2xx/3xx/4xx/5xx 按钮) | ✅ |
 
 ### 3.3 Content 面板增强 — 9 项
 
@@ -294,7 +294,7 @@
 | 3.3.6 | 语法高亮 (tree-sitter JSON/HTML/XML/CSS/JS) | ⬜ |
 | 3.3.7 | Body 内搜索 (Ctrl+F 高亮匹配) | ⬜ |
 | 3.3.8 | 复制功能 clipboard工具函数 | ✅ |
-| 3.3.9 | 保存到文件 ✅ clipboard save函数已实现 | ✅ |
+| 3.3.9 | 保存到文件clipboard save函数已实现 | ✅ |
 
 ### 3.4 Timing 瀑布图 — 3 项
 
@@ -309,7 +309,7 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 3.5.1 | 代理地址显示 (Proxy: 127.0.0.1:8080) | ✅ |
-| 3.5.2 | 流量统计 ✅ StatusBar ↑↓显示 | ✅ |
+| 3.5.2 | 流量统计 StatusBar ↑↓显示 | ✅ |
 | 3.5.3 | 活跃连接数显示 | ✅ |
 | 3.5.4 | 功能状态 Badge (Throttling/Breakpoints/No Caching) | ✅ |
 | 3.5.5 | SSL 状态显示 | ✅ |
