@@ -15,6 +15,7 @@ mod h3_server;
 mod handler;
 mod load_balance;
 mod map;
+pub mod metrics;
 pub mod mock;
 mod no_cache;
 mod persistence;
@@ -27,7 +28,7 @@ mod server;
 mod storage;
 mod throttle;
 mod tunnel;
-mod waterfall;
+pub mod waterfall;
 
 pub use body::{BoxBody, CapturedBody, RequestBody, ResponseBody};
 pub use cache::{

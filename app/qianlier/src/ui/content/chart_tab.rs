@@ -6,6 +6,7 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, Styled, Window,
 };
 use gpui_component::{h_flex, v_flex, ActiveTheme as _};
+use proxy::waterfall::build_waterfall;
 
 pub(super) struct ChartPanel {
     focus_handle: FocusHandle,
@@ -247,6 +248,26 @@ impl Render for ChartPanel {
                     )
                     .into_any_element(),
                 );
+            }
+
+            if let Some(timing) = timing {
+                let waterfall_bars = build_waterfall(timing);
+                if !waterfall_bars.is_empty() {
+                    items.push(section_title("Waterfall", cx).into_any_element());
+                    for bar in &waterfall_bars {
+                        let color = match bar.color {
+                            "#8B5CF6" => cx.theme().info,
+                            "#F59E0B" => cx.theme().warning,
+                            "#EF4444" | "#10B981" => cx.theme().success,
+                            "#3B82F6" => cx.theme().info,
+                            _ => cx.theme().muted_foreground,
+                        };
+                        items.push(
+                            tbar(bar.label, bar.duration_ms, total_ms, color, cx)
+                                .into_any_element(),
+                        );
+                    }
+                }
             }
 
             items.push(section_title("Timing Details", cx).into_any_element());

@@ -3,6 +3,7 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window,
 };
 use gpui_component::{h_flex, ActiveTheme as _};
+use proxy::metrics;
 use settings::DaoSettings;
 
 use crate::{
@@ -81,6 +82,12 @@ impl Render for StatusBar {
         };
 
         let proxy_addr = format!("127.0.0.1:{}", http_port);
+        let active_conns = metrics::active_connections();
+        let conn_str = if active_conns == 1 {
+            "1 conn".to_string()
+        } else {
+            format!("{} conns", active_conns)
+        };
 
         let mut badges = vec![];
         if throttle_on {
@@ -110,6 +117,19 @@ impl Render for StatusBar {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(mode_label),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("·"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().foreground)
+                            .child(conn_str),
                     )
                     .child(
                         div()

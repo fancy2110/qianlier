@@ -11,8 +11,8 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use hyper_util::server::conn::auto::Builder as ConnectionBuilder;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::mpsc;
@@ -233,6 +233,7 @@ impl ProxyServer {
 
                                 runtime_handle.spawn(async move {
                                     let io = TokioIo::new(stream);
+                                    crate::metrics::inc_connections();
 
                                     let service = service_fn(move |req: Request<Incoming>| {
                                         let handler = handler.clone();
@@ -257,6 +258,7 @@ impl ProxyServer {
                                     }
 
                                     request_count.fetch_sub(1, Ordering::SeqCst);
+                                    crate::metrics::dec_connections();
                                     trace!("Connection closed from {}", peer_addr);
                                 });
                             }
