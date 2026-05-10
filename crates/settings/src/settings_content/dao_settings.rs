@@ -121,6 +121,12 @@ pub struct DaoSettings {
     // --- Breakpoints ---
     /// Enable breakpoint interception (default: false)
     pub breakpoints_enabled: bool,
+
+    // --- Throttle ---
+    /// Enable bandwidth throttling (default: false)
+    pub throttle_enabled: bool,
+    /// Selected throttle profile name
+    pub throttle_profile: String,
 }
 
 impl Default for DaoSettings {
@@ -162,6 +168,9 @@ impl Default for DaoSettings {
             ssl_proxying_hosts: Vec::new(),
 
             breakpoints_enabled: false,
+
+            throttle_enabled: false,
+            throttle_profile: "No Limit".to_string(),
         }
     }
 }

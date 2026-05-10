@@ -184,6 +184,39 @@ impl SettingsWindow {
                         )
                         .description("Comma-separated list of hosts to intercept with MITM. Leave empty to intercept all HTTPS traffic."),
                     ]),
+                SettingGroup::new()
+                    .title("Bandwidth Throttling")
+                    .items(vec![
+                        SettingItem::new(
+                            "Enable Throttling",
+                            SettingField::switch(
+                                |cx: &App| DaoSettings::global(cx).throttle_enabled,
+                                |val: bool, cx: &mut App| {
+                                    DaoSettings::global_mut(cx).throttle_enabled = val;
+                                },
+                            )
+                            .default_value(false),
+                        )
+                        .description("Limit bandwidth to simulate slower network conditions for testing."),
+                        SettingItem::new(
+                            "Profile",
+                            SettingField::dropdown(
+                                vec![
+                                    ("No Limit".into(), "No Limit".into()),
+                                    ("56K Modem".into(), "56K Modem".into()),
+                                    ("ISDN".into(), "ISDN".into()),
+                                    ("3G".into(), "3G".into()),
+                                    ("4G/LTE".into(), "4G/LTE".into()),
+                                    ("WiFi".into(), "WiFi".into()),
+                                ],
+                                |cx: &App| SharedString::from(DaoSettings::global(cx).throttle_profile.clone()),
+                                |val: SharedString, cx: &mut App| {
+                                    DaoSettings::global_mut(cx).throttle_profile = val.to_string();
+                                },
+                            ),
+                        )
+                        .description("Select a preset bandwidth profile."),
+                    ]),
                 SettingGroup::new().title("Body Capture").items(vec![
                     SettingItem::new(
                         "Capture Body",
