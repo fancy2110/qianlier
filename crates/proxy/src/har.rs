@@ -260,4 +260,14 @@ mod tests {
         assert!(result.contains(r#""version": "1.2""#));
         assert!(result.contains(r#""name": "Qianlier""#));
     }
+
+    #[test]
+    fn test_har_import_roundtrip() {
+        let entries: [&TrafficRecord; 0] = [];
+        let exported = export_har(&entries).unwrap();
+        let imported = import_har(&exported).unwrap();
+        assert!(imported.is_empty());
+
+        assert!(exported.contains(r#""version": "1.2""#));
+    }
 }

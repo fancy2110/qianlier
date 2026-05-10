@@ -45,3 +45,38 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{}B", bytes)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_bytes() {
+        assert_eq!(format_bytes(0), "0B");
+        assert_eq!(format_bytes(512), "512B");
+        assert_eq!(format_bytes(1024), "1.0KB");
+        assert_eq!(format_bytes(1_048_576), "1.0MB");
+        assert_eq!(format_bytes(1_073_741_824), "1.0GB");
+        assert_eq!(format_bytes(2_684_354_560), "2.5GB");
+    }
+
+    #[test]
+    fn test_connection_counter() {
+        assert_eq!(inc_connections(), 1);
+        assert_eq!(inc_connections(), 2);
+        assert_eq!(active_connections(), 2);
+        assert_eq!(dec_connections(), 1);
+        assert_eq!(active_connections(), 1);
+        assert_eq!(dec_connections(), 0);
+        assert_eq!(active_connections(), 0);
+    }
+
+    #[test]
+    fn test_byte_counters() {
+        add_upload(100);
+        add_upload(200);
+        add_download(500);
+        assert_eq!(bytes_uploaded(), 300);
+        assert_eq!(bytes_downloaded(), 500);
+    }
+}

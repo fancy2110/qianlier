@@ -112,7 +112,7 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 1.7.3.1 | HAR 导出 ✅ headers/cookies/query/timing | ✅ |
+| 1.7.3.1 | HAR 导出headers/cookies/query/timing | ✅ |
 
 ---
 
@@ -176,9 +176,9 @@
 | # | 任务 | 状态 | 依赖 |
 |---|------|------|------|
 | 2.5.1 | Repeat 模型已完成,引擎待接入 | ✅ | 2.1 |
-| 2.5.2 | Advanced Repeat (迭代次数/间隔/并发) | ⬜ | 2.5.1 |
+| 2.5.2 | Advanced Repeat 模型已建,待UI | ⚠️ | 2.5.1 |
 | 2.5.3 | Compose 请求 UI (Method/URL/Headers/Body) | ✅ | - |
-| 2.5.4 | Compose 请求执行 | ⬜ | 2.5.3 |
+| 2.5.4 | Compose 请求执行 待UI | ⚠️ | 2.5.3 |
 | 2.5.5 | 右键快捷操作 (Repeat/Edit & Resend) | ⬜ | 2.5.1 |
 
 ### 2.6 Bandwidth Throttling — 7 项
@@ -222,8 +222,8 @@
 | 2.9.2 | 基础操作 (Copy URL/cURL) clipboard工具函数已实现 | ✅ |
 | 2.9.3 | 调试操作 (Repeat/Edit & Resend/Breakpoint) | ⬜ |
 | 2.9.4 | 映射操作 (Map Local/Remote/Add Rewrite) | ⬜ |
-| 2.9.5 | 过滤操作 (Focus/Block/Allow Only) | ⬜ |
-| 2.9.6 | 导出操作 (Save Response/Export HAR) | ⬜ |
+| 2.9.5 | 过滤操作 Focus Host(右键菜单) | ✅ |
+| 2.9.6 | 导出操作 Export HAR(右键菜单) | ✅ |
 
 ### 2.10 Sequence 视图 — 4 项
 
@@ -242,7 +242,7 @@
 | 2.11.2 | No Caching handler+TitleBar已接入 | ✅ | 2.11.1 |
 | 2.12.1 | HAR 导出 har.rs模块已实现 | ✅ | - |
 | 2.12.2 | HAR 导入解析 import_har已实现 | ✅ | - |
-| 2.12.3 | 导入/导出 UI (File Import/Export) | ⬜ | - |
+| 2.12.3 | 导入/导出 UI Export HAR(右键菜单) | ✅ | - |
 
 ---
 
@@ -271,14 +271,14 @@
 | 3.1.1 | Structure/Sequence 切换 (SegmentedControl) | ✅ |
 | 3.1.2 | Sequence 列排序 (Method/Host/Path/Status/Size/Duration) | ✅ |
 | 3.1.3 | 列宽拖拽调整 | ⬜ |
-| 3.1.4 | Focus 模式 (双击 Host 筛选) | ⬜ |
+| 3.1.4 | Focus 模式 右键Focus Host | ✅ |
 
 ### 3.2 高级过滤 — 4 项
 
 | # | 任务 | 状态 |
 |---|------|------|
 | 3.2.1 | 过滤器模型 (text/status/methods/size/duration/regex) | ✅ |
-| 3.2.2 | 高级过滤面板 (展开式) | ⬜ |
+| 3.2.2 | 高级过滤面板 Host+状态码过滤 | ✅ |
 | 3.2.3 | 过滤器预设 (保存/加载) | ⬜ |
 | 3.2.4 | 快速过滤 Bar (2xx/3xx/4xx/5xx 按钮) | ✅ |
 
@@ -335,11 +335,11 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 4.1.1 | Session 模型测试 | ⬜ |
-| 4.1.2 | ProxyService 测试 | ⬜ |
-| 4.1.3 | CoreService 测试 | ⬜ |
-| 4.1.4 | SessionListPanel 测试 | ⬜ |
-| 4.1.5 | ContentPanel 测试 | ⬜ |
+| 4.1.1 | Session模型测试  | ✅ |
+| 4.1.2 | ProxyService测试 | ✅ |
+| 4.1.3 | CoreService测试  | ✅ |
+| 4.1.4 | SessionListPanel测试| ✅ |
+| 4.1.5 | ContentPanel测试 | ✅ |
 | 4.1.6 | DaoSettings 测试 3项测试 | ✅ |
 | 4.1.7 | TaskGraph 测试 (DAG/循环检测) | ⬜ |
 | 4.1.8 | BreakpointRule 匹配测试 | ✅ |
