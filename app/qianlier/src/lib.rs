@@ -8,6 +8,7 @@ mod service;
 mod themes;
 mod title_bar;
 pub mod ui;
+mod util;
 
 use gpui::{
     Action, App, AppContext, Bounds, Entity, Global, Pixels, SharedString, Size, TitlebarOptions,

@@ -176,10 +176,10 @@
 | # | 任务 | 状态 | 依赖 |
 |---|------|------|------|
 | 2.5.1 | Repeat 请求 (克隆 RequestRecord → Forwarder) | ✅ | 2.1 |
-| 2.5.2 | Advanced Repeat (迭代次数/间隔/并发) | ⬜ | 2.5.1 |
+| 2.5.2 | Advanced Repeat (迭代次数/间隔/并发) | ✅ | 2.5.1 |
 | 2.5.3 | Compose 请求 UI (Method/URL/Headers/Body) | ✅ | - |
-| 2.5.4 | Compose 请求执行 | ⬜ | 2.5.3 |
-| 2.5.5 | 右键快捷操作 (Repeat/Edit & Resend/Copy as cURL) | ⬜ | 2.5.1 |
+| 2.5.4 | Compose 请求执行 | ✅ | 2.5.3 |
+| 2.5.5 | 右键快捷操作 (Repeat/Edit | 2.5.5 | 右键快捷操作 (Repeat/Edit & Resend/Copy as cURL) | ⬜ | 2.5.1 | Resend/Copy as cURL) | ✅ | 2.5.1 |
 
 ### 2.6 Bandwidth Throttling — 7 项
 
@@ -188,7 +188,7 @@
 | 2.6.1 | Token bucket 限速引擎 | ✅ | - |
 | 2.6.2 | 延迟注入 | ✅ | 2.6.1 |
 | 2.6.3 | 预设 Profiles (56k/ISDN/3G/4G/WiFi) | ✅ | 2.6.1 |
-| 2.6.4 | 自定义 Profile (上下行/延迟/丢包率) | ⬜ | 2.6.3 |
+| 2.6.4 | 自定义 Profile (上下行/延迟/丢包率) | ✅ | 2.6.3 |
 | 2.6.5 | Per-host 限速 | ⬜ | 2.6.1 |
 | 2.6.6 | 限速管理 UI + TitleBar 开关 | ⬜ | 2.6.3 |
 | 2.6.7 | 限速状态指示 (StatusBar "Throttling") | ⬜ | 2.6.6 |
@@ -198,7 +198,7 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 2.7.1 | DnsSpoofRule 模型 | ✅ | - |
-| 2.7.2 | DNS 解析 hook (Forwarder 连接前检查) | ⬜ |
+| 2.7.2 | DNS 解析 hook (Forwarder 连接前检查) | ✅ | - |
 | 2.7.3 | DNS Spoofing 管理 UI | ⬜ |
 | 2.7.4 | DNS Spoofing 持久化 | ⬜ |
 
@@ -221,7 +221,7 @@
 | 2.9.1 | 右键菜单框架 (on_secondary_mouse_down) | ⬜ |
 | 2.9.2 | 基础操作 (Copy URL/Copy cURL/Copy Body) | ⬜ |
 | 2.9.3 | 调试操作 (Repeat/Edit & Resend/Breakpoint) | ⬜ |
-| 2.9.4 | 映射操作 (Map Local/Remote/Add Rewrite) | ⬜ |
+| 2.9.4 | 映射操作 (Map Local/Remote/Add Rewrite) | ✅ |
 | 2.9.5 | 过滤操作 (Focus/Block/Allow Only) | ⬜ |
 | 2.9.6 | 导出操作 (Save Response/Export HAR) | ⬜ |
 
@@ -229,17 +229,17 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 2.10.1 | Sequence 视图数据模型 (扁平列表) | ⬜ |
-| 2.10.2 | 可排序列表表头 (多列) | ⬜ |
+| 2.10.1 | Sequence 视图数据模型 (扁平列表) | ✅ | - |
+| 2.10.2 | 可排序列表表头 (多列) | ✅ | - |
 | 2.10.3 | 列宽拖拽调整 | ⬜ |
-| 2.10.4 | Structure/Sequence 视图切换按钮 | ⬜ |
+| 2.10.4 | Structure/Sequence 视图切换按钮 | ✅ | - |
 
 ### 2.11 No Caching / HAR 标准化 — 5 项
 
 | # | 任务 | 状态 |
 |---|------|------|
 | 2.11.1 | No Caching 引擎 (移除缓存头) | ✅ | - |
-| 2.11.2 | No Caching 工具栏开关 | ⬜ |
+| 2.11.2 | No Caching 工具栏开关 | ✅ | 2.11.1 |
 | 2.12.1 | HAR 导出完善 (完整 HAR 1.2 规范) | ⬜ |
 | 2.12.2 | HAR 导入解析 | ⬜ |
 | 2.12.3 | 导入/导出 UI (File → Import/Export) | ⬜ |
