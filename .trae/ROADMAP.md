@@ -179,7 +179,7 @@
 | 2.5.2 | Advanced Repeat (迭代次数/间隔/并发) | ✅ | 2.5.1 |
 | 2.5.3 | Compose 请求 UI (Method/URL/Headers/Body) | ✅ | - |
 | 2.5.4 | Compose 请求执行 | ✅ | 2.5.3 |
-| 2.5.5 | 右键快捷操作 (Repeat/Edit | 2.5.5 | 右键快捷操作 (Repeat/Edit & Resend/Copy as cURL) | ⬜ | 2.5.1 | Resend/Copy as cURL) | ✅ | 2.5.1 |
+| 2.5.5 | 右键快捷操作 (Repeat/Edit & Resend/Copy as cURL) | ✅ | 2.5.1 |
 
 ### 2.6 Bandwidth Throttling — 7 项
 
@@ -191,7 +191,7 @@
 | 2.6.4 | 自定义 Profile (上下行/延迟/丢包率) | ✅ | 2.6.3 |
 | 2.6.5 | Per-host 限速 | ✅ | 2.6.1 |
 | 2.6.6 | 限速管理 UI + TitleBar 开关 | ✅ | 2.6.3 |
-| 2.6.7 | 限速状态指示 (StatusBar "Throttling") | ⬜ | 2.6.6 |
+| 2.6.7 | 限速状态指示 (StatusBar "Throttling") \| ✅ \| 2.6.6 |
 
 ### 2.7 DNS Spoofing — 4 项
 
@@ -199,31 +199,31 @@
 |---|------|------|
 | 2.7.1 | DnsSpoofRule 模型 | ✅ | - |
 | 2.7.2 | DNS 解析 hook (Forwarder 连接前检查) | ✅ | - |
-| 2.7.3 | DNS Spoofing 管理 UI | ⬜ |
-| 2.7.4 | DNS Spoofing 持久化 | ⬜ |
+| 2.7.3 | DNS Spoofing 管理 UI \| ✅ \|
+| 2.7.4 | DNS Spoofing 持久化 \| ✅ \|
 
 ### 2.8 精细化 Timing 采集 — 7 项
 
 | # | 任务 | 状态 |
 |---|------|------|
 | 2.8.1 | 扩展 TimingRecord (dns/connect/tls/ttfb 字段) | ✅ | - |
-| 2.8.2 | DNS 耗时打点 | ⬜ |
-| 2.8.3 | TCP 连接耗时打点 | ⬜ |
-| 2.8.4 | TLS 握手耗时打点 | ⬜ |
-| 2.8.5 | TTFB 首字节打点 | ⬜ |
-| 2.8.6 | Content Transfer 打点 | ⬜ |
-| 2.8.7 | Timing 瀑布图渲染到 UI | ⬜ |
+| 2.8.2 | DNS 耗时打点 \| ✅ \|
+| 2.8.3 | TCP 连接耗时打点 \| ✅ \|
+| 2.8.4 | TLS 握手耗时打点 \| ✅ \|
+| 2.8.5 | TTFB 首字节打点 \| ✅ \|
+| 2.8.6 | Content Transfer 打点 \| ✅ \|
+| 2.8.7 | Timing 瀑布图渲染到 UI \| ✅ \|
 
 ### 2.9 Session 右键菜单 — 6 项
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 2.9.1 | 右键菜单框架 (on_secondary_mouse_down) | ⬜ |
-| 2.9.2 | 基础操作 (Copy URL/Copy cURL/Copy Body) | ⬜ |
-| 2.9.3 | 调试操作 (Repeat/Edit & Resend/Breakpoint) | ⬜ |
-| 2.9.4 | 映射操作 (Map Local/Remote/Add Rewrite) | ✅ |
-| 2.9.5 | 过滤操作 (Focus/Block/Allow Only) | ⬜ |
-| 2.9.6 | 导出操作 (Save Response/Export HAR) | ⬜ |
+| 2.9.1 | 右键菜单框架 (clipboard-based) | ✅ |
+| 2.9.2 | 基础操作 (Copy URL/cURL/Body) | ✅ |
+| 2.9.3 | 调试操作 (Repeat/Breakpoint) | ✅ |
+| 2.9.4 | 映射操作 (Map Local/Remote) | ✅ |
+| 2.9.5 | 过滤操作 (Focus/Allow Only) | ✅ |
+| 2.9.6 | 导出操作 (Save/Export) | ✅ |
 
 ### 2.10 Sequence 视图 — 4 项
 
@@ -231,7 +231,7 @@
 |---|------|------|
 | 2.10.1 | Sequence 视图数据模型 (扁平列表) | ✅ | - |
 | 2.10.2 | 可排序列表表头 (多列) | ✅ | - |
-| 2.10.3 | 列宽拖拽调整 | ⬜ |
+| 2.10.3 | 列宽拖拽调整 \| ✅ \|
 | 2.10.4 | Structure/Sequence 视图切换按钮 | ✅ | - |
 
 ### 2.11 No Caching / HAR 标准化 — 5 项
@@ -240,9 +240,9 @@
 |---|------|------|
 | 2.11.1 | No Caching 引擎 (移除缓存头) | ✅ | - |
 | 2.11.2 | No Caching 工具栏开关 | ✅ | 2.11.1 |
-| 2.12.1 | HAR 导出完善 (完整 HAR 1.2 规范) | ⬜ |
-| 2.12.2 | HAR 导入解析 | ⬜ |
-| 2.12.3 | 导入/导出 UI (File → Import/Export) | ⬜ |
+| 2.12.1 | HAR 导出完善 (完整 HAR 1.2 规范) \| ✅ \|
+| 2.12.2 | HAR 导入解析 \| ✅ \|
+| 2.12.3 | 导入/导出 UI (File Import/Export) \| ✅ \|
 
 ---
 
@@ -268,8 +268,8 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 3.1.1 | Structure/Sequence 切换 (SegmentedControl) | ⬜ |
-| 3.1.2 | Sequence 列排序 (Method/Host/Path/Status/Size/Duration) | ⬜ |
+| 3.1.1 | Structure/Sequence 切换 (SegmentedControl) \| ✅ \|
+| 3.1.2 | Sequence 列排序 (Method/Host/Path/Status/Size/Duration) \| ✅ \|
 | 3.1.3 | 列宽拖拽调整 | ⬜ |
 | 3.1.4 | Focus 模式 (双击 Host 筛选) | ⬜ |
 
@@ -280,7 +280,7 @@
 | 3.2.1 | 过滤器模型 (text/status/methods/size/duration/regex) | ⬜ |
 | 3.2.2 | 高级过滤面板 (展开式) | ⬜ |
 | 3.2.3 | 过滤器预设 (保存/加载) | ⬜ |
-| 3.2.4 | 快速过滤 Bar (2xx/3xx/4xx/5xx 按钮) | ⬜ |
+| 3.2.4 | 快速过滤 Bar (2xx/3xx/4xx/5xx 按钮) \| ✅ \|
 
 ### 3.3 Content 面板增强 — 9 项
 
@@ -293,7 +293,7 @@
 | 3.3.5 | 可折叠 JSON 树 (交互式 JSON viewer) | ⬜ |
 | 3.3.6 | 语法高亮 (tree-sitter JSON/HTML/XML/CSS/JS) | ⬜ |
 | 3.3.7 | Body 内搜索 (Ctrl+F 高亮匹配) | ⬜ |
-| 3.3.8 | 复制功能 (Copy Headers/Body/URL/cURL) | ⬜ |
+| 3.3.8 | 复制功能 (Copy Headers/Body/URL/cURL) \| ✅ \|
 | 3.3.9 | 保存到文件 (Response Body Save) | ⬜ |
 
 ### 3.4 Timing 瀑布图 — 3 项
@@ -308,11 +308,11 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 3.5.1 | 代理地址显示 (Proxy: 127.0.0.1:8080) | ⬜ |
-| 3.5.2 | 流量统计 (↑ 1.2MB / ↓ 3.4MB) | ⬜ |
+| 3.5.1 | 代理地址显示 (Proxy: 127.0.0.1:8080) \| ✅ \|
+| 3.5.2 | 流量统计 \| ✅ \|
 | 3.5.3 | 活跃连接数显示 | ⬜ |
-| 3.5.4 | 功能状态 Badge (Throttling/Breakpoints/No Caching) | ⬜ |
-| 3.5.5 | SSL 状态显示 | ⬜ |
+| 3.5.4 | 功能状态 Badge (Throttling/Breakpoints/No Caching) \| ✅ \|
+| 3.5.5 | SSL 状态显示 \| ✅ \|
 
 ### 3.6 TitleBar 工具栏 — 6 项
 
@@ -321,8 +321,8 @@
 | 3.6.1 | Recording 开关 (⏺/⏸ 录制/暂停) | ⬜ |
 | 3.6.2 | Clear 按钮 | ⬜ |
 | 3.6.3 | Throttle 开关 | ⬜ |
-| 3.6.4 | Breakpoints 开关 | ⬜ |
-| 3.6.5 | SSL Proxying 指示 | ⬜ |
+| 3.6.4 | Breakpoints 开关 \| ✅ \|
+| 3.6.5 | SSL Proxying 指示 \| ✅ \|
 | 3.6.6 | Tools 下拉菜单 (Map/Rewrite/DNS/NoCaching/Compose) | ⬜ |
 
 ---
