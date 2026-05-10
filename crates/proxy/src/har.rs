@@ -1,25 +1,27 @@
-use crate::record::TrafficRecord;
-use serde::Serialize;
+use crate::record::{
+    MetadataRecord, RequestRecord, ResponseRecord, TimingRecord, TrafficRecord,
+};
+use serde::{Deserialize, Serialize};
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct HarFile {
     log: HarLog,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct HarLog {
     version: String,
     creator: HarCreator,
     entries: Vec<HarEntry>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct HarCreator {
     name: String,
     version: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct HarEntry {
     started_date_time: String,
     time: u64,
@@ -29,7 +31,7 @@ struct HarEntry {
     timings: HarTimings,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct HarRequest {
     method: String,
     url: String,
@@ -41,7 +43,7 @@ struct HarRequest {
     body_size: i64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct HarResponse {
     status: u16,
     status_text: String,
@@ -54,26 +56,26 @@ struct HarResponse {
     body_size: i64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct HarContent {
     size: u64,
     mime_type: String,
     text: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct HarHeader {
     name: String,
     value: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct HarQuery {
     name: String,
     value: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct HarTimings {
     send: f64,
     wait: f64,
@@ -167,6 +169,85 @@ pub fn export_har(entries: &[&TrafficRecord]) -> Result<String, anyhow::Error> {
     };
 
     serde_json::to_string_pretty(&har).map_err(Into::into)
+}
+
+pub fn import_har(json: &str) -> Result<Vec<TrafficRecord>, anyhow::Error> {
+    let har: HarFile = serde_json::from_str(json)?;
+    let entries: Vec<TrafficRecord> = har.log.entries.iter().map(|entry| {
+        let req_headers: std::collections::HashMap<String, Vec<String>> = entry.request.headers.iter()
+            .fold(std::collections::HashMap::new(), |mut m, h| {
+                m.entry(h.name.clone()).or_default().push(h.value.clone());
+                m
+            });
+
+        let resp_headers: std::collections::HashMap<String, Vec<String>> = entry.response.headers.iter()
+            .fold(std::collections::HashMap::new(), |mut m, h| {
+                m.entry(h.name.clone()).or_default().push(h.value.clone());
+                m
+            });
+
+        let query: Option<String> = if entry.request.query_string.is_empty() {
+            None
+        } else {
+            Some(entry.request.query_string.iter()
+                .map(|q| format!("{}={}", q.name, q.value))
+                .collect::<Vec<_>>()
+                .join("&"))
+        };
+
+        let timing = TimingRecord {
+            start_time: entry.started_date_time.parse().unwrap_or(0),
+            dns_end: entry.timings.dns.map(|d| entry.started_date_time.parse::<u64>().unwrap_or(0).saturating_add(d as u64)),
+            connect_end: entry.timings.connect.map(|c| entry.started_date_time.parse::<u64>().unwrap_or(0).saturating_add(c as u64 + entry.timings.dns.unwrap_or(0.0) as u64)),
+            tls_end: entry.timings.ssl.map(|s| entry.started_date_time.parse::<u64>().unwrap_or(0).saturating_add(s as u64 + entry.timings.connect.unwrap_or(0.0) as u64 + entry.timings.dns.unwrap_or(0.0) as u64)),
+            request_time: Some(entry.started_date_time.parse::<u64>().unwrap_or(0).saturating_add(entry.timings.send as u64)),
+            ttfb: Some(entry.started_date_time.parse::<u64>().unwrap_or(0).saturating_add(entry.timings.send as u64 + entry.timings.wait as u64)),
+            response_time: Some(entry.started_date_time.parse::<u64>().unwrap_or(0).saturating_add(entry.timings.send as u64 + entry.timings.wait as u64 + entry.timings.receive as u64)),
+            end_time: Some(entry.started_date_time.parse::<u64>().unwrap_or(0).saturating_add(entry.time)),
+            total_duration_ms: Some(entry.time),
+        };
+
+        let request = RequestRecord {
+            method: entry.request.method.clone(),
+            uri: entry.request.url.clone(),
+            scheme: None,
+            host: None,
+            path: String::new(),
+            query,
+            headers: req_headers,
+            body: None,
+            content_type: None,
+            content_length: if entry.request.body_size >= 0 { Some(entry.request.body_size as u64) } else { None },
+        };
+
+        let response = ResponseRecord {
+            status_code: entry.response.status,
+            status_text: entry.response.status_text.clone(),
+            headers: resp_headers,
+            body: None,
+            content_type: if entry.response.content.mime_type.is_empty() { None } else { Some(entry.response.content.mime_type.clone()) },
+            content_length: if entry.response.content.size > 0 { Some(entry.response.content.size) } else { None },
+        };
+
+        TrafficRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            request,
+            response: Some(response),
+            timing,
+            metadata: MetadataRecord {
+                client_addr: String::new(),
+                server_addr: String::new(),
+                tls_enabled: false,
+                tls_version: None,
+                cipher_suite: None,
+                http_version: entry.request.http_version.clone(),
+                tags: vec!["har-import".to_string()],
+                notes: None,
+            },
+        }
+    }).collect();
+
+    Ok(entries)
 }
 
 #[cfg(test)]

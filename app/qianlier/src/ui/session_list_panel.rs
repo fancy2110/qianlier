@@ -67,6 +67,7 @@ pub struct TrafficPanel {
     sort_column: SortColumn,
     sort_ascending: bool,
     status_filter: Option<u16>,
+    host_search: Option<String>,
     context_menu_pos: Option<Point<Pixels>>,
     context_menu_record: Option<Rc<TrafficRecord>>,
     _subscriptions: Vec<Subscription>,
@@ -124,6 +125,7 @@ impl TrafficPanel {
             sort_column: SortColumn::Duration,
             sort_ascending: true,
             status_filter: None,
+            host_search: None,
             context_menu_pos: None,
             context_menu_record: None,
             _subscriptions: subscriptions,
@@ -280,7 +282,41 @@ impl TrafficPanel {
         })
         .collect();
 
-        h_flex().gap_1().p_1().children(filter_buttons)
+        let mut children: Vec<gpui::AnyElement> = filter_buttons
+            .into_iter()
+            .map(|b| b.into_any_element())
+            .collect();
+
+        if let Some(ref host) = self.host_search {
+            let h = host.clone();
+            children.push(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .px_1()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().info)
+                    .child(
+                        div()
+                            .text_xs()
+                            .px_1()
+                            .child(SharedString::from(format!("Host: {}", h))),
+                    )
+                    .child(
+                        Button::new("clear-host-filter")
+                            .small()
+                            .child("✕")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.host_search = None;
+                                this.rebuild_items(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        h_flex().gap_1().p_1().items_center().children(children)
     }
 
     fn show_context_menu(
@@ -310,8 +346,10 @@ impl TrafficPanel {
             None => return div().into_any_element(),
         };
 
-        let copy_url_rec = record.clone();
-        let copy_curl_rec = record.clone();
+        let r1 = record.clone();
+        let r2 = record.clone();
+        let r3 = record.clone();
+        let host = record.as_proxy().and_then(|p| p.request.host.clone());
 
         div()
             .absolute()
@@ -322,42 +360,81 @@ impl TrafficPanel {
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius)
             .shadow_lg()
-            .w(px(180.))
-            .child(v_flex().children(vec![
-                Button::new("ctx-copy-url")
-                    .w_full()
-                    .small()
-                    .icon(IconName::Copy)
-                    .child(div().text_xs().child("Copy URL"))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        let _ = crate::util::clipboard::copy_url(&copy_url_rec);
-                        this.dismiss_context_menu(cx);
-                    }))
-                    .into_any_element(),
-                Button::new("ctx-copy-curl")
-                    .w_full()
-                    .small()
-                    .icon(IconName::Terminal)
-                    .child(div().text_xs().child("Copy as cURL"))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        let _ = crate::util::clipboard::copy_as_curl(&copy_curl_rec);
-                        this.dismiss_context_menu(cx);
-                    }))
-                    .into_any_element(),
-            ]))
+            .w(px(200.))
+            .child(
+                v_flex().children(vec![
+                    Button::new("ctx-copy-url")
+                        .w_full()
+                        .small()
+                        .icon(IconName::Copy)
+                        .child(div().text_xs().child("Copy URL"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            let _ = crate::util::clipboard::copy_url(&r1);
+                            this.dismiss_context_menu(cx);
+                        }))
+                        .into_any_element(),
+                    Button::new("ctx-copy-curl")
+                        .w_full()
+                        .small()
+                        .icon(IconName::Terminal)
+                        .child(div().text_xs().child("Copy as cURL"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            let _ = crate::util::clipboard::copy_as_curl(&r2);
+                            this.dismiss_context_menu(cx);
+                        }))
+                        .into_any_element(),
+                    Button::new("ctx-focus-host")
+                        .w_full()
+                        .small()
+                        .icon(IconName::Filter)
+                        .child(div().text_xs().child("Focus Host"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            if let Some(ref h) = host {
+                                this.host_search = Some(h.clone());
+                                this.rebuild_items(cx);
+                            }
+                            this.dismiss_context_menu(cx);
+                        }))
+                        .into_any_element(),
+                    Button::new("ctx-export-har")
+                        .w_full()
+                        .small()
+                        .icon(IconName::Download)
+                        .child(div().text_xs().child("Export as HAR"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            let flat: Vec<&proxy::TrafficRecord> =
+                                this.records.iter().filter_map(|r| r.as_proxy()).collect();
+                            if !flat.is_empty() {
+                                let _ = proxy::har::export_har(&flat);
+                            }
+                            this.dismiss_context_menu(cx);
+                        }))
+                        .into_any_element(),
+                ]),
+            )
             .into_any_element()
     }
 
     fn rebuild_items(&mut self, cx: &mut Context<Self>) {
         let store = TrafficStore::global(cx);
-        let all: Vec<Rc<TrafficRecord>> = store.records().to_vec();
-        self.records = match self.status_filter {
-            None => all,
-            Some(code) => all
-                .into_iter()
-                .filter(|r| r.status_code().map_or(false, |s| s / 100 == code / 100))
-                .collect(),
-        };
+        let mut all: Vec<Rc<TrafficRecord>> = store.records().to_vec();
+        if let Some(code) = self.status_filter {
+            all.retain(|r| r.status_code().map_or(false, |s| s / 100 == code / 100));
+        }
+        if let Some(ref host) = self.host_search {
+            let h = host.to_lowercase();
+            all.retain(|r| {
+                r.as_proxy().map_or(false, |p| {
+                    p.request
+                        .host
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&h)
+                })
+            });
+        }
+        self.records = all;
         self.items =
             Self::build_items_from_records(&self.records, self.sort_column, self.sort_ascending);
     }

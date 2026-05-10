@@ -112,7 +112,7 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 1.7.3.1 | 完善 HAR 导出 (补全 headers/cookies/queryString/timing) | ⬜ |
+| 1.7.3.1 | HAR 导出 ✅ headers/cookies/query/timing | ✅ |
 
 ---
 
@@ -199,7 +199,7 @@
 |---|------|------|
 | 2.7.1 | DnsSpoofRule 模型 | ✅ | - |
 | 2.7.2 | DNS 解析 hook handler已集成 | ✅ | - |
-| 2.7.3 | DNS Spoofing 管理 UI ✅ | ✅ | - |
+| 2.7.3 | DNS Spoofing 管理 UI | ✅ | - |
 | 2.7.4 | DNS Spoofing 持久化 dns_spoof_rules.json | ✅ | - |
 
 ### 2.8 精细化 Timing 采集 — 7 项
@@ -212,13 +212,13 @@
 | 2.8.4 | TLS 握手耗时打点 | ⚠️ (forwarder内部) | - |
 | 2.8.5 | TTFB 首字节打点 | ✅ | - |
 | 2.8.6 | Content Transfer 打点 | ✅ | - |
-| 2.8.7 | Timing 瀑布图渲染到 UI | ⬜ | - |
+| 2.8.7 | Timing 瀑布图 ChartTab已集成 | ✅ | - |
 
 ### 2.9 Session 右键菜单 — 6 项
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 2.9.1 | 右键菜单框架 ✅ on_mouse_down+浮动面板 | ✅ |
+| 2.9.1 | 右键菜单框架 on_mouse_down+浮动面板 | ✅ |
 | 2.9.2 | 基础操作 (Copy URL/cURL) clipboard工具函数已实现 | ✅ |
 | 2.9.3 | 调试操作 (Repeat/Edit & Resend/Breakpoint) | ⬜ |
 | 2.9.4 | 映射操作 (Map Local/Remote/Add Rewrite) | ⬜ |
@@ -241,7 +241,7 @@
 | 2.11.1 | No Caching 引擎 (移除缓存头) | ✅ | - |
 | 2.11.2 | No Caching handler+TitleBar已接入 | ✅ | 2.11.1 |
 | 2.12.1 | HAR 导出 har.rs模块已实现 | ✅ | - |
-| 2.12.2 | HAR 导入解析 | ⬜ | - |
+| 2.12.2 | HAR 导入解析 import_har已实现 | ✅ | - |
 | 2.12.3 | 导入/导出 UI (File Import/Export) | ⬜ | - |
 
 ---
@@ -289,7 +289,7 @@
 | 3.3.1 | Request/Response Tabs  Payload已分离 | ✅ |
 | 3.3.2 | Cookie 查看器 CookiePanel Tab已实现 | ✅ |
 | 3.3.3 | Query String 解析  SummaryTab已集成 | ✅ |
-| 3.3.4 | Form Data ✅ urlencoded+multipart解析 | ✅ |
+| 3.3.4 | Form Data urlencoded+multipart解析 | ✅ |
 | 3.3.5 | JSON pretty content_viewer已实现 | ✅ |
 | 3.3.6 | 语法高亮 (tree-sitter JSON/HTML/XML/CSS/JS) | ⬜ |
 | 3.3.7 | Body 内搜索 (Ctrl+F 高亮匹配) | ⬜ |
@@ -300,9 +300,9 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 3.4.1 | 瀑布条组件 (DNS/Connect/TLS/TTFB/Transfer 色条) | ⬜ |
+| 3.4.1 | 瀑布条 waterfall.rs已实现 | ✅ |
 | 3.4.2 | 瀑布图嵌入 (Chart Tab已集成) | ✅ |
-| 3.4.3 | 多请求瀑布图 (Chart Tab) | ⬜ |
+| 3.4.3 | 多请求瀑布 ChartTab已集成 | ✅ |
 
 ### 3.5 StatusBar 增强 — 5 项
 
@@ -340,7 +340,7 @@
 | 4.1.3 | CoreService 测试 | ⬜ |
 | 4.1.4 | SessionListPanel 测试 | ⬜ |
 | 4.1.5 | ContentPanel 测试 | ⬜ |
-| 4.1.6 | DaoSettings 测试 ✅ 3项测试 | ✅ |
+| 4.1.6 | DaoSettings 测试 3项测试 | ✅ |
 | 4.1.7 | TaskGraph 测试 (DAG/循环检测) | ⬜ |
 | 4.1.8 | BreakpointRule 匹配测试 | ✅ |
 | 4.1.9 | RewriteRule 应用测试 | ✅ |
