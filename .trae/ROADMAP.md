@@ -198,9 +198,9 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 2.7.1 | DnsSpoofRule 模型 | ✅ | - |
-| 2.7.2 | DNS 解析 hook (Forwarder 连接前检查) | ⬜ | - |
+| 2.7.2 | DNS 解析 hook ✅ handler已集成 | ✅ | - |
 | 2.7.3 | DNS Spoofing 管理 UI | ⬜ | - |
-| 2.7.4 | DNS Spoofing 持久化 | ⬜ | - |
+| 2.7.4 | DNS Spoofing 持久化 ✅ dns_spoof_rules.json | ✅ | - |
 
 ### 2.8 精细化 Timing 采集 — 7 项
 

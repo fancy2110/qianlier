@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+use crate::persistence;
+
+const DNS_SPOOF_FILE: &str = "dns_spoof_rules.json";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DnsSpoofRule {
     pub id: String,
@@ -33,6 +37,23 @@ pub struct DnsSpoofEngine {
 impl DnsSpoofEngine {
     pub fn new() -> Self {
         Self { rules: Vec::new() }
+    }
+
+    pub fn load() -> Self {
+        let rules: Vec<DnsSpoofRule> = persistence::load_json(DNS_SPOOF_FILE).unwrap_or_default();
+        Self { rules }
+    }
+
+    pub fn save(&self) -> Result<(), anyhow::Error> {
+        persistence::save_json(DNS_SPOOF_FILE, &self.rules)
+    }
+
+    pub fn add_rule(&mut self, rule: DnsSpoofRule) {
+        self.rules.push(rule);
+    }
+
+    pub fn remove_rule(&mut self, id: &str) {
+        self.rules.retain(|r| r.id != id);
     }
 
     pub fn resolve(&self, host: &str) -> Option<&str> {

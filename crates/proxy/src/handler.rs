@@ -3,6 +3,7 @@ use crate::breakpoint::{BreakpointEngine, BreakpointPhase};
 use crate::ca::CertCache;
 use crate::config::ProxyConfig;
 use crate::constants::RESPONSE_HEADER_SERVER;
+use crate::dns_spoof::DnsSpoofEngine;
 use crate::error::{ProxyError, ProxyResult};
 use crate::forwarder::{ForwardRequest, HttpsForwarder};
 use crate::no_cache::apply_no_caching;
@@ -30,6 +31,7 @@ pub struct HttpMessageHandler {
     breakpoint_engine: Arc<std::sync::Mutex<BreakpointEngine>>,
     rewrite_engine: Arc<std::sync::Mutex<RewriteEngine>>,
     throttle_engine: Arc<std::sync::Mutex<ThrottleEngine>>,
+    dns_engine: Arc<std::sync::Mutex<DnsSpoofEngine>>,
     no_cache_enabled: bool,
 }
 
@@ -47,6 +49,7 @@ impl HttpMessageHandler {
             breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
             rewrite_engine: Arc::new(std::sync::Mutex::new(RewriteEngine::new())),
             throttle_engine: Arc::new(std::sync::Mutex::new(ThrottleEngine::new())),
+            dns_engine: Arc::new(std::sync::Mutex::new(DnsSpoofEngine::load())),
             no_cache_enabled: false,
         }
     }
@@ -180,6 +183,7 @@ impl HttpMessageHandler {
             breakpoint_engine: self.breakpoint_engine.clone(),
             rewrite_engine: self.rewrite_engine.clone(),
             throttle_engine: self.throttle_engine.clone(),
+            dns_engine: self.dns_engine.clone(),
             no_cache_enabled: self.no_cache_enabled,
         }
     }
@@ -216,7 +220,28 @@ impl HttpMessageHandler {
             }
         }
 
-        let target_uri = self.build_target_uri(&uri, tls_enabled)?;
+        let mut target_uri = self.build_target_uri(&uri, tls_enabled)?;
+
+        {
+            let host = target_uri.host().unwrap_or("");
+            let engine = self.dns_engine.lock().unwrap();
+            if let Some(spoofed_ip) = engine.resolve(host) {
+                let scheme = target_uri.scheme_str().unwrap_or("http");
+                let port = target_uri.port_u16();
+                let path = target_uri
+                    .path_and_query()
+                    .map(|pq| pq.as_str())
+                    .unwrap_or("/");
+                let new_uri_str = if let Some(p) = port {
+                    format!("{}://{}:{}{}", scheme, spoofed_ip, p, path)
+                } else {
+                    format!("{}://{}{}", scheme, spoofed_ip, path)
+                };
+                traffic_record.add_tag(format!("dns-spoofed:{}", spoofed_ip));
+                debug!("DNS spoofing: {} -> {}", host, spoofed_ip);
+                target_uri = new_uri_str.parse().unwrap_or(target_uri);
+            }
+        }
 
         debug!("Forwarding request: {} {} -> {}", method, uri, target_uri);
 
@@ -521,6 +546,7 @@ impl HttpMessageHandlerBuilder {
             throttle_engine: self
                 .throttle_engine
                 .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(ThrottleEngine::new()))),
+            dns_engine: Arc::new(std::sync::Mutex::new(DnsSpoofEngine::load())),
             no_cache_enabled: false,
         })
     }
