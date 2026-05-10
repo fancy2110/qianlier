@@ -289,7 +289,7 @@
 | 3.3.1 | Request/Response Tabs  Payload已分离 | ✅ |
 | 3.3.2 | Cookie 查看器 CookiePanel Tab已实现 | ✅ |
 | 3.3.3 | Query String 解析  SummaryTab已集成 | ✅ |
-| 3.3.4 | Form Data 解析 (urlencoded/multipart) | ⬜ |
+| 3.3.4 | Form Data ✅ urlencoded+multipart解析 | ✅ |
 | 3.3.5 | JSON pretty content_viewer已实现 | ✅ |
 | 3.3.6 | 语法高亮 (tree-sitter JSON/HTML/XML/CSS/JS) | ⬜ |
 | 3.3.7 | Body 内搜索 (Ctrl+F 高亮匹配) | ⬜ |
@@ -340,7 +340,7 @@
 | 4.1.3 | CoreService 测试 | ⬜ |
 | 4.1.4 | SessionListPanel 测试 | ⬜ |
 | 4.1.5 | ContentPanel 测试 | ⬜ |
-| 4.1.6 | DaoSettings 测试 (序列化/默认值) | ⬜ |
+| 4.1.6 | DaoSettings 测试 ✅ 3项测试 | ✅ |
 | 4.1.7 | TaskGraph 测试 (DAG/循环检测) | ⬜ |
 | 4.1.8 | BreakpointRule 匹配测试 | ✅ |
 | 4.1.9 | RewriteRule 应用测试 | ✅ |

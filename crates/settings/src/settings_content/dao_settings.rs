@@ -274,3 +274,49 @@ impl DaoSettings {
         f(settings);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_values() {
+        let settings = DaoSettings::default();
+        assert_eq!(settings.http_port, Some(8080));
+        assert_eq!(settings.https_port, Some(8443));
+        assert_eq!(settings.max_clients, 512);
+        assert_eq!(settings.throttle_enabled, false);
+        assert_eq!(settings.throttle_profile, "No Limit");
+        assert_eq!(settings.no_cache_enabled, false);
+        assert_eq!(settings.breakpoints_enabled, false);
+        assert_eq!(settings.ssl_proxying_enabled, false);
+    }
+
+    #[test]
+    fn test_serialization_roundtrip() {
+        let mut settings = DaoSettings::default();
+        settings.http_port = Some(9999);
+        settings.throttle_enabled = true;
+        settings.throttle_profile = "3G".to_string();
+
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: DaoSettings = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(restored.http_port, Some(9999));
+        assert_eq!(restored.throttle_enabled, true);
+        assert_eq!(restored.throttle_profile, "3G");
+    }
+
+    #[test]
+    fn test_all_fields_serialized() {
+        let settings = DaoSettings::default();
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(json.contains("http_port"));
+        assert!(json.contains("https_port"));
+        assert!(json.contains("keepalive"));
+        assert!(json.contains("max_clients"));
+        assert!(json.contains("throttle_enabled"));
+        assert!(json.contains("no_cache_enabled"));
+        assert!(json.contains("ssl_proxying_enabled"));
+    }
+}
