@@ -287,7 +287,7 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 3.3.1 | Request/Response 分离 Tabs | ⬜ |
-| 3.3.2 | Cookie 查看器 (解析 Set-Cookie/Cookie) | ⬜ |
+| 3.3.2 | Cookie 查看器 ✅ CookiePanel Tab已实现 | ✅ |
 | 3.3.3 | Query String 解析 (name-value 表格) | ⬜ |
 | 3.3.4 | Form Data 解析 (urlencoded/multipart) | ⬜ |
 | 3.3.5 | 可折叠 JSON 树 (交互式 JSON viewer) | ⬜ |

@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    self, div, px, AnyView, App, AppContext, Context, Entity, FocusHandle, FontWeight,
-    Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    self, div, px, AnyView, App, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::{h_flex, tab::TabBar, v_flex, ActiveTheme as _};
@@ -10,13 +10,15 @@ use gpui_component::{h_flex, tab::TabBar, v_flex, ActiveTheme as _};
 use crate::{
     model::traffic::TrafficRecord,
     ui::content::{
-        chart_tab::ChartPanel, notes_tab::NotesPanel, overview_tab::OverviewPanel,
-        payload_tab::PayloadPanel, ssl_tab::SslPanel, summary_tab::SummaryPanel,
+        chart_tab::ChartPanel, cookie_tab::CookiePanel, notes_tab::NotesPanel,
+        overview_tab::OverviewPanel, payload_tab::PayloadPanel, ssl_tab::SslPanel,
+        summary_tab::SummaryPanel,
     },
 };
 
 pub mod chart_tab;
 pub mod content_viewer;
+pub mod cookie_tab;
 pub mod http_request_content;
 pub mod notes_tab;
 pub mod overview_tab;
@@ -53,6 +55,7 @@ pub struct ContentPanel {
     ssl_panel: Entity<SslPanel>,
     notes_panel: Entity<NotesPanel>,
     chart_panel: Entity<ChartPanel>,
+    cookie_panel: Entity<CookiePanel>,
     record: Option<Rc<TrafficRecord>>,
     active_tab_ix: usize,
 }
@@ -67,6 +70,7 @@ impl ContentPanel {
                 "Payload".into(),
                 "Summary".into(),
                 "SSL".into(),
+                "Cookies".into(),
                 "Notes".into(),
                 "Chart".into(),
             ],
@@ -74,6 +78,7 @@ impl ContentPanel {
             payload_panel: PayloadPanel::view(window, cx),
             summary_panel: SummaryPanel::view(window, cx),
             ssl_panel: SslPanel::view(window, cx),
+            cookie_panel: CookiePanel::view(window, cx),
             notes_panel: NotesPanel::view(window, cx),
             chart_panel: ChartPanel::view(window, cx),
             active_tab_ix: 0,
@@ -97,6 +102,8 @@ impl ContentPanel {
         self.notes_panel
             .update(cx, |panel, _cx| panel.set_record(record.clone()));
         self.chart_panel
+            .update(cx, |panel, _cx| panel.set_record(record.clone()));
+        self.cookie_panel
             .update(cx, |panel, _cx| panel.set_record(record));
         cx.notify();
     }
@@ -191,8 +198,9 @@ impl Render for ContentPanel {
             1 => self.payload_panel.clone().into(),
             2 => self.summary_panel.clone().into(),
             3 => self.ssl_panel.clone().into(),
-            4 => self.notes_panel.clone().into(),
-            5 => self.chart_panel.clone().into(),
+            4 => self.cookie_panel.clone().into(),
+            5 => self.notes_panel.clone().into(),
+            6 => self.chart_panel.clone().into(),
             _ => self.overview_panel.clone().into(),
         };
 
