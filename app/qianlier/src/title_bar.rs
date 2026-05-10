@@ -8,6 +8,7 @@ use gpui::{
 use gpui_component::{
     badge::Badge,
     button::{Button, ButtonVariants as _, DropdownButton},
+    h_flex,
     scroll::ScrollbarShow,
     switch::Switch,
     ActiveTheme as _, PixelsExt, Sizable as _, Theme, TitleBar, WindowExt,
@@ -139,9 +140,11 @@ impl Render for BreakpointSwitch {
         let enabled = DaoSettings::global(cx).breakpoints_enabled;
         let focus_handle = self.focus_handle.clone();
 
-        div()
+        h_flex()
             .id("breakpoint-switch")
             .track_focus(&focus_handle)
+            .items_center()
+            .gap_0()
             .child(
                 Switch::new("bp-switch")
                     .checked(enabled)
@@ -149,6 +152,13 @@ impl Render for BreakpointSwitch {
                         DaoSettings::global_mut(cx).breakpoints_enabled = *checked;
                         cx.notify();
                     })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .ml_1()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("BP"),
             )
     }
 }
@@ -170,9 +180,11 @@ impl Render for NoCacheSwitch {
         let enabled = DaoSettings::global(cx).no_cache_enabled;
         let focus_handle = self.focus_handle.clone();
 
-        div()
+        h_flex()
             .id("no-cache-switch")
             .track_focus(&focus_handle)
+            .items_center()
+            .gap_0()
             .child(
                 Switch::new("nc-switch")
                     .checked(enabled)
@@ -180,6 +192,13 @@ impl Render for NoCacheSwitch {
                         DaoSettings::global_mut(cx).no_cache_enabled = *checked;
                         cx.notify();
                     })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .ml_1()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("NC"),
             )
     }
 }
@@ -200,9 +219,11 @@ impl Render for ThrottleSwitch {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = DaoSettings::global(cx).throttle_enabled;
         let focus_handle = self.focus_handle.clone();
-        div()
+        h_flex()
             .id("throttle-switch")
             .track_focus(&focus_handle)
+            .items_center()
+            .gap_0()
             .child(
                 Switch::new("th-switch")
                     .checked(enabled)
@@ -210,6 +231,13 @@ impl Render for ThrottleSwitch {
                         DaoSettings::global_mut(cx).throttle_enabled = *checked;
                         cx.notify();
                     })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .ml_1()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Throttle"),
             )
     }
 }
@@ -230,14 +258,26 @@ impl Render for SslIndicator {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = DaoSettings::global(cx).ssl_proxying_enabled;
         let focus_handle = self.focus_handle.clone();
-        div().id("ssl-indicator").track_focus(&focus_handle).child(
-            Switch::new("ssl-switch")
-                .checked(enabled)
-                .on_click(cx.listener(move |_, checked, _, cx| {
-                    DaoSettings::global_mut(cx).ssl_proxying_enabled = *checked;
-                    cx.notify();
-                })),
-        )
+        h_flex()
+            .id("ssl-indicator")
+            .track_focus(&focus_handle)
+            .items_center()
+            .gap_0()
+            .child(
+                Switch::new("ssl-switch")
+                    .checked(enabled)
+                    .on_click(cx.listener(move |_, checked, _, cx| {
+                        DaoSettings::global_mut(cx).ssl_proxying_enabled = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .ml_1()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("SSL"),
+            )
     }
 }
 
@@ -260,9 +300,11 @@ impl Render for ServiceSwitch {
         let focus_handle = self.focus_handle.clone();
         let is_service_active = service.is_active;
 
-        div()
+        h_flex()
             .id("service_switch_container")
             .track_focus(&focus_handle)
+            .items_center()
+            .gap_0()
             .child(
                 Switch::new("service-switch")
                     .checked(is_service_active)
@@ -274,6 +316,13 @@ impl Render for ServiceSwitch {
                         }
                         cx.notify();
                     })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .ml_1()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Record"),
             )
     }
 }
