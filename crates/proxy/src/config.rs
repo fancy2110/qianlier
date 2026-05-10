@@ -4,17 +4,14 @@ use crate::constants::*;
 use crate::load_balance::LoadBalanceStrategy;
 
 #[derive(Debug, Clone)]
+#[derive(Default)]
 pub enum ProxyProtocol {
     Http1,
     Http2,
+    #[default]
     Auto,
 }
 
-impl Default for ProxyProtocol {
-    fn default() -> Self {
-        Self::Auto
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct RoutingRule {
@@ -212,6 +209,7 @@ impl Default for StorageConfig {
     }
 }
 
+#[derive(Default)]
 pub struct ProxyConfigBuilder {
     listen_sockets: Option<Vec<SocketAddr>>,
     http_port: Option<u16>,
@@ -232,28 +230,6 @@ pub struct ProxyConfigBuilder {
     cache_config: Option<CacheConfig>,
 }
 
-impl Default for ProxyConfigBuilder {
-    fn default() -> Self {
-        Self {
-            listen_sockets: None,
-            http_port: None,
-            https_port: None,
-            tcp_listen_backlog: None,
-            proxy_idle_timeout: None,
-            upstream_idle_timeout: None,
-            max_clients: None,
-            max_concurrent_streams: None,
-            keepalive: None,
-            sni_consistency: None,
-            connection_handling_timeout: None,
-            capture_body: None,
-            max_body_capture_size: None,
-            storage_config: None,
-            #[cfg(feature = "cache")]
-            cache_config: None,
-        }
-    }
-}
 
 impl ProxyConfigBuilder {
     pub fn listen_sockets(mut self, sockets: Vec<SocketAddr>) -> Self {
@@ -367,6 +343,7 @@ impl ProxyConfigBuilder {
 }
 
 #[derive(Debug, Clone)]
+#[derive(Default)]
 pub struct StorageConfigBuilder {
     enabled: Option<bool>,
     storage_path: Option<PathBuf>,
@@ -374,16 +351,6 @@ pub struct StorageConfigBuilder {
     max_records: Option<usize>,
 }
 
-impl Default for StorageConfigBuilder {
-    fn default() -> Self {
-        Self {
-            enabled: None,
-            storage_path: None,
-            retention_days: None,
-            max_records: None,
-        }
-    }
-}
 
 impl StorageConfigBuilder {
     pub fn enabled(mut self, enabled: bool) -> Self {

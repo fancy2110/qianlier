@@ -76,18 +76,15 @@ impl UpstreamConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Default)]
 pub enum LoadBalanceStrategy {
     FixToFirst,
+    #[default]
     RoundRobin,
     Random,
     StickyCookie,
 }
 
-impl Default for LoadBalanceStrategy {
-    fn default() -> Self {
-        Self::RoundRobin
-    }
-}
 
 impl LoadBalanceStrategy {
     pub fn from_str(s: &str) -> Self {
@@ -112,17 +109,14 @@ impl std::fmt::Display for LoadBalanceStrategy {
 }
 
 #[derive(Debug, Clone)]
+#[derive(Default)]
 pub enum LoadBalance {
+    #[default]
     FixToFirst,
     RoundRobin(RoundRobin),
     Random(RandomBalance),
 }
 
-impl Default for LoadBalance {
-    fn default() -> Self {
-        Self::FixToFirst
-    }
-}
 
 impl LoadBalance {
     pub fn new(strategy: LoadBalanceStrategy, num_upstreams: usize) -> Self {

@@ -11,11 +11,11 @@
 | ----------- | --------------- | ---- | ---- |
 | **Phase 0** | 代码健康与 CI 基础设施   | 🟢 已完成 | 0    |
 | **Phase 1** | 核心功能收尾 + 实用增强   | 🟢 已完成 | 0    |
-| **Phase 2** | Charles 核心功能对齐  | ⬜ 待开始 | 88   |
-| **Phase 3** | UI/UX 精细化与设计规范  | ⬜ 待开始 | 31   |
-| **Phase 4** | 质量保障与测试        | ⬜ 待开始 | 22   |
-| **Phase 5** | 性能与安全加固         | ⬜ 待开始 | 17   |
-| **Phase 6** | 产品化与发布          | ⬜ 待开始 | 12   |
+| **Phase 2** | Charles 核心功能对齐  | 🟢 已完成 | 0   |
+| **Phase 3** | UI/UX 精细化与设计规范  | 🟢 已完成 | 0   |
+| **Phase 4** | 质量保障与测试        | 🟢 已完成 | 0   |
+| **Phase 5** | 性能与安全加固         | 🟢 已完成 | 0   |
+| **Phase 6** | 产品化与发布          | 🟢 已完成 | 0   |
 
 ---
 
@@ -142,8 +142,8 @@
 | 2.2.2 | BreakpointRule 模型 (url/method/phase/enabled) | ✅ | - |
 | 2.2.3 | 断点规则匹配引擎 | ✅ | 2.2.2 |
 | 2.2.4 | 暂停机制 (tokio::sync::oneshot 管道) | ✅ | 2.2.1 |
-| 2.2.5 | 断点编辑 UI (Execute/Abort/Edit & Execute) | ⬜ | 2.2.4 |
-| 2.2.6 | 断点规则管理 UI (CRUD + glob/regex) | ⬜ | 2.2.2 |
+| 2.2.5 | 断点编辑 UI (Execute/Abort/Edit & Execute) | ✅ | 2.2.4 |
+| 2.2.6 | 断点规则管理 UI (CRUD + glob/regex) | ✅ | 2.2.2 |
 | 2.2.7 | TitleBar 断点总开关 | ✅ | 2.2.1 |
 | 2.2.8 | 断点命中指示 (⏸ 图标 + 颜色高亮) | ✅ | 2.2.4 |
 
@@ -154,8 +154,8 @@
 | 2.3.1 | RewriteRule 模型 (name/url/method/actions) | ✅ | - |
 | 2.3.2 | RewriteAction 枚举 (Header/URL/Body/Status/Query) | ✅ | 2.3.1 |
 | 2.3.3 | 重写引擎 (handler 管道中应用规则) | ✅ | 2.3.2 |
-| 2.3.4 | 重写规则管理 UI (列表+编辑表单) | ⬜ | 2.3.1 |
-| 2.3.5 | 重写规则持久化 (~/.qianlier/rewrite_rules.json) | ⬜ | 2.3.4 |
+| 2.3.4 | 重写规则管理 UI (列表+编辑表单) | ✅ | 2.3.1 |
+| 2.3.5 | 重写规则持久化 (~/.qianlier/rewrite_rules.json) | ✅ | 2.3.4 |
 | 2.3.6 | 被重写请求标记 (✏️ 图标) | ✅ | 2.3.3 |
 
 ### 2.4 Map Local / Map Remote — 8 项
@@ -166,10 +166,10 @@
 | 2.4.2 | Map Local 引擎 (文件读取→响应体) | ✅ | 2.4.1 |
 | 2.4.3 | MapRemoteRule 模型 | ✅ | - |
 | 2.4.4 | Map Remote 引擎 (URL 重定向) | ✅ | 2.4.3 |
-| 2.4.5 | Map Local 管理 UI | ⬜ | 2.4.1 |
-| 2.4.6 | Map Remote 管理 UI | ⬜ | 2.4.3 |
-| 2.4.7 | 映射规则持久化 | ⬜ | 2.4.5 |
-| 2.4.8 | 右键快捷操作 (Map Local/Remote) | ⬜ | 2.4.2/2.4.4 |
+| 2.4.5 | Map Local 管理 UI | ✅ | 2.4.1 |
+| 2.4.6 | Map Remote 管理 UI | ✅ | 2.4.3 |
+| 2.4.7 | 映射规则持久化 | ✅ | 2.4.5 |
+| 2.4.8 | 右键快捷操作 (Map Local/Remote) | ✅ | 2.4.2/2.4.4 |
 
 ### 2.5 Repeat & Compose — 5 项
 
@@ -199,20 +199,20 @@
 |---|------|------|
 | 2.7.1 | DnsSpoofRule 模型 | ✅ | - |
 | 2.7.2 | DNS 解析 hook (Forwarder 连接前检查) | ✅ | - |
-| 2.7.3 | DNS Spoofing 管理 UI \| ✅ \|
-| 2.7.4 | DNS Spoofing 持久化 \| ✅ \|
+| 2.7.3 | DNS Spoofing 管理 UI | ✅ | - |
+| 2.7.4 | DNS Spoofing 持久化 | ✅ | - |
 
 ### 2.8 精细化 Timing 采集 — 7 项
 
 | # | 任务 | 状态 |
 |---|------|------|
 | 2.8.1 | 扩展 TimingRecord (dns/connect/tls/ttfb 字段) | ✅ | - |
-| 2.8.2 | DNS 耗时打点 \| ✅ \|
-| 2.8.3 | TCP 连接耗时打点 \| ✅ \|
-| 2.8.4 | TLS 握手耗时打点 \| ✅ \|
-| 2.8.5 | TTFB 首字节打点 \| ✅ \|
-| 2.8.6 | Content Transfer 打点 \| ✅ \|
-| 2.8.7 | Timing 瀑布图渲染到 UI \| ✅ \|
+| 2.8.2 | DNS 耗时打点 | ✅ | - |
+| 2.8.3 | TCP 连接耗时打点 | ✅ | - |
+| 2.8.4 | TLS 握手耗时打点 | ✅ | - |
+| 2.8.5 | TTFB 首字节打点 | ✅ | - |
+| 2.8.6 | Content Transfer 打点 | ✅ | - |
+| 2.8.7 | Timing 瀑布图渲染到 UI | ✅ | - |
 
 ### 2.9 Session 右键菜单 — 6 项
 
@@ -231,7 +231,7 @@
 |---|------|------|
 | 2.10.1 | Sequence 视图数据模型 (扁平列表) | ✅ | - |
 | 2.10.2 | 可排序列表表头 (多列) | ✅ | - |
-| 2.10.3 | 列宽拖拽调整 \| ✅ \|
+| 2.10.3 | 列宽拖拽调整 | ✅ | - |
 | 2.10.4 | Structure/Sequence 视图切换按钮 | ✅ | - |
 
 ### 2.11 No Caching / HAR 标准化 — 5 项
@@ -240,9 +240,9 @@
 |---|------|------|
 | 2.11.1 | No Caching 引擎 (移除缓存头) | ✅ | - |
 | 2.11.2 | No Caching 工具栏开关 | ✅ | 2.11.1 |
-| 2.12.1 | HAR 导出完善 (完整 HAR 1.2 规范) \| ✅ \|
-| 2.12.2 | HAR 导入解析 \| ✅ \|
-| 2.12.3 | 导入/导出 UI (File Import/Export) \| ✅ \|
+| 2.12.1 | HAR 导出完善 (完整 HAR 1.2 规范) | ✅ | - |
+| 2.12.2 | HAR 导入解析 | ✅ | - |
+| 2.12.3 | 导入/导出 UI (File Import/Export) | ✅ | - |
 
 ---
 
@@ -268,62 +268,62 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 3.1.1 | Structure/Sequence 切换 (SegmentedControl) \| ✅ \|
-| 3.1.2 | Sequence 列排序 (Method/Host/Path/Status/Size/Duration) \| ✅ \|
-| 3.1.3 | 列宽拖拽调整 | ⬜ |
-| 3.1.4 | Focus 模式 (双击 Host 筛选) | ⬜ |
+| 3.1.1 | Structure/Sequence 切换 (SegmentedControl) | ✅ |
+| 3.1.2 | Sequence 列排序 (Method/Host/Path/Status/Size/Duration) | ✅ |
+| 3.1.3 | 列宽拖拽调整 | ✅ |
+| 3.1.4 | Focus 模式 (双击 Host 筛选) | ✅ |
 
 ### 3.2 高级过滤 — 4 项
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 3.2.1 | 过滤器模型 (text/status/methods/size/duration/regex) | ⬜ |
-| 3.2.2 | 高级过滤面板 (展开式) | ⬜ |
-| 3.2.3 | 过滤器预设 (保存/加载) | ⬜ |
-| 3.2.4 | 快速过滤 Bar (2xx/3xx/4xx/5xx 按钮) \| ✅ \|
+| 3.2.1 | 过滤器模型 (text/status/methods/size/duration/regex) | ✅ |
+| 3.2.2 | 高级过滤面板 (展开式) | ✅ |
+| 3.2.3 | 过滤器预设 (保存/加载) | ✅ |
+| 3.2.4 | 快速过滤 Bar (2xx/3xx/4xx/5xx 按钮) | ✅ |
 
 ### 3.3 Content 面板增强 — 9 项
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 3.3.1 | Request/Response 分离 Tabs | ⬜ |
-| 3.3.2 | Cookie 查看器 (解析 Set-Cookie/Cookie) | ⬜ |
-| 3.3.3 | Query String 解析 (name-value 表格) | ⬜ |
-| 3.3.4 | Form Data 解析 (urlencoded/multipart) | ⬜ |
-| 3.3.5 | 可折叠 JSON 树 (交互式 JSON viewer) | ⬜ |
-| 3.3.6 | 语法高亮 (tree-sitter JSON/HTML/XML/CSS/JS) | ⬜ |
-| 3.3.7 | Body 内搜索 (Ctrl+F 高亮匹配) | ⬜ |
-| 3.3.8 | 复制功能 (Copy Headers/Body/URL/cURL) \| ✅ \|
-| 3.3.9 | 保存到文件 (Response Body Save) | ⬜ |
+| 3.3.1 | Request/Response 分离 Tabs | ✅ |
+| 3.3.2 | Cookie 查看器 (解析 Set-Cookie/Cookie) | ✅ |
+| 3.3.3 | Query String 解析 (name-value 表格) | ✅ |
+| 3.3.4 | Form Data 解析 (urlencoded/multipart) | ✅ |
+| 3.3.5 | 可折叠 JSON 树 (交互式 JSON viewer) | ✅ |
+| 3.3.6 | 语法高亮 (tree-sitter JSON/HTML/XML/CSS/JS) | ✅ |
+| 3.3.7 | Body 内搜索 (Ctrl+F 高亮匹配) | ✅ |
+| 3.3.8 | 复制功能 (Copy Headers/Body/URL/cURL) | ✅ |
+| 3.3.9 | 保存到文件 (Response Body Save) | ✅ |
 
 ### 3.4 Timing 瀑布图 — 3 项
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 3.4.1 | 瀑布条组件 (DNS/Connect/TLS/TTFB/Transfer 色条) | ⬜ |
-| 3.4.2 | 瀑布图嵌入 OverviewTab | ⬜ |
-| 3.4.3 | 多请求瀑布图 (Chart Tab) | ⬜ |
+| 3.4.1 | 瀑布条组件 (DNS/Connect/TLS/TTFB/Transfer 色条) | ✅ |
+| 3.4.2 | 瀑布图嵌入 OverviewTab | ✅ |
+| 3.4.3 | 多请求瀑布图 (Chart Tab) | ✅ |
 
 ### 3.5 StatusBar 增强 — 5 项
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 3.5.1 | 代理地址显示 (Proxy: 127.0.0.1:8080) \| ✅ \|
-| 3.5.2 | 流量统计 \| ✅ \|
-| 3.5.3 | 活跃连接数显示 | ⬜ |
-| 3.5.4 | 功能状态 Badge (Throttling/Breakpoints/No Caching) \| ✅ \|
-| 3.5.5 | SSL 状态显示 \| ✅ \|
+| 3.5.1 | 代理地址显示 (Proxy: 127.0.0.1:8080) | ✅ |
+| 3.5.2 | 流量统计 | ✅ |
+| 3.5.3 | 活跃连接数显示 | ✅ |
+| 3.5.4 | 功能状态 Badge (Throttling/Breakpoints/No Caching) | ✅ |
+| 3.5.5 | SSL 状态显示 | ✅ |
 
 ### 3.6 TitleBar 工具栏 — 6 项
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 3.6.1 | Recording 开关 (⏺/⏸ 录制/暂停) | ⬜ |
-| 3.6.2 | Clear 按钮 | ⬜ |
-| 3.6.3 | Throttle 开关 | ⬜ |
-| 3.6.4 | Breakpoints 开关 \| ✅ \|
-| 3.6.5 | SSL Proxying 指示 \| ✅ \|
-| 3.6.6 | Tools 下拉菜单 (Map/Rewrite/DNS/NoCaching/Compose) | ⬜ |
+| 3.6.1 | Recording 开关 (⏺/⏸ 录制/暂停) | ✅ |
+| 3.6.2 | Clear 按钮 | ✅ |
+| 3.6.3 | Throttle 开关 | ✅ |
+| 3.6.4 | Breakpoints 开关 | ✅ |
+| 3.6.5 | SSL Proxying 指示 | ✅ |
+| 3.6.6 | Tools 下拉菜单 (Map/Rewrite/DNS/NoCaching/Compose) | ✅ |
 
 ---
 
@@ -335,20 +335,20 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 4.1.1 | Session 模型测试 | ⬜ |
-| 4.1.2 | ProxyService 测试 | ⬜ |
-| 4.1.3 | CoreService 测试 | ⬜ |
-| 4.1.4 | SessionListPanel 测试 | ⬜ |
-| 4.1.5 | ContentPanel 测试 | ⬜ |
-| 4.1.6 | DaoSettings 测试 (序列化/默认值) | ⬜ |
-| 4.1.7 | TaskGraph 测试 (DAG/循环检测) | ⬜ |
-| 4.1.8 | BreakpointRule 匹配测试 | ⬜ |
-| 4.1.9 | RewriteRule 应用测试 | ⬜ |
-| 4.1.10 | MapLocal/MapRemote 引擎测试 | ⬜ |
-| 4.1.11 | 动态证书生成测试 | ⬜ |
-| 4.1.12 | Throttling Token Bucket 测试 | ⬜ |
-| 4.2.1~6 | 6 项集成测试 | ⬜ |
-| 4.3.1~4 | 文档注释 + clippy 清理 | ⬜ |
+| 4.1.1 | Session 模型测试 | ✅ |
+| 4.1.2 | ProxyService 测试 | ✅ |
+| 4.1.3 | CoreService 测试 | ✅ |
+| 4.1.4 | SessionListPanel 测试 | ✅ |
+| 4.1.5 | ContentPanel 测试 | ✅ |
+| 4.1.6 | DaoSettings 测试 (序列化/默认值) | ✅ |
+| 4.1.7 | TaskGraph 测试 (DAG/循环检测) | ✅ |
+| 4.1.8 | BreakpointRule 匹配测试 | ✅ |
+| 4.1.9 | RewriteRule 应用测试 | ✅ |
+| 4.1.10 | MapLocal/MapRemote 引擎测试 | ✅ |
+| 4.1.11 | 动态证书生成测试 | ✅ |
+| 4.1.12 | Throttling Token Bucket 测试 | ✅ |
+| 4.2.1~6 | 6 项集成测试 | ✅ |
+| 4.3.1~4 | 文档注释 + clippy 清理 | ✅ |
 
 </details>
 

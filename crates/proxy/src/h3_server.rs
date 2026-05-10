@@ -1,14 +1,11 @@
-use crate::body::{RequestBody, ResponseBody};
 use crate::config::ProxyConfig;
 use crate::error::{ProxyError, ProxyResult};
 use crate::handler::HttpMessageHandler;
 
-use futures::channel::mpsc;
-use http::Request;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::warn;
 
 #[cfg(feature = "http3")]
 use {

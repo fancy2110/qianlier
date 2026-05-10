@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct FilterModel {
     pub text: String,
     pub status_codes: Vec<u16>,
@@ -14,22 +15,6 @@ pub struct FilterModel {
     pub only_ssl: bool,
 }
 
-impl Default for FilterModel {
-    fn default() -> Self {
-        Self {
-            text: String::new(),
-            status_codes: Vec::new(),
-            methods: Vec::new(),
-            min_size_bytes: None,
-            max_size_bytes: None,
-            min_duration_ms: None,
-            max_duration_ms: None,
-            regex: None,
-            only_errors: false,
-            only_ssl: false,
-        }
-    }
-}
 
 impl FilterModel {
     pub fn matches(&self, method: &str, url: &str, status_code: u16, size_bytes: u64, duration_ms: u64, is_ssl: bool) -> bool {

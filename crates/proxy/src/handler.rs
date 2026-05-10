@@ -109,7 +109,7 @@ impl HttpMessageHandler {
         client_addr: SocketAddr,
         server_addr: SocketAddr,
     ) -> ProxyResult<Response<ResponseBody>> {
-        use http_body_util::Full;
+        
 
         if let Some(ref cert_cache) = self.cert_cache {
             let result = tunnel::handle_connect_tunnel(

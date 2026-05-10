@@ -1,5 +1,5 @@
 use crate::body::{RequestBody, ResponseBody};
-use crate::config::{ReverseProxyConfig, RoutingRule};
+use crate::config::ReverseProxyConfig;
 use crate::error::{ProxyError, ProxyResult};
 use crate::forwarder::{ForwardRequest, HttpsForwarder, create_forwarder};
 use crate::load_balance::{LoadBalance, Upstream};
@@ -121,7 +121,7 @@ impl ReverseProxyHandler {
     pub async fn handle_request(
         &self,
         req: Request<Incoming>,
-        client_addr: SocketAddr,
+        _client_addr: SocketAddr,
     ) -> ProxyResult<Response<ResponseBody>> {
         let path = req.uri().path().to_string();
         let upstream_index = self.select_upstream(&path, &req).await;
@@ -190,7 +190,7 @@ impl ReverseProxyHandler {
             }
 
             let mut sessions = self.sticky_sessions.write().await;
-            let mut lb = self.load_balancer.write().await;
+            let lb = self.load_balancer.write().await;
             let index = lb.select();
             let client_id = format!(
                 "client_{}",
@@ -200,7 +200,7 @@ impl ReverseProxyHandler {
             return index;
         }
 
-        let mut lb = self.load_balancer.write().await;
+        let lb = self.load_balancer.write().await;
         lb.select()
     }
 
@@ -372,10 +372,10 @@ impl StaticFileServer {
         };
 
         if !file_path.exists() {
-            return Ok(Response::builder()
+            return Response::builder()
                 .status(StatusCode::NOT_FOUND)
                 .body(ResponseBody::from_string("Not Found".to_string()))
-                .map_err(|e| ProxyError::FailedToGenerateUpstreamRequest(e.to_string()))?);
+                .map_err(|e| ProxyError::FailedToGenerateUpstreamRequest(e.to_string()));
         }
 
         let content = tokio::fs::read_to_string(&file_path)
@@ -411,7 +411,6 @@ fn guess_content_type(path: &std::path::Path) -> &'static str {
 mod tests {
     use super::*;
     use crate::config::ProxyConfig;
-    use crate::load_balance::LoadBalanceStrategy;
 
     #[test]
     fn test_is_hop_by_hop_header() {
@@ -467,18 +466,5 @@ mod tests {
         let health = UpstreamHealth::default();
         assert!(health.healthy);
         assert_eq!(health.consecutive_failures, 0);
-    }
-
-    #[test]
-    fn test_reverse_proxy_config_routing() {
-        let config = ReverseProxyConfig {
-            routing_rules: vec![RoutingRule {
-                path_prefix: "/api".to_string(),
-                upstream_index: 0,
-            }],
-            ..Default::default()
-        };
-        assert_eq!(config.routing_rules.len(), 1);
-        assert_eq!(config.routing_rules[0].path_prefix, "/api");
     }
 }

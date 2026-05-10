@@ -2,6 +2,7 @@ use regex::Regex;
 use tracing::debug;
 
 #[derive(Debug, Clone)]
+#[derive(Default)]
 pub struct ProxyFilter {
     pub url_allowlist: Vec<String>,
     pub url_blocklist: Vec<String>,
@@ -9,16 +10,6 @@ pub struct ProxyFilter {
     pub host_blocklist: Vec<String>,
 }
 
-impl Default for ProxyFilter {
-    fn default() -> Self {
-        Self {
-            url_allowlist: Vec::new(),
-            url_blocklist: Vec::new(),
-            host_allowlist: Vec::new(),
-            host_blocklist: Vec::new(),
-        }
-    }
-}
 
 impl ProxyFilter {
     pub fn is_empty(&self) -> bool {

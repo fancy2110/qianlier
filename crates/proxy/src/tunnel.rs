@@ -1,10 +1,9 @@
-use crate::ca::{CertCache, GeneratedCert, RootCa};
+use crate::ca::{CertCache, GeneratedCert};
 use crate::handler::HttpMessageHandler;
 use crate::record::TrafficRecord;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use hyper::body::Incoming;
-use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use rustls::ServerConfig;
 use std::net::SocketAddr;
@@ -13,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info};
 
 pub async fn handle_connect_tunnel(
     req: Request<Incoming>,
@@ -105,13 +104,13 @@ async fn tunnel_connection<I>(
     acceptor: TlsAcceptor,
     hostname: String,
     client_addr: SocketAddr,
-    server_addr: SocketAddr,
-    handler: Arc<HttpMessageHandler>,
+    _server_addr: SocketAddr,
+    _handler: Arc<HttpMessageHandler>,
     _traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
 ) where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let tls_stream = match acceptor.accept(io).await {
+    let _tls_stream = match acceptor.accept(io).await {
         Ok(s) => s,
         Err(e) => {
             error!("TLS handshake failed with client {}: {}", client_addr, e);

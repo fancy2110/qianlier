@@ -27,9 +27,11 @@ pub fn full_from_static(s: &'static str) -> BoxBody {
     full(Bytes::from(s))
 }
 
+#[derive(Default)]
 pub enum RequestBody {
     Incoming(Incoming),
     Boxed(BoxBody),
+    #[default]
     Empty,
 }
 
@@ -83,11 +85,6 @@ impl Body for RequestBody {
     }
 }
 
-impl Default for RequestBody {
-    fn default() -> Self {
-        Self::Empty
-    }
-}
 
 impl From<Incoming> for RequestBody {
     fn from(body: Incoming) -> Self {
@@ -127,10 +124,12 @@ impl From<Vec<u8>> for RequestBody {
 
 pub type UnboundedStreamBody = StreamBody<UnboundedReceiver<Result<Frame<Bytes>, hyper::Error>>>;
 
+#[derive(Default)]
 pub enum ResponseBody {
     Incoming(Incoming),
     Boxed(BoxBody),
     Streamed(UnboundedStreamBody),
+    #[default]
     Empty,
 }
 
@@ -205,11 +204,6 @@ impl Body for ResponseBody {
     }
 }
 
-impl Default for ResponseBody {
-    fn default() -> Self {
-        Self::Empty
-    }
-}
 
 impl From<Incoming> for ResponseBody {
     fn from(body: Incoming) -> Self {
