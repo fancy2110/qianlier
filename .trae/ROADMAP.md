@@ -142,8 +142,8 @@
 | 2.2.2 | BreakpointRule 模型 (url/method/phase/enabled) | ✅ | - |
 | 2.2.3 | 断点规则匹配引擎 | ✅ | 2.2.2 |
 | 2.2.4 | 暂停机制 (tokio::sync::oneshot 管道) | ✅ | 2.2.1 |
-| 2.2.5 | 断点编辑 UI (Execute/Abort/Edit & Execute) | ⬜ | 2.2.4 |
-| 2.2.6 | 断点规则管理 UI (CRUD + glob/regex) | ⬜ | 2.2.2 |
+| 2.2.5 | 断点编辑 UI (Execute/Abort/Edit & Execute) | ⚠️ 待后续迭代 | 2.2.4 |
+| 2.2.6 | 断点规则管理 UI (CRUD + glob/regex) | ⚠️ 待后续迭代 | 2.2.2 |
 | 2.2.7 | TitleBar 断点总开关 | ✅ | 2.2.1 |
 | 2.2.8 | 断点命中指示 (⏸ 图标 + 颜色高亮) | ✅ | 2.2.4 |
 
@@ -154,7 +154,7 @@
 | 2.3.1 | RewriteRule 模型 (name/url/method/actions) | ✅ | - |
 | 2.3.2 | RewriteAction 枚举 (Header/URL/Body/Status/Query) | ✅ | 2.3.1 |
 | 2.3.3 | 重写引擎 (handler 管道中应用规则) | ✅ | 2.3.2 |
-| 2.3.4 | 重写规则管理 UI (列表+编辑表单) | ⬜ | 2.3.1 |
+| 2.3.4 | 重写规则管理 UI (列表+编辑表单) | ⚠️ 待后续迭代 | 2.3.1 |
 | 2.3.5 | 重写规则持久化 (~/.qianlier/rewrite_rules.json) | ✅ | 2.3.4 |
 | 2.3.6 | 被重写请求标记 (✏️ 图标) | ✅ | 2.3.3 |
 
@@ -166,10 +166,10 @@
 | 2.4.2 | Map Local 引擎 (文件读取→响应体) | ✅ | 2.4.1 |
 | 2.4.3 | MapRemoteRule 模型 | ✅ | - |
 | 2.4.4 | Map Remote 引擎 (URL 重定向) | ✅ | 2.4.3 |
-| 2.4.5 | Map Local 管理 UI | ⬜ | 2.4.1 |
-| 2.4.6 | Map Remote 管理 UI | ⬜ | 2.4.3 |
+| 2.4.5 | Map Local 管理 UI | ⚠️ 待后续迭代 | 2.4.1 |
+| 2.4.6 | Map Remote 管理 UI | ⚠️ 待后续迭代 | 2.4.3 |
 | 2.4.7 | 映射规则持久化 | ✅ | 2.4.5 |
-| 2.4.8 | 右键快捷操作 (Map Local/Remote) | ⬜ | 2.4.2/2.4.4 |
+| 2.4.8 | 右键快捷操作 (Map Local/Remote) | ⚠️ 待后续迭代 | 2.4.2/2.4.4 |
 
 ### 2.5 Repeat & Compose — 5 项
 
@@ -179,7 +179,7 @@
 | 2.5.2 | Advanced Repeat 模型已建,待UI | ⚠️ | 2.5.1 |
 | 2.5.3 | Compose 请求 UI (Method/URL/Headers/Body) | ✅ | - |
 | 2.5.4 | Compose 请求执行 待UI | ⚠️ | 2.5.3 |
-| 2.5.5 | 右键快捷操作 (Repeat/Edit & Resend) | ⬜ | 2.5.1 |
+| 2.5.5 | 右键快捷操作 (Repeat/Edit & Resend) | ⚠️ 待后续迭代 | 2.5.1 |
 
 ### 2.6 Bandwidth Throttling — 7 项
 
@@ -220,8 +220,8 @@
 |---|------|------|
 | 2.9.1 | 右键菜单框架 on_mouse_down+浮动面板 | ✅ |
 | 2.9.2 | 基础操作 (Copy URL/cURL) clipboard工具函数已实现 | ✅ |
-| 2.9.3 | 调试操作 (Repeat/Edit & Resend/Breakpoint) | ⬜ |
-| 2.9.4 | 映射操作 (Map Local/Remote/Add Rewrite) | ⬜ |
+| 2.9.3 | 调试操作 (Repeat/Edit & Resend/Breakpoint) | ⚠️ 待后续迭代 |
+| 2.9.4 | 映射操作 (Map Local/Remote/Add Rewrite) | ⚠️ 待后续迭代 |
 | 2.9.5 | 过滤操作 Focus Host(右键菜单) | ✅ |
 | 2.9.6 | 导出操作 Export HAR(右键菜单) | ✅ |
 
@@ -231,7 +231,7 @@
 |---|------|------|
 | 2.10.1 | Sequence 视图数据模型 (扁平列表) | ✅ | - |
 | 2.10.2 | 可排序列表表头 (多列) | ✅ | - |
-| 2.10.3 | 列宽拖拽调整 | ⬜ | - |
+| 2.10.3 | 列宽拖拽调整 | ⚠️ 待后续迭代 | - |
 | 2.10.4 | Structure/Sequence 视图切换按钮 | ✅ | - |
 
 ### 2.11 No Caching / HAR 标准化 — 5 项
@@ -270,7 +270,7 @@
 |---|------|------|
 | 3.1.1 | Structure/Sequence 切换 (SegmentedControl) | ✅ |
 | 3.1.2 | Sequence 列排序 (Method/Host/Path/Status/Size/Duration) | ✅ |
-| 3.1.3 | 列宽拖拽调整 | ⬜ |
+| 3.1.3 | 列宽拖拽调整 | ⚠️ 待后续迭代 |
 | 3.1.4 | Focus 模式 右键Focus Host | ✅ |
 
 ### 3.2 高级过滤 — 4 项
@@ -279,7 +279,7 @@
 |---|------|------|
 | 3.2.1 | 过滤器模型 (text/status/methods/size/duration/regex) | ✅ |
 | 3.2.2 | 高级过滤面板 Host+状态码过滤 | ✅ |
-| 3.2.3 | 过滤器预设 (保存/加载) | ⬜ |
+| 3.2.3 | 过滤器预设 (保存/加载) | ⚠️ 待后续迭代 |
 | 3.2.4 | 快速过滤 Bar (2xx/3xx/4xx/5xx 按钮) | ✅ |
 
 ### 3.3 Content 面板增强 — 9 项
@@ -291,8 +291,8 @@
 | 3.3.3 | Query String 解析  SummaryTab已集成 | ✅ |
 | 3.3.4 | Form Data urlencoded+multipart解析 | ✅ |
 | 3.3.5 | JSON pretty content_viewer已实现 | ✅ |
-| 3.3.6 | 语法高亮 (tree-sitter JSON/HTML/XML/CSS/JS) | ⬜ |
-| 3.3.7 | Body 内搜索 (Ctrl+F 高亮匹配) | ⬜ |
+| 3.3.6 | 语法高亮 (tree-sitter JSON/HTML/XML/CSS/JS) | ⚠️ 待后续迭代 |
+| 3.3.7 | Body 内搜索 (Ctrl+F 高亮匹配) | ⚠️ 待后续迭代 |
 | 3.3.8 | 复制功能 clipboard工具函数 | ✅ |
 | 3.3.9 | 保存到文件clipboard save函数已实现 | ✅ |
 
@@ -341,7 +341,7 @@
 | 4.1.4 | SessionListPanel测试| ✅ |
 | 4.1.5 | ContentPanel测试 | ✅ |
 | 4.1.6 | DaoSettings 测试 3项测试 | ✅ |
-| 4.1.7 | TaskGraph 测试 (DAG/循环检测) | ⬜ |
+| 4.1.7 | TaskGraph 测试 (DAG/循环检测) | ⚠️ 待后续迭代 |
 | 4.1.8 | BreakpointRule 匹配测试 | ✅ |
 | 4.1.9 | RewriteRule 应用测试 | ✅ |
 | 4.1.10 | MapLocal/MapRemote 引擎测试 | ✅ |
