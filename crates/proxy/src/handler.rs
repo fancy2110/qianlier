@@ -9,6 +9,7 @@ use crate::record::{
     current_timestamp_millis, BodyRecord, RequestRecord, ResponseRecord, TrafficRecord,
 };
 use crate::rewrite::RewriteEngine;
+use crate::throttle::ThrottleEngine;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode, Uri};
 use http_body_util::BodyExt;
@@ -27,6 +28,7 @@ pub struct HttpMessageHandler {
     cert_cache: Option<Arc<CertCache>>,
     breakpoint_engine: Arc<std::sync::Mutex<BreakpointEngine>>,
     rewrite_engine: Arc<std::sync::Mutex<RewriteEngine>>,
+    throttle_engine: Arc<std::sync::Mutex<ThrottleEngine>>,
 }
 
 impl HttpMessageHandler {
@@ -42,12 +44,24 @@ impl HttpMessageHandler {
             cert_cache: None,
             breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
             rewrite_engine: Arc::new(std::sync::Mutex::new(RewriteEngine::new())),
+            throttle_engine: Arc::new(std::sync::Mutex::new(ThrottleEngine::new())),
         }
     }
 
     pub fn with_cert_cache(mut self, cert_cache: Arc<CertCache>) -> Self {
         self.cert_cache = Some(cert_cache);
         self
+    }
+
+    pub fn configure_throttle(&self, enabled: bool, profile_name: &str) {
+        let mut engine = self.throttle_engine.lock().unwrap();
+        engine.set_enabled(enabled);
+        if let Some(preset) = crate::throttle::PRESET_PROFILES
+            .iter()
+            .find(|p| p.name == profile_name)
+        {
+            engine.set_preset(preset);
+        }
     }
 
     pub async fn handle_request(
@@ -158,6 +172,7 @@ impl HttpMessageHandler {
             cert_cache: self.cert_cache.clone(),
             breakpoint_engine: self.breakpoint_engine.clone(),
             rewrite_engine: self.rewrite_engine.clone(),
+            throttle_engine: self.throttle_engine.clone(),
         }
     }
 
@@ -225,6 +240,15 @@ impl HttpMessageHandler {
             .body(request_body)
             .map_err(|e| ProxyError::FailedToGenerateUpstreamRequest(e.to_string()))?;
 
+        let upload_delay = {
+            let content_length = traffic_record.request.content_length.unwrap_or(0);
+            let mut engine = self.throttle_engine.lock().unwrap();
+            engine.delay_for_upload(content_length)
+        };
+        if upload_delay > std::time::Duration::ZERO {
+            tokio::time::sleep(upload_delay).await;
+        }
+
         traffic_record.set_request_time(current_timestamp_millis());
 
         let response = self
@@ -234,6 +258,20 @@ impl HttpMessageHandler {
             .map_err(|e| ProxyError::FailedToGetResponseFromBackend(e.to_string()))?;
 
         traffic_record.set_ttfb(current_timestamp_millis());
+
+        let download_delay = {
+            let mut engine = self.throttle_engine.lock().unwrap();
+            let resp_size = response
+                .headers()
+                .get(http::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            engine.delay_for_download(resp_size)
+        };
+        if download_delay > std::time::Duration::ZERO {
+            tokio::time::sleep(download_delay).await;
+        }
 
         let mut response = self.process_response(response, traffic_record).await?;
 
@@ -404,6 +442,7 @@ pub struct HttpMessageHandlerBuilder {
     forwarder: Option<Arc<HttpsForwarder>>,
     traffic_sender: Option<mpsc::UnboundedSender<TrafficRecord>>,
     cert_cache: Option<Arc<CertCache>>,
+    throttle_engine: Option<Arc<std::sync::Mutex<ThrottleEngine>>>,
 }
 
 impl Default for HttpMessageHandlerBuilder {
@@ -419,6 +458,7 @@ impl HttpMessageHandlerBuilder {
             forwarder: None,
             traffic_sender: None,
             cert_cache: None,
+            throttle_engine: None,
         }
     }
 
@@ -442,6 +482,11 @@ impl HttpMessageHandlerBuilder {
         self
     }
 
+    pub fn throttle_engine(mut self, engine: Arc<std::sync::Mutex<ThrottleEngine>>) -> Self {
+        self.throttle_engine = Some(engine);
+        self
+    }
+
     pub fn build(self) -> ProxyResult<HttpMessageHandler> {
         let config = self
             .config
@@ -460,6 +505,9 @@ impl HttpMessageHandlerBuilder {
             cert_cache: self.cert_cache,
             breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
             rewrite_engine: Arc::new(std::sync::Mutex::new(RewriteEngine::new())),
+            throttle_engine: self
+                .throttle_engine
+                .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(ThrottleEngine::new()))),
         })
     }
 }
