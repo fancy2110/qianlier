@@ -84,7 +84,7 @@ impl TrafficPanel {
 
         let delegate = TrafficList::new(vec![], records.clone());
         let record_list = cx.new(|cx| ListState::new(delegate, window, cx));
-        let tree_state = cx.new(|cx| TreeState::new(cx));
+        let tree_state = cx.new(|cx| TreeState::new(cx).items(items.clone()));
 
         let mut subscriptions = Vec::new();
 
@@ -94,6 +94,9 @@ impl TrafficPanel {
             this.items =
                 Self::build_items_from_records(&records, this.sort_column, this.sort_ascending);
             this.records = records;
+            this.tree_state.update(cx, |state, cx| {
+                state.set_items(this.items.clone(), cx);
+            });
             cx.notify();
         });
         subscriptions.push(store_sub);
@@ -186,6 +189,9 @@ impl TrafficPanel {
         }
         self.items =
             Self::build_items_from_records(&self.records, self.sort_column, self.sort_ascending);
+        self.tree_state.update(cx, |state, cx| {
+            state.set_items(self.items.clone(), cx);
+        });
         cx.notify();
     }
 
@@ -361,8 +367,7 @@ impl TrafficPanel {
             .rounded(cx.theme().radius)
             .shadow_lg()
             .w(px(200.))
-            .child(
-                v_flex().children(vec![
+            .child(v_flex().children(vec![
                     Button::new("ctx-copy-url")
                         .w_full()
                         .small()
@@ -410,8 +415,7 @@ impl TrafficPanel {
                             this.dismiss_context_menu(cx);
                         }))
                         .into_any_element(),
-                ]),
-            )
+                ]))
             .into_any_element()
     }
 
@@ -437,6 +441,9 @@ impl TrafficPanel {
         self.records = all;
         self.items =
             Self::build_items_from_records(&self.records, self.sort_column, self.sort_ascending);
+        self.tree_state.update(cx, |state, cx| {
+            state.set_items(self.items.clone(), cx);
+        });
     }
 
     fn render_view_toggle(&self, cx: &Context<Self>) -> impl IntoElement {

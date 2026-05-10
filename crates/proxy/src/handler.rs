@@ -230,7 +230,10 @@ impl HttpMessageHandler {
             }
         }
 
-        let mut target_uri = self.build_target_uri(&uri, tls_enabled)?;
+        let host_hdr = headers
+            .get(http::header::HOST)
+            .and_then(|v| v.to_str().ok());
+        let mut target_uri = self.build_target_uri(&uri, tls_enabled, host_hdr)?;
 
         {
             let host = target_uri.host().unwrap_or("");
@@ -250,6 +253,23 @@ impl HttpMessageHandler {
                 traffic_record.add_tag(format!("dns-spoofed:{}", spoofed_ip));
                 debug!("DNS spoofing: {} -> {}", host, spoofed_ip);
                 target_uri = new_uri_str.parse().unwrap_or(target_uri);
+            }
+        }
+
+        {
+            let target_host = target_uri.host().unwrap_or("");
+            let target_port = target_uri.port_u16().unwrap_or(80);
+            if (target_host == "127.0.0.1" || target_host == "localhost")
+                && target_port == self.config.http_port.unwrap_or(8080)
+            {
+                let resp = Response::builder()
+                    .status(StatusCode::OK)
+                    .header(http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+                    .body(ResponseBody::from_string(
+                        "<html><body style=\"font-family:sans-serif;padding:2em\"><h1>Qianlier Proxy</h1><p>Proxy server is running on 127.0.0.1</p></body></html>".to_string(),
+                    ))
+                    .unwrap();
+                return Ok(resp);
             }
         }
 
@@ -342,7 +362,12 @@ impl HttpMessageHandler {
         Ok(response)
     }
 
-    fn build_target_uri(&self, original_uri: &Uri, _tls_enabled: bool) -> ProxyResult<Uri> {
+    fn build_target_uri(
+        &self,
+        original_uri: &Uri,
+        _tls_enabled: bool,
+        host_header: Option<&str>,
+    ) -> ProxyResult<Uri> {
         let uri_str = original_uri.to_string();
 
         if uri_str.starts_with("http://") || uri_str.starts_with("https://") {
@@ -351,6 +376,7 @@ impl HttpMessageHandler {
 
         let host = original_uri
             .host()
+            .or_else(|| host_header.and_then(|h| h.split(':').next()))
             .ok_or_else(|| ProxyError::InvalidUri("Missing host in URI".to_string()))?;
 
         let scheme = original_uri.scheme_str().unwrap_or("http");
