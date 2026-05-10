@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+use crate::persistence;
+
+const REWRITE_RULES_FILE: &str = "rewrite_rules.json";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RewriteRule {
     pub id: String,
@@ -71,6 +75,15 @@ pub struct RewriteEngine {
 impl RewriteEngine {
     pub fn new() -> Self {
         Self { rules: Vec::new() }
+    }
+
+    pub fn load() -> Self {
+        let rules: Vec<RewriteRule> = persistence::load_json(REWRITE_RULES_FILE).unwrap_or_default();
+        Self { rules }
+    }
+
+    pub fn save(&self) -> Result<(), anyhow::Error> {
+        persistence::save_json(REWRITE_RULES_FILE, &self.rules)
     }
 
     pub fn set_rules(&mut self, rules: Vec<RewriteRule>) {

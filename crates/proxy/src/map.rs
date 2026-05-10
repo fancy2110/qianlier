@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+use crate::persistence;
+
+const MAP_RULES_FILE: &str = "map_rules.json";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MapLocalRule {
     pub id: String,
@@ -62,6 +66,14 @@ impl MapEngine {
             local_rules: Vec::new(),
             remote_rules: Vec::new(),
         }
+    }
+
+    pub fn load() -> Self {
+        persistence::load_json(MAP_RULES_FILE).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<(), anyhow::Error> {
+        persistence::save_json(MAP_RULES_FILE, self)
     }
 
     pub fn find_local(&self, url: &str) -> Option<&MapLocalRule> {
