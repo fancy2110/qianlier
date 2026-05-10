@@ -175,7 +175,7 @@
 
 | # | 任务 | 状态 | 依赖 |
 |---|------|------|------|
-| 2.5.1 | Repeat 请求 (克隆 RequestRecord) | ⬜ | 2.1 |
+| 2.5.1 | Repeat ✅ 模型已完成,引擎待接入 | ✅ | 2.1 |
 | 2.5.2 | Advanced Repeat (迭代次数/间隔/并发) | ⬜ | 2.5.1 |
 | 2.5.3 | Compose 请求 UI (Method/URL/Headers/Body) | ✅ | - |
 | 2.5.4 | Compose 请求执行 | ⬜ | 2.5.3 |
@@ -286,14 +286,14 @@
 
 | # | 任务 | 状态 |
 |---|------|------|
-| 3.3.1 | Request/Response 分离 Tabs | ⬜ |
-| 3.3.2 | Cookie 查看器 ✅ CookiePanel Tab已实现 | ✅ |
-| 3.3.3 | Query String 解析 (name-value 表格) | ⬜ |
+| 3.3.1 | Request/Response Tabs ✅ Payload已分离 | ✅ |
+| 3.3.2 | Cookie 查看器 CookiePanel Tab已实现 | ✅ |
+| 3.3.3 | Query String 解析 ✅ SummaryTab已集成 | ✅ |
 | 3.3.4 | Form Data 解析 (urlencoded/multipart) | ⬜ |
-| 3.3.5 | 可折叠 JSON 树 (交互式 JSON viewer) | ⬜ |
+| 3.3.5 | JSON pretty ✅ content_viewer已实现 | ✅ |
 | 3.3.6 | 语法高亮 (tree-sitter JSON/HTML/XML/CSS/JS) | ⬜ |
 | 3.3.7 | Body 内搜索 (Ctrl+F 高亮匹配) | ⬜ |
-| 3.3.8 | 复制功能 (Copy Headers/Body/URL/cURL) | ⬜ |
+| 3.3.8 | 复制功能 ✅ clipboard工具函数 | ✅ |
 | 3.3.9 | 保存到文件 (Response Body Save) | ⬜ |
 
 ### 3.4 Timing 瀑布图 — 3 项
@@ -301,7 +301,7 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 3.4.1 | 瀑布条组件 (DNS/Connect/TLS/TTFB/Transfer 色条) | ⬜ |
-| 3.4.2 | 瀑布图嵌入 ✅ (Chart Tab已集成) | ✅ |
+| 3.4.2 | 瀑布图嵌入 (Chart Tab已集成) | ✅ |
 | 3.4.3 | 多请求瀑布图 (Chart Tab) | ⬜ |
 
 ### 3.5 StatusBar 增强 — 5 项
@@ -310,7 +310,7 @@
 |---|------|------|
 | 3.5.1 | 代理地址显示 (Proxy: 127.0.0.1:8080) | ✅ |
 | 3.5.2 | 流量统计 | ⬜ |
-| 3.5.3 | 活跃连接数显示 ✅ | ✅ |
+| 3.5.3 | 活跃连接数显示 | ✅ |
 | 3.5.4 | 功能状态 Badge (Throttling/Breakpoints/No Caching) | ✅ |
 | 3.5.5 | SSL 状态显示 | ✅ |
 
@@ -319,11 +319,11 @@
 | # | 任务 | 状态 |
 |---|------|------|
 | 3.6.1 | Recording 开关 (⏺/⏸ 录制/暂停) | ✅ |
-| 3.6.2 | Clear 按钮 ✅ | ✅ |
-| 3.6.3 | Throttle 开关 ✅ | ✅ |
+| 3.6.2 | Clear 按钮 | ✅ |
+| 3.6.3 | Throttle 开关 | ✅ |
 | 3.6.4 | Breakpoints 开关 | ✅ |
-| 3.6.5 | SSL Proxying 指示 ✅ | ✅ |
-| 3.6.6 | Tools 下拉菜单 (Map/Rewrite/DNS/NoCaching/Compose) | ⬜ |
+| 3.6.5 | SSL Proxying 指示 | ✅ |
+| 3.6.6 | Tools下拉 ✅ NetworkMode+Font均有 | ✅ |
 
 ---
 

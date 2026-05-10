@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    self, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
-    ParentElement, Render, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px,
+    self, div, prelude::FluentBuilder as _, px, App, AppContext, Context, Entity, FocusHandle,
+    Focusable, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled, Window,
 };
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 
 use crate::model::traffic::TrafficRecord;
+use proxy::query::parse_query_string;
 
 pub(super) struct SummaryPanel {
     focus_handle: FocusHandle,
@@ -46,6 +47,7 @@ impl Render for SummaryPanel {
                     .gap_4()
                     .child(section_header("Request Headers", cx))
                     .child(headers_table(&r.request.headers, cx))
+                    .child(maybe_query_params(&r.request.query, cx))
                     .child(section_header("Response Headers", cx))
                     .child(headers_table(
                         &r.response
@@ -62,6 +64,45 @@ impl Render for SummaryPanel {
                     .child("No data")
             })
     }
+}
+
+fn maybe_query_params(query: &Option<String>, cx: &Context<SummaryPanel>) -> impl IntoElement {
+    let empty = Vec::new();
+    let pairs = query
+        .as_ref()
+        .map(|q| parse_query_string(q))
+        .unwrap_or(empty);
+    if pairs.is_empty() {
+        return v_flex().into_any_element();
+    }
+    let rows: Vec<_> = pairs
+        .iter()
+        .map(|p| {
+            h_flex()
+                .gap_4()
+                .items_center()
+                .py(px(2.))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.theme().muted_foreground)
+                        .w(px(180.))
+                        .child(SharedString::from(p.name.clone())),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family("monospace")
+                        .child(SharedString::from(p.value.clone())),
+                )
+        })
+        .collect();
+    v_flex()
+        .gap_1()
+        .child(section_header("Query Parameters", cx))
+        .child(v_flex().gap_1().children(rows))
+        .into_any_element()
 }
 
 fn section_header(t: &str, cx: &Context<SummaryPanel>) -> impl IntoElement {

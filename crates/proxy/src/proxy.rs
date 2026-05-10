@@ -19,7 +19,7 @@ pub mod metrics;
 pub mod mock;
 mod no_cache;
 mod persistence;
-mod query;
+pub mod query;
 mod record;
 mod repeat;
 mod reverse_proxy;
