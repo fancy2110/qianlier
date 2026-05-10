@@ -5,7 +5,7 @@ pub mod cache;
 mod config;
 mod constants;
 pub mod cookie;
-mod dns_spoof;
+pub mod dns_spoof;
 mod error;
 mod executor;
 mod filter;

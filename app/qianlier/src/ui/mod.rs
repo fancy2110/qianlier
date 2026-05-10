@@ -1,5 +1,6 @@
 pub mod content;
 pub mod device_list;
+pub mod dns_spoof_panel;
 pub mod indicator;
 pub mod session_item;
 pub mod session_list;
