@@ -1,7 +1,7 @@
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use gpui::*;
-use gpui::{Context, ElementId, IntoElement, div, img, px};
-use gpui_component::{ActiveTheme as _, v_flex};
+use gpui::{div, img, px, Context, ElementId, IntoElement};
+use gpui_component::{v_flex, ActiveTheme as _};
 
 // ── Content Type Detection ──
 
@@ -37,7 +37,7 @@ pub enum FormattedContent {
         original: String,
     },
     Html {
-        escaped: String,
+        raw: String,
         size: usize,
     },
     Text {
@@ -221,7 +221,7 @@ fn format_content(bytes: &[u8], content_type: &ContentType) -> FormattedContent 
         ContentType::Html => {
             let html = String::from_utf8_lossy(bytes).to_string();
             FormattedContent::Html {
-                escaped: escape_html(&html),
+                raw: html,
                 size: bytes.len(),
             }
         }
@@ -267,14 +267,6 @@ fn create_image_data_uri(bytes: &[u8], image_type: &ImageType) -> SharedUri {
         "data:{};base64,{}",
         mime, encoded
     )))
-}
-
-fn escape_html(html: &str) -> String {
-    html.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
 }
 
 fn hex_dump(bytes: &[u8]) -> String {
@@ -339,8 +331,8 @@ pub fn render_formatted_content(
                 .child(text)
         }
 
-        FormattedContent::Html { escaped, size } => {
-            let text = SharedString::from(escaped);
+        FormattedContent::Html { raw, size } => {
+            let text = SharedString::from(raw);
             v_flex()
                 .id(element_id)
                 .size_full()

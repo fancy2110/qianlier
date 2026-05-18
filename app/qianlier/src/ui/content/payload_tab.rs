@@ -8,7 +8,9 @@ use gpui_component::{
     h_flex, v_flex, ActiveTheme as _,
 };
 
-use super::content_viewer::{render_formatted_content, ContentViewer, FormattedContent};
+use super::content_viewer::{
+    render_formatted_content, ContentType, ContentViewer, FormattedContent,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 enum ViewerMode {
@@ -23,6 +25,8 @@ pub struct PayloadPanel {
     request_viewer: Option<ContentViewer>,
     response_viewer: Option<ContentViewer>,
     response_viewer_mode: ViewerMode,
+    request_webview: Option<Entity<gpui_component::webview::WebView>>,
+    response_webview: Option<Entity<gpui_component::webview::WebView>>,
 }
 
 impl PayloadPanel {
@@ -33,6 +37,8 @@ impl PayloadPanel {
             request_viewer: None,
             response_viewer: None,
             response_viewer_mode: ViewerMode::Auto,
+            request_webview: None,
+            response_webview: None,
         }
     }
 
@@ -48,6 +54,8 @@ impl PayloadPanel {
     fn rebuild_viewers(&mut self) {
         self.request_viewer = None;
         self.response_viewer = None;
+        self.request_webview = None;
+        self.response_webview = None;
         if let Some(record) = &self.record {
             if let Some(r) = record.as_proxy() {
                 if let Some(body) = &r.request.body {
@@ -138,6 +146,34 @@ impl PayloadPanel {
         }
     }
 
+    fn ensure_html_webview(
+        &mut self,
+        html: &str,
+        is_response: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<gpui_component::webview::WebView> {
+        let slot = if is_response {
+            &mut self.response_webview
+        } else {
+            &mut self.request_webview
+        };
+        if let Some(existing) = slot {
+            return existing.clone();
+        }
+        let wry_webview = gpui_component::wry::WebViewBuilder::new()
+            .with_html(html)
+            .with_javascript_disabled()
+            .with_navigation_handler(|_url| false)
+            .build_as_child(window)
+            .expect("failed to build wry WebView");
+        let entity = cx.new(|webview_cx| {
+            gpui_component::webview::WebView::new(wry_webview, window, webview_cx)
+        });
+        *slot = Some(entity.clone());
+        entity
+    }
+
     fn type_label(viewer: &Option<ContentViewer>) -> SharedString {
         match viewer {
             Some(v) => {
@@ -181,7 +217,7 @@ fn body_to_bytes(content: &proxy::BodyContent) -> Vec<u8> {
 fn raw_bytes_from_formatted(formatted: &FormattedContent) -> Vec<u8> {
     match formatted {
         FormattedContent::Json { original, .. } => original.as_bytes().to_vec(),
-        FormattedContent::Html { escaped, .. } => escaped.as_bytes().to_vec(),
+        FormattedContent::Html { raw, .. } => raw.as_bytes().to_vec(),
         FormattedContent::Text { content } => content.as_bytes().to_vec(),
         FormattedContent::Xml { formatted: f } => f.as_bytes().to_vec(),
         FormattedContent::Javascript { content } => content.as_bytes().to_vec(),
@@ -232,6 +268,41 @@ impl Focusable for PayloadPanel {
 
 impl Render for PayloadPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let request_label = Self::type_label(&self.request_viewer);
+        let response_label = Self::type_label(&self.response_viewer);
+        let resp_mode = self.response_viewer_mode.clone();
+
+        let request_html = match &self.request_viewer {
+            Some(v) if matches!(v.auto_detected(), ContentType::Html) => match v.formatted() {
+                FormattedContent::Html { raw, .. } => Some(raw.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+
+        let response_html = match &self.response_viewer {
+            Some(v)
+                if matches!(v.auto_detected(), ContentType::Html)
+                    && resp_mode == ViewerMode::Auto =>
+            {
+                match v.formatted() {
+                    FormattedContent::Html { raw, .. } => Some(raw.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+
+        let req_wv: Option<AnyView> = match request_html {
+            Some(html) => Some(self.ensure_html_webview(&html, false, _window, cx).into()),
+            None => None,
+        };
+
+        let resp_wv: Option<AnyView> = match response_html {
+            Some(html) => Some(self.ensure_html_webview(&html, true, _window, cx).into()),
+            None => None,
+        };
+
         v_flex()
             .id("payload_content")
             .size_full()
@@ -248,13 +319,12 @@ impl Render for PayloadPanel {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "Request: {}",
-                                Self::type_label(&self.request_viewer)
-                            )),
+                            .child(format!("Request: {}", request_label)),
                     ),
             )
-            .child(
+            .child(if let Some(wv) = req_wv {
+                div().flex_1().min_h(px(100.)).child(wv)
+            } else {
                 div()
                     .flex_1()
                     .min_h(px(100.))
@@ -264,8 +334,8 @@ impl Render for PayloadPanel {
                         "No request data",
                         "request_content",
                         cx,
-                    )),
-            )
+                    ))
+            })
             .child(div().h(px(1.)).w_full().bg(cx.theme().border))
             .child(
                 h_flex()
@@ -279,24 +349,23 @@ impl Render for PayloadPanel {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "Response: {}",
-                                Self::type_label(&self.response_viewer)
-                            )),
+                            .child(format!("Response: {}", response_label)),
                     )
                     .child(self.render_mode_buttons(cx)),
             )
-            .child(
+            .child(if let Some(wv) = resp_wv {
+                div().flex_1().min_h(px(100.)).child(wv)
+            } else {
                 div()
                     .flex_1()
                     .min_h(px(100.))
                     .child(self.render_content_area(
                         &self.response_viewer,
-                        &self.response_viewer_mode,
+                        &resp_mode,
                         "No response data",
                         "response_content",
                         cx,
-                    )),
-            )
+                    ))
+            })
     }
 }
