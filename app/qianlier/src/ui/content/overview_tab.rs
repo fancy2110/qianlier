@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use crate::model::traffic::TrafficRecord;
 use gpui::{
-    self, div, prelude::FluentBuilder as _, px, App, AppContext, Context, Entity, FocusHandle,
+    self, div, px, App, AppContext, Context, Entity, FocusHandle,
     Focusable, FontWeight, Hsla, IntoElement, ParentElement, Render, SharedString, Styled, Window,
 };
 use gpui_component::{h_flex, v_flex, ActiveTheme as _};
@@ -14,10 +14,7 @@ pub(super) struct OverviewPanel {
 
 impl OverviewPanel {
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self {
-            focus_handle: cx.focus_handle(),
-            record: None,
-        }
+        Self { focus_handle: cx.focus_handle(), record: None }
     }
     pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| Self::new(window, cx))
@@ -28,149 +25,7 @@ impl OverviewPanel {
 }
 
 impl Focusable for OverviewPanel {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for OverviewPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let record = self.record.as_ref().and_then(|r| r.as_proxy());
-
-        let method = record.map(|r| r.request.method.clone()).unwrap_or_default();
-        let path = record
-            .map(|r| SharedString::from(r.request.path.clone()))
-            .unwrap_or_default();
-        let host = record
-            .and_then(|r| r.request.host.clone())
-            .unwrap_or_default();
-        let protocol = record
-            .map(|r| SharedString::from(r.metadata.http_version.clone()))
-            .unwrap_or_default();
-        let code = record.and_then(|r| r.response.as_ref().map(|rsp| rsp.status_code));
-        let st = record
-            .and_then(|r| {
-                r.response
-                    .as_ref()
-                    .map(|rsp| SharedString::from(rsp.status_text.clone()))
-            })
-            .unwrap_or_default();
-        let dur = SharedString::from(
-            record
-                .and_then(|r| r.timing.total_duration_ms)
-                .map(|d| format!("{}ms", d))
-                .unwrap_or_else(|| "—".to_string()),
-        );
-        let tls = SharedString::from(
-            record
-                .map(|r| {
-                    if r.metadata.tls_enabled {
-                        r.metadata
-                            .tls_version
-                            .clone()
-                            .unwrap_or_else(|| "TLS".into())
-                    } else {
-                        "No".into()
-                    }
-                })
-                .unwrap_or_else(|| "No".into()),
-        );
-        let client = record
-            .map(|r| SharedString::from(r.metadata.client_addr.clone()))
-            .unwrap_or_default();
-        let server_addr = record
-            .map(|r| SharedString::from(r.metadata.server_addr.clone()))
-            .unwrap_or_default();
-        let notes = SharedString::from(
-            record
-                .and_then(|r| r.metadata.notes.clone())
-                .unwrap_or_else(|| "—".to_string()),
-        );
-
-        let has_failure = code.map(|c| c >= 400).unwrap_or(false);
-        let connection_ok = self.record.is_some();
-
-        let sc = code.unwrap_or(0);
-        let status_str = SharedString::from(if sc > 0 {
-            format!("{} {}", sc, st)
-        } else {
-            "—".to_string()
-        });
-
-        let mut items: Vec<gpui::AnyElement> = Vec::new();
-
-        items.push(
-            row(
-                "Method",
-                div()
-                    .px_2()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(method_color(&method, cx))
-                    .child(SharedString::from(method)),
-                cx,
-            )
-            .into_any_element(),
-        );
-        items.push(
-            row(
-                "Status",
-                div()
-                    .px_2()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(status_color(sc, cx))
-                    .child(status_str),
-                cx,
-            )
-            .into_any_element(),
-        );
-        items.push(
-            row(
-                "Version",
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().foreground)
-                    .child(protocol),
-                cx,
-            )
-            .into_any_element(),
-        );
-        items.push(
-            row("Host", div().text_sm().child(SharedString::from(host)), cx).into_any_element(),
-        );
-        items.push(row("Duration", div().text_sm().child(dur), cx).into_any_element());
-        items.push(
-            row(
-                "Path",
-                div().text_xs().font_family("monospace").child(path),
-                cx,
-            )
-            .into_any_element(),
-        );
-        items.push(row("TLS", div().text_sm().child(tls), cx).into_any_element());
-        items.push(row("Client", div().text_sm().child(client), cx).into_any_element());
-
-        if record.is_some() {
-            let failure = SharedString::from(if sc >= 400 {
-                format!("HTTP {} {}", sc, st)
-            } else {
-                "—".to_string()
-            });
-            items.push(row("Failure", div().text_sm().child(failure), cx).into_any_element());
-            items.push(
-                row("Remote Addr", div().text_sm().child(server_addr), cx).into_any_element(),
-            );
-            items.push(row("Notes", div().text_sm().child(notes), cx).into_any_element());
-        }
-
-        v_flex()
-            .p_4()
-            .size_full()
-            .gap_4()
-            .child(render_connection_bar(connection_ok, has_failure, cx))
-            .child(v_flex().gap_3().children(items))
-    }
+    fn focus_handle(&self, _: &App) -> FocusHandle { self.focus_handle.clone() }
 }
 
 fn method_color(method: &str, cx: &Context<OverviewPanel>) -> Hsla {
@@ -193,64 +48,191 @@ fn status_color(code: u16, cx: &Context<OverviewPanel>) -> Hsla {
     }
 }
 
-fn render_connection_bar(
-    ok: bool,
-    has_failure: bool,
-    cx: &Context<OverviewPanel>,
-) -> impl IntoElement {
-    let (label, bg, fg) = if has_failure {
-        (
-            "Connection Failed",
-            cx.theme().danger,
-            cx.theme().danger_foreground,
-        )
-    } else if ok {
-        (
-            "Connection Established",
-            cx.theme().success,
-            cx.theme().success,
-        )
+impl Render for OverviewPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let record = self.record.as_ref().and_then(|r| r.as_proxy());
+        let mut items: Vec<gpui::AnyElement> = Vec::new();
+
+        // Connection status bar
+        let (conn_label, conn_bg, conn_fg) = if record.is_none() {
+            ("No Connection", cx.theme().muted_foreground, cx.theme().muted_foreground)
+        } else {
+            let has_failure = record.and_then(|r| r.response.as_ref()).map_or(false, |r| r.status_code >= 400);
+            if has_failure {
+                ("Connection Failed", cx.theme().danger, cx.theme().danger_foreground)
+            } else {
+                ("Connection Established", cx.theme().success, cx.theme().success)
+            }
+        };
+        items.push(
+            h_flex().items_center().gap_2().px_3().py_2().rounded(cx.theme().radius).bg(conn_bg)
+                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(conn_fg)
+                    .child(SharedString::from(conn_label)))
+                .into_any_element(),
+        );
+
+        if let Some(r) = record {
+            let method = &r.request.method;
+            let host = r.request.host.as_deref().unwrap_or("");
+            let path = &r.request.path;
+            let uri = &r.request.uri;
+            let code = r.response.as_ref().map(|rsp| rsp.status_code);
+            let st = r.response.as_ref().map(|rsp| rsp.status_text.as_str()).unwrap_or("");
+            let protocol = &r.metadata.http_version;
+            let server = &r.metadata.server_addr;
+            let tls = if r.metadata.tls_enabled {
+                r.metadata.tls_version.as_deref().unwrap_or("TLS")
+            } else { "No" };
+
+            // Row 1: GENERAL | TIMING
+            let mut gen_items: Vec<gpui::AnyElement> = Vec::new();
+            gen_items.push(kv("Request URL", uri, cx));
+            gen_items.push(kv("Method", method, cx));
+            let status_text = code.map_or("—".to_string(), |c| format!("{} {}", c, st));
+            gen_items.push(kv("Status Code", &status_text, cx));
+            gen_items.push(kv("Remote Address", server, cx));
+            gen_items.push(kv("Protocol", protocol, cx));
+            gen_items.push(kv("TLS", tls, cx));
+
+            let timing = &r.timing;
+            let total_ms = timing.total_duration_ms.unwrap_or(0);
+
+            let connection_ready = timing.tls_end
+                .or(timing.connect_end)
+                .or(timing.dns_end)
+                .unwrap_or(timing.start_time);
+            let request_sent_ms = timing.request_time
+                .map(|rt| rt.saturating_sub(connection_ready))
+                .unwrap_or(0);
+
+            let bars: Vec<(&str, u64)> = vec![
+                ("DNS Lookup", timing.dns_duration_ms().unwrap_or(0)),
+                ("TCP Connect", timing.connect_duration_ms().unwrap_or(0)),
+                ("TLS Handshake", timing.tls_duration_ms().unwrap_or(0)),
+                ("Request Sent", request_sent_ms),
+                ("TTFB", timing.ttfb_ms().unwrap_or(0)),
+                ("Content Download", timing.transfer_ms().unwrap_or(0)),
+            ];
+            let max_ms = bars.iter().map(|(_, m)| *m).max().unwrap_or(1).max(1);
+            let colors = [
+                cx.theme().info,     // DNS
+                cx.theme().info,     // TCP
+                cx.theme().success,  // TLS
+                cx.theme().warning,  // Request Sent
+                cx.theme().warning,  // TTFB
+                cx.theme().success,  // Content Download
+            ];
+            let timing_content = bars.iter().enumerate().map(|(i, (lbl, ms))| {
+                let color = colors[i % colors.len()];
+                let pct = if max_ms > 0 { *ms as f32 / max_ms as f32 } else { 0.0 };
+                let bar_w = (200. * pct).max(1.);
+                h_flex().gap_2().items_center()
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).w(px(98.)).child(SharedString::from(*lbl)))
+                    .child(
+                        div().flex_1().h(px(14.)).bg(cx.theme().secondary).rounded(px(2.)).child(
+                            div().h_full().bg(color).rounded(px(2.)).w(px(bar_w)).child(
+                                div().text_xs().px_1().child(SharedString::from(format!("{}ms", ms)))
+                            )
+                        )
+                    ).into_any_element()
+            }).collect::<Vec<_>>();
+
+            let total_label = if total_ms > 0 {
+                format!("TIMING BREAKDOWN  •  Total: {}ms", total_ms)
+            } else {
+                "TIMING BREAKDOWN".to_string()
+            };
+            let timing_card = card_v(&total_label, timing_content, cx);
+            let gen_card = card_kv("GENERAL", gen_items, cx);
+
+            items.push(
+                h_flex().gap_3()
+                    .child(gen_card).child(timing_card)
+                    .into_any_element(),
+            );
+
+            // Row 2: REQUEST HEADERS | RESPONSE HEADERS
+            let req_headers = &r.request.headers;
+            let mut req_items: Vec<gpui::AnyElement> = Vec::new();
+            for (k, vs) in req_headers.iter() {
+                for v in vs {
+                    req_items.push(h_flex().py(px(1.)).gap_2()
+                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(cx.theme().muted_foreground).w(px(110.)).child(SharedString::from(k.clone())))
+                        .child(div().text_xs().font_family("monospace").text_color(cx.theme().foreground).child(SharedString::from(v.clone())))
+                        .into_any_element());
+                }
+            }
+
+            let mut resp_items: Vec<gpui::AnyElement> = Vec::new();
+            if let Some(resp) = &r.response {
+                for (k, vs) in resp.headers.iter() {
+                    for v in vs {
+                        resp_items.push(h_flex().py(px(1.)).gap_2()
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(cx.theme().muted_foreground).w(px(110.)).child(SharedString::from(k.clone())))
+                            .child(div().text_xs().font_family("monospace").text_color(cx.theme().foreground).child(SharedString::from(v.clone())))
+                            .into_any_element());
+                    }
+                }
+            }
+
+            items.push(
+                h_flex().gap_3()
+                    .child(card_v("Request Headers", req_items, cx))
+                    .child(card_v("Response Headers", resp_items, cx))
+                    .into_any_element(),
+            );
+
+            // Row 3: Request Body
+            let req_body_text = r.request.body.as_ref().map(|b| match &b.content {
+                proxy::BodyContent::Text(t) => { let t = t.clone(); if t.len() > 500 { format!("{}...", &t[..500]) } else { t } }
+                _ => "[binary]".into(),
+            }).unwrap_or_else(|| "[empty]".into());
+            let req_body_vec: Vec<gpui::AnyElement> = vec![
+                div().text_xs().font_family("monospace").child(SharedString::from(req_body_text)).into_any_element()
+            ];
+            items.push(card_v("Request Body", req_body_vec, cx).into_any_element());
+
+            // Row 4: Response Body
+            let resp_body_text = r.response.as_ref().and_then(|r| r.body.as_ref()).map(|b| match &b.content {
+                proxy::BodyContent::Text(t) => { let t = t.clone(); if t.len() > 500 { format!("{}...", &t[..500]) } else { t } }
+                _ => "[binary]".into(),
+            }).unwrap_or_else(|| "[empty]".into());
+            let resp_body_vec: Vec<gpui::AnyElement> = vec![
+                div().text_xs().font_family("monospace").child(SharedString::from(resp_body_text)).into_any_element()
+            ];
+            items.push(card_v("Response Body", resp_body_vec, cx).into_any_element());
+        }
+
+        v_flex().p_4().size_full().gap_3().children(items)
+    }
+}
+
+fn kv(label: &str, value: &str, cx: &Context<OverviewPanel>) -> gpui::AnyElement {
+    h_flex().py(px(2.)).gap_2()
+        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(cx.theme().muted_foreground).w(px(110.))
+            .child(SharedString::from(label.to_owned())))
+        .child(div().text_xs().font_family("monospace").text_color(cx.theme().foreground)
+            .child(SharedString::from(value.to_owned())))
+        .into_any_element()
+}
+
+fn card_kv(title: &str, rows: Vec<gpui::AnyElement>, cx: &Context<OverviewPanel>) -> gpui::AnyElement {
+    v_flex().flex_1().p_3().border_1().border_color(cx.theme().border).rounded(cx.theme().radius).bg(cx.theme().background)
+        .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(cx.theme().muted_foreground).mb_2()
+            .child(SharedString::from(title.to_owned())))
+        .child(v_flex().children(rows))
+        .into_any_element()
+}
+
+fn card_v(title: &str, children: Vec<gpui::AnyElement>, cx: &Context<OverviewPanel>) -> gpui::AnyElement {
+    let content = if children.is_empty() {
+        vec![div().text_xs().text_color(cx.theme().muted_foreground).child("—").into_any_element()]
     } else {
-        (
-            "No Connection",
-            cx.theme().muted_foreground,
-            cx.theme().muted_foreground,
-        )
+        children
     };
-    h_flex()
-        .items_center()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .rounded(cx.theme().radius)
-        .bg(bg)
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg)
-                .child(SharedString::from(label)),
-        )
-}
-
-fn label(text: &str, cx: &Context<OverviewPanel>) -> impl IntoElement {
-    let t = SharedString::from(text.to_owned());
-    div()
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(cx.theme().muted_foreground)
-        .w(px(100.))
-        .child(t)
-}
-
-fn row(
-    label_text: &str,
-    content: impl IntoElement,
-    cx: &Context<OverviewPanel>,
-) -> impl IntoElement {
-    h_flex()
-        .gap_2()
-        .items_center()
-        .child(label(label_text, cx))
-        .child(content)
+    v_flex().flex_1().p_3().border_1().border_color(cx.theme().border).rounded(cx.theme().radius).bg(cx.theme().background)
+        .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(cx.theme().muted_foreground).mb_2()
+            .child(SharedString::from(title.to_owned())))
+        .child(v_flex().children(content))
+        .into_any_element()
 }

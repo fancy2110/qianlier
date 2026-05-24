@@ -6,71 +6,71 @@ use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
+/// 通用原始流量记录（Pcap/VPN 共用）
+#[derive(Debug, Clone)]
+pub struct RawTraffic {
+    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub source: String,
+    pub destination: String,
+    pub protocol: String,
+    pub size: u64,
+    pub metadata: HashMap<String, String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum TrafficRecord {
-    Pcap {
-        timestamp: chrono::DateTime<chrono::Utc>,
-        source: String,
-        destination: String,
-        protocol: String,
-        size: u64,
-        metadata: HashMap<String, String>,
-    },
+    Pcap(RawTraffic),
     Proxy(proxy::TrafficRecord),
-    Vpn {
-        timestamp: chrono::DateTime<chrono::Utc>,
-        source: String,
-        destination: String,
-        protocol: String,
-        size: u64,
-        metadata: HashMap<String, String>,
-    },
+    Vpn(RawTraffic),
 }
 
 impl TrafficRecord {
     pub fn new_pcap() -> Self {
-        TrafficRecord::Pcap {
+        TrafficRecord::Pcap(RawTraffic {
             timestamp: chrono::Utc::now(),
             source: String::new(),
             destination: String::new(),
             protocol: String::new(),
             size: 0,
             metadata: HashMap::new(),
-        }
+        })
     }
 
     pub fn new_vpn() -> Self {
-        TrafficRecord::Vpn {
+        TrafficRecord::Vpn(RawTraffic {
             timestamp: chrono::Utc::now(),
             source: String::new(),
             destination: String::new(),
             protocol: String::new(),
             size: 0,
             metadata: HashMap::new(),
+        })
+    }
+
+    fn raw(&self) -> Option<&RawTraffic> {
+        match self {
+            TrafficRecord::Pcap(r) | TrafficRecord::Vpn(r) => Some(r),
+            _ => None,
         }
     }
 
     pub fn title(&self) -> &str {
         match self {
-            TrafficRecord::Pcap { destination, .. } if !destination.is_empty() => {
-                destination.as_str()
-            }
-            TrafficRecord::Pcap { protocol, .. } => protocol.as_str(),
+            TrafficRecord::Pcap(r) if !r.destination.is_empty() => r.destination.as_str(),
+            TrafficRecord::Pcap(r) => r.protocol.as_str(),
             TrafficRecord::Proxy(record) => record
                 .request
                 .host
                 .as_deref()
                 .unwrap_or(&record.request.path),
-            TrafficRecord::Vpn { destination, .. } if !destination.is_empty() => {
-                destination.as_str()
-            }
-            TrafficRecord::Vpn { protocol, .. } => protocol.as_str(),
+            TrafficRecord::Vpn(r) if !r.destination.is_empty() => r.destination.as_str(),
+            TrafficRecord::Vpn(r) => r.protocol.as_str(),
         }
     }
 
     pub fn protocol_name(&self) -> &str {
         match self {
-            TrafficRecord::Pcap { protocol, .. } => protocol.as_str(),
+            TrafficRecord::Pcap(r) => r.protocol.as_str(),
             TrafficRecord::Proxy(record) => {
                 if record.metadata.tls_enabled {
                     "HTTPS"
@@ -78,7 +78,7 @@ impl TrafficRecord {
                     "HTTP"
                 }
             }
-            TrafficRecord::Vpn { protocol, .. } => protocol.as_str(),
+            TrafficRecord::Vpn(r) => r.protocol.as_str(),
         }
     }
 
@@ -154,13 +154,8 @@ impl TrafficRecord {
 impl fmt::Display for TrafficRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TrafficRecord::Pcap {
-                source,
-                destination,
-                protocol,
-                ..
-            } => {
-                write!(f, "[Pcap/{}] {} → {}", protocol, source, destination)
+            TrafficRecord::Pcap(r) => {
+                write!(f, "[Pcap/{}] {} → {}", r.protocol, r.source, r.destination)
             }
             TrafficRecord::Proxy(record) => {
                 let status = record
@@ -181,13 +176,8 @@ impl fmt::Display for TrafficRecord {
                     status,
                 )
             }
-            TrafficRecord::Vpn {
-                source,
-                destination,
-                protocol,
-                ..
-            } => {
-                write!(f, "[VPN/{}] {} → {}", protocol, source, destination)
+            TrafficRecord::Vpn(r) => {
+                write!(f, "[VPN/{}] {} → {}", r.protocol, r.source, r.destination)
             }
         }
     }
@@ -265,7 +255,62 @@ impl TrafficStore {
                         "Loaded {} persisted record summaries from {:?}",
                         count, path
                     );
-                    vec![]
+                    items
+                        .into_iter()
+                        .map(|p| {
+                            let request = proxy::RequestRecord {
+                                method: p.method,
+                                uri: p.path.clone(),
+                                scheme: None,
+                                host: p.host,
+                                path: p.path,
+                                query: None,
+                                headers: std::collections::HashMap::new(),
+                                body: None,
+                                content_type: None,
+                                content_length: None,
+                            };
+                            let response = match p.status_code {
+                                Some(code) => Some(proxy::ResponseRecord {
+                                    status_code: code,
+                                    status_text: String::new(),
+                                    headers: std::collections::HashMap::new(),
+                                    body: None,
+                                    content_type: None,
+                                    content_length: None,
+                                }),
+                                None => None,
+                            };
+                            let timing = proxy::TimingRecord {
+                                start_time: p.start_time,
+                                dns_end: None,
+                                connect_end: None,
+                                tls_end: None,
+                                request_time: None,
+                                ttfb: None,
+                                response_time: None,
+                                end_time: None,
+                                total_duration_ms: None,
+                            };
+                            let metadata = proxy::MetadataRecord {
+                                client_addr: String::new(),
+                                server_addr: String::new(),
+                                tls_enabled: p.tls_enabled,
+                                tls_version: None,
+                                cipher_suite: None,
+                                http_version: String::new(),
+                                tags: Vec::new(),
+                                notes: None,
+                            };
+                            Rc::new(TrafficRecord::Proxy(proxy::TrafficRecord {
+                                id: p.id,
+                                request,
+                                response,
+                                timing,
+                                metadata,
+                            }))
+                        })
+                        .collect()
                 }
                 Err(e) => {
                     warn!("Failed to parse store {:?}: {}", path, e);

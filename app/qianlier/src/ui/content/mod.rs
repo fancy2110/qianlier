@@ -1,28 +1,29 @@
 use std::rc::Rc;
 
 use gpui::{
-    self, div, px, AnyView, App, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    self, div, px, AnyView, App, AppContext, ClickEvent, ClipboardItem, Context, Entity,
+    FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window,
 };
-use gpui_component::{h_flex, tab::TabBar, v_flex, ActiveTheme as _};
+use gpui_component::{button::Button, h_flex, tab::TabBar, v_flex, ActiveTheme as _, Sizable};
 
 use crate::{
     model::traffic::TrafficRecord,
     ui::content::{
         chart_tab::ChartPanel, cookie_tab::CookiePanel, notes_tab::NotesPanel,
-        overview_tab::OverviewPanel, payload_tab::PayloadPanel, ssl_tab::SslPanel,
-        summary_tab::SummaryPanel,
+        overview_tab::OverviewPanel, payload_tab::PayloadPanel, request_tab::RequestTab,
+        response_tab::ResponseTab, ssl_tab::SslPanel, summary_tab::SummaryPanel,
     },
 };
 
 pub mod chart_tab;
 pub mod content_viewer;
 pub mod cookie_tab;
-pub mod http_request_content;
 pub mod notes_tab;
 pub mod overview_tab;
 pub mod payload_tab;
+pub mod request_tab;
+pub mod response_tab;
 pub mod ssl_tab;
 pub mod summary_tab;
 
@@ -51,6 +52,8 @@ pub struct ContentPanel {
     tab_names: Vec<SharedString>,
     overview_panel: Entity<OverviewPanel>,
     payload_panel: Entity<PayloadPanel>,
+    request_tab: Entity<RequestTab>,
+    response_tab: Entity<ResponseTab>,
     summary_panel: Entity<SummaryPanel>,
     ssl_panel: Entity<SslPanel>,
     notes_panel: Entity<NotesPanel>,
@@ -67,15 +70,18 @@ impl ContentPanel {
             record: None,
             tab_names: vec![
                 "Overview".into(),
-                "Payload".into(),
-                "Summary".into(),
-                "SSL".into(),
+                "Request".into(),
+                "Response".into(),
+                "Headers".into(),
                 "Cookies".into(),
+                "SSL".into(),
+                "Timing".into(),
                 "Notes".into(),
-                "Chart".into(),
             ],
             overview_panel: OverviewPanel::view(window, cx),
             payload_panel: PayloadPanel::view(window, cx),
+            request_tab: RequestTab::view(window, cx),
+            response_tab: ResponseTab::view(window, cx),
             summary_panel: SummaryPanel::view(window, cx),
             ssl_panel: SslPanel::view(window, cx),
             cookie_panel: CookiePanel::view(window, cx),
@@ -95,6 +101,10 @@ impl ContentPanel {
             .update(cx, |panel, _cx| panel.set_record(record.clone()));
         self.payload_panel
             .update(cx, |panel, _cx| panel.set_record(record.clone()));
+        self.request_tab
+            .update(cx, |tab, _cx| tab.set_record(record.clone()));
+        self.response_tab
+            .update(cx, |tab, _cx| tab.set_record(record.clone()));
         self.summary_panel
             .update(cx, |panel, _cx| panel.set_record(record.clone()));
         self.ssl_panel
@@ -120,13 +130,26 @@ impl ContentPanel {
                 let title = record.title().to_string();
                 let code = record.status_code();
                 let protocol = record.protocol_name().to_string();
+                let duration = record
+                    .duration_ms()
+                    .map(|d| format!("{}ms", d))
+                    .unwrap_or_default();
 
                 let mut header = h_flex()
-                    .p_2()
+                    .px_3()
+                    .py_2()
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .gap_3()
                     .items_center();
+
+                let method_bg = match method.as_str() {
+                    "GET" => cx.theme().info,
+                    "POST" => cx.theme().success,
+                    "PUT" | "PATCH" => cx.theme().warning,
+                    "DELETE" => cx.theme().danger,
+                    _ => cx.theme().muted_foreground,
+                };
 
                 header = header.child(
                     div()
@@ -135,40 +158,88 @@ impl ContentPanel {
                         .rounded(cx.theme().radius)
                         .text_xs()
                         .font_weight(FontWeight::BOLD)
+                        .bg(method_bg.opacity(0.15))
+                        .text_color(method_bg)
                         .child(SharedString::from(method.clone())),
                 );
 
                 header = header.child(
                     div()
+                        .flex_1()
                         .text_xs()
                         .font_family("monospace")
                         .text_color(cx.theme().muted_foreground)
+                        .truncate()
                         .child(SharedString::from(title)),
                 );
 
                 if let Some(c) = code {
                     header = header.child(
                         div()
+                            .px_2()
+                            .py(px(2.))
+                            .rounded(cx.theme().radius)
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
+                            .bg(status_color(c, cx).opacity(0.15))
                             .text_color(status_color(c, cx))
-                            .child(SharedString::from(format!("→ {}", c))),
+                            .child(SharedString::from(format!("{}", c))),
                     );
                 }
 
-                let conn_icon = if protocol.contains("HTTPS") {
-                    "🔒"
-                } else {
-                    ""
-                };
-                if !conn_icon.is_empty() {
+                if protocol.contains("HTTPS") {
+                    header = header.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().success)
+                            .child(SharedString::from("🔒")),
+                    );
+                }
+
+                if !duration.is_empty() {
                     header = header.child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(SharedString::from(conn_icon)),
+                            .child(SharedString::from(duration)),
                     );
                 }
+
+                header = header.child(div().flex_1());
+
+                header = header.child(
+                    Button::new("copy-curl-header")
+                        .small()
+                        .child("Copy cURL")
+                        .on_click({
+                            let rec = record.clone();
+                            cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+                                if let Some(cmd) = crate::util::clipboard::copy_as_curl(&rec) {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(cmd));
+                                }
+                            })
+                        }),
+                );
+
+                header = header.child(
+                    Button::new("replay-header")
+                        .small()
+                        .child("Replay")
+                        .on_click({
+                            let rec = record.clone();
+                            cx.listener(move |_this, _: &ClickEvent, _window, _cx| {
+                                if let Some(proxy_rec) = rec.as_proxy() {
+                                    tracing::info!(
+                                        "Replay requested: {} {}",
+                                        proxy_rec.request.method,
+                                        proxy_rec.request.uri,
+                                    );
+                                } else {
+                                    tracing::info!("Replay requested for non-proxy record");
+                                }
+                            })
+                        }),
+                );
 
                 header
             }
@@ -195,12 +266,13 @@ impl Render for ContentPanel {
     ) -> impl gpui::IntoElement {
         let panel_content: AnyView = match self.active_tab_ix {
             0 => self.overview_panel.clone().into(),
-            1 => self.payload_panel.clone().into(),
-            2 => self.summary_panel.clone().into(),
-            3 => self.ssl_panel.clone().into(),
+            1 => self.request_tab.clone().into(),
+            2 => self.response_tab.clone().into(),
+            3 => self.summary_panel.clone().into(),
             4 => self.cookie_panel.clone().into(),
-            5 => self.notes_panel.clone().into(),
+            5 => self.ssl_panel.clone().into(),
             6 => self.chart_panel.clone().into(),
+            7 => self.notes_panel.clone().into(),
             _ => self.overview_panel.clone().into(),
         };
 

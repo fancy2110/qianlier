@@ -8,3 +8,4 @@ pub mod session_list_panel;
 pub mod settings;
 pub mod settings_window;
 pub mod status_bar;
+pub mod toolbar;

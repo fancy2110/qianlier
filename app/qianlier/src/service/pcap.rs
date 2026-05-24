@@ -20,7 +20,7 @@ use crate::{
         capture_source::CaptureSource,
         device::{DeviceEvent, DeviceInfo, PcapDevice},
         filter::FilterConfig,
-        traffic::TrafficRecord,
+        traffic::{RawTraffic, TrafficRecord},
     },
 };
 
@@ -262,14 +262,14 @@ fn capture_loop_live(
         match live.cap.next_packet() {
             Ok(packet) => {
                 debug!("Captured packet: {} bytes from device", packet.data.len());
-                let record = TrafficRecord::Pcap {
+                let record = TrafficRecord::Pcap(RawTraffic {
                     timestamp: chrono::Utc::now(),
                     source: String::new(),
                     destination: String::new(),
                     protocol: "TCP".into(),
                     size: packet.data.len() as u64,
                     metadata: std::collections::HashMap::new(),
-                };
+                });
                 let _ = traffic_tx.send(record);
             }
             Err(pcap::Error::TimeoutExpired) => {
@@ -298,14 +298,14 @@ fn capture_loop_offline(
                     packet_count,
                     packet.data.len()
                 );
-                let record = TrafficRecord::Pcap {
+                let record = TrafficRecord::Pcap(RawTraffic {
                     timestamp: chrono::Utc::now(),
                     source: String::new(),
                     destination: String::new(),
                     protocol: "TCP".into(),
                     size: packet.data.len() as u64,
                     metadata: std::collections::HashMap::new(),
-                };
+                });
                 let _ = traffic_tx.send(record);
             }
             Err(pcap::Error::NoMorePackets) => {

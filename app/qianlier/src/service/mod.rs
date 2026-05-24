@@ -34,7 +34,6 @@ pub struct Service {
     device_tx: broadcast::Sender<DeviceEvent>,
     traffic_tx: broadcast::Sender<TrafficRecord>,
     filter_config: FilterConfig,
-    rt: tokio::runtime::Runtime,
 }
 
 impl Global for Service {}
@@ -44,9 +43,6 @@ impl Service {
         let (device_tx, _) = broadcast::channel(64);
         let (traffic_tx, _) = broadcast::channel(64);
 
-        let rt =
-            tokio::runtime::Runtime::new().expect("failed to create device bridge tokio runtime");
-
         let mut service = Self {
             is_active: false,
             current_mode: DaoSettings::global(cx).network_mode,
@@ -55,7 +51,6 @@ impl Service {
             device_tx,
             traffic_tx,
             filter_config: FilterConfig::default(),
-            rt: rt,
         };
 
         for entry in inventory::iter::<AgentEntry> {
@@ -139,29 +134,22 @@ impl Service {
     }
 
     fn connect_inner(&mut self, dao: &DaoSettings) {
-        let service_tx = self.device_tx.clone();
-        let service_traffic_tx = self.traffic_tx.clone();
-        let handle = self.rt.handle().clone();
-        let handle2 = self.rt.handle().clone();
-
+        let device_tx = self.device_tx.clone();
+        let traffic_tx = self.traffic_tx.clone();
         let agent = self.require_agent(dao);
 
         let mut agent_rx = agent.observe_devices();
-        std::thread::spawn(move || {
-            handle.block_on(async move {
-                while let Ok(event) = agent_rx.recv().await {
-                    let _ = service_tx.send(event);
-                }
-            });
+        tokio::spawn(async move {
+            while let Ok(event) = agent_rx.recv().await {
+                let _ = device_tx.send(event);
+            }
         });
 
         let mut agent_traffic_rx = agent.subscribe();
-        std::thread::spawn(move || {
-            handle2.block_on(async move {
-                while let Ok(record) = agent_traffic_rx.recv().await {
-                    let _ = service_traffic_tx.send(record);
-                }
-            });
+        tokio::spawn(async move {
+            while let Ok(record) = agent_traffic_rx.recv().await {
+                let _ = traffic_tx.send(record);
+            }
         });
 
         if let Err(err) = agent.start() {

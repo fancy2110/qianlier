@@ -1,1 +1,1 @@
-pub(crate) use crate::model::traffic::TrafficRecord;
+pub(crate) use crate::model::traffic::{RawTraffic, TrafficRecord};

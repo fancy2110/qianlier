@@ -20,6 +20,7 @@ use crate::{
     service::Service,
     ui::{device_list::ModePanel, session_list::TrafficList},
 };
+use settings::DaoSettings;
 
 #[derive(Debug, Clone)]
 pub enum TrafficPanelEvent {
@@ -68,6 +69,7 @@ pub struct TrafficPanel {
     sort_ascending: bool,
     status_filter: Option<u16>,
     host_search: Option<String>,
+    tls_filter: Option<bool>,
     context_menu_pos: Option<Point<Pixels>>,
     context_menu_record: Option<Rc<TrafficRecord>>,
     _subscriptions: Vec<Subscription>,
@@ -124,11 +126,12 @@ impl TrafficPanel {
             record_list,
             mode_panel: cx.new(|cx| ModePanel::new(window, cx)),
             selected_record: None,
-            view_mode: ViewMode::Structure,
+            view_mode: ViewMode::Sequence,
             sort_column: SortColumn::Duration,
             sort_ascending: true,
             status_filter: None,
             host_search: None,
+            tls_filter: None,
             context_menu_pos: None,
             context_menu_record: None,
             _subscriptions: subscriptions,
@@ -199,6 +202,12 @@ impl TrafficPanel {
         self.view_mode = mode;
         cx.notify();
     }
+
+    pub fn set_host_search(&mut self, host: Option<String>, cx: &mut Context<Self>) {
+        self.host_search = host;
+        self.rebuild_items(cx);
+        cx.notify();
+    }
 }
 
 impl Focusable for TrafficPanel {
@@ -229,6 +238,7 @@ impl Render for TrafficPanel {
                     }
                 })
             })
+            .child(self.render_sidebar_header(cx))
             .child(self.render_filter_bar(cx))
             .child(self.render_view_toggle(cx))
             .child(match view_mode {
@@ -240,6 +250,7 @@ impl Render for TrafficPanel {
                     .into_any_element(),
             })
             .child(self.mode_panel.clone())
+            .child(self.render_sidebar_footer(cx))
             .child(self.render_context_menu(cx))
     }
 }
@@ -257,9 +268,82 @@ impl TrafficPanel {
             .collect()
     }
 
+    fn render_sidebar_header(&self, cx: &Context<Self>) -> impl IntoElement {
+        h_flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(cx.theme().muted_foreground)
+                    .child("REQUESTS"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .px_2()
+                    .py(px(1.))
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().secondary)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(SharedString::from(format!("{}", self.records.len()))),
+            )
+    }
+
+    fn render_sidebar_footer(&self, cx: &Context<Self>) -> impl IntoElement {
+        let port = DaoSettings::global(cx).http_port.unwrap_or(8080);
+        let total_size: u64 = self.records.iter().filter_map(|r| r.response_size()).sum();
+        let traffic = format_size(total_size);
+        h_flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(SharedString::from(format!("Proxy :{}", port))),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("|"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(SharedString::from(format!(
+                        "{} requests",
+                        self.records.len()
+                    ))),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("|"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(SharedString::from(traffic)),
+            )
+    }
+
     fn render_filter_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let filter = self.status_filter;
-        let filter_buttons: Vec<_> = [
+        let filter_chips: Vec<_> = [
             (None, "All"),
             (Some(200), "2xx"),
             (Some(300), "3xx"),
@@ -270,28 +354,68 @@ impl TrafficPanel {
         .map(|(code, label)| {
             let active = filter == *code;
             let code = *code;
-            let mut btn = Button::new(SharedString::from(*label))
+            let mut chip = Button::new(SharedString::from(*label))
                 .px_2()
                 .py(px(1.))
                 .text_xs()
-                .font_weight(if active {
-                    FontWeight::BOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                    this.status_filter = code;
-                    this.rebuild_items(cx);
-                    cx.notify();
-                }));
-            btn
+                .rounded_full();
+            if active {
+                chip = chip
+                    .bg(cx.theme().accent)
+                    .text_color(cx.theme().foreground)
+                    .font_weight(FontWeight::BOLD);
+            } else {
+                chip = chip
+                    .bg(cx.theme().secondary)
+                    .text_color(cx.theme().muted_foreground)
+                    .font_weight(FontWeight::NORMAL);
+            }
+            chip.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.status_filter = code;
+                this.rebuild_items(cx);
+                cx.notify();
+            }))
         })
         .collect();
 
-        let mut children: Vec<gpui::AnyElement> = filter_buttons
+        let mut children: Vec<gpui::AnyElement> = filter_chips
             .into_iter()
             .map(|b| b.into_any_element())
             .collect();
+
+        // HTTPS filter
+        {
+            let active = self.tls_filter == Some(true);
+            let mut chip = Button::new("filter-https")
+                .px_2()
+                .py(px(1.))
+                .text_xs()
+                .rounded_full()
+                .child("HTTPS");
+            if active {
+                chip = chip
+                    .bg(cx.theme().accent)
+                    .text_color(cx.theme().foreground)
+                    .font_weight(FontWeight::BOLD);
+            } else {
+                chip = chip
+                    .bg(cx.theme().secondary)
+                    .text_color(cx.theme().muted_foreground)
+                    .font_weight(FontWeight::NORMAL);
+            }
+            children.push(
+                chip.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.tls_filter = if this.tls_filter == Some(true) {
+                        None
+                    } else {
+                        Some(true)
+                    };
+                    this.rebuild_items(cx);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
 
         if let Some(ref host) = self.host_search {
             let h = host.clone();
@@ -437,6 +561,9 @@ impl TrafficPanel {
                         .contains(&h)
                 })
             });
+        }
+        if self.tls_filter == Some(true) {
+            all.retain(|r| r.as_proxy().map_or(false, |p| p.metadata.tls_enabled));
         }
         self.records = all;
         self.items =
@@ -628,6 +755,21 @@ impl TrafficPanel {
                                                 .font_family("monospace")
                                                 .text_color(cx.theme().muted_foreground)
                                                 .child(SharedString::from(duration)),
+                                        )
+                                        .child(
+                                            if record.map_or(false, |r| {
+                                                r.as_proxy()
+                                                    .map_or(false, |p| p.metadata.tls_enabled)
+                                            }) {
+                                                div()
+                                                    .w(px(18.))
+                                                    .text_xs()
+                                                    .text_color(cx.theme().success)
+                                                    .child("TLS")
+                                                    .into_any_element()
+                                            } else {
+                                                div().w(px(18.)).into_any_element()
+                                            },
                                         ),
                                 )
                                 .on_click({

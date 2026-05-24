@@ -14,11 +14,13 @@ use crate::{
         content::ContentPanel,
         session_list_panel::{TrafficPanel, TrafficPanelEvent},
         status_bar::StatusBar,
+        toolbar::{ToolBar, ToolBarEvent},
     },
 };
 /// App主页, 包含整个App的主要框架
 pub struct Home {
     title_bar: Entity<AppTitleBar>,
+    toolbar: Entity<ToolBar>,
     session_panel: Entity<TrafficPanel>,
     content_panel: Entity<ContentPanel>,
     status_bar: Entity<StatusBar>,
@@ -34,6 +36,7 @@ impl Home {
     ) -> Self {
         let title_bar = cx.new(|cx| AppTitleBar::new(title, window, cx));
 
+        let toolbar = cx.new(|cx| ToolBar::new(window, cx));
         let session_panel = TrafficPanel::view(window, cx);
         let status_bar = StatusBar::view(window, cx);
         let content_panel = ContentPanel::view(window, cx);
@@ -50,14 +53,27 @@ impl Home {
             }
         });
 
+        let toolbar_subscription = cx.subscribe(&toolbar, {
+            let session_panel = session_panel.clone();
+            move |_this, _emitter, event: &ToolBarEvent, cx| {
+                if let ToolBarEvent::SearchChanged(query) = event {
+                    let host = if query.is_empty() { None } else { Some(query.clone()) };
+                    session_panel.update(cx, |panel, cx| {
+                        panel.set_host_search(host, cx);
+                    });
+                }
+            }
+        });
+
         let focus_handle = cx.focus_handle();
         Self {
             title_bar,
+            toolbar,
             session_panel,
             content_panel,
             status_bar,
             focus_handle,
-            _subscriptions: vec![session_subscription],
+            _subscriptions: vec![session_subscription, toolbar_subscription],
         }
     }
 
@@ -88,6 +104,7 @@ impl Render for Home {
             v_flex()
                 .size_full()
                 .child(self.title_bar.clone())
+                .child(self.toolbar.clone())
                 .child(
                     div()
                         .track_focus(&self.focus_handle)
