@@ -148,6 +148,21 @@
   }
   .sidebar-title { font-size: 11px; font-weight: 700; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.8px; }
   .sidebar-count { font-size: 10px; background: var(--surface2); padding: 2px 7px; border-radius: 10px; color: var(--text-muted); }
+
+  /* ---- View mode toggle ---- */
+  .view-toggle {
+    display: flex; gap: 0; background: var(--surface2); border-radius: var(--radius);
+    padding: 2px; border: 1px solid var(--border);
+  }
+  .view-option {
+    padding: 3px 10px; font-size: 10px; font-weight: 600;
+    border-radius: 3px; cursor: pointer; color: var(--text-muted);
+    transition: all 0.15s; display: flex; align-items: center; gap: 4px;
+    user-select: none;
+  }
+  .view-option.active { background: var(--accent); color: #fff; }
+  .view-icon { font-size: 11px; }
+
   .filter-bar {
     display: flex; gap: 2px; padding: 4px 8px; border-bottom: 1px solid var(--border); flex-wrap: wrap;
   }
@@ -158,6 +173,7 @@
   .filter-chip:hover { background: var(--surface2); color: var(--text); }
   .filter-chip.active { background: var(--accent); color: #fff; }
 
+  /* ---- LIST MODE ---- */
   .session-list {
     flex: 1; overflow-y: auto; padding: 0;
   }
@@ -192,6 +208,137 @@
   .session-status.s5xx { color: var(--danger); }
   .session-duration { font-size: 10px; color: var(--text-dim); }
   .session-tls { font-size: 9px; color: var(--success); }
+
+  /* ---- TREE MODE ---- */
+  .tree-list {
+    flex: 1; overflow-y: auto; padding: 0;
+    display: none;
+  }
+  .tree-list.visible { display: block; }
+
+  /* Tree host group */
+  .tree-host {
+    border-bottom: 1px solid rgba(255,255,255,0.04);
+  }
+  .tree-host-header {
+    display: flex; align-items: center; padding: 6px 10px; gap: 4px;
+    cursor: pointer; user-select: none; transition: background 0.1s;
+  }
+  .tree-host-header:hover { background: var(--surface2); }
+
+  .tree-chevron {
+    width: 14px; height: 14px; display: flex; align-items: center;
+    justify-content: center; font-size: 7px; color: var(--text-dim);
+    transition: transform 0.15s; flex-shrink: 0;
+  }
+  .tree-chevron.expanded { transform: rotate(90deg); }
+
+  .tree-host-icon {
+    font-size: 11px; flex-shrink: 0; opacity: 0.7;
+  }
+  .tree-host-name {
+    flex: 1; font-size: 11px; font-weight: 600; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tree-host-count {
+    font-size: 9px; color: var(--text-dim); background: var(--surface2);
+    padding: 1px 6px; border-radius: 8px; flex-shrink: 0;
+  }
+  .tree-host-expand {
+    font-size: 9px; color: var(--text-dim); flex-shrink: 0;
+    padding: 0 4px; opacity: 0; transition: opacity 0.15s;
+  }
+  .tree-host-header:hover .tree-host-expand { opacity: 1; }
+
+  /* Tree path node (intermediate directory) */
+  .tree-path-node {
+    display: flex; align-items: center; padding: 3px 10px 3px 28px;
+    gap: 4px; cursor: pointer; user-select: none; transition: background 0.1s;
+  }
+  .tree-path-node:hover { background: var(--surface2); }
+  .tree-path-segment {
+    font-size: 10px; color: var(--text-muted); font-family: 'SF Mono', 'Menlo', monospace;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tree-path-count {
+    font-size: 9px; color: var(--text-dim); flex-shrink: 0;
+  }
+
+  /* Tree request leaf */
+  .tree-request {
+    display: flex; align-items: center; padding: 5px 10px 5px 42px;
+    gap: 8px; cursor: pointer; transition: background 0.1s;
+    border-bottom: 1px solid rgba(255,255,255,0.02);
+  }
+  .tree-request:hover { background: var(--surface2); }
+  .tree-request.selected { background: rgba(59,130,246,0.12); border-left: 2px solid var(--accent); }
+
+  .tree-request-method {
+    font-size: 10px; font-weight: 700; min-width: 36px; padding: 2px 4px;
+    border-radius: 3px; text-align: center; letter-spacing: 0.2px;
+  }
+  .tree-request-method.get    { background: rgba(96,165,250,0.15); color: var(--method-get); }
+  .tree-request-method.post   { background: rgba(52,211,153,0.15); color: var(--method-post); }
+  .tree-request-method.put    { background: rgba(251,191,36,0.15); color: var(--method-put); }
+  .tree-request-method.delete { background: rgba(248,113,113,0.15); color: var(--method-delete); }
+
+  .tree-request-path {
+    flex: 1; font-size: 10px; color: var(--text); font-family: 'SF Mono', 'Menlo', monospace;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tree-request-meta {
+    display: flex; align-items: center; gap: 6px; flex-shrink: 0;
+  }
+  .tree-request-status {
+    font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 3px;
+  }
+  .tree-request-status.s2xx { color: var(--success); }
+  .tree-request-status.s3xx { color: var(--info); }
+  .tree-request-status.s4xx { color: var(--warning); }
+  .tree-request-status.s5xx { color: var(--danger); }
+  .tree-request-duration { font-size: 9px; color: var(--text-dim); min-width: 36px; text-align: right; }
+  .tree-request-tls { font-size: 9px; color: var(--success); }
+
+  /* Collapsible container */
+  .tree-children { overflow: hidden; transition: max-height 0.2s ease; }
+  .tree-children.collapsed { max-height: 0 !important; }
+
+  /* Tree indent guide lines */
+  .tree-children {
+    position: relative;
+  }
+  .tree-path-node,
+  .tree-request {
+    position: relative;
+  }
+  .tree-path-node::before,
+  .tree-request::before {
+    content: '';
+    position: absolute;
+    left: 18px;
+    top: 0;
+    bottom: 50%;
+    width: 1px;
+    background: var(--border);
+  }
+  .tree-path-node::after,
+  .tree-request::after {
+    content: '';
+    position: absolute;
+    left: 18px;
+    top: 50%;
+    width: 8px;
+    height: 1px;
+    background: var(--border);
+  }
+  .tree-host-header + .tree-children > .tree-path-node:first-child::before,
+  .tree-host-header + .tree-children > .tree-request:first-child::before {
+    top: 50%;
+  }
+  .tree-children > .tree-path-node:last-child::before,
+  .tree-children > .tree-request:last-child::before {
+    bottom: 50%;
+  }
 
   .sidebar-footer {
     padding: 6px 12px; border-top: 1px solid var(--border);
@@ -303,18 +450,7 @@
   ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
   ::-webkit-scrollbar-thumb:hover { background: var(--text-dim); }
 
-  /* Section divider */
-  .section-divider {
-    margin: 20px 0; border: none; border-top: 1px solid var(--border);
-  }
-
-  /* Caption */
-  .design-caption {
-    position: absolute; bottom: 8px; right: 16px;
-    font-size: 10px; color: var(--text-dim);
-  }
-
-  /* Mode selector */
+  /* Mode selector (toolbar) */
   .mode-selector {
     display: flex; gap: 0; background: var(--surface2); border-radius: var(--radius);
     padding: 2px; border: 1px solid var(--border);
@@ -370,12 +506,22 @@
   <!-- ======== MAIN BODY ======== -->
   <div class="body">
 
-    <!-- ---- SIDEBAR: Session List ---- -->
+    <!-- ---- SIDEBAR: Session List / Tree ---- -->
     <div class="sidebar">
       <div class="sidebar-header">
         <span class="sidebar-title">Requests</span>
+        <div class="view-toggle" id="viewToggle">
+          <span class="view-option active" data-view="list">
+            <span class="view-icon">☰</span> List
+          </span>
+          <span class="view-option" data-view="tree">
+            <span class="view-icon">🌳</span> Tree
+          </span>
+        </div>
         <span class="sidebar-count">47</span>
       </div>
+
+      <!-- Filter bar (shared) -->
       <div class="filter-bar">
         <span class="filter-chip active">All</span>
         <span class="filter-chip">2xx</span>
@@ -384,8 +530,9 @@
         <span class="filter-chip">5xx</span>
         <span class="filter-chip">HTTPS</span>
       </div>
-      <div class="session-list">
-        <!-- Session items -->
+
+      <!-- ── LIST MODE ── -->
+      <div class="session-list" id="listView">
         <div class="session-item">
           <span class="session-method get">GET</span>
           <div class="session-info">
@@ -478,6 +625,302 @@
           </div>
         </div>
       </div>
+
+      <!-- ── TREE MODE ── -->
+      <div class="tree-list visible" id="treeView">
+        <!-- api.github.com -->
+        <div class="tree-host">
+          <div class="tree-host-header" onclick="toggleTree(this)">
+            <span class="tree-chevron expanded">▶</span>
+            <span class="tree-host-icon">🌐</span>
+            <span class="tree-host-name">api.github.com</span>
+            <span class="tree-host-count">3</span>
+            <span class="tree-host-expand">▼</span>
+          </div>
+          <div class="tree-children" style="max-height:300px;">
+            <div class="tree-path-node" onclick="toggleTree(this)">
+              <span class="tree-chevron expanded">▶</span>
+              <span class="tree-path-segment">/repos</span>
+              <span class="tree-path-count">2</span>
+            </div>
+            <div class="tree-children" style="max-height:200px;">
+              <div class="tree-path-node" onclick="toggleTree(this)">
+                <span class="tree-chevron expanded">▶</span>
+                <span class="tree-path-segment">/zed-industries</span>
+                <span class="tree-path-count">2</span>
+              </div>
+              <div class="tree-children" style="max-height:200px;">
+                <div class="tree-request">
+                  <span class="tree-request-method get">GET</span>
+                  <span class="tree-request-path">/zed</span>
+                  <span class="tree-request-meta">
+                    <span class="tree-request-status s2xx">200</span>
+                    <span class="tree-request-duration">234ms</span>
+                  </span>
+                </div>
+                <div class="tree-request">
+                  <span class="tree-request-method get">GET</span>
+                  <span class="tree-request-path">/issues</span>
+                  <span class="tree-request-meta">
+                    <span class="tree-request-status s2xx">200</span>
+                    <span class="tree-request-duration">312ms</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div class="tree-request">
+              <span class="tree-request-method get">GET</span>
+              <span class="tree-request-path">/users/zed-industries</span>
+              <span class="tree-request-meta">
+                <span class="tree-request-status s3xx">301</span>
+                <span class="tree-request-duration">56ms</span>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- auth.example.com -->
+        <div class="tree-host">
+          <div class="tree-host-header" onclick="toggleTree(this)">
+            <span class="tree-chevron expanded">▶</span>
+            <span class="tree-host-icon">🌐</span>
+            <span class="tree-host-name">auth.example.com</span>
+            <span class="tree-host-count">3</span>
+            <span class="tree-host-expand">▼</span>
+          </div>
+          <div class="tree-children" style="max-height:300px;">
+            <div class="tree-path-node" onclick="toggleTree(this)">
+              <span class="tree-chevron expanded">▶</span>
+              <span class="tree-path-segment">/api</span>
+              <span class="tree-path-count">3</span>
+            </div>
+            <div class="tree-children" style="max-height:200px;">
+              <div class="tree-path-node" onclick="toggleTree(this)">
+                <span class="tree-chevron expanded">▶</span>
+                <span class="tree-path-segment">/v2</span>
+                <span class="tree-path-count">3</span>
+              </div>
+              <div class="tree-children" style="max-height:200px;">
+                <div class="tree-request selected">
+                  <span class="tree-request-method post">POST</span>
+                  <span class="tree-request-path">/login</span>
+                  <span class="tree-request-meta">
+                    <span class="tree-request-status s2xx">200</span>
+                    <span class="tree-request-duration">142ms</span>
+                    <span class="tree-request-tls">🔒</span>
+                  </span>
+                </div>
+                <div class="tree-request">
+                  <span class="tree-request-method get">GET</span>
+                  <span class="tree-request-path">/user/profile</span>
+                  <span class="tree-request-meta">
+                    <span class="tree-request-status s2xx">200</span>
+                    <span class="tree-request-duration">45ms</span>
+                    <span class="tree-request-tls">🔒</span>
+                  </span>
+                </div>
+                <div class="tree-request">
+                  <span class="tree-request-method post">POST</span>
+                  <span class="tree-request-path">/token/refresh</span>
+                  <span class="tree-request-meta">
+                    <span class="tree-request-status s2xx">200</span>
+                    <span class="tree-request-duration">67ms</span>
+                    <span class="tree-request-tls">🔒</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- cdn.cloudflare.com -->
+        <div class="tree-host">
+          <div class="tree-host-header" onclick="toggleTree(this)">
+            <span class="tree-chevron expanded">▶</span>
+            <span class="tree-host-icon">☁️</span>
+            <span class="tree-host-name">cdn.cloudflare.com</span>
+            <span class="tree-host-count">3</span>
+            <span class="tree-host-expand">▼</span>
+          </div>
+          <div class="tree-children" style="max-height:200px;">
+            <div class="tree-path-node" onclick="toggleTree(this)">
+              <span class="tree-chevron expanded">▶</span>
+              <span class="tree-path-segment">/static</span>
+              <span class="tree-path-count">3</span>
+            </div>
+            <div class="tree-children" style="max-height:200px;">
+              <div class="tree-request">
+                <span class="tree-request-method get">GET</span>
+                <span class="tree-request-path">/main.bundle.js</span>
+                <span class="tree-request-meta">
+                  <span class="tree-request-status s2xx">200</span>
+                  <span class="tree-request-duration">18ms</span>
+                </span>
+              </div>
+              <div class="tree-request">
+                <span class="tree-request-method get">GET</span>
+                <span class="tree-request-path">/vendor.chunk.js</span>
+                <span class="tree-request-meta">
+                  <span class="tree-request-status s2xx">200</span>
+                  <span class="tree-request-duration">22ms</span>
+                </span>
+              </div>
+              <div class="tree-request">
+                <span class="tree-request-method get">GET</span>
+                <span class="tree-request-path">/styles.css</span>
+                <span class="tree-request-meta">
+                  <span class="tree-request-status s3xx">304</span>
+                  <span class="tree-request-duration">8ms</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- storage.s3.amazonaws.com -->
+        <div class="tree-host">
+          <div class="tree-host-header" onclick="toggleTree(this)">
+            <span class="tree-chevron">▶</span>
+            <span class="tree-host-icon">📦</span>
+            <span class="tree-host-name">storage.s3.amazonaws.com</span>
+            <span class="tree-host-count">1</span>
+            <span class="tree-host-expand">▼</span>
+          </div>
+          <div class="tree-children collapsed" style="max-height:0;">
+            <div class="tree-path-node" onclick="toggleTree(this)">
+              <span class="tree-chevron">▶</span>
+              <span class="tree-path-segment">/uploads</span>
+              <span class="tree-path-count">1</span>
+            </div>
+            <div class="tree-children collapsed" style="max-height:0;">
+              <div class="tree-request">
+                <span class="tree-request-method put">PUT</span>
+                <span class="tree-request-path">/avatar.png</span>
+                <span class="tree-request-meta">
+                  <span class="tree-request-status s4xx">403</span>
+                  <span class="tree-request-duration">321ms</span>
+                  <span class="tree-request-tls">🔒</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- api.internal.io -->
+        <div class="tree-host">
+          <div class="tree-host-header" onclick="toggleTree(this)">
+            <span class="tree-chevron">▶</span>
+            <span class="tree-host-icon">🏠</span>
+            <span class="tree-host-name">api.internal.io</span>
+            <span class="tree-host-count">1</span>
+            <span class="tree-host-expand">▼</span>
+          </div>
+          <div class="tree-children collapsed" style="max-height:0;">
+            <div class="tree-path-node" onclick="toggleTree(this)">
+              <span class="tree-chevron">▶</span>
+              <span class="tree-path-segment">/v1</span>
+              <span class="tree-path-count">1</span>
+            </div>
+            <div class="tree-children collapsed" style="max-height:0;">
+              <div class="tree-path-node" onclick="toggleTree(this)">
+                <span class="tree-chevron">▶</span>
+                <span class="tree-path-segment">/sessions</span>
+                <span class="tree-path-count">1</span>
+              </div>
+              <div class="tree-children collapsed" style="max-height:0;">
+                <div class="tree-request">
+                  <span class="tree-request-method delete">DEL</span>
+                  <span class="tree-request-path">/abc123</span>
+                  <span class="tree-request-meta">
+                    <span class="tree-request-status s2xx">204</span>
+                    <span class="tree-request-duration">89ms</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- fonts.googleapis.com -->
+        <div class="tree-host">
+          <div class="tree-host-header" onclick="toggleTree(this)">
+            <span class="tree-chevron">▶</span>
+            <span class="tree-host-icon">🔤</span>
+            <span class="tree-host-name">fonts.googleapis.com</span>
+            <span class="tree-host-count">1</span>
+            <span class="tree-host-expand">▼</span>
+          </div>
+          <div class="tree-children collapsed" style="max-height:0;">
+            <div class="tree-request" style="padding-left:28px;">
+              <span class="tree-request-method get">GET</span>
+              <span class="tree-request-path">/css2?family=Inter</span>
+              <span class="tree-request-meta">
+                <span class="tree-request-status s3xx">304</span>
+                <span class="tree-request-duration">12ms</span>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- analytics.example.com -->
+        <div class="tree-host">
+          <div class="tree-host-header" onclick="toggleTree(this)">
+            <span class="tree-chevron">▶</span>
+            <span class="tree-host-icon">📊</span>
+            <span class="tree-host-name">analytics.example.com</span>
+            <span class="tree-host-count">1</span>
+            <span class="tree-host-expand">▼</span>
+          </div>
+          <div class="tree-children collapsed" style="max-height:0;">
+            <div class="tree-path-node" onclick="toggleTree(this)">
+              <span class="tree-chevron">▶</span>
+              <span class="tree-path-segment">/events</span>
+              <span class="tree-path-count">1</span>
+            </div>
+            <div class="tree-children collapsed" style="max-height:0;">
+              <div class="tree-request">
+                <span class="tree-request-method post">POST</span>
+                <span class="tree-request-path">/pageview</span>
+                <span class="tree-request-meta">
+                  <span class="tree-request-status s5xx">500</span>
+                  <span class="tree-request-duration">2.1s</span>
+                  <span class="tree-request-tls">🔒</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- localhost:3000 -->
+        <div class="tree-host">
+          <div class="tree-host-header" onclick="toggleTree(this)">
+            <span class="tree-chevron">▶</span>
+            <span class="tree-host-icon">💻</span>
+            <span class="tree-host-name">localhost:3000</span>
+            <span class="tree-host-count">1</span>
+            <span class="tree-host-expand">▼</span>
+          </div>
+          <div class="tree-children collapsed" style="max-height:0;">
+            <div class="tree-path-node" onclick="toggleTree(this)">
+              <span class="tree-chevron">▶</span>
+              <span class="tree-path-segment">/api</span>
+              <span class="tree-path-count">1</span>
+            </div>
+            <div class="tree-children collapsed" style="max-height:0;">
+              <div class="tree-request">
+                <span class="tree-request-method get">GET</span>
+                <span class="tree-request-path">/health</span>
+                <span class="tree-request-meta">
+                  <span class="tree-request-status s2xx">200</span>
+                  <span class="tree-request-duration">1ms</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sidebar footer -->
       <div class="sidebar-footer">
         <span>Proxy: :8080</span>
         <span>|</span>
@@ -561,7 +1004,7 @@
           <div class="overview-card">
             <div class="card-label">Request Headers</div>
             <div class="kv-row"><span class="kv-key">Content-Type</span><span class="kv-val">application/json</span></div>
-            <div class="kv-row"><span class="kv-key">Authorization</span><span class="kv-val">Bearer eyJhbGciOiJSUzI1NiIs...</span></div>
+            <div class="kv-row"><span class="kv-key">Authorization</span><span class="kv-val">Bearer eyJhbG...NiIs...</span></div>
             <div class="kv-row"><span class="kv-key">Accept</span><span class="kv-val">application/json</span></div>
             <div class="kv-row"><span class="kv-key">User-Agent</span><span class="kv-val">Qianlier/1.0</span></div>
             <div class="kv-row"><span class="kv-key">Content-Length</span><span class="kv-val">124</span></div>
@@ -595,7 +1038,7 @@
             <div class="code-block">
 {<span class="key">"status"</span>: <span class="str">"ok"</span>,
  <span class="key">"data"</span>: {
-   <span class="key">"access_token"</span>: <span class="str">"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9..."</span>,
+   <span class="key">"access_token"</span>: <span class="str">"eyJhbG...VCJ9..."</span>,
    <span class="key">"refresh_token"</span>: <span class="str">"dGhpcyBpcyBhIHJlZnJlc2ggdG9rZW4..."</span>,
    <span class="key">"expires_in"</span>: <span class="num">3600</span>,
    <span class="key">"user"</span>: {
@@ -625,9 +1068,69 @@
   </div>
 
   <div style="position:absolute;bottom:6px;left:16px;font-size:10px;color:var(--text-dim);">
-    Qianlier GUI Design — May 2026
+    Qianlier GUI Design — May 2026 &middot; List / Tree view
   </div>
 </div>
+
+<!-- ======== SCRIPTS ======== -->
+<script>
+  // ── View toggle: List ⇄ Tree ──
+  const viewToggle = document.getElementById('viewToggle');
+  const listView = document.getElementById('listView');
+  const treeView = document.getElementById('treeView');
+
+  viewToggle.addEventListener('click', function(e) {
+    const option = e.target.closest('.view-option');
+    if (!option) return;
+
+    // Update active state
+    viewToggle.querySelectorAll('.view-option').forEach(function(opt) {
+      opt.classList.remove('active');
+    });
+    option.classList.add('active');
+
+    // Show/hide views
+    const mode = option.dataset.view;
+    if (mode === 'list') {
+      listView.style.display = '';
+      treeView.classList.remove('visible');
+    } else {
+      listView.style.display = 'none';
+      treeView.classList.add('visible');
+    }
+  });
+
+  // ── Tree expand/collapse ──
+  function toggleTree(header) {
+    var chevron = header.querySelector('.tree-chevron');
+    var children = header.parentElement.querySelector('.tree-children');
+    if (!children) return;
+
+    var isCollapsed = children.classList.contains('collapsed');
+
+    if (isCollapsed) {
+      children.classList.remove('collapsed');
+      children.style.maxHeight = children.scrollHeight + 'px';
+      chevron.classList.add('expanded');
+    } else {
+      children.style.maxHeight = children.scrollHeight + 'px';
+      // Force reflow
+      children.offsetHeight;
+      children.style.maxHeight = '0px';
+      children.classList.add('collapsed');
+      chevron.classList.remove('expanded');
+    }
+  }
+
+  // ── Initialize: tree starts visible (as designed), set max-heights ──
+  (function() {
+    // Set initial max-height for expanded children so collapse animation works
+    var expandedChildren = treeView.querySelectorAll('.tree-children:not(.collapsed)');
+    expandedChildren.forEach(function(child) {
+      child.style.maxHeight = child.scrollHeight + 'px';
+    });
+  })();
+</script>
 
 </body>
 </html>

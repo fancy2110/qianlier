@@ -15,10 +15,8 @@ use gpui_component::{
 use icons::IconName;
 
 use crate::{
-    model::traffic::TrafficRecord,
-    model::traffic::TrafficStore,
-    service::Service,
-    ui::{device_list::ModePanel, session_list::TrafficList},
+    model::traffic::TrafficRecord, model::traffic::TrafficStore, service::Service,
+    ui::session_list::TrafficList,
 };
 use settings::DaoSettings;
 
@@ -29,31 +27,8 @@ pub enum TrafficPanelEvent {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ViewMode {
-    Structure,
-    Sequence,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum SortColumn {
-    Method,
-    Host,
-    Path,
-    Status,
-    Size,
-    Duration,
-}
-
-impl SortColumn {
-    fn label(&self) -> &str {
-        match self {
-            SortColumn::Method => "Method",
-            SortColumn::Host => "Host",
-            SortColumn::Path => "Path",
-            SortColumn::Status => "Status",
-            SortColumn::Size => "Size",
-            SortColumn::Duration => "Time",
-        }
-    }
+    Tree,
+    List,
 }
 
 pub struct TrafficPanel {
@@ -62,11 +37,8 @@ pub struct TrafficPanel {
     items: Vec<TreeItem>,
     records: Vec<Rc<TrafficRecord>>,
     record_list: Entity<ListState<TrafficList>>,
-    mode_panel: Entity<ModePanel>,
     selected_record: Option<Rc<TrafficRecord>>,
     view_mode: ViewMode,
-    sort_column: SortColumn,
-    sort_ascending: bool,
     status_filter: Option<u16>,
     host_search: Option<String>,
     tls_filter: Option<bool>,
@@ -82,7 +54,7 @@ impl TrafficPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = TrafficStore::global(cx);
         let records: Vec<Rc<TrafficRecord>> = store.records().to_vec();
-        let items = Self::build_items_from_records(&records, SortColumn::Duration, true);
+        let items = Self::build_items_from_records(&records);
 
         let delegate = TrafficList::new(vec![], records.clone());
         let record_list = cx.new(|cx| ListState::new(delegate, window, cx));
@@ -93,8 +65,7 @@ impl TrafficPanel {
         let store_sub = cx.observe_global::<TrafficStore>(move |this: &mut TrafficPanel, cx| {
             let store = TrafficStore::global(cx);
             let records: Vec<Rc<TrafficRecord>> = store.records().to_vec();
-            this.items =
-                Self::build_items_from_records(&records, this.sort_column, this.sort_ascending);
+            this.items = Self::build_items_from_records(&records);
             this.records = records;
             this.tree_state.update(cx, |state, cx| {
                 state.set_items(this.items.clone(), cx);
@@ -124,11 +95,8 @@ impl TrafficPanel {
             records,
             focus_handle: cx.focus_handle(),
             record_list,
-            mode_panel: cx.new(|cx| ModePanel::new(window, cx)),
             selected_record: None,
-            view_mode: ViewMode::Sequence,
-            sort_column: SortColumn::Duration,
-            sort_ascending: true,
+            view_mode: ViewMode::List,
             status_filter: None,
             host_search: None,
             tls_filter: None,
@@ -143,61 +111,135 @@ impl TrafficPanel {
         cx.new(|cx| Self::new(window, cx))
     }
 
-    fn sort_records(
-        records: &mut [Rc<TrafficRecord>],
-        sort_column: SortColumn,
-        sort_ascending: bool,
-    ) {
-        records.sort_by(|a, b| {
-            let cmp = match sort_column {
-                SortColumn::Method => a.method().cmp(b.method()),
-                SortColumn::Host => a.host().cmp(&b.host()),
-                SortColumn::Path => a.path().cmp(b.path()),
-                SortColumn::Status => a.status_code().cmp(&b.status_code()),
-                SortColumn::Size => a.response_size().cmp(&b.response_size()),
-                SortColumn::Duration => a.duration_ms().cmp(&b.duration_ms()),
-            };
-            if sort_ascending {
-                cmp
-            } else {
-                cmp.reverse()
-            }
-        });
-    }
+    fn build_items_from_records(records: &[Rc<TrafficRecord>]) -> Vec<TreeItem> {
+        let mut indices: Vec<usize> = (0..records.len()).collect();
+        indices.sort_by(|a, b| records[*b].duration_ms().cmp(&records[*a].duration_ms()));
 
-    fn build_items_from_records(
-        records: &[Rc<TrafficRecord>],
-        sort_column: SortColumn,
-        sort_ascending: bool,
-    ) -> Vec<TreeItem> {
-        let mut sorted: Vec<Rc<TrafficRecord>> = records.to_vec();
-        Self::sort_records(&mut sorted, sort_column, sort_ascending);
-        sorted
-            .iter()
-            .enumerate()
-            .map(|(i, record)| {
-                let id = format!("record_{}", i);
-                let title = record.title().to_string();
-                TreeItem::new(id, title)
-            })
-            .collect()
-    }
-
-    fn toggle_sort(&mut self, column: SortColumn, cx: &mut Context<Self>) {
-        if self.sort_column == column {
-            self.sort_ascending = !self.sort_ascending;
-        } else {
-            self.sort_column = column;
-            self.sort_ascending = true;
+        let mut host_map: std::collections::BTreeMap<String, Vec<(usize, Rc<TrafficRecord>)>> =
+            std::collections::BTreeMap::new();
+        for &i in &indices {
+            let host = records[i].host().unwrap_or("unknown").to_string();
+            host_map
+                .entry(host)
+                .or_default()
+                .push((i, records[i].clone()));
         }
-        self.items =
-            Self::build_items_from_records(&self.records, self.sort_column, self.sort_ascending);
-        self.tree_state.update(cx, |state, cx| {
-            state.set_items(self.items.clone(), cx);
-        });
-        cx.notify();
+
+        let mut tree_items: Vec<TreeItem> = Vec::new();
+        for (host, host_records) in &host_map {
+            let host_id = format!("host_{}", host);
+            let count = host_records.len();
+            let host_label = if count == 1 {
+                format!("{} ({} request)", host, count)
+            } else {
+                format!("{} ({} requests)", host, count)
+            };
+
+            let mut host_item = TreeItem::new(host_id.clone(), host_label);
+
+            let path_items = Self::build_path_tree(host_records);
+            for child in path_items {
+                host_item = host_item.child(child);
+            }
+
+            tree_items.push(host_item);
+        }
+
+        tree_items
     }
 
+    fn build_path_tree(records: &[(usize, Rc<TrafficRecord>)]) -> Vec<TreeItem> {
+        let mut root_children: std::collections::BTreeMap<String, PathTreeNode> =
+            std::collections::BTreeMap::new();
+
+        for (record_idx, record) in records {
+            let path = record.path();
+            let segments: Vec<&str> = path
+                .trim_start_matches('/')
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .collect();
+
+            if segments.is_empty() {
+                let node = root_children
+                    .entry("/".to_string())
+                    .or_insert_with(PathTreeNode::new);
+                node.leaves.push((*record_idx, record.title().to_string()));
+                continue;
+            }
+
+            let last_idx = segments.len() - 1;
+            let mut current = &mut root_children;
+            for (i, seg) in segments.iter().enumerate() {
+                if i == last_idx {
+                    let node = current
+                        .entry(seg.to_string())
+                        .or_insert_with(PathTreeNode::new);
+                    node.leaves.push((*record_idx, record.title().to_string()));
+                } else {
+                    current = &mut current
+                        .entry(seg.to_string())
+                        .or_insert_with(PathTreeNode::new)
+                        .children;
+                }
+            }
+        }
+
+        build_tree_items_from_node(&root_children)
+    }
+}
+
+struct PathTreeNode {
+    children: std::collections::BTreeMap<String, PathTreeNode>,
+    leaves: Vec<(usize, String)>,
+}
+
+impl PathTreeNode {
+    fn new() -> Self {
+        Self {
+            children: std::collections::BTreeMap::new(),
+            leaves: Vec::new(),
+        }
+    }
+}
+
+fn build_tree_items_from_node(
+    node: &std::collections::BTreeMap<String, PathTreeNode>,
+) -> Vec<TreeItem> {
+    let mut items = Vec::new();
+    for (name, subnode) in node {
+        let child_items = if !subnode.children.is_empty() {
+            build_tree_items_from_node(&subnode.children)
+        } else {
+            Vec::new()
+        };
+
+        if subnode.children.is_empty() && subnode.leaves.len() == 1 {
+            for (record_idx, label) in &subnode.leaves {
+                let leaf_id = format!("leaf_{}", record_idx);
+                items.push(TreeItem::new(leaf_id, SharedString::from(label.clone())));
+            }
+        } else {
+            let folder_id = format!("dir_{}", name);
+            let mut dir_item = TreeItem::new(folder_id, SharedString::from(name.clone()));
+
+            for child in child_items {
+                dir_item = dir_item.child(child);
+            }
+
+            for (record_idx, label) in &subnode.leaves {
+                let leaf_id = format!("leaf_{}", record_idx);
+                dir_item =
+                    dir_item.child(TreeItem::new(leaf_id, SharedString::from(label.clone())));
+            }
+
+            items.push(dir_item);
+        }
+    }
+    items
+}
+
+impl TrafficPanel {
     fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
         self.view_mode = mode;
         cx.notify();
@@ -224,8 +266,6 @@ impl Render for TrafficPanel {
     ) -> impl gpui::IntoElement {
         let view = cx.entity();
         let view_mode = self.view_mode;
-        let sort_column = self.sort_column;
-        let sort_ascending = self.sort_ascending;
 
         v_flex()
             .track_focus(&self.focus_handle)
@@ -242,32 +282,19 @@ impl Render for TrafficPanel {
             .child(self.render_filter_bar(cx))
             .child(self.render_view_toggle(cx))
             .child(match view_mode {
-                ViewMode::Structure => self
+                ViewMode::Tree => self
                     .render_structure_view(view.clone(), cx)
                     .into_any_element(),
-                ViewMode::Sequence => self
+                ViewMode::List => self
                     .render_sequence_view(view.clone(), cx)
                     .into_any_element(),
             })
-            .child(self.mode_panel.clone())
             .child(self.render_sidebar_footer(cx))
             .child(self.render_context_menu(cx))
     }
 }
 
 impl TrafficPanel {
-    fn filtered_records(&self) -> Vec<Rc<TrafficRecord>> {
-        let filter = self.status_filter;
-        self.records
-            .iter()
-            .filter(|r| match filter {
-                None => true,
-                Some(code) => r.status_code().map_or(false, |s| s / 100 == code / 100),
-            })
-            .cloned()
-            .collect()
-    }
-
     fn render_sidebar_header(&self, cx: &Context<Self>) -> impl IntoElement {
         h_flex()
             .items_center()
@@ -358,7 +385,7 @@ impl TrafficPanel {
                 .px_2()
                 .py(px(1.))
                 .text_xs()
-                .rounded_full();
+                .rounded(cx.theme().radius);
             if active {
                 chip = chip
                     .bg(cx.theme().accent)
@@ -366,7 +393,6 @@ impl TrafficPanel {
                     .font_weight(FontWeight::BOLD);
             } else {
                 chip = chip
-                    .bg(cx.theme().secondary)
                     .text_color(cx.theme().muted_foreground)
                     .font_weight(FontWeight::NORMAL);
             }
@@ -390,7 +416,7 @@ impl TrafficPanel {
                 .px_2()
                 .py(px(1.))
                 .text_xs()
-                .rounded_full()
+                .rounded(cx.theme().radius)
                 .child("HTTPS");
             if active {
                 chip = chip
@@ -399,7 +425,6 @@ impl TrafficPanel {
                     .font_weight(FontWeight::BOLD);
             } else {
                 chip = chip
-                    .bg(cx.theme().secondary)
                     .text_color(cx.theme().muted_foreground)
                     .font_weight(FontWeight::NORMAL);
             }
@@ -425,11 +450,12 @@ impl TrafficPanel {
                     .items_center()
                     .px_1()
                     .rounded(cx.theme().radius)
-                    .bg(cx.theme().info)
+                    .bg(cx.theme().accent)
                     .child(
                         div()
                             .text_xs()
                             .px_1()
+                            .text_color(cx.theme().foreground)
                             .child(SharedString::from(format!("Host: {}", h))),
                     )
                     .child(
@@ -566,8 +592,7 @@ impl TrafficPanel {
             all.retain(|r| r.as_proxy().map_or(false, |p| p.metadata.tls_enabled));
         }
         self.records = all;
-        self.items =
-            Self::build_items_from_records(&self.records, self.sort_column, self.sort_ascending);
+        self.items = Self::build_items_from_records(&self.records);
         self.tree_state.update(cx, |state, cx| {
             state.set_items(self.items.clone(), cx);
         });
@@ -575,36 +600,38 @@ impl TrafficPanel {
 
     fn render_view_toggle(&self, cx: &Context<Self>) -> impl IntoElement {
         h_flex()
-            .gap_1()
+            .gap(px(0.))
             .px_1()
             .py_1()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(self.view_button("Structure", ViewMode::Structure, cx))
-            .child(self.view_button("Sequence", ViewMode::Sequence, cx))
+            .child(self.view_button("Tree", ViewMode::Tree, cx))
+            .child(self.view_button("List", ViewMode::List, cx))
     }
 
     fn view_button(&self, label: &str, mode: ViewMode, cx: &Context<Self>) -> gpui::AnyElement {
         let is_active = self.view_mode == mode;
-        let id = if label == "Structure" {
-            "view-toggle-structure"
+        let id = if label == "Tree" {
+            "view-toggle-tree"
         } else {
-            "view-toggle-sequence"
+            "view-toggle-list"
         };
-        Button::new(id)
-            .px_2()
-            .py(px(2.))
-            .text_xs()
-            .font_weight(if is_active {
-                FontWeight::BOLD
-            } else {
-                FontWeight::NORMAL
-            })
-            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                this.set_view_mode(mode, cx);
-            }))
-            .child(SharedString::from(label.to_string()))
-            .into_any_element()
+        let mut btn = Button::new(id).px_2().py(px(1.)).text_xs();
+        if is_active {
+            btn = btn
+                .font_weight(FontWeight::BOLD)
+                .bg(cx.theme().accent)
+                .text_color(cx.theme().foreground);
+        } else {
+            btn = btn
+                .font_weight(FontWeight::NORMAL)
+                .text_color(cx.theme().muted_foreground);
+        }
+        btn.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            this.set_view_mode(mode, cx);
+        }))
+        .child(SharedString::from(label.to_string()))
+        .into_any_element()
     }
 
     fn render_structure_view(&self, view: Entity<Self>, cx: &Context<Self>) -> impl IntoElement {
@@ -613,28 +640,293 @@ impl TrafficPanel {
             move |ix, entry, _selected, _window, cx| {
                 view.update(cx, |this, cx| {
                     let item = entry.item();
-                    let icon: Option<IconName> = if !entry.is_folder() {
-                        None
-                    } else if entry.depth() == 0 {
-                        Some(IconName::Globe)
-                    } else {
-                        None
-                    };
+                    let depth = entry.depth();
+                    let is_folder = entry.is_folder();
 
-                    let record = this.records.get(ix);
-
-                    ListItem::new(ix)
-                        .w_full()
-                        .px_3()
-                        .pl(px(16.) * entry.depth() + px(12.))
-                        .child(if let Some(icon) = icon {
+                    if is_folder && depth == 0 {
+                        let icon_color = cx.theme().muted_foreground;
+                        ListItem::new(ix).w_full().px_3().py_1().child(
                             h_flex()
+                                .w_full()
                                 .gap_2()
-                                .child(Icon::new(icon).text_color(cx.theme().blue_light))
-                                .child(item.label.clone())
-                        } else {
-                            div().child(item.label.clone())
-                        })
+                                .items_center()
+                                .child(Icon::new(IconName::Globe).text_color(icon_color))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_xs()
+                                        .truncate()
+                                        .text_color(cx.theme().foreground)
+                                        .child(item.label.clone()),
+                                ),
+                        )
+                    } else if is_folder {
+                        ListItem::new(ix)
+                            .w_full()
+                            .pl(px(16.) * depth as f32 + px(12.))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family("monospace")
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(item.label.clone()),
+                            )
+                    } else {
+                        let record_idx = item
+                            .id
+                            .strip_prefix("leaf_")
+                            .and_then(|s| s.parse::<usize>().ok());
+                        let record = record_idx.and_then(|i| this.records.get(i));
+
+                        let is_selected = match (&this.selected_record, record) {
+                            (Some(sel), Some(rec)) => Rc::ptr_eq(sel, rec),
+                            _ => false,
+                        };
+
+                        let method = record.map(|r| r.method().to_string()).unwrap_or_default();
+                        let path = record.map(|r| r.path().to_string()).unwrap_or_default();
+                        let status = record
+                            .and_then(|r| r.status_code())
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "-".to_string());
+                        let duration = record
+                            .and_then(|r| r.duration_ms())
+                            .map(|d| format!("{}ms", d))
+                            .unwrap_or_else(|| "-".to_string());
+                        let is_tls = record.map_or(false, |r| {
+                            r.as_proxy().map_or(false, |p| p.metadata.tls_enabled)
+                        });
+
+                        let method_color = match method.as_str() {
+                            "GET" => cx.theme().info,
+                            "POST" => cx.theme().success,
+                            "DELETE" => cx.theme().danger,
+                            "PUT" | "PATCH" => cx.theme().warning,
+                            _ => cx.theme().muted_foreground,
+                        };
+
+                        let status_color = match status.parse::<u16>() {
+                            Ok(c) if (200..=299).contains(&c) => cx.theme().success,
+                            Ok(c) if (300..=399).contains(&c) => cx.theme().info,
+                            Ok(c) if (400..=499).contains(&c) => cx.theme().warning,
+                            Ok(_) => cx.theme().danger,
+                            Err(_) => cx.theme().muted_foreground,
+                        };
+
+                        let leaf_name = item.label.clone();
+                        let indent = px(16.) * depth as f32 + px(12.);
+
+                        let mut list_item = ListItem::new(ix).w_full().pl(indent);
+
+                        if is_selected {
+                            list_item = list_item
+                                .border_l_2()
+                                .border_color(cx.theme().accent)
+                                .bg(cx.theme().accent);
+                        }
+
+                        list_item
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .min_w(px(38.))
+                                            .text_center()
+                                            .px(px(2.))
+                                            .py(px(1.))
+                                            .rounded(cx.theme().radius)
+                                            .bg(method_color.opacity(0.15))
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(method_color)
+                                            .child(SharedString::from(method)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .text_xs()
+                                            .font_family("monospace")
+                                            .truncate()
+                                            .text_color(cx.theme().foreground)
+                                            .child(leaf_name),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap(px(2.))
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight(600.0))
+                                                    .text_xs()
+                                                    .text_color(status_color)
+                                                    .child(SharedString::from(status)),
+                                            )
+                                            .child(if is_tls {
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().success)
+                                                    .child("\u{1F512}")
+                                                    .into_any_element()
+                                            } else {
+                                                div().into_any_element()
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(SharedString::from(duration)),
+                                    ),
+                            )
+                            .on_click({
+                                let record = record.cloned();
+                                let view = view.clone();
+                                cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                    if let Some(ref r) = record {
+                                        this.selected_record = Some(r.clone());
+                                        cx.emit(TrafficPanelEvent::Selected(r.clone()));
+                                    }
+                                })
+                            })
+                    }
+                })
+            },
+        )
+        .border_b_1()
+        .border_color(cx.theme().border)
+    }
+
+    fn render_sequence_view(&self, view: Entity<Self>, cx: &Context<Self>) -> impl IntoElement {
+        v_flex().size_full().child(
+            tree::tree(
+                &self.tree_state,
+                move |ix, entry, _selected, _window, cx| {
+                    view.update(cx, |this, cx| {
+                        let record = this.records.get(ix);
+                        let is_selected = match (&this.selected_record, record) {
+                            (Some(sel), Some(rec)) => Rc::ptr_eq(sel, rec),
+                            _ => false,
+                        };
+
+                        let method = record.map(|r| r.method().to_string()).unwrap_or_default();
+                        let host = record
+                            .and_then(|r| r.host().map(|h| h.to_string()))
+                            .unwrap_or_else(|| "-".to_string());
+                        let path = record.map(|r| r.path().to_string()).unwrap_or_default();
+                        let status = record
+                            .and_then(|r| r.status_code())
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "-".to_string());
+                        let duration = record
+                            .and_then(|r| r.duration_ms())
+                            .map(|d| format!("{}ms", d))
+                            .unwrap_or_else(|| "-".to_string());
+                        let is_tls = record.map_or(false, |r| {
+                            r.as_proxy().map_or(false, |p| p.metadata.tls_enabled)
+                        });
+
+                        let method_color = match method.as_str() {
+                            "GET" => cx.theme().info,
+                            "POST" => cx.theme().success,
+                            "DELETE" => cx.theme().danger,
+                            "PUT" | "PATCH" => cx.theme().warning,
+                            _ => cx.theme().muted_foreground,
+                        };
+
+                        let status_color = match status.parse::<u16>() {
+                            Ok(c) if (200..=299).contains(&c) => cx.theme().success,
+                            Ok(c) if (300..=399).contains(&c) => cx.theme().info,
+                            Ok(c) if (400..=499).contains(&c) => cx.theme().warning,
+                            Ok(_) => cx.theme().danger,
+                            Err(_) => cx.theme().muted_foreground,
+                        };
+
+                        let mut item = ListItem::new(ix).w_full().px_2();
+
+                        if is_selected {
+                            item = item
+                                .border_l_2()
+                                .border_color(cx.theme().accent)
+                                .bg(cx.theme().accent);
+                        }
+
+                        item.child(
+                            h_flex()
+                                .w_full()
+                                .gap_1()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .min_w(px(38.))
+                                        .text_center()
+                                        .px(px(2.))
+                                        .py(px(1.))
+                                        .rounded(cx.theme().radius)
+                                        .bg(method_color.opacity(0.15))
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(method_color)
+                                        .child(SharedString::from(method)),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_xs()
+                                                .truncate()
+                                                .text_color(cx.theme().foreground)
+                                                .child(SharedString::from(host)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_family("monospace")
+                                                .truncate()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(SharedString::from(path)),
+                                        ),
+                                )
+                                .child(
+                                    v_flex()
+                                        .min_w(px(60.))
+                                        .items_end()
+                                        .child(
+                                            h_flex()
+                                                .gap(px(2.))
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .font_weight(FontWeight(600.0))
+                                                        .text_xs()
+                                                        .text_color(status_color)
+                                                        .child(SharedString::from(status)),
+                                                )
+                                                .child(if is_tls {
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(cx.theme().success)
+                                                        .child("\u{1F512}")
+                                                        .into_any_element()
+                                                } else {
+                                                    div().into_any_element()
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(SharedString::from(duration)),
+                                        ),
+                                ),
+                        )
                         .on_click({
                             let record = record.cloned();
                             let view = view.clone();
@@ -645,266 +937,12 @@ impl TrafficPanel {
                                 }
                             })
                         })
-                })
-            },
-        )
-        .border_b_1()
-        .border_color(cx.theme().border)
-    }
-
-    fn render_sequence_view(&self, view: Entity<Self>, cx: &Context<Self>) -> impl IntoElement {
-        let sort_column = self.sort_column;
-        let sort_ascending = self.sort_ascending;
-
-        v_flex()
-            .size_full()
-            .child(self.render_column_headers(cx))
-            .child(
-                tree::tree(
-                    &self.tree_state,
-                    move |ix, entry, _selected, _window, cx| {
-                        view.update(cx, |this, cx| {
-                            let record = this.records.get(ix);
-
-                            let method = record.map(|r| r.method().to_string()).unwrap_or_default();
-                            let host = record
-                                .and_then(|r| r.host().map(|h| h.to_string()))
-                                .unwrap_or_else(|| "-".to_string());
-                            let path = record.map(|r| r.path().to_string()).unwrap_or_default();
-                            let status = record
-                                .and_then(|r| r.status_code())
-                                .map(|c| c.to_string())
-                                .unwrap_or_else(|| "-".to_string());
-                            let size = record
-                                .and_then(|r| r.response_size())
-                                .map(|s| format_size(s))
-                                .unwrap_or_else(|| "-".to_string());
-                            let duration = record
-                                .and_then(|r| r.duration_ms())
-                                .map(|d| format!("{}ms", d))
-                                .unwrap_or_else(|| "-".to_string());
-
-                            let method_color = match method.as_str() {
-                                "GET" => cx.theme().info,
-                                "POST" => cx.theme().success,
-                                "DELETE" => cx.theme().danger,
-                                "PUT" | "PATCH" => cx.theme().warning,
-                                _ => cx.theme().muted_foreground,
-                            };
-
-                            let status_color = match status.parse::<u16>() {
-                                Ok(c) if (200..=299).contains(&c) => cx.theme().success,
-                                Ok(c) if (300..=399).contains(&c) => cx.theme().info,
-                                Ok(c) if (400..=499).contains(&c) => cx.theme().warning,
-                                Ok(_) => cx.theme().danger,
-                                Err(_) => cx.theme().muted_foreground,
-                            };
-
-                            ListItem::new(ix)
-                                .w_full()
-                                .px_2()
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .gap_1()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .w(px(52.))
-                                                .text_xs()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(method_color)
-                                                .child(SharedString::from(method)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .text_xs()
-                                                .truncate()
-                                                .text_color(cx.theme().foreground)
-                                                .child(SharedString::from(host)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .text_xs()
-                                                .font_family("monospace")
-                                                .truncate()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(SharedString::from(path)),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(40.))
-                                                .text_xs()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(status_color)
-                                                .child(SharedString::from(status)),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(48.))
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(SharedString::from(size)),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(52.))
-                                                .text_xs()
-                                                .font_family("monospace")
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(SharedString::from(duration)),
-                                        )
-                                        .child(
-                                            if record.map_or(false, |r| {
-                                                r.as_proxy()
-                                                    .map_or(false, |p| p.metadata.tls_enabled)
-                                            }) {
-                                                div()
-                                                    .w(px(18.))
-                                                    .text_xs()
-                                                    .text_color(cx.theme().success)
-                                                    .child("TLS")
-                                                    .into_any_element()
-                                            } else {
-                                                div().w(px(18.)).into_any_element()
-                                            },
-                                        ),
-                                )
-                                .on_click({
-                                    let record = record.cloned();
-                                    let view = view.clone();
-                                    cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                        if let Some(ref r) = record {
-                                            this.selected_record = Some(r.clone());
-                                            cx.emit(TrafficPanelEvent::Selected(r.clone()));
-                                        }
-                                    })
-                                })
-                        })
-                    },
-                )
-                .border_b_1()
-                .border_color(cx.theme().border),
+                    })
+                },
             )
-    }
-
-    fn render_column_headers(&self, cx: &Context<Self>) -> impl IntoElement {
-        let columns = [
-            SortColumn::Method,
-            SortColumn::Host,
-            SortColumn::Path,
-            SortColumn::Status,
-            SortColumn::Size,
-            SortColumn::Duration,
-        ];
-
-        let sort_arrow = if self.sort_ascending { " ▲" } else { " ▼" };
-
-        let mut row = h_flex()
-            .w_full()
-            .px_2()
-            .py(px(4.))
-            .gap_1()
-            .bg(cx.theme().muted)
             .border_b_1()
-            .border_color(cx.theme().border);
-
-        for col in &columns {
-            let is_active = self.sort_column == *col;
-            let label_text = if is_active {
-                format!("{}{}", col.label(), sort_arrow)
-            } else {
-                col.label().to_string()
-            };
-            let col_val = *col;
-
-            let btn = match col {
-                SortColumn::Method => {
-                    let mut b = Button::new("col-method")
-                        .w(px(52.))
-                        .text_xs()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.toggle_sort(col_val, cx);
-                        }))
-                        .child(SharedString::from(label_text));
-                    if is_active {
-                        b = b.font_weight(FontWeight::BOLD);
-                    }
-                    b.into_any_element()
-                }
-                SortColumn::Host => {
-                    let mut b = Button::new("col-host")
-                        .flex_1()
-                        .text_xs()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.toggle_sort(col_val, cx);
-                        }))
-                        .child(SharedString::from(label_text));
-                    if is_active {
-                        b = b.font_weight(FontWeight::BOLD);
-                    }
-                    b.into_any_element()
-                }
-                SortColumn::Path => {
-                    let mut b = Button::new("col-path")
-                        .flex_1()
-                        .text_xs()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.toggle_sort(col_val, cx);
-                        }))
-                        .child(SharedString::from(label_text));
-                    if is_active {
-                        b = b.font_weight(FontWeight::BOLD);
-                    }
-                    b.into_any_element()
-                }
-                SortColumn::Status => {
-                    let mut b = Button::new("col-status")
-                        .w(px(40.))
-                        .text_xs()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.toggle_sort(col_val, cx);
-                        }))
-                        .child(SharedString::from(label_text));
-                    if is_active {
-                        b = b.font_weight(FontWeight::BOLD);
-                    }
-                    b.into_any_element()
-                }
-                SortColumn::Size => {
-                    let mut b = Button::new("col-size")
-                        .w(px(48.))
-                        .text_xs()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.toggle_sort(col_val, cx);
-                        }))
-                        .child(SharedString::from(label_text));
-                    if is_active {
-                        b = b.font_weight(FontWeight::BOLD);
-                    }
-                    b.into_any_element()
-                }
-                SortColumn::Duration => {
-                    let mut b = Button::new("col-duration")
-                        .w(px(52.))
-                        .text_xs()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.toggle_sort(col_val, cx);
-                        }))
-                        .child(SharedString::from(label_text));
-                    if is_active {
-                        b = b.font_weight(FontWeight::BOLD);
-                    }
-                    b.into_any_element()
-                }
-            };
-
-            row = row.child(btn);
-        }
-
-        row
+            .border_color(cx.theme().border),
+        )
     }
 }
 
