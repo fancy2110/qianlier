@@ -1,0 +1,1858 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Qianlier Interactive Prototype</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --window-bg: #17191d;
+    --panel: #202329;
+    --panel-raised: #262a31;
+    --panel-soft: #2d323b;
+    --border: #373c46;
+    --border-soft: rgba(255, 255, 255, 0.07);
+    --text: #e5e7eb;
+    --text-muted: #9ca3af;
+    --text-dim: #6b7280;
+    --blue: #4f8cff;
+    --cyan: #22d3ee;
+    --green: #35d07f;
+    --amber: #f5b84b;
+    --red: #f87171;
+    --violet: #a78bfa;
+    --radius: 6px;
+    --mono: "SF Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    min-height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: #0d0f13;
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 12px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  input,
+  textarea {
+    font: inherit;
+  }
+
+  button {
+    color: inherit;
+  }
+
+  .prototype-shell {
+    width: min(1440px, 100vw);
+    height: min(920px, 100vh);
+    min-height: 720px;
+    margin: 0 auto;
+    padding: 18px;
+    display: grid;
+  }
+
+  .app-window {
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+    grid-template-rows: 38px 46px minmax(0, 1fr) 28px;
+    overflow: hidden;
+    background: var(--window-bg);
+    border: 1px solid #2c313a;
+    border-radius: 10px;
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.48);
+  }
+
+  .titlebar,
+  .toolbar,
+  .statusbar {
+    background: var(--panel);
+    border-color: var(--border);
+  }
+
+  .titlebar {
+    display: grid;
+    grid-template-columns: 110px 1fr 110px;
+    align-items: center;
+    border-bottom: 1px solid var(--border);
+    padding: 0 12px;
+  }
+
+  .window-dots {
+    display: flex;
+    gap: 7px;
+  }
+
+  .window-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+  }
+
+  .window-dot.red { background: #ff5f57; }
+  .window-dot.yellow { background: #febc2e; }
+  .window-dot.green { background: #28c840; }
+
+  .title {
+    justify-self: center;
+    color: var(--text-muted);
+    font-weight: 650;
+    letter-spacing: 0;
+  }
+
+  .title-actions {
+    justify-self: end;
+    display: flex;
+    gap: 6px;
+  }
+
+  .icon-button,
+  .small-icon-button {
+    display: inline-grid;
+    place-items: center;
+    border: 1px solid transparent;
+    background: transparent;
+    border-radius: var(--radius);
+    cursor: pointer;
+  }
+
+  .icon-button {
+    width: 28px;
+    height: 26px;
+  }
+
+  .small-icon-button {
+    width: 24px;
+    height: 22px;
+  }
+
+  .icon-button:hover,
+  .small-icon-button:hover {
+    background: var(--panel-soft);
+    border-color: var(--border-soft);
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+    min-width: 0;
+  }
+
+  .status-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius);
+    background: var(--panel-raised);
+    border: 1px solid var(--border-soft);
+    white-space: nowrap;
+  }
+
+  .live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 10px rgba(53, 208, 127, 0.7);
+  }
+
+  .live-dot.idle {
+    background: var(--text-dim);
+    box-shadow: none;
+  }
+
+  .port {
+    color: var(--text-dim);
+    font-family: var(--mono);
+  }
+
+  .btn {
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--panel-raised);
+    color: var(--text);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .btn:hover {
+    background: var(--panel-soft);
+  }
+
+  .btn.primary {
+    background: var(--blue);
+    border-color: var(--blue);
+    color: white;
+    font-weight: 650;
+  }
+
+  .btn.danger {
+    color: var(--red);
+  }
+
+  .segmented {
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--panel-raised);
+  }
+
+  .segment {
+    height: 24px;
+    min-width: 56px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .segment.active {
+    background: var(--blue);
+    color: white;
+    font-weight: 700;
+  }
+
+  .toolbar-spacer {
+    flex: 1;
+    min-width: 8px;
+  }
+
+  .search {
+    width: min(330px, 28vw);
+    height: 30px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--panel-raised);
+  }
+
+  .search input {
+    min-width: 0;
+    width: 100%;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--text);
+  }
+
+  .search input::placeholder {
+    color: var(--text-dim);
+  }
+
+  .workspace {
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(232px, 292px) minmax(0, 1fr);
+    overflow: hidden;
+  }
+
+  .sidebar {
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+  }
+
+  .sidebar-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .eyebrow {
+    color: var(--text-dim);
+    text-transform: uppercase;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+  }
+
+  .count {
+    color: var(--text-muted);
+    background: var(--panel-raised);
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .filter-row {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .chip {
+    height: 24px;
+    border: 0;
+    border-radius: 4px;
+    padding: 0 8px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .chip:hover {
+    background: var(--panel-raised);
+    color: var(--text);
+  }
+
+  .chip.active {
+    background: var(--blue);
+    color: white;
+    font-weight: 700;
+  }
+
+  .view-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .view-row .segmented {
+    height: 28px;
+    width: 100%;
+  }
+
+  .view-row .segment {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .records {
+    min-height: 0;
+    overflow: auto;
+  }
+
+  .record-row {
+    width: 100%;
+    min-height: 44px;
+    display: grid;
+    grid-template-columns: 42px minmax(0, 1fr) 58px;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border: 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .record-row:hover {
+    background: rgba(255, 255, 255, 0.045);
+  }
+
+  .record-row.selected {
+    background: rgba(79, 140, 255, 0.15);
+    box-shadow: inset 2px 0 0 var(--blue);
+  }
+
+  .method {
+    height: 20px;
+    display: inline-grid;
+    place-items: center;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0;
+  }
+
+  .method.get { color: var(--cyan); background: rgba(34, 211, 238, 0.13); }
+  .method.post { color: var(--green); background: rgba(53, 208, 127, 0.13); }
+  .method.put,
+  .method.patch { color: var(--amber); background: rgba(245, 184, 75, 0.14); }
+  .method.delete { color: var(--red); background: rgba(248, 113, 113, 0.14); }
+
+  .record-main {
+    min-width: 0;
+  }
+
+  .host {
+    overflow: hidden;
+    color: var(--text);
+    font-weight: 650;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .path {
+    overflow: hidden;
+    color: var(--text-muted);
+    font-family: var(--mono);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .record-meta {
+    min-width: 0;
+    display: grid;
+    justify-items: end;
+    gap: 2px;
+  }
+
+  .status {
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .status.s2 { color: var(--green); }
+  .status.s3 { color: var(--cyan); }
+  .status.s4 { color: var(--amber); }
+  .status.s5 { color: var(--red); }
+
+  .duration {
+    color: var(--text-dim);
+    font-family: var(--mono);
+    font-size: 10px;
+  }
+
+  .tree-host {
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  }
+
+  .tree-heading,
+  .tree-node,
+  .tree-leaf {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 30px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .tree-heading {
+    padding: 6px 10px;
+  }
+
+  .tree-node {
+    padding: 4px 10px 4px 28px;
+  }
+
+  .tree-leaf {
+    min-height: 36px;
+    padding: 5px 10px 5px 42px;
+  }
+
+  .tree-heading:hover,
+  .tree-node:hover,
+  .tree-leaf:hover {
+    background: rgba(255, 255, 255, 0.045);
+  }
+
+  .tree-leaf.selected {
+    background: rgba(79, 140, 255, 0.15);
+    box-shadow: inset 2px 0 0 var(--blue);
+  }
+
+  .chevron {
+    width: 14px;
+    color: var(--text-dim);
+    transition: transform 0.14s ease;
+  }
+
+  .collapsed > .tree-heading .chevron,
+  .collapsed > .tree-node .chevron {
+    transform: rotate(-90deg);
+  }
+
+  .tree-label {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tree-label.path-label {
+    color: var(--text-muted);
+    font-family: var(--mono);
+  }
+
+  .tree-count {
+    color: var(--text-dim);
+    background: var(--panel-raised);
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-size: 10px;
+  }
+
+  .tree-children {
+    display: block;
+  }
+
+  .collapsed > .tree-children {
+    display: none;
+  }
+
+  .sidebar-footer {
+    min-height: 30px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    border-top: 1px solid var(--border);
+    color: var(--text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .detail {
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    background: var(--window-bg);
+  }
+
+  .request-header {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .url {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    color: var(--text);
+    font-family: var(--mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lock {
+    width: 14px;
+    height: 14px;
+    display: inline-grid;
+    place-items: center;
+    border-radius: 3px;
+    border: 1px solid rgba(53, 208, 127, 0.7);
+    color: var(--green);
+    font-size: 9px;
+    line-height: 1;
+  }
+
+  .tabs {
+    display: flex;
+    gap: 2px;
+    overflow-x: auto;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 0 6px;
+  }
+
+  .tab {
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    padding: 0 12px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .tab:hover {
+    color: var(--text);
+  }
+
+  .tab.active {
+    color: var(--blue);
+    border-bottom-color: var(--blue);
+    font-weight: 700;
+  }
+
+  .tab-content {
+    min-height: 0;
+    overflow: auto;
+    padding: 14px;
+  }
+
+  .overview-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .card {
+    min-width: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--panel);
+    padding: 12px;
+  }
+
+  .card.full {
+    grid-column: 1 / -1;
+  }
+
+  .card-title {
+    margin-bottom: 9px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    font-size: 11px;
+    font-weight: 850;
+    letter-spacing: 0.08em;
+  }
+
+  .kv-row {
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(96px, 138px) minmax(0, 1fr);
+    gap: 10px;
+    padding: 4px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  }
+
+  .kv-row:last-child {
+    border-bottom: 0;
+  }
+
+  .kv-key {
+    color: var(--text-muted);
+  }
+
+  .kv-val {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--text);
+    font-family: var(--mono);
+  }
+
+  .timing-row {
+    display: grid;
+    grid-template-columns: 106px minmax(0, 1fr) 52px;
+    align-items: center;
+    gap: 8px;
+    margin: 7px 0;
+  }
+
+  .timing-label {
+    color: var(--text-muted);
+  }
+
+  .bar-shell {
+    height: 15px;
+    overflow: hidden;
+    border-radius: 3px;
+    background: var(--panel-soft);
+  }
+
+  .bar {
+    height: 100%;
+    min-width: 2px;
+    border-radius: 3px;
+  }
+
+  .bar.dns { background: var(--violet); }
+  .bar.tcp { background: var(--cyan); }
+  .bar.tls { background: var(--blue); }
+  .bar.request { background: var(--amber); }
+  .bar.ttfb { background: var(--green); }
+  .bar.download { background: #84cc16; }
+
+  .code-block {
+    overflow: auto;
+    max-height: 360px;
+    margin: 0;
+    padding: 12px;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius);
+    background: #171a20;
+    color: #dbe4f0;
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1.55;
+    white-space: pre;
+  }
+
+  .table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  .table th,
+  .table td {
+    padding: 7px 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    text-align: left;
+    vertical-align: top;
+  }
+
+  .table th {
+    color: var(--text-muted);
+    font-weight: 750;
+  }
+
+  .table td {
+    font-family: var(--mono);
+    overflow-wrap: anywhere;
+  }
+
+  .split {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .note-area {
+    width: 100%;
+    min-height: 180px;
+    resize: vertical;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: #171a20;
+    color: var(--text);
+    padding: 10px;
+    outline: 0;
+  }
+
+  .empty {
+    height: 100%;
+    display: grid;
+    place-items: center;
+    color: var(--text-dim);
+  }
+
+  .statusbar {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 0 10px;
+    border-top: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .statusbar .grow {
+    flex: 1;
+  }
+
+  .context-menu {
+    position: fixed;
+    z-index: 20;
+    display: none;
+    width: 190px;
+    padding: 5px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: #242831;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  }
+
+  .context-menu.open {
+    display: grid;
+  }
+
+  .menu-item {
+    height: 30px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .menu-item:hover {
+    background: var(--panel-soft);
+  }
+
+  .toast {
+    position: fixed;
+    right: 28px;
+    bottom: 24px;
+    z-index: 30;
+    display: none;
+    max-width: min(360px, calc(100vw - 40px));
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: #242831;
+    color: var(--text);
+    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.42);
+  }
+
+  .toast.show {
+    display: block;
+  }
+
+  .settings-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 25;
+    display: none;
+    place-items: center;
+    background: rgba(0, 0, 0, 0.42);
+  }
+
+  .settings-backdrop.open {
+    display: grid;
+  }
+
+  .settings-dialog {
+    width: min(760px, calc(100vw - 32px));
+    max-height: min(620px, calc(100vh - 32px));
+    display: grid;
+    grid-template-rows: 42px minmax(0, 1fr);
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel);
+    box-shadow: 0 30px 90px rgba(0, 0, 0, 0.58);
+  }
+
+  .settings-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+    font-weight: 750;
+  }
+
+  .settings-body {
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 170px minmax(0, 1fr);
+  }
+
+  .settings-nav {
+    padding: 10px;
+    border-right: 1px solid var(--border);
+  }
+
+  .settings-nav button {
+    width: 100%;
+    height: 32px;
+    margin-bottom: 4px;
+    border: 0;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--text-muted);
+    text-align: left;
+    cursor: pointer;
+    padding: 0 10px;
+  }
+
+  .settings-nav button.active {
+    background: rgba(79, 140, 255, 0.16);
+    color: var(--text);
+  }
+
+  .settings-panel {
+    overflow: auto;
+    padding: 14px;
+  }
+
+  .setting-row {
+    display: grid;
+    grid-template-columns: minmax(130px, 180px) minmax(0, 1fr);
+    gap: 12px;
+    align-items: center;
+    padding: 10px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  }
+
+  .field {
+    height: 30px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: #171a20;
+    color: var(--text);
+    padding: 0 8px;
+    outline: 0;
+  }
+
+  .switch {
+    width: 42px;
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--panel-soft);
+    cursor: pointer;
+  }
+
+  .switch::after {
+    content: "";
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    transition: transform 0.15s ease, background 0.15s ease;
+  }
+
+  .switch.on {
+    background: rgba(53, 208, 127, 0.22);
+  }
+
+  .switch.on::after {
+    transform: translateX(18px);
+    background: var(--green);
+  }
+
+  @media (max-width: 920px) {
+    .prototype-shell {
+      padding: 0;
+      height: 100vh;
+      min-height: 680px;
+    }
+
+    .app-window {
+      border-radius: 0;
+      border-left: 0;
+      border-right: 0;
+    }
+
+    .toolbar {
+      overflow-x: auto;
+    }
+
+    .workspace {
+      grid-template-columns: minmax(210px, 36vw) minmax(0, 1fr);
+    }
+
+    .request-header .btn {
+      display: none;
+    }
+
+    .overview-grid,
+    .split {
+      grid-template-columns: 1fr;
+    }
+
+    .card.full {
+      grid-column: auto;
+    }
+  }
+</style>
+</head>
+<body>
+<main class="prototype-shell">
+  <section class="app-window" aria-label="Qianlier prototype">
+    <header class="titlebar">
+      <div class="window-dots" aria-hidden="true">
+        <span class="window-dot red"></span>
+        <span class="window-dot yellow"></span>
+        <span class="window-dot green"></span>
+      </div>
+      <div class="title">Qianlier Network Inspector</div>
+      <div class="title-actions">
+        <button class="icon-button" id="settingsButton" title="Settings" aria-label="Settings">S</button>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <div class="status-pill">
+        <span class="live-dot" id="liveDot"></span>
+        <strong id="modeLabel">Proxy HTTP/HTTPS</strong>
+        <span class="port" id="modePort">:8080</span>
+      </div>
+      <button class="btn primary" id="startButton">Start</button>
+      <button class="btn" id="pauseButton">Pause</button>
+      <button class="btn danger" id="clearButton">Clear</button>
+      <div class="segmented" id="modeSegments" aria-label="Capture mode">
+        <button class="segment active" data-mode="Proxy">Proxy</button>
+        <button class="segment" data-mode="PCAP">PCAP</button>
+        <button class="segment" data-mode="VPN">VPN</button>
+      </div>
+      <div class="toolbar-spacer"></div>
+      <label class="search">
+        <span aria-hidden="true">/</span>
+        <input id="searchInput" type="search" placeholder="Filter host, path, status...">
+      </label>
+    </div>
+
+    <section class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <span class="eyebrow">Requests</span>
+          <span class="count" id="visibleCount">0</span>
+        </div>
+
+        <div class="filter-row" id="filterRow">
+          <button class="chip active" data-filter="all">All</button>
+          <button class="chip" data-filter="2">2xx</button>
+          <button class="chip" data-filter="3">3xx</button>
+          <button class="chip" data-filter="4">4xx</button>
+          <button class="chip" data-filter="5">5xx</button>
+          <button class="chip" data-filter="https">HTTPS</button>
+        </div>
+
+        <div class="view-row">
+          <div class="segmented" id="viewSegments" aria-label="Request view">
+            <button class="segment active" data-view="list">List</button>
+            <button class="segment" data-view="tree">Tree</button>
+          </div>
+        </div>
+
+        <div class="records" id="recordList"></div>
+
+        <div class="sidebar-footer">
+          <span id="sidebarMode">Proxy :8080</span>
+          <span>|</span>
+          <span id="sidebarRequests">0 requests</span>
+          <span>|</span>
+          <span id="sidebarSize">0B</span>
+        </div>
+      </aside>
+
+      <section class="detail">
+        <div class="request-header" id="requestHeader"></div>
+        <nav class="tabs" id="tabs" aria-label="Record detail tabs"></nav>
+        <div class="tab-content" id="tabContent"></div>
+      </section>
+    </section>
+
+    <footer class="statusbar">
+      <span><span class="live-dot" id="statusDot"></span></span>
+      <strong id="statusRunning">Running</strong>
+      <span id="statusMode">Proxy :8080</span>
+      <span id="statusCount">0 requests</span>
+      <span id="statusTraffic">up 0B down 0B</span>
+      <span class="grow"></span>
+      <span id="statusAvg">Avg 0ms</span>
+    </footer>
+  </section>
+</main>
+
+<div class="context-menu" id="contextMenu">
+  <button class="menu-item" data-action="copy-url">Copy URL</button>
+  <button class="menu-item" data-action="copy-curl">Copy as cURL</button>
+  <button class="menu-item" data-action="focus-host">Focus Host</button>
+  <button class="menu-item" data-action="export-har">Export as HAR</button>
+</div>
+
+<div class="settings-backdrop" id="settingsBackdrop">
+  <section class="settings-dialog" role="dialog" aria-modal="true" aria-label="Settings">
+    <header class="settings-title">
+      <span>Settings</span>
+      <button class="small-icon-button" id="closeSettings" aria-label="Close settings">x</button>
+    </header>
+    <div class="settings-body">
+      <nav class="settings-nav" id="settingsNav">
+        <button class="active" data-page="General">General</button>
+        <button data-page="Proxy">Proxy</button>
+        <button data-page="Update">Update</button>
+        <button data-page="About">About</button>
+      </nav>
+      <div class="settings-panel" id="settingsPanel"></div>
+    </div>
+  </section>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  const records = [
+    {
+      id: "r1",
+      method: "GET",
+      host: "api.github.com",
+      path: "/repos/zed-industries/zed",
+      url: "https://api.github.com/repos/zed-industries/zed",
+      status: 200,
+      statusText: "OK",
+      duration: 234,
+      tls: true,
+      size: 48211,
+      protocol: "HTTP/2",
+      remote: "140.82.114.6:443",
+      requestHeaders: {
+        Accept: "application/vnd.github+json",
+        Authorization: "Bearer ghp_************",
+        "User-Agent": "Qianlier/1.0"
+      },
+      responseHeaders: {
+        "Content-Type": "application/json; charset=utf-8",
+        "X-GitHub-Request-Id": "C912:29DA:55F1",
+        "Cache-Control": "public, max-age=60"
+      },
+      cookies: [],
+      requestBody: "",
+      responseBody: {
+        id: 7031404,
+        name: "zed",
+        private: false,
+        stargazers_count: 62814,
+        language: "Rust"
+      },
+      timing: { dns: 18, tcp: 26, tls: 42, request: 4, ttfb: 128, download: 16 },
+      notes: "Repository metadata call."
+    },
+    {
+      id: "r2",
+      method: "POST",
+      host: "auth.example.com",
+      path: "/api/v2/login",
+      url: "https://auth.example.com/api/v2/login",
+      status: 200,
+      statusText: "OK",
+      duration: 142,
+      tls: true,
+      size: 312,
+      protocol: "HTTP/2",
+      remote: "34.120.45.211:443",
+      requestHeaders: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer eyJhbGciOi...",
+        Accept: "application/json",
+        "Content-Length": "124"
+      },
+      responseHeaders: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Set-Cookie": "session_id=abc...; HttpOnly; Secure",
+        "Cache-Control": "no-store",
+        "X-Request-Id": "req_4f8a2b1c"
+      },
+      cookies: [
+        { name: "session_id", value: "abc...", flags: "HttpOnly; Secure; SameSite=Lax" }
+      ],
+      requestBody: {
+        username: "dev@example.com",
+        password: "********",
+        remember: true,
+        device_id: "mac-2026"
+      },
+      responseBody: {
+        status: "ok",
+        data: {
+          access_token: "eyJhbG...VCJ9...",
+          refresh_token: "dGhpcyBpcyBhIHJlZnJlc2g...",
+          expires_in: 3600,
+          user: { id: 4217, email: "dev@example.com", role: "admin" }
+        }
+      },
+      timing: { dns: 6, tcp: 8, tls: 17, request: 7, ttfb: 88, download: 16 },
+      notes: "Primary happy-path login sample."
+    },
+    {
+      id: "r3",
+      method: "GET",
+      host: "cdn.cloudflare.com",
+      path: "/static/main.bundle.js",
+      url: "https://cdn.cloudflare.com/static/main.bundle.js",
+      status: 200,
+      statusText: "OK",
+      duration: 18,
+      tls: true,
+      size: 340281,
+      protocol: "HTTP/3",
+      remote: "104.16.132.229:443",
+      requestHeaders: { Accept: "*/*", "User-Agent": "Qianlier/1.0" },
+      responseHeaders: { "Content-Type": "application/javascript", "Content-Encoding": "br" },
+      cookies: [],
+      requestBody: "",
+      responseBody: "function bootstrap(){return window.__APP_READY__===true}",
+      timing: { dns: 1, tcp: 0, tls: 0, request: 1, ttfb: 10, download: 6 },
+      notes: ""
+    },
+    {
+      id: "r4",
+      method: "PUT",
+      host: "storage.s3.amazonaws.com",
+      path: "/uploads/avatar.png",
+      url: "https://storage.s3.amazonaws.com/uploads/avatar.png",
+      status: 403,
+      statusText: "Forbidden",
+      duration: 321,
+      tls: true,
+      size: 894,
+      protocol: "HTTP/2",
+      remote: "52.217.95.76:443",
+      requestHeaders: { "Content-Type": "image/png", "Content-Length": "182411" },
+      responseHeaders: { "Content-Type": "application/xml", Server: "AmazonS3" },
+      cookies: [],
+      requestBody: "[binary image/png, 182411 bytes]",
+      responseBody: "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>",
+      timing: { dns: 22, tcp: 38, tls: 57, request: 31, ttfb: 154, download: 19 },
+      notes: "Shows failed upload and S3 error response."
+    },
+    {
+      id: "r5",
+      method: "DELETE",
+      host: "api.internal.io",
+      path: "/v1/sessions/abc123",
+      url: "http://api.internal.io/v1/sessions/abc123",
+      status: 204,
+      statusText: "No Content",
+      duration: 89,
+      tls: false,
+      size: 0,
+      protocol: "HTTP/1.1",
+      remote: "10.0.0.18:8080",
+      requestHeaders: { Authorization: "Bearer internal-token", Accept: "*/*" },
+      responseHeaders: { "Content-Length": "0" },
+      cookies: [],
+      requestBody: "",
+      responseBody: "",
+      timing: { dns: 3, tcp: 10, tls: 0, request: 8, ttfb: 65, download: 3 },
+      notes: ""
+    },
+    {
+      id: "r6",
+      method: "GET",
+      host: "fonts.googleapis.com",
+      path: "/css2?family=Inter",
+      url: "https://fonts.googleapis.com/css2?family=Inter",
+      status: 304,
+      statusText: "Not Modified",
+      duration: 12,
+      tls: true,
+      size: 0,
+      protocol: "HTTP/2",
+      remote: "142.251.43.10:443",
+      requestHeaders: { "If-None-Match": "W/abc123", Accept: "text/css" },
+      responseHeaders: { ETag: "W/abc123", "Cache-Control": "private, max-age=86400" },
+      cookies: [],
+      requestBody: "",
+      responseBody: "",
+      timing: { dns: 2, tcp: 1, tls: 2, request: 1, ttfb: 5, download: 1 },
+      notes: ""
+    },
+    {
+      id: "r7",
+      method: "POST",
+      host: "analytics.example.com",
+      path: "/events/pageview",
+      url: "https://analytics.example.com/events/pageview",
+      status: 500,
+      statusText: "Internal Server Error",
+      duration: 2100,
+      tls: true,
+      size: 182,
+      protocol: "HTTP/2",
+      remote: "35.190.20.13:443",
+      requestHeaders: { "Content-Type": "application/json", "X-Batch-Id": "batch-9971" },
+      responseHeaders: { "Content-Type": "application/json", "Retry-After": "30" },
+      cookies: [],
+      requestBody: { event: "pageview", route: "/dashboard", ts: 1779940100 },
+      responseBody: { error: "collector_unavailable", retry_after: 30 },
+      timing: { dns: 11, tcp: 21, tls: 34, request: 12, ttfb: 1960, download: 62 },
+      notes: "Interesting latency outlier."
+    },
+    {
+      id: "r8",
+      method: "GET",
+      host: "localhost:3000",
+      path: "/api/health",
+      url: "http://localhost:3000/api/health",
+      status: 200,
+      statusText: "OK",
+      duration: 1,
+      tls: false,
+      size: 18,
+      protocol: "HTTP/1.1",
+      remote: "127.0.0.1:3000",
+      requestHeaders: { Accept: "application/json" },
+      responseHeaders: { "Content-Type": "application/json" },
+      cookies: [],
+      requestBody: "",
+      responseBody: { ok: true },
+      timing: { dns: 0, tcp: 0, tls: 0, request: 0, ttfb: 1, download: 0 },
+      notes: ""
+    }
+  ];
+
+  const tabs = ["Overview", "Request", "Response", "Headers", "Cookies", "SSL", "Timing", "Notes"];
+  const state = {
+    running: true,
+    mode: "Proxy",
+    view: "list",
+    filter: "all",
+    query: "",
+    selectedId: "r2",
+    activeTab: "Overview",
+    contextRecordId: null,
+    settingsPage: "General"
+  };
+
+  const modeLabels = {
+    Proxy: ["Proxy HTTP/HTTPS", ":8080"],
+    PCAP: ["PCAP Capture", "en0"],
+    VPN: ["VPN Tunnel", "utun"]
+  };
+
+  const recordList = document.getElementById("recordList");
+  const requestHeader = document.getElementById("requestHeader");
+  const tabContent = document.getElementById("tabContent");
+  const tabsEl = document.getElementById("tabs");
+  const contextMenu = document.getElementById("contextMenu");
+  const toast = document.getElementById("toast");
+  const settingsBackdrop = document.getElementById("settingsBackdrop");
+
+  function formatBytes(bytes) {
+    if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)}MB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+    return `${bytes}B`;
+  }
+
+  function statusClass(status) {
+    return `s${Math.floor(status / 100)}`;
+  }
+
+  function methodClass(method) {
+    return method.toLowerCase() === "delete" ? "delete" : method.toLowerCase();
+  }
+
+  function selectedRecord() {
+    return records.find((record) => record.id === state.selectedId) || null;
+  }
+
+  function filteredRecords() {
+    const query = state.query.trim().toLowerCase();
+    return records.filter((record) => {
+      const matchesFilter =
+        state.filter === "all" ||
+        (state.filter === "https" && record.tls) ||
+        String(record.status).startsWith(state.filter);
+      const haystack = `${record.method} ${record.host} ${record.path} ${record.status}`.toLowerCase();
+      return matchesFilter && (!query || haystack.includes(query));
+    });
+  }
+
+  function escapeHtml(value) {
+    return String(value)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+  }
+
+  function pretty(value) {
+    if (value === null || value === undefined || value === "") return "";
+    if (typeof value === "string") return value;
+    return JSON.stringify(value, null, 2);
+  }
+
+  function rowsFromObject(object) {
+    const entries = Object.entries(object || {});
+    if (!entries.length) return `<tr><td colspan="2">-</td></tr>`;
+    return entries.map(([key, value]) => `
+      <tr>
+        <th>${escapeHtml(key)}</th>
+        <td>${escapeHtml(value)}</td>
+      </tr>
+    `).join("");
+  }
+
+  function buildTree(recordsToShow) {
+    const hostMap = new Map();
+    recordsToShow.forEach((record) => {
+      if (!hostMap.has(record.host)) hostMap.set(record.host, []);
+      hostMap.get(record.host).push(record);
+    });
+
+    return Array.from(hostMap.entries()).map(([host, hostRecords]) => {
+      const pathGroups = new Map();
+      hostRecords.forEach((record) => {
+        const first = record.path.split("/").filter(Boolean)[0] || "/";
+        if (!pathGroups.has(first)) pathGroups.set(first, []);
+        pathGroups.get(first).push(record);
+      });
+
+      const children = Array.from(pathGroups.entries()).map(([segment, segmentRecords]) => `
+        <div class="tree-host" data-node="path">
+          <button class="tree-node" data-toggle-node>
+            <span class="chevron">v</span>
+            <span class="tree-label path-label">/${escapeHtml(segment)}</span>
+            <span class="tree-count">${segmentRecords.length}</span>
+          </button>
+          <div class="tree-children">
+            ${segmentRecords.map((record) => treeLeaf(record)).join("")}
+          </div>
+        </div>
+      `).join("");
+
+      return `
+        <div class="tree-host" data-node="host">
+          <button class="tree-heading" data-toggle-node>
+            <span class="chevron">v</span>
+            <span class="tree-label">${escapeHtml(host)}</span>
+            <span class="tree-count">${hostRecords.length}</span>
+          </button>
+          <div class="tree-children">${children}</div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function treeLeaf(record) {
+    return `
+      <button class="tree-leaf ${record.id === state.selectedId ? "selected" : ""}" data-record-id="${record.id}">
+        <span class="method ${methodClass(record.method)}">${escapeHtml(record.method === "DELETE" ? "DEL" : record.method)}</span>
+        <span class="tree-label path-label">${escapeHtml(record.path)}</span>
+        <span class="status ${statusClass(record.status)}">${record.status}</span>
+        ${record.tls ? `<span class="lock" title="TLS">L</span>` : ""}
+        <span class="duration">${record.duration >= 1000 ? (record.duration / 1000).toFixed(1) + "s" : record.duration + "ms"}</span>
+      </button>
+    `;
+  }
+
+  function renderRecords() {
+    const visible = filteredRecords();
+    document.getElementById("visibleCount").textContent = visible.length;
+
+    if (!visible.length) {
+      recordList.innerHTML = `<div class="empty">No matching records</div>`;
+      return;
+    }
+
+    if (state.view === "tree") {
+      recordList.innerHTML = buildTree(visible);
+      return;
+    }
+
+    recordList.innerHTML = visible.map((record) => `
+      <button class="record-row ${record.id === state.selectedId ? "selected" : ""}" data-record-id="${record.id}">
+        <span class="method ${methodClass(record.method)}">${escapeHtml(record.method === "DELETE" ? "DEL" : record.method)}</span>
+        <span class="record-main">
+          <span class="host">${escapeHtml(record.host)}</span>
+          <span class="path">${escapeHtml(record.path)}</span>
+        </span>
+        <span class="record-meta">
+          <span class="status ${statusClass(record.status)}">${record.status}</span>
+          <span class="duration">${record.duration >= 1000 ? (record.duration / 1000).toFixed(1) + "s" : record.duration + "ms"}</span>
+        </span>
+      </button>
+    `).join("");
+  }
+
+  function renderHeader(record) {
+    if (!record) {
+      requestHeader.innerHTML = `<span class="url">Select a record to view details</span>`;
+      return;
+    }
+    requestHeader.innerHTML = `
+      <span class="method ${methodClass(record.method)}">${escapeHtml(record.method)}</span>
+      <span class="url">${escapeHtml(record.url)}</span>
+      <span class="status ${statusClass(record.status)}">${record.status} ${escapeHtml(record.statusText)}</span>
+      ${record.tls ? `<span class="lock" title="TLS">L</span>` : ""}
+      <span class="duration">${record.duration}ms</span>
+      <button class="btn" data-header-action="copy-curl">Copy cURL</button>
+      <button class="btn" data-header-action="replay">Replay</button>
+    `;
+  }
+
+  function renderTabs() {
+    tabsEl.innerHTML = tabs.map((tab) => `
+      <button class="tab ${tab === state.activeTab ? "active" : ""}" data-tab="${tab}">${tab}</button>
+    `).join("");
+  }
+
+  function overview(record) {
+    return `
+      <div class="overview-grid">
+        <section class="card">
+          <div class="card-title">General</div>
+          ${kv("Request URL", record.url)}
+          ${kv("Request Method", record.method)}
+          ${kv("Status Code", `${record.status} ${record.statusText}`)}
+          ${kv("Remote Address", record.remote)}
+          ${kv("Protocol", `${record.protocol}${record.tls ? " (TLS)" : ""}`)}
+        </section>
+        <section class="card">
+          <div class="card-title">Timing Breakdown</div>
+          ${timingBars(record)}
+        </section>
+        <section class="card">
+          <div class="card-title">Request Headers</div>
+          <table class="table"><tbody>${rowsFromObject(record.requestHeaders)}</tbody></table>
+        </section>
+        <section class="card">
+          <div class="card-title">Response Headers</div>
+          <table class="table"><tbody>${rowsFromObject(record.responseHeaders)}</tbody></table>
+        </section>
+        <section class="card full">
+          <div class="card-title">Request Body</div>
+          <pre class="code-block">${escapeHtml(pretty(record.requestBody) || "[empty]")}</pre>
+        </section>
+        <section class="card full">
+          <div class="card-title">Response Body</div>
+          <pre class="code-block">${escapeHtml(pretty(record.responseBody) || "[empty]")}</pre>
+        </section>
+      </div>
+    `;
+  }
+
+  function kv(key, value) {
+    return `
+      <div class="kv-row">
+        <span class="kv-key">${escapeHtml(key)}</span>
+        <span class="kv-val">${escapeHtml(value)}</span>
+      </div>
+    `;
+  }
+
+  function timingBars(record) {
+    const entries = [
+      ["DNS Lookup", "dns", record.timing.dns],
+      ["TCP Connect", "tcp", record.timing.tcp],
+      ["TLS Handshake", "tls", record.timing.tls],
+      ["Request Sent", "request", record.timing.request],
+      ["TTFB", "ttfb", record.timing.ttfb],
+      ["Download", "download", record.timing.download]
+    ];
+    const max = Math.max(...entries.map(([, , value]) => value), 1);
+    return entries.map(([label, key, value]) => `
+      <div class="timing-row">
+        <span class="timing-label">${label}</span>
+        <span class="bar-shell"><span class="bar ${key}" style="width:${Math.max(2, (value / max) * 100)}%"></span></span>
+        <span class="duration">${value}ms</span>
+      </div>
+    `).join("");
+  }
+
+  function renderTabContent(record) {
+    if (!record) {
+      tabContent.innerHTML = `<div class="empty">No record selected</div>`;
+      return;
+    }
+
+    if (state.activeTab === "Overview") {
+      tabContent.innerHTML = overview(record);
+    } else if (state.activeTab === "Request") {
+      tabContent.innerHTML = `
+        <div class="split">
+          <section class="card">
+            <div class="card-title">Request Headers</div>
+            <table class="table"><tbody>${rowsFromObject(record.requestHeaders)}</tbody></table>
+          </section>
+          <section class="card">
+            <div class="card-title">Payload</div>
+            <pre class="code-block">${escapeHtml(pretty(record.requestBody) || "[empty]")}</pre>
+          </section>
+        </div>
+      `;
+    } else if (state.activeTab === "Response") {
+      tabContent.innerHTML = `
+        <div class="split">
+          <section class="card">
+            <div class="card-title">Response Headers</div>
+            <table class="table"><tbody>${rowsFromObject(record.responseHeaders)}</tbody></table>
+          </section>
+          <section class="card">
+            <div class="card-title">Body Preview</div>
+            <pre class="code-block">${escapeHtml(pretty(record.responseBody) || "[empty]")}</pre>
+          </section>
+        </div>
+      `;
+    } else if (state.activeTab === "Headers") {
+      tabContent.innerHTML = `
+        <div class="split">
+          <section class="card"><div class="card-title">Request</div><table class="table"><tbody>${rowsFromObject(record.requestHeaders)}</tbody></table></section>
+          <section class="card"><div class="card-title">Response</div><table class="table"><tbody>${rowsFromObject(record.responseHeaders)}</tbody></table></section>
+        </div>
+      `;
+    } else if (state.activeTab === "Cookies") {
+      tabContent.innerHTML = `
+        <section class="card">
+          <div class="card-title">Cookies</div>
+          <table class="table">
+            <thead><tr><th>Name</th><th>Value</th><th>Flags</th></tr></thead>
+            <tbody>${record.cookies.length ? record.cookies.map((cookie) => `<tr><td>${escapeHtml(cookie.name)}</td><td>${escapeHtml(cookie.value)}</td><td>${escapeHtml(cookie.flags)}</td></tr>`).join("") : `<tr><td colspan="3">-</td></tr>`}</tbody>
+          </table>
+        </section>
+      `;
+    } else if (state.activeTab === "SSL") {
+      tabContent.innerHTML = `
+        <section class="card">
+          <div class="card-title">SSL</div>
+          ${kv("Enabled", record.tls ? "Yes" : "No")}
+          ${kv("Version", record.tls ? "TLS 1.3" : "-")}
+          ${kv("Protocol", record.protocol)}
+          ${kv("Remote Address", record.remote)}
+        </section>
+      `;
+    } else if (state.activeTab === "Timing") {
+      tabContent.innerHTML = `
+        <section class="card">
+          <div class="card-title">Timing</div>
+          ${timingBars(record)}
+        </section>
+      `;
+    } else if (state.activeTab === "Notes") {
+      tabContent.innerHTML = `
+        <section class="card">
+          <div class="card-title">Notes</div>
+          <textarea class="note-area" id="noteArea">${escapeHtml(record.notes)}</textarea>
+        </section>
+      `;
+      document.getElementById("noteArea").addEventListener("input", (event) => {
+        record.notes = event.target.value;
+      });
+    }
+  }
+
+  function renderStatus() {
+    const [modeLabel, port] = modeLabels[state.mode];
+    const visible = filteredRecords();
+    const totalSize = visible.reduce((sum, record) => sum + record.size, 0);
+    const average = visible.length ? Math.round(visible.reduce((sum, record) => sum + record.duration, 0) / visible.length) : 0;
+    const runningText = state.running ? "Running" : "Idle";
+
+    document.getElementById("modeLabel").textContent = modeLabel;
+    document.getElementById("modePort").textContent = port;
+    document.getElementById("sidebarMode").textContent = `${state.mode} ${port}`;
+    document.getElementById("sidebarRequests").textContent = `${visible.length} ${visible.length === 1 ? "request" : "requests"}`;
+    document.getElementById("sidebarSize").textContent = formatBytes(totalSize);
+    document.getElementById("statusRunning").textContent = runningText;
+    document.getElementById("statusMode").textContent = `${state.mode} ${port}`;
+    document.getElementById("statusCount").textContent = `${visible.length} ${visible.length === 1 ? "request" : "requests"}`;
+    document.getElementById("statusTraffic").textContent = `up ${formatBytes(Math.round(totalSize * 0.32))} down ${formatBytes(totalSize)}`;
+    document.getElementById("statusAvg").textContent = `Avg ${average}ms`;
+    document.getElementById("liveDot").classList.toggle("idle", !state.running);
+    document.getElementById("statusDot").classList.toggle("idle", !state.running);
+    document.getElementById("startButton").textContent = state.running ? "Restart" : "Start";
+  }
+
+  function renderSettings() {
+    const page = state.settingsPage;
+    document.querySelectorAll("#settingsNav button").forEach((button) => {
+      button.classList.toggle("active", button.dataset.page === page);
+    });
+
+    const panel = document.getElementById("settingsPanel");
+    if (page === "General") {
+      panel.innerHTML = `
+        <div class="setting-row"><strong>Theme</strong><select class="field"><option>Dark</option><option>Light</option></select></div>
+        <div class="setting-row"><strong>Persist sessions</strong><button class="switch on" data-switch></button></div>
+        <div class="setting-row"><strong>Max records</strong><input class="field" value="5000"></div>
+      `;
+    } else if (page === "Proxy") {
+      panel.innerHTML = `
+        <div class="setting-row"><strong>HTTP port</strong><input class="field" value="8080"></div>
+        <div class="setting-row"><strong>HTTPS intercept</strong><button class="switch on" data-switch></button></div>
+        <div class="setting-row"><strong>Listen address</strong><input class="field" value="0.0.0.0"></div>
+      `;
+    } else if (page === "Update") {
+      panel.innerHTML = `
+        <div class="setting-row"><strong>Release channel</strong><select class="field"><option>Stable</option><option>Nightly</option></select></div>
+        <div class="setting-row"><strong>Auto check</strong><button class="switch on" data-switch></button></div>
+      `;
+    } else {
+      panel.innerHTML = `
+        <div class="setting-row"><strong>Application</strong><span>Qianlier</span></div>
+        <div class="setting-row"><strong>Version</strong><span>Prototype</span></div>
+        <div class="setting-row"><strong>Runtime</strong><span>GPUI desktop shell</span></div>
+      `;
+    }
+  }
+
+  function render() {
+    document.querySelectorAll("#filterRow .chip").forEach((chip) => {
+      chip.classList.toggle("active", chip.dataset.filter === state.filter);
+    });
+    document.querySelectorAll("#viewSegments .segment").forEach((segment) => {
+      segment.classList.toggle("active", segment.dataset.view === state.view);
+    });
+    document.querySelectorAll("#modeSegments .segment").forEach((segment) => {
+      segment.classList.toggle("active", segment.dataset.mode === state.mode);
+    });
+
+    const record = selectedRecord();
+    renderRecords();
+    renderHeader(record);
+    renderTabs();
+    renderTabContent(record);
+    renderStatus();
+  }
+
+  function showToast(message) {
+    toast.textContent = message;
+    toast.classList.add("show");
+    window.clearTimeout(showToast.timer);
+    showToast.timer = window.setTimeout(() => toast.classList.remove("show"), 1800);
+  }
+
+  document.getElementById("filterRow").addEventListener("click", (event) => {
+    const chip = event.target.closest("[data-filter]");
+    if (!chip) return;
+    state.filter = chip.dataset.filter;
+    render();
+  });
+
+  document.getElementById("viewSegments").addEventListener("click", (event) => {
+    const segment = event.target.closest("[data-view]");
+    if (!segment) return;
+    state.view = segment.dataset.view;
+    render();
+  });
+
+  document.getElementById("modeSegments").addEventListener("click", (event) => {
+    const segment = event.target.closest("[data-mode]");
+    if (!segment) return;
+    state.mode = segment.dataset.mode;
+    showToast(`${state.mode} mode selected`);
+    render();
+  });
+
+  document.getElementById("searchInput").addEventListener("input", (event) => {
+    state.query = event.target.value;
+    render();
+  });
+
+  recordList.addEventListener("click", (event) => {
+    const toggle = event.target.closest("[data-toggle-node]");
+    if (toggle) {
+      toggle.parentElement.classList.toggle("collapsed");
+      return;
+    }
+    const item = event.target.closest("[data-record-id]");
+    if (!item) return;
+    state.selectedId = item.dataset.recordId;
+    render();
+  });
+
+  recordList.addEventListener("contextmenu", (event) => {
+    const item = event.target.closest("[data-record-id]");
+    if (!item) return;
+    event.preventDefault();
+    state.contextRecordId = item.dataset.recordId;
+    contextMenu.style.left = `${Math.min(event.clientX, window.innerWidth - 205)}px`;
+    contextMenu.style.top = `${Math.min(event.clientY, window.innerHeight - 140)}px`;
+    contextMenu.classList.add("open");
+  });
+
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest("#contextMenu")) contextMenu.classList.remove("open");
+  });
+
+  contextMenu.addEventListener("click", (event) => {
+    const action = event.target.closest("[data-action]")?.dataset.action;
+    const record = records.find((item) => item.id === state.contextRecordId);
+    if (!action || !record) return;
+    if (action === "focus-host") {
+      state.query = record.host;
+      document.getElementById("searchInput").value = record.host;
+      showToast(`Focused ${record.host}`);
+    } else if (action === "export-har") {
+      showToast("HAR export queued");
+    } else if (action === "copy-curl") {
+      showToast("cURL copied");
+    } else {
+      showToast("URL copied");
+    }
+    contextMenu.classList.remove("open");
+    render();
+  });
+
+  tabsEl.addEventListener("click", (event) => {
+    const tab = event.target.closest("[data-tab]");
+    if (!tab) return;
+    state.activeTab = tab.dataset.tab;
+    render();
+  });
+
+  requestHeader.addEventListener("click", (event) => {
+    const action = event.target.closest("[data-header-action]")?.dataset.headerAction;
+    if (!action) return;
+    showToast(action === "replay" ? "Replay started" : "cURL copied");
+  });
+
+  document.getElementById("startButton").addEventListener("click", () => {
+    state.running = true;
+    showToast("Capture started");
+    render();
+  });
+
+  document.getElementById("pauseButton").addEventListener("click", () => {
+    state.running = false;
+    showToast("Capture paused");
+    render();
+  });
+
+  document.getElementById("clearButton").addEventListener("click", () => {
+    showToast("Prototype keeps sample records for review");
+  });
+
+  document.getElementById("settingsButton").addEventListener("click", () => {
+    settingsBackdrop.classList.add("open");
+    renderSettings();
+  });
+
+  document.getElementById("closeSettings").addEventListener("click", () => {
+    settingsBackdrop.classList.remove("open");
+  });
+
+  settingsBackdrop.addEventListener("click", (event) => {
+    if (event.target === settingsBackdrop) settingsBackdrop.classList.remove("open");
+  });
+
+  document.getElementById("settingsNav").addEventListener("click", (event) => {
+    const page = event.target.closest("[data-page]");
+    if (!page) return;
+    state.settingsPage = page.dataset.page;
+    renderSettings();
+  });
+
+  document.getElementById("settingsPanel").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-switch]");
+    if (!button) return;
+    button.classList.toggle("on");
+  });
+
+  render();
+</script>
+</body>
+</html>
