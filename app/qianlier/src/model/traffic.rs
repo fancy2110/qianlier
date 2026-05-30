@@ -2,9 +2,12 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
-use gpui::{App, Global};
+use gpui::{App, AsyncApp, Global};
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
+
+use crate::service::Service;
 
 /// 通用原始流量记录（Pcap/VPN 共用）
 #[derive(Debug, Clone)]
@@ -232,6 +235,32 @@ impl TrafficStore {
         })
         .detach();
 
+        let mut traffic_rx = Service::global(cx).subscribe();
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            loop {
+                match traffic_rx.recv().await {
+                    Ok(record) => {
+                        if cx
+                            .update(|cx| {
+                                TrafficStore::global_mut(cx).add_traffic_record(record);
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(count)) => {
+                        warn!("TrafficStore receiver lagged by {} records", count);
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        debug!("TrafficStore receiver closed");
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+
         info!(
             "TrafficStore initialized with {} records",
             TrafficStore::global(cx).records.len()
@@ -343,7 +372,10 @@ impl TrafficStore {
             .collect();
 
         if let Some(parent) = self.persist_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                warn!("Failed to create store directory {:?}: {}", parent, e);
+                return;
+            }
         }
 
         match serde_json::to_string_pretty(&records) {

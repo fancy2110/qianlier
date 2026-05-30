@@ -151,7 +151,7 @@ define_boot_task! {
 
 define_boot_task! {
     id: TASK_SESSION_STORE,
-    dependencies: [TASK_SETTINGS],
+    dependencies: [TASK_SETTINGS, TASK_SERVICE],
     run: |cx: &mut App| {
         TrafficStore::init(cx);
         None

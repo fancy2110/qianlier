@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use anyhow::anyhow;
 use gpui::{App, Global};
 use settings::DaoSettings;
 use tokio::sync::broadcast;
@@ -48,6 +49,7 @@ pub struct Service {
     traffic_tx: broadcast::Sender<TrafficRecord>,
     filter_config: FilterConfig,
     dropped_events: Arc<AtomicU64>,
+    relay_epoch: Arc<AtomicU64>,
 }
 
 impl Global for Service {}
@@ -68,6 +70,7 @@ impl Service {
             traffic_tx,
             filter_config: FilterConfig::default(),
             dropped_events: Arc::new(AtomicU64::new(0)),
+            relay_epoch: Arc::new(AtomicU64::new(0)),
         };
 
         for entry in inventory::iter::<AgentEntry> {
@@ -154,15 +157,24 @@ impl Service {
         self.agents.get(&self.current_mode).map(|b| b.as_ref())
     }
 
-    fn require_agent(&mut self, dao: &DaoSettings) -> &mut dyn NetAgent {
-        self.agents
-            .entry(self.current_mode)
-            .or_insert_with(|| {
-                self.factories
-                    .get(&self.current_mode)
-                    .expect("missing factory for network mode")(Some(dao))
-            })
-            .as_mut()
+    fn require_agent(&mut self, dao: &DaoSettings) -> anyhow::Result<&mut (dyn NetAgent + '_)> {
+        let current_mode = self.current_mode;
+        if !self.agents.contains_key(&current_mode) {
+            let factory = self
+                .factories
+                .get(&current_mode)
+                .copied()
+                .ok_or_else(|| anyhow!("missing factory for network mode: {}", current_mode))?;
+            self.agents.insert(current_mode, factory(Some(dao)));
+        }
+
+        match self.agents.get_mut(&current_mode) {
+            Some(agent) => Ok(agent.as_mut()),
+            None => Err(anyhow!(
+                "agent unavailable for network mode: {}",
+                current_mode
+            )),
+        }
     }
 
     pub fn set_target_device(&mut self, device: Option<DeviceInfo>) {
@@ -215,37 +227,82 @@ impl Service {
         let device_tx = self.device_tx.clone();
         let traffic_tx = self.traffic_tx.clone();
         let dropped = self.dropped_events.clone();
-        let agent = self.require_agent(dao);
+        let relay_epoch = self.relay_epoch.clone();
+        let epoch = self.relay_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let agent = self.require_agent(dao)?;
 
         let mut agent_rx = agent.observe_devices();
+        let device_relay_epoch = relay_epoch.clone();
         std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
+            let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .expect("failed to create tokio runtime for device observer");
-            rt.block_on(async move {
-                while let Ok(event) = agent_rx.recv().await {
-                    let _ = device_tx.send(event);
+            {
+                Ok(runtime) => runtime,
+                Err(err) => {
+                    error!("Failed to create tokio runtime for device observer: {}", err);
+                    return;
+                }
+            };
+
+            runtime.block_on(async move {
+                loop {
+                    match agent_rx.recv().await {
+                        Ok(event) => {
+                            if device_relay_epoch.load(Ordering::SeqCst) != epoch {
+                                break;
+                            }
+                            if let Err(err) = device_tx.send(event) {
+                                debug!("Device relay has no receivers: {}", err);
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(count)) => {
+                            warn!("Device receiver lagged by {} events", count);
+                        }
+                        Err(broadcast::error::RecvError::Closed) => {
+                            debug!("Device agent channel closed");
+                            break;
+                        }
+                    }
                 }
             });
         });
 
         let mut agent_traffic_rx = agent.subscribe();
+        let traffic_relay_epoch = relay_epoch.clone();
         std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
+            let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .expect("failed to create tokio runtime for traffic relay");
-            rt.block_on(async move {
+            {
+                Ok(runtime) => runtime,
+                Err(err) => {
+                    error!("Failed to create tokio runtime for traffic relay: {}", err);
+                    return;
+                }
+            };
+
+            runtime.block_on(async move {
                 loop {
                     match agent_traffic_rx.recv().await {
                         Ok(record) => {
-                            let _ = traffic_tx.send(record);
+                            if traffic_relay_epoch.load(Ordering::SeqCst) != epoch {
+                                break;
+                            }
+                            if let Err(err) = traffic_tx.send(record) {
+                                debug!("Traffic relay has no receivers: {}", err);
+                            }
                         }
                         Err(broadcast::error::RecvError::Lagged(n)) => {
+                            if traffic_relay_epoch.load(Ordering::SeqCst) != epoch {
+                                break;
+                            }
                             dropped.fetch_add(n as u64, Ordering::SeqCst);
-                            warn!("Traffic receiver lagged by {} events (total dropped: {})",
-                                n, dropped.load(Ordering::SeqCst));
+                            warn!(
+                                "Traffic receiver lagged by {} events (total dropped: {})",
+                                n,
+                                dropped.load(Ordering::SeqCst)
+                            );
                         }
                         Err(broadcast::error::RecvError::Closed) => {
                             debug!("Traffic agent channel closed");
@@ -280,6 +337,7 @@ impl Service {
     fn disconnect_inner(&mut self) {
         let mode = self.current_mode;
         info!("Disconnecting from mode: {}", mode);
+        self.relay_epoch.fetch_add(1, Ordering::SeqCst);
 
         if let Some(agent) = self.agents.get_mut(&mode) {
             agent.stop();
