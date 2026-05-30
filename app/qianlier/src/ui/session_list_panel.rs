@@ -750,13 +750,13 @@ impl TrafficPanel {
             .py_1()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(self.view_button("Tree", ViewMode::Tree, cx))
-            .child(self.view_button("List", ViewMode::List, cx))
+            .child(self.view_button("⊞ Tree", ViewMode::Tree, cx))
+            .child(self.view_button("☰ List", ViewMode::List, cx))
     }
 
     fn view_button(&self, label: &str, mode: ViewMode, cx: &Context<Self>) -> gpui::AnyElement {
         let is_active = TrafficStore::global(cx).view_mode == mode;
-        let id = if label == "Tree" {
+        let id = if matches!(mode, ViewMode::Tree) {
             "view-toggle-tree"
         } else {
             "view-toggle-list"
