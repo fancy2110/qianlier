@@ -8,6 +8,7 @@ use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
 
 use crate::service::Service;
+use settings::DaoSettings;
 use settings::NetworkMode;
 
 /// 通用原始流量记录（Pcap/VPN 共用）
@@ -280,12 +281,39 @@ struct PersistedRecord {
     start_time: u64,
 }
 
+/// Body data persisted when full_persistence is enabled in DaoSettings.
+#[derive(Serialize, Deserialize)]
+struct PersistedBody {
+    id: String,
+    request_body: Option<String>,
+    response_body: Option<String>,
+}
+
+/// Extracts a summary string from a BodyRecord, capped at 128KB.
+fn body_summary(body: &proxy::BodyRecord) -> String {
+    use proxy::BodyContent;
+    match &body.content {
+        BodyContent::Text(t) => {
+            let limit = 131_072; // 128KB cap
+            if t.len() > limit {
+                format!("{}{}", &t[..limit], "… [truncated]")
+            } else {
+                t.clone()
+            }
+        }
+        BodyContent::Base64(_) => "[base64 body]".to_string(),
+        BodyContent::Binary(b) => format!("[binary body, {} bytes]", b.len()),
+        BodyContent::Empty => "[empty]".to_string(),
+    }
+}
+
 const STORE_FILE: &str = "session_store.json";
 const MAX_RECORDS: usize = 5000;
 
 pub struct TrafficStore {
     records: Vec<Rc<TrafficRecord>>,
     persist_path: std::path::PathBuf,
+    full_persistence: bool,
     dirty: bool,
     pub focus_host: Option<String>,
     pub selected_id: Option<String>,
@@ -311,6 +339,7 @@ impl TrafficStore {
         let store = Self {
             records,
             persist_path: path,
+            full_persistence: DaoSettings::global(cx).full_persistence,
             dirty: false,
             focus_host: None,
             selected_id: None,
@@ -449,6 +478,7 @@ impl TrafficStore {
     }
 
     pub fn persist(&self) {
+        // Always persist summaries
         let records: Vec<PersistedRecord> = self
             .records
             .iter()
@@ -481,6 +511,53 @@ impl TrafficStore {
             }
             Err(e) => {
                 warn!("Failed to serialize records: {}", e);
+            }
+        }
+
+        // Full persistence: store bodies separately when enabled
+        // This runs synchronously in the observer; body data is capped at 256KB per record
+        // to avoid blocking the UI with large I/O operations.
+        if !self.full_persistence {
+            return;
+        }
+
+        let bodies_dir = self.persist_path.parent().map(|p| p.join("bodies"));
+        if let Some(ref dir) = bodies_dir {
+            if let Err(e) = std::fs::create_dir_all(dir) {
+                warn!("Failed to create bodies directory {:?}: {}", dir, e);
+                return;
+            }
+        }
+
+        for record in self.records.iter().filter_map(|r| r.as_proxy()) {
+            let body_data = PersistedBody {
+                id: record.id.clone(),
+                request_body: record
+                    .request
+                    .body
+                    .as_ref()
+                    .map(|b| body_summary(b)),
+                response_body: record
+                    .response
+                    .as_ref()
+                    .and_then(|r| r.body.as_ref())
+                    .map(|b| body_summary(b)),
+            };
+
+            if let Some(ref dir) = bodies_dir {
+                let path = dir.join(format!("{}.json", record.id));
+                match serde_json::to_string(&body_data) {
+                    Ok(json) => {
+                        if json.len() > 262_144 {
+                            // Skip if > 256KB to avoid I/O spikes
+                            continue;
+                        }
+                        let _ = std::fs::write(&path, &json);
+                    }
+                    Err(e) => {
+                        warn!("Failed to serialize body data for {}: {}", record.id, e);
+                    }
+                }
             }
         }
     }
