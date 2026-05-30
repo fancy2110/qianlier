@@ -186,6 +186,54 @@ impl fmt::Display for TrafficRecord {
     }
 }
 
+/// 流量过滤器，用于按状态码/主机/TLS 等维度过滤记录
+#[derive(Debug, Clone, Default)]
+pub struct TrafficFilter {
+    pub status_filter: Option<u16>,
+    pub host_search: Option<String>,
+    pub tls_filter: Option<bool>,
+}
+
+impl TrafficFilter {
+    pub fn matches(&self, record: &TrafficRecord) -> bool {
+        if let Some(code) = self.status_filter {
+            if !record.status_code().map_or(false, |s| s / 100 == code / 100) {
+                return false;
+            }
+        }
+        if let Some(ref host) = self.host_search {
+            let h = host.to_lowercase();
+            if !record.as_proxy().map_or(false, |p| {
+                p.request
+                    .host
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&h)
+            }) {
+                return false;
+            }
+        }
+        if self.tls_filter == Some(true) {
+            if !record.as_proxy().map_or(false, |p| p.metadata.tls_enabled) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// 为 TrafficRecord 生成稳定的标识字符串，用于树节点 ID
+pub fn record_stable_id(record: &TrafficRecord) -> String {
+    match record.as_proxy() {
+        Some(proxy) => proxy.id.clone(),
+        None => {
+            let ts = record.raw().map(|r| r.timestamp.timestamp_millis()).unwrap_or(0);
+            format!("{}_{}", record.source_type(), ts)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedRecord {
     id: String,
@@ -202,7 +250,6 @@ const MAX_RECORDS: usize = 5000;
 
 pub struct TrafficStore {
     records: Vec<Rc<TrafficRecord>>,
-    selected_index: Option<usize>,
     persist_path: std::path::PathBuf,
     dirty: bool,
     pub focus_host: Option<String>,
@@ -221,7 +268,6 @@ impl TrafficStore {
 
         let store = Self {
             records,
-            selected_index: None,
             persist_path: path,
             dirty: false,
             focus_host: None,
@@ -397,10 +443,6 @@ impl TrafficStore {
             self.records.truncate(MAX_RECORDS);
         }
 
-        if let Some(ref mut idx) = self.selected_index {
-            *idx += 1;
-        }
-
         self.dirty = true;
 
         debug!(
@@ -421,30 +463,9 @@ impl TrafficStore {
         self.records.get(index)
     }
 
-    pub fn selected_index(&self) -> Option<usize> {
-        self.selected_index
-    }
-
-    pub fn selected_record(&self) -> Option<Rc<TrafficRecord>> {
-        self.selected_index
-            .and_then(|idx| self.records.get(idx))
-            .cloned()
-    }
-
-    pub fn select(&mut self, index: usize) {
-        if index < self.records.len() {
-            self.selected_index = Some(index);
-        }
-    }
-
     pub fn clear(&mut self) {
         self.records.clear();
-        self.selected_index = None;
         self.dirty = true;
-    }
-
-    pub fn clear_selection(&mut self) {
-        self.selected_index = None;
     }
 
     pub fn load_mock_data(&mut self) {

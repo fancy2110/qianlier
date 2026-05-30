@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
@@ -15,14 +16,17 @@ use gpui_component::{
 use icons::IconName;
 
 use crate::{
-    model::traffic::TrafficRecord, model::traffic::TrafficStore, service::Service,
+    model::traffic::{TrafficFilter, TrafficRecord, record_stable_id},
+    model::traffic::TrafficStore,
     ui::session_list::TrafficList,
 };
 use settings::DaoSettings;
+use tracing::{error, info};
 
 #[derive(Debug, Clone)]
 pub enum TrafficPanelEvent {
     Selected(Rc<TrafficRecord>),
+    Cleared,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,8 +38,11 @@ enum ViewMode {
 pub struct TrafficPanel {
     focus_handle: FocusHandle,
     tree_state: Entity<TreeState>,
+    sequence_tree_state: Entity<TreeState>,
     items: Vec<TreeItem>,
+    sequence_items: Vec<TreeItem>,
     records: Vec<Rc<TrafficRecord>>,
+    id_to_index: HashMap<String, usize>,
     record_list: Entity<ListState<TrafficList>>,
     selected_record: Option<Rc<TrafficRecord>>,
     view_mode: ViewMode,
@@ -45,7 +52,6 @@ pub struct TrafficPanel {
     context_menu_pos: Option<Point<Pixels>>,
     context_menu_record: Option<Rc<TrafficRecord>>,
     _subscriptions: Vec<Subscription>,
-    _traffic_task: gpui::Task<()>,
 }
 
 impl EventEmitter<TrafficPanelEvent> for TrafficPanel {}
@@ -54,56 +60,45 @@ impl TrafficPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = TrafficStore::global(cx);
         let records: Vec<Rc<TrafficRecord>> = store.records().to_vec();
-        let items = Self::build_items_from_records(&records);
+        let id_to_index: HashMap<String, usize> = records
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (record_stable_id(r), i))
+            .collect();
+        let items = Self::build_items_from_records(&records, &id_to_index);
+        let sequence_items = Self::build_sequence_items_from_records(&records);
 
         let delegate = TrafficList::new(vec![], records.clone());
         let record_list = cx.new(|cx| ListState::new(delegate, window, cx));
         let tree_state = cx.new(|cx| TreeState::new(cx).items(items.clone()));
+        let sequence_tree_state = cx.new(|cx| TreeState::new(cx).items(sequence_items.clone()));
 
         let mut subscriptions = Vec::new();
 
         let store_sub = cx.observe_global::<TrafficStore>(move |this: &mut TrafficPanel, cx| {
             let store = TrafficStore::global(cx);
             let records: Vec<Rc<TrafficRecord>> = store.records().to_vec();
-            this.items = Self::build_items_from_records(&records);
-            this.records = records;
-            this.tree_state.update(cx, |state, cx| {
-                state.set_items(this.items.clone(), cx);
-            });
-            cx.notify();
+            this.rebuild_from_records(records, cx);
         });
         subscriptions.push(store_sub);
 
-        let mut traffic_rx = Service::global(cx).subscribe();
-        let traffic_task = cx.spawn(
-            async move |weak_self: gpui::WeakEntity<TrafficPanel>, cx: &mut gpui::AsyncApp| {
-                while let Ok(record) = traffic_rx.recv().await {
-                    if let Some(this) = weak_self.upgrade() {
-                        _ = this.update(cx, |_this, cx| {
-                            let store = TrafficStore::global_mut(cx);
-                            store.add_traffic_record(record);
-                            cx.notify();
-                        });
-                    }
-                }
-            },
-        );
-
         Self {
             tree_state,
+            sequence_tree_state,
             items,
+            sequence_items,
             records,
+            id_to_index,
             focus_handle: cx.focus_handle(),
             record_list,
             selected_record: None,
-            view_mode: ViewMode::List,
+            view_mode: ViewMode::Tree,
             status_filter: None,
             host_search: None,
             tls_filter: None,
             context_menu_pos: None,
             context_menu_record: None,
             _subscriptions: subscriptions,
-            _traffic_task: traffic_task,
         }
     }
 
@@ -111,18 +106,35 @@ impl TrafficPanel {
         cx.new(|cx| Self::new(window, cx))
     }
 
-    fn build_items_from_records(records: &[Rc<TrafficRecord>]) -> Vec<TreeItem> {
-        let mut indices: Vec<usize> = (0..records.len()).collect();
-        indices.sort_by(|a, b| records[*b].duration_ms().cmp(&records[*a].duration_ms()));
+    fn build_items_from_records(
+        records: &[Rc<TrafficRecord>],
+        id_to_index: &HashMap<String, usize>,
+    ) -> Vec<TreeItem> {
+        let mut ids: Vec<String> = records.iter().map(|r| record_stable_id(r)).collect();
+        ids.sort_by(|a, b| {
+            let dur_a = id_to_index
+                .get(a)
+                .and_then(|i| records.get(*i))
+                .and_then(|r| r.duration_ms());
+            let dur_b = id_to_index
+                .get(b)
+                .and_then(|i| records.get(*i))
+                .and_then(|r| r.duration_ms());
+            dur_b.cmp(&dur_a)
+        });
 
-        let mut host_map: std::collections::BTreeMap<String, Vec<(usize, Rc<TrafficRecord>)>> =
+        let mut host_map: std::collections::BTreeMap<String, Vec<(String, Rc<TrafficRecord>)>> =
             std::collections::BTreeMap::new();
-        for &i in &indices {
-            let host = records[i].host().unwrap_or("unknown").to_string();
-            host_map
-                .entry(host)
-                .or_default()
-                .push((i, records[i].clone()));
+        for id in &ids {
+            if let Some(&idx) = id_to_index.get(id) {
+                if let Some(record) = records.get(idx) {
+                    let host = record.host().unwrap_or("unknown").to_string();
+                    host_map
+                        .entry(host)
+                        .or_default()
+                        .push((id.clone(), record.clone()));
+                }
+            }
         }
 
         let mut tree_items: Vec<TreeItem> = Vec::new();
@@ -148,11 +160,25 @@ impl TrafficPanel {
         tree_items
     }
 
-    fn build_path_tree(records: &[(usize, Rc<TrafficRecord>)]) -> Vec<TreeItem> {
+    fn build_sequence_items_from_records(records: &[Rc<TrafficRecord>]) -> Vec<TreeItem> {
+        records
+            .iter()
+            .map(|record| {
+                TreeItem::new(
+                    format!("record_{}", record_stable_id(record)),
+                    SharedString::from(record.title().to_string()),
+                )
+            })
+            .collect()
+    }
+
+    fn build_path_tree(
+        records: &[(String, Rc<TrafficRecord>)],
+    ) -> Vec<TreeItem> {
         let mut root_children: std::collections::BTreeMap<String, PathTreeNode> =
             std::collections::BTreeMap::new();
 
-        for (record_idx, record) in records {
+        for (stable_id, record) in records {
             let path = record.path();
             let segments: Vec<&str> = path
                 .trim_start_matches('/')
@@ -164,7 +190,7 @@ impl TrafficPanel {
                 let node = root_children
                     .entry("/".to_string())
                     .or_insert_with(PathTreeNode::new);
-                node.leaves.push((*record_idx, record.title().to_string()));
+                node.leaves.push((stable_id.clone(), record.title().to_string()));
                 continue;
             }
 
@@ -175,7 +201,7 @@ impl TrafficPanel {
                     let node = current
                         .entry(seg.to_string())
                         .or_insert_with(PathTreeNode::new);
-                    node.leaves.push((*record_idx, record.title().to_string()));
+                    node.leaves.push((stable_id.clone(), record.title().to_string()));
                 } else {
                     current = &mut current
                         .entry(seg.to_string())
@@ -191,7 +217,7 @@ impl TrafficPanel {
 
 struct PathTreeNode {
     children: std::collections::BTreeMap<String, PathTreeNode>,
-    leaves: Vec<(usize, String)>,
+    leaves: Vec<(String, String)>,
 }
 
 impl PathTreeNode {
@@ -215,8 +241,8 @@ fn build_tree_items_from_node(
         };
 
         if subnode.children.is_empty() && subnode.leaves.len() == 1 {
-            for (record_idx, label) in &subnode.leaves {
-                let leaf_id = format!("leaf_{}", record_idx);
+            for (stable_id, label) in &subnode.leaves {
+                let leaf_id = format!("leaf_{}", stable_id);
                 items.push(TreeItem::new(leaf_id, SharedString::from(label.clone())));
             }
         } else {
@@ -227,8 +253,8 @@ fn build_tree_items_from_node(
                 dir_item = dir_item.child(child);
             }
 
-            for (record_idx, label) in &subnode.leaves {
-                let leaf_id = format!("leaf_{}", record_idx);
+            for (stable_id, label) in &subnode.leaves {
+                let leaf_id = format!("leaf_{}", stable_id);
                 dir_item =
                     dir_item.child(TreeItem::new(leaf_id, SharedString::from(label.clone())));
             }
@@ -248,6 +274,13 @@ impl TrafficPanel {
     pub fn set_host_search(&mut self, host: Option<String>, cx: &mut Context<Self>) {
         self.host_search = host;
         self.rebuild_items(cx);
+        cx.notify();
+    }
+
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selected_record.take().is_some() {
+            cx.emit(TrafficPanelEvent::Cleared);
+        }
         cx.notify();
     }
 }
@@ -560,7 +593,27 @@ impl TrafficPanel {
                             let flat: Vec<&proxy::TrafficRecord> =
                                 this.records.iter().filter_map(|r| r.as_proxy()).collect();
                             if !flat.is_empty() {
-                                let _ = proxy::har::export_har(&flat);
+                                match proxy::har::export_har(&flat) {
+                                    Ok(har_json) => {
+                                        let export_dir = paths::config_dir().join("exports");
+                                        if let Err(e) = std::fs::create_dir_all(&export_dir) {
+                                            error!("Failed to create HAR export dir: {}", e);
+                                        } else {
+                                            let timestamp =
+                                                chrono::Utc::now().format("%Y%m%d_%H%M%S");
+                                            let filename = format!("qianlier_{}.har", timestamp);
+                                            let path = export_dir.join(&filename);
+                                            if let Err(e) = std::fs::write(&path, &har_json) {
+                                                error!("Failed to save HAR: {}", e);
+                                            } else {
+                                                info!("HAR exported to {:?}", path);
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        error!("HAR export failed: {}", e);
+                                    }
+                                }
                             }
                             this.dismiss_context_menu(cx);
                         }))
@@ -571,31 +624,54 @@ impl TrafficPanel {
 
     fn rebuild_items(&mut self, cx: &mut Context<Self>) {
         let store = TrafficStore::global(cx);
-        let mut all: Vec<Rc<TrafficRecord>> = store.records().to_vec();
-        if let Some(code) = self.status_filter {
-            all.retain(|r| r.status_code().map_or(false, |s| s / 100 == code / 100));
+        let filter = TrafficFilter {
+            status_filter: self.status_filter,
+            host_search: self.host_search.clone(),
+            tls_filter: self.tls_filter,
+        };
+        let all: Vec<Rc<TrafficRecord>> = store
+            .records()
+            .iter()
+            .filter(|r| filter.matches(r))
+            .cloned()
+            .collect();
+        self.rebuild_from_records(all, cx);
+    }
+
+    fn rebuild_from_records(&mut self, records: Vec<Rc<TrafficRecord>>, cx: &mut Context<Self>) {
+        let selected_id = self.selected_record.as_ref().map(|record| record_stable_id(record));
+        let id_to_index: HashMap<String, usize> = records
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (record_stable_id(r), i))
+            .collect();
+        let items = Self::build_items_from_records(&records, &id_to_index);
+        let sequence_items = Self::build_sequence_items_from_records(&records);
+
+        self.records = records;
+        self.id_to_index = id_to_index;
+        self.items = items;
+        self.sequence_items = sequence_items;
+
+        if let Some(selected_id) = selected_id {
+            self.selected_record = self
+                .id_to_index
+                .get(&selected_id)
+                .and_then(|index| self.records.get(*index))
+                .cloned();
+
+            if self.selected_record.is_none() {
+                cx.emit(TrafficPanelEvent::Cleared);
+            }
         }
-        if let Some(ref host) = self.host_search {
-            let h = host.to_lowercase();
-            all.retain(|r| {
-                r.as_proxy().map_or(false, |p| {
-                    p.request
-                        .host
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(&h)
-                })
-            });
-        }
-        if self.tls_filter == Some(true) {
-            all.retain(|r| r.as_proxy().map_or(false, |p| p.metadata.tls_enabled));
-        }
-        self.records = all;
-        self.items = Self::build_items_from_records(&self.records);
+
         self.tree_state.update(cx, |state, cx| {
             state.set_items(self.items.clone(), cx);
         });
+        self.sequence_tree_state.update(cx, |state, cx| {
+            state.set_items(self.sequence_items.clone(), cx);
+        });
+        cx.notify();
     }
 
     fn render_view_toggle(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -673,11 +749,9 @@ impl TrafficPanel {
                                     .child(item.label.clone()),
                             )
                     } else {
-                        let record_idx = item
-                            .id
-                            .strip_prefix("leaf_")
-                            .and_then(|s| s.parse::<usize>().ok());
-                        let record = record_idx.and_then(|i| this.records.get(i));
+                        let stable_id = item.id.strip_prefix("leaf_");
+                        let record_idx = stable_id.and_then(|id| this.id_to_index.get(id));
+                        let record = record_idx.and_then(|&i| this.records.get(i));
 
                         let is_selected = match (&this.selected_record, record) {
                             (Some(sel), Some(rec)) => Rc::ptr_eq(sel, rec),
@@ -785,7 +859,6 @@ impl TrafficPanel {
                             )
                             .on_click({
                                 let record = record.cloned();
-                                let view = view.clone();
                                 cx.listener(move |this, _: &ClickEvent, _window, cx| {
                                     if let Some(ref r) = record {
                                         this.selected_record = Some(r.clone());
@@ -804,10 +877,13 @@ impl TrafficPanel {
     fn render_sequence_view(&self, view: Entity<Self>, cx: &Context<Self>) -> impl IntoElement {
         v_flex().size_full().child(
             tree::tree(
-                &self.tree_state,
+                &self.sequence_tree_state,
                 move |ix, entry, _selected, _window, cx| {
                     view.update(cx, |this, cx| {
-                        let record = this.records.get(ix);
+                        let item = entry.item();
+                        let stable_id = item.id.strip_prefix("record_");
+                        let record_idx = stable_id.and_then(|id| this.id_to_index.get(id));
+                        let record = record_idx.and_then(|&i| this.records.get(i));
                         let is_selected = match (&this.selected_record, record) {
                             (Some(sel), Some(rec)) => Rc::ptr_eq(sel, rec),
                             _ => false,
@@ -929,7 +1005,6 @@ impl TrafficPanel {
                         )
                         .on_click({
                             let record = record.cloned();
-                            let view = view.clone();
                             cx.listener(move |this, _: &ClickEvent, _window, cx| {
                                 if let Some(ref r) = record {
                                     this.selected_record = Some(r.clone());

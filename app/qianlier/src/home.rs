@@ -50,17 +50,34 @@ impl Home {
                         panel.set_record(record, cx);
                     });
                 }
+                TrafficPanelEvent::Cleared => {
+                    content_panel.update(cx, |panel, cx| {
+                        panel.clear_record(cx);
+                    });
+                }
             }
         });
 
         let toolbar_subscription = cx.subscribe(&toolbar, {
             let session_panel = session_panel.clone();
+            let content_panel = content_panel.clone();
             move |_this, _emitter, event: &ToolBarEvent, cx| {
-                if let ToolBarEvent::SearchChanged(query) = event {
-                    let host = if query.is_empty() { None } else { Some(query.clone()) };
-                    session_panel.update(cx, |panel, cx| {
-                        panel.set_host_search(host, cx);
-                    });
+                match event {
+                    ToolBarEvent::SearchChanged(query) => {
+                        let host = if query.is_empty() { None } else { Some(query.clone()) };
+                        session_panel.update(cx, |panel, cx| {
+                            panel.set_host_search(host, cx);
+                        });
+                    }
+                    ToolBarEvent::Clear => {
+                        session_panel.update(cx, |panel, cx| {
+                            panel.clear_selection(cx);
+                        });
+                        content_panel.update(cx, |panel, cx| {
+                            panel.clear_record(cx);
+                        });
+                    }
+                    _ => {}
                 }
             }
         });

@@ -118,6 +118,11 @@ impl ContentPanel {
         cx.notify();
     }
 
+    pub fn clear_record(&mut self, cx: &mut Context<Self>) {
+        self.record = None;
+        cx.notify();
+    }
+
     fn set_active_tab(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.active_tab_ix = ix;
         cx.notify();
@@ -275,6 +280,7 @@ impl Render for ContentPanel {
             7 => self.notes_panel.clone().into(),
             _ => self.overview_panel.clone().into(),
         };
+        let has_record = self.record.is_some();
 
         v_flex()
             .bg(cx.theme().accent)
@@ -298,7 +304,21 @@ impl Render for ContentPanel {
                     .size_full()
                     .overflow_y_scroll()
                     .track_focus(&self.focus_handle)
-                    .child(panel_content),
+                    .child(if has_record {
+                        panel_content.into_any_element()
+                    } else {
+                        v_flex()
+                            .size_full()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Select a record to view details"),
+                            )
+                            .into_any_element()
+                    }),
             )
     }
 }
