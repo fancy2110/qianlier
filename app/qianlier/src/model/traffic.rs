@@ -190,7 +190,7 @@ impl fmt::Display for TrafficRecord {
 #[derive(Debug, Clone, Default)]
 pub struct TrafficFilter {
     pub status_filter: Option<u16>,
-    pub host_search: Option<String>,
+    pub search: Option<String>,
     pub tls_filter: Option<bool>,
 }
 
@@ -201,25 +201,41 @@ impl TrafficFilter {
                 return false;
             }
         }
-        if let Some(ref host) = self.host_search {
-            let h = host.to_lowercase();
-            if !record.as_proxy().map_or(false, |p| {
-                p.request
-                    .host
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(&h)
-            }) {
-                return false;
-            }
-        }
         if self.tls_filter == Some(true) {
             if !record.as_proxy().map_or(false, |p| p.metadata.tls_enabled) {
                 return false;
             }
         }
+        if let Some(ref search) = self.search {
+            let needle = search.trim().to_lowercase();
+            if !needle.is_empty() && !Self::record_matches_search(record, &needle) {
+                return false;
+            }
+        }
         true
+    }
+
+    pub fn apply_to_records(&self, records: &[Rc<TrafficRecord>]) -> Vec<Rc<TrafficRecord>> {
+        records
+            .iter()
+            .filter(|record| self.matches(record))
+            .cloned()
+            .collect()
+    }
+
+    fn record_matches_search(record: &TrafficRecord, needle: &str) -> bool {
+        let method = record.method().to_lowercase();
+        let path = record.path().to_lowercase();
+        let status = record
+            .status_code()
+            .map(|code| code.to_string())
+            .unwrap_or_default();
+        let host = record.host().unwrap_or("").to_lowercase();
+
+        method.contains(needle)
+            || path.contains(needle)
+            || status.contains(needle)
+            || host.contains(needle)
     }
 }
 
@@ -479,5 +495,135 @@ impl TrafficStore {
             self.records.push(Rc::new(TrafficRecord::Proxy(record)));
         }
         self.dirty = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proxy_record(
+        method: &str,
+        host: &str,
+        path: &str,
+        status_code: u16,
+        tls_enabled: bool,
+    ) -> Rc<TrafficRecord> {
+        Rc::new(TrafficRecord::Proxy(proxy::TrafficRecord {
+            id: format!("{}-{}-{}", method, host, status_code),
+            request: proxy::RequestRecord {
+                method: method.to_string(),
+                uri: format!("https://{}{}", host, path),
+                scheme: Some("https".to_string()),
+                host: Some(host.to_string()),
+                path: path.to_string(),
+                query: None,
+                headers: std::collections::HashMap::new(),
+                body: None,
+                content_type: None,
+                content_length: None,
+            },
+            response: Some(proxy::ResponseRecord {
+                status_code,
+                status_text: String::new(),
+                headers: std::collections::HashMap::new(),
+                body: None,
+                content_type: None,
+                content_length: None,
+            }),
+            timing: proxy::TimingRecord {
+                start_time: 0,
+                dns_end: None,
+                connect_end: None,
+                tls_end: None,
+                request_time: None,
+                ttfb: None,
+                response_time: None,
+                end_time: None,
+                total_duration_ms: None,
+            },
+            metadata: proxy::MetadataRecord {
+                client_addr: String::new(),
+                server_addr: String::new(),
+                tls_enabled,
+                tls_version: None,
+                cipher_suite: None,
+                http_version: "HTTP/1.1".to_string(),
+                tags: Vec::new(),
+                notes: None,
+            },
+        }))
+    }
+
+    #[test]
+    fn traffic_filter_matches_status_families() {
+        let records = vec![
+            proxy_record("GET", "api.example.test", "/ok", 200, true),
+            proxy_record("POST", "api.example.test", "/missing", 404, true),
+            proxy_record("GET", "api.example.test", "/error", 503, false),
+        ];
+
+        let filter = TrafficFilter {
+            status_filter: Some(400),
+            search: None,
+            tls_filter: None,
+        };
+
+        let matched = filter.apply_to_records(&records);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].status_code(), Some(404));
+    }
+
+    #[test]
+    fn traffic_filter_matches_https_records() {
+        let records = vec![
+            proxy_record("GET", "secure.example.test", "/ok", 200, true),
+            proxy_record("GET", "plain.example.test", "/ok", 200, false),
+        ];
+
+        let filter = TrafficFilter {
+            status_filter: None,
+            search: None,
+            tls_filter: Some(true),
+        };
+
+        let matched = filter.apply_to_records(&records);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].host(), Some("secure.example.test"));
+    }
+
+    #[test]
+    fn traffic_filter_search_is_case_insensitive_across_core_fields() {
+        let records = vec![
+            proxy_record("PATCH", "api.example.test", "/Users/Profile", 204, true),
+            proxy_record("GET", "cdn.example.test", "/assets/app.js", 304, true),
+            proxy_record("DELETE", "admin.example.test", "/sessions", 401, true),
+        ];
+
+        let host_filter = TrafficFilter {
+            status_filter: None,
+            search: Some("API.EXAMPLE".to_string()),
+            tls_filter: None,
+        };
+        let path_filter = TrafficFilter {
+            status_filter: None,
+            search: Some("profile".to_string()),
+            tls_filter: None,
+        };
+        let method_filter = TrafficFilter {
+            status_filter: None,
+            search: Some("delete".to_string()),
+            tls_filter: None,
+        };
+        let status_filter = TrafficFilter {
+            status_filter: None,
+            search: Some("304".to_string()),
+            tls_filter: None,
+        };
+
+        assert_eq!(host_filter.apply_to_records(&records).len(), 1);
+        assert_eq!(path_filter.apply_to_records(&records).len(), 1);
+        assert_eq!(method_filter.apply_to_records(&records).len(), 1);
+        assert_eq!(status_filter.apply_to_records(&records).len(), 1);
     }
 }

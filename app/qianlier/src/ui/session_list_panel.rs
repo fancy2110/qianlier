@@ -626,15 +626,10 @@ impl TrafficPanel {
         let store = TrafficStore::global(cx);
         let filter = TrafficFilter {
             status_filter: self.status_filter,
-            host_search: self.host_search.clone(),
+            search: self.host_search.clone(),
             tls_filter: self.tls_filter,
         };
-        let all: Vec<Rc<TrafficRecord>> = store
-            .records()
-            .iter()
-            .filter(|r| filter.matches(r))
-            .cloned()
-            .collect();
+        let all = filter.apply_to_records(store.records());
         self.rebuild_from_records(all, cx);
     }
 
