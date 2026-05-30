@@ -6,7 +6,10 @@ use gpui_component::{h_flex, ActiveTheme as _};
 use proxy::metrics;
 use settings::DaoSettings;
 
-use crate::{model::traffic::TrafficStore, service::Service};
+use crate::{
+    model::traffic::TrafficStore,
+    service::{Service, ServiceStatus},
+};
 
 pub const STATUS_BAR_HEIGHT: gpui::Pixels = px(28.);
 
@@ -45,7 +48,8 @@ impl Focusable for StatusBar {
 impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let record_count = TrafficStore::global(cx).len();
-        let is_running = Service::global(cx).is_running() || Service::global(cx).is_active;
+        let service = Service::global(cx);
+        let service_status = service.status().clone();
         let settings = DaoSettings::global(cx);
         let http_port = settings.http_port.unwrap_or(8080);
 
@@ -63,11 +67,22 @@ impl Render for StatusBar {
         let down_str = metrics::format_bytes(down);
         let traffic_str = format!("↑ {} ↓ {}", up_str, down_str);
 
-        let status_color = if is_running {
-            cx.theme().success
-        } else {
-            cx.theme().muted_foreground
+        let status_color = match service_status {
+            ServiceStatus::Running => cx.theme().success,
+            ServiceStatus::Starting | ServiceStatus::Stopping => cx.theme().warning,
+            ServiceStatus::Failed(_) => cx.theme().danger,
+            ServiceStatus::Idle => cx.theme().muted_foreground,
         };
+
+        let status_text = match service_status {
+            ServiceStatus::Running => "Running",
+            ServiceStatus::Starting => "Starting",
+            ServiceStatus::Stopping => "Stopping",
+            ServiceStatus::Failed(_) => "Error",
+            ServiceStatus::Idle => "Idle",
+        };
+
+        let dropped = service.dropped_events_count();
 
         h_flex()
             .w_full()
@@ -87,7 +102,7 @@ impl Render for StatusBar {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(status_color)
-                            .child(if is_running { "Running" } else { "Idle" }),
+                            .child(SharedString::from(status_text.to_owned())),
                     )
                     .child(div().text_xs().text_color(cx.theme().border).child("|"))
                     .child(
@@ -110,6 +125,24 @@ impl Render for StatusBar {
                             .text_color(cx.theme().info)
                             .child(SharedString::from(traffic_str)),
                     ),
+            )
+            .child(
+                h_flex().gap_2().items_center()
+                    .children(if dropped > 0 { Some(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().warning)
+                            .child(SharedString::from(format!("⚠ {} dropped", dropped)))
+                    ) } else { None })
+                    .children(if let Some(ref err) = service.last_error {
+                        Some(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().danger)
+                                .truncate()
+                                .child(SharedString::from(err.clone()))
+                        )
+                    } else { None })
             )
     }
 }

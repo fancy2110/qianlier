@@ -8,7 +8,7 @@ use settings::DaoSettings;
 
 use crate::{
     model::traffic::TrafficStore,
-    service::{NetworkMode, Service},
+    service::{NetworkMode, Service, ServiceStatus},
 };
 
 #[derive(Debug, Clone)]
@@ -37,14 +37,18 @@ impl ToolBar {
             this.current_mode = DaoSettings::global(cx).network_mode;
             cx.notify();
         });
+        let service_sub = cx.observe_global::<Service>(|this: &mut ToolBar, cx| {
+            this.is_running = matches!(Service::global(cx).status(), ServiceStatus::Running);
+            cx.notify();
+        });
 
         Self {
             focus_handle: cx.focus_handle(),
-            is_running: false,
+            is_running: matches!(Service::global(cx).status(), ServiceStatus::Running),
             current_mode: DaoSettings::global(cx).network_mode,
             search_text: String::new(),
             search_focus_handle: cx.focus_handle(),
-            _subscriptions: vec![dao_sub],
+            _subscriptions: vec![dao_sub, service_sub],
         }
     }
 
@@ -55,14 +59,14 @@ impl ToolBar {
 
     fn on_start(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         Service::connect(cx);
-        self.is_running = true;
+        self.is_running = matches!(Service::global(cx).status(), ServiceStatus::Running);
         cx.emit(ToolBarEvent::Start);
         cx.notify();
     }
 
     fn on_stop(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         Service::disconnect(cx);
-        self.is_running = false;
+        self.is_running = matches!(Service::global(cx).status(), ServiceStatus::Running);
         cx.emit(ToolBarEvent::Stop);
         cx.notify();
     }
@@ -120,10 +124,14 @@ impl ToolBar {
 
 impl Render for ToolBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dot_color = if self.is_running {
-            cx.theme().success
-        } else {
-            cx.theme().muted_foreground
+        let service_status = Service::global(cx).status().clone();
+        self.is_running = matches!(service_status, ServiceStatus::Running);
+        let (dot_color, status_suffix) = match service_status {
+            ServiceStatus::Running => (cx.theme().success, ""),
+            ServiceStatus::Starting => (cx.theme().warning, "Starting"),
+            ServiceStatus::Stopping => (cx.theme().warning, "Stopping"),
+            ServiceStatus::Failed(_) => (cx.theme().danger, "Failed"),
+            ServiceStatus::Idle => (cx.theme().muted_foreground, "Idle"),
         };
         let port = DaoSettings::global(cx).http_port.unwrap_or(8080);
         let mode_label = match self.current_mode {
@@ -144,31 +152,41 @@ impl Render for ToolBar {
             .border_color(cx.theme().border)
             .bg(cx.theme().background)
             .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py(px(4.))
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().secondary)
-                    .child(div().size(px(7.)).rounded_full().bg(dot_color))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .child(SharedString::from(mode_label)),
-                    )
-                    .child(
+                {
+                    let mut status_group = h_flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py(px(4.))
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().secondary)
+                        .child(div().size(px(7.)).rounded_full().bg(dot_color))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .child(SharedString::from(mode_label)),
+                        );
+                    if !status_suffix.is_empty() {
+                        status_group = status_group.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(SharedString::from(status_suffix)),
+                        );
+                    }
+                    status_group.child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(SharedString::from(format!(":{}", port))),
-                    ),
+                    )
+                },
             )
             .child(
                 Button::new("toolbar-start")
                     .small()
-                    .child("Start")
+                    .child(if self.is_running { "Restart" } else { "Start" })
                     .on_click(cx.listener(Self::on_start))
                     .into_any_element(),
             )
