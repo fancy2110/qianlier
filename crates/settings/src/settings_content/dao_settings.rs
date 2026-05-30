@@ -131,6 +131,11 @@ pub struct DaoSettings {
     // --- No Caching ---
     /// Enable no-caching mode (strips cache headers) (default: false)
     pub no_cache_enabled: bool,
+
+    // --- Full Persistence ---
+    /// Enable full body persistence (default: false)
+    /// When enabled, request/response bodies are stored separately
+    pub full_persistence: bool,
 }
 
 impl Default for DaoSettings {
@@ -177,6 +182,7 @@ impl Default for DaoSettings {
             throttle_profile: "No Limit".to_string(),
 
             no_cache_enabled: false,
+            full_persistence: false,
         }
     }
 }

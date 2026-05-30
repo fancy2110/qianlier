@@ -246,8 +246,7 @@ impl Render for RequestTab {
 
         let html = match &self.viewer {
             Some(v)
-                if matches!(v.auto_detected(), ContentType::Html)
-                    && mode == ViewerMode::Auto =>
+                if matches!(v.auto_detected(), ContentType::Html) && mode == ViewerMode::Auto =>
             {
                 match v.formatted() {
                     FormattedContent::Html { raw, .. } => Some(raw.clone()),

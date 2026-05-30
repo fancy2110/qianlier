@@ -70,6 +70,7 @@ base64.workspace = true
 chrono.workspace = true
 regex.workspace = true
 uuid = {workspace = true, features = ["v4"]}
+util.workspace = true
 
 # Cache
 lru.workspace = true

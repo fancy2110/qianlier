@@ -14,7 +14,7 @@ use crate::{
         content::ContentPanel,
         session_list_panel::{TrafficPanel, TrafficPanelEvent},
         status_bar::StatusBar,
-        toolbar::{ToolBar, ToolBarEvent},
+        toolbar::ToolBar,
     },
 };
 /// App主页, 包含整个App的主要框架
@@ -35,7 +35,6 @@ impl Home {
         cx: &mut Context<Self>,
     ) -> Self {
         let title_bar = cx.new(|cx| AppTitleBar::new(title, window, cx));
-
         let toolbar = cx.new(|cx| ToolBar::new(window, cx));
         let session_panel = TrafficPanel::view(window, cx);
         let status_bar = StatusBar::view(window, cx);
@@ -50,37 +49,12 @@ impl Home {
                         panel.set_record(record, cx);
                     });
                 }
-                TrafficPanelEvent::Cleared => {
-                    content_panel.update(cx, |panel, cx| {
-                        panel.clear_record(cx);
-                    });
-                }
+                TrafficPanelEvent::Cleared => { /* content already reads from store */ }
             }
         });
 
-        let toolbar_subscription = cx.subscribe(&toolbar, {
-            let session_panel = session_panel.clone();
-            let content_panel = content_panel.clone();
-            move |_this, _emitter, event: &ToolBarEvent, cx| {
-                match event {
-                    ToolBarEvent::SearchChanged(query) => {
-                        let host = if query.is_empty() { None } else { Some(query.clone()) };
-                        session_panel.update(cx, |panel, cx| {
-                            panel.set_host_search(host, cx);
-                        });
-                    }
-                    ToolBarEvent::Clear => {
-                        session_panel.update(cx, |panel, cx| {
-                            panel.clear_selection(cx);
-                        });
-                        content_panel.update(cx, |panel, cx| {
-                            panel.clear_record(cx);
-                        });
-                    }
-                    _ => {}
-                }
-            }
-        });
+        // ToolBar events handled directly via TrafficStore/Service — no cross-panel wiring needed
+        let _toolbar_subscription = cx.subscribe(&toolbar, |_, _, _: &crate::ui::toolbar::ToolBarEvent, _| {});
 
         let focus_handle = cx.focus_handle();
         Self {
@@ -90,7 +64,7 @@ impl Home {
             content_panel,
             status_bar,
             focus_handle,
-            _subscriptions: vec![session_subscription, toolbar_subscription],
+            _subscriptions: vec![session_subscription, _toolbar_subscription],
         }
     }
 

@@ -108,13 +108,6 @@ impl Render for StatusBar {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(cx.theme().info)
-                            .child(SharedString::from(format!("Proxy :{}", http_port))),
-                    )
-                    .child(div().text_xs().text_color(cx.theme().border).child("|"))
-                    .child(
-                        div()
-                            .text_xs()
                             .text_color(cx.theme().foreground)
                             .child(count_str),
                     )

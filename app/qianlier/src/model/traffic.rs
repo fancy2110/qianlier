@@ -8,6 +8,7 @@ use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
 
 use crate::service::Service;
+use settings::NetworkMode;
 
 /// 通用原始流量记录（Pcap/VPN 共用）
 #[derive(Debug, Clone)]
@@ -239,6 +240,24 @@ impl TrafficFilter {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ViewMode {
+    Tree,
+    List,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContextMenuState {
+    pub record_id: String,
+    pub position: gpui::Point<gpui::Pixels>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TreeHost {
+    pub host: String,
+    pub records: Vec<Rc<TrafficRecord>>,
+}
+
 /// 为 TrafficRecord 生成稳定的标识字符串，用于树节点 ID
 pub fn record_stable_id(record: &TrafficRecord) -> String {
     match record.as_proxy() {
@@ -269,6 +288,13 @@ pub struct TrafficStore {
     persist_path: std::path::PathBuf,
     dirty: bool,
     pub focus_host: Option<String>,
+    pub selected_id: Option<String>,
+    pub filter: TrafficFilter,
+    pub view_mode: ViewMode,
+    pub mode: NetworkMode,
+    pub running: bool,
+    pub active_tab: usize,
+    pub context_menu: Option<ContextMenuState>,
 }
 
 impl Global for TrafficStore {}
@@ -287,6 +313,13 @@ impl TrafficStore {
             persist_path: path,
             dirty: false,
             focus_host: None,
+            selected_id: None,
+            filter: TrafficFilter::default(),
+            view_mode: ViewMode::Tree,
+            mode: NetworkMode::Proxy,
+            running: false,
+            active_tab: 0,
+            context_menu: None,
         };
 
         cx.set_global::<TrafficStore>(store);
@@ -481,6 +514,8 @@ impl TrafficStore {
 
     pub fn clear(&mut self) {
         self.records.clear();
+        self.selected_id = None;
+        self.filter = TrafficFilter::default();
         self.dirty = true;
     }
 
@@ -494,6 +529,79 @@ impl TrafficStore {
         for record in records {
             self.records.push(Rc::new(TrafficRecord::Proxy(record)));
         }
+        self.selected_id = None;
+        self.dirty = true;
+    }
+
+    pub fn selected_record(&self) -> Option<Rc<TrafficRecord>> {
+        self.selected_id
+            .as_ref()
+            .and_then(|id| {
+                self.records.iter().find(|r| match r.as_ref() {
+                    TrafficRecord::Proxy(p) => &p.id == id,
+                    _ => false,
+                })
+            })
+            .cloned()
+    }
+
+    pub fn filtered_records(&self) -> Vec<Rc<TrafficRecord>> {
+        self.filter.apply_to_records(&self.records)
+    }
+
+    pub fn build_tree_data(&self, records: &[Rc<TrafficRecord>]) -> Vec<TreeHost> {
+        let mut host_map: std::collections::BTreeMap<String, Vec<Rc<TrafficRecord>>> =
+            std::collections::BTreeMap::new();
+        for record in records {
+            let host = record.host().unwrap_or("unknown").to_string();
+            host_map.entry(host).or_default().push(record.clone());
+        }
+        host_map
+            .into_iter()
+            .map(|(host, records)| TreeHost { host, records })
+            .collect()
+    }
+
+    pub fn select(&mut self, id: Option<String>) {
+        self.selected_id = id;
+    }
+
+    pub fn set_filter_status(&mut self, code: Option<u16>) {
+        self.filter.status_filter = code;
+    }
+
+    pub fn set_filter_tls(&mut self, tls: Option<bool>) {
+        self.filter.tls_filter = tls;
+    }
+
+    pub fn set_filter_search(&mut self, query: Option<String>) {
+        self.filter.search = query;
+    }
+
+    pub fn set_view(&mut self, mode: ViewMode) {
+        self.view_mode = mode;
+    }
+
+    pub fn set_mode(&mut self, mode: NetworkMode) {
+        self.mode = mode;
+    }
+
+    pub fn toggle_running(&mut self) {
+        self.running = !self.running;
+    }
+
+    pub fn stop(&mut self) {
+        self.running = false;
+    }
+
+    pub fn set_active_tab(&mut self, idx: usize) {
+        self.active_tab = idx;
+    }
+
+    pub fn clear_all(&mut self) {
+        self.records.clear();
+        self.selected_id = None;
+        self.filter = TrafficFilter::default();
         self.dirty = true;
     }
 }

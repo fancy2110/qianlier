@@ -91,12 +91,12 @@ pub fn export_har(entries: &[&TrafficRecord]) -> Result<String, anyhow::Error> {
         let timing = &rec.timing;
 
         let req_headers: Vec<HarHeader> = rec.request.headers.iter().flat_map(|(k, vs)| vs.iter().map(move |v| HarHeader {
-            name: k.clone(), value: v.clone(),
+            name: k.clone(), value: util::redact::redact_header(k, v),
         })).collect();
 
         let resp_headers: Vec<HarHeader> = rec.response.as_ref().map(|resp| {
             resp.headers.iter().flat_map(|(k, vs)| vs.iter().map(move |v| HarHeader {
-                name: k.clone(), value: v.clone(),
+                name: k.clone(), value: util::redact::redact_header(k, v),
             })).collect()
         }).unwrap_or_default();
 

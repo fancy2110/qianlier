@@ -73,8 +73,9 @@ impl PcapService {
                     CaptureContext::Live(live) => {
                         self.capture_running.store(true, Ordering::SeqCst);
                         let traffic_tx = self.traffic_tx.clone();
+                        let cancel = Arc::new(AtomicBool::new(false));
                         let handle = thread::spawn(move || {
-                            capture_loop_live(live, traffic_tx);
+                            capture_loop_live(live, traffic_tx, cancel);
                         });
                         let mut guard = self.capture_handle.lock().map_err(|err| {
                             anyhow::anyhow!("Failed to lock capture handle: {}", err)
@@ -257,17 +258,23 @@ fn pcap_key(dev: &DeviceInfo) -> String {
 fn capture_loop_live(
     mut live: crate::service::capture_context::Live,
     traffic_tx: broadcast::Sender<TrafficRecord>,
+    cancel: Arc<AtomicBool>,
 ) {
     loop {
+        if cancel.load(Ordering::SeqCst) {
+            info!("Live capture cancelled");
+            break;
+        }
         match live.cap.next_packet() {
             Ok(packet) => {
                 debug!("Captured packet: {} bytes from device", packet.data.len());
+                let (source, destination, protocol, size) = parse_packet_info(&packet.data);
                 let record = TrafficRecord::Pcap(RawTraffic {
                     timestamp: chrono::Utc::now(),
-                    source: String::new(),
-                    destination: String::new(),
-                    protocol: "TCP".into(),
-                    size: packet.data.len() as u64,
+                    source,
+                    destination,
+                    protocol,
+                    size,
                     metadata: std::collections::HashMap::new(),
                 });
                 let _ = traffic_tx.send(record);
@@ -298,12 +305,13 @@ fn capture_loop_offline(
                     packet_count,
                     packet.data.len()
                 );
+                let (source, destination, protocol, size) = parse_packet_info(&packet.data);
                 let record = TrafficRecord::Pcap(RawTraffic {
                     timestamp: chrono::Utc::now(),
-                    source: String::new(),
-                    destination: String::new(),
-                    protocol: "TCP".into(),
-                    size: packet.data.len() as u64,
+                    source,
+                    destination,
+                    protocol,
+                    size,
                     metadata: std::collections::HashMap::new(),
                 });
                 let _ = traffic_tx.send(record);
@@ -328,3 +336,97 @@ fn capture_loop_offline(
 }
 
 define_agent!(mode: settings::NetworkMode::Pcap, factory: factory_pcap);
+
+/// Parse Ethernet/IP/TCP/UDP packet headers to extract source, destination, protocol, and size.
+/// Falls back gracefully on parse errors — returns empty strings for unparseable fields.
+fn parse_packet_info(data: &[u8]) -> (String, String, String, u64) {
+    // Minimum ethernet frame is 14 bytes
+    if data.len() < 14 {
+        return (String::new(), String::new(), "RAW".into(), data.len() as u64);
+    }
+
+    // Check EtherType at bytes 12-13
+    let ethertype = u16::from_be_bytes([data[12], data[13]]);
+    let ip_start = 14;
+
+    match ethertype {
+        0x0800 => {
+            // IPv4
+            if data.len() < ip_start + 20 {
+                return (String::new(), String::new(), "IPv4".into(), data.len() as u64);
+            }
+            let src = format!(
+                "{}.{}.{}.{}",
+                data[ip_start + 12],
+                data[ip_start + 13],
+                data[ip_start + 14],
+                data[ip_start + 15]
+            );
+            let dst = format!(
+                "{}.{}.{}.{}",
+                data[ip_start + 16],
+                data[ip_start + 17],
+                data[ip_start + 18],
+                data[ip_start + 19]
+            );
+            let protocol = data[ip_start + 9];
+            let ihl = ((data[ip_start] & 0x0F) * 4) as usize;
+            let layer4_start = ip_start + ihl;
+
+            let proto_name = match protocol {
+                1 => "ICMP",
+                6 => "TCP",
+                17 => "UDP",
+                _ => "IPv4",
+            };
+
+            if data.len() < layer4_start + 4 {
+                return (src, dst, proto_name.into(), data.len() as u64);
+            }
+
+            // For TCP/UDP, we could extract ports here but keep it simple
+            (src, dst, proto_name.into(), data.len() as u64)
+        }
+        0x86DD => {
+            // IPv6
+            if data.len() < ip_start + 40 {
+                return (String::new(), String::new(), "IPv6".into(), data.len() as u64);
+            }
+            let src = format!(
+                "{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}",
+                data[ip_start + 8], data[ip_start + 9],
+                data[ip_start + 10], data[ip_start + 11],
+                data[ip_start + 12], data[ip_start + 13],
+                data[ip_start + 14], data[ip_start + 15],
+                data[ip_start + 16], data[ip_start + 17],
+                data[ip_start + 18], data[ip_start + 19],
+                data[ip_start + 20], data[ip_start + 21],
+                data[ip_start + 22], data[ip_start + 23],
+            );
+            let dst = format!(
+                "{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}",
+                data[ip_start + 24], data[ip_start + 25],
+                data[ip_start + 26], data[ip_start + 27],
+                data[ip_start + 28], data[ip_start + 29],
+                data[ip_start + 30], data[ip_start + 31],
+                data[ip_start + 32], data[ip_start + 33],
+                data[ip_start + 34], data[ip_start + 35],
+                data[ip_start + 36], data[ip_start + 37],
+                data[ip_start + 38], data[ip_start + 39],
+            );
+            let next_header = data[ip_start + 6];
+            let proto_name = match next_header {
+                6 => "TCP",
+                17 => "UDP",
+                58 => "ICMPv6",
+                _ => "IPv6",
+            };
+            (src, dst, proto_name.into(), data.len() as u64)
+        }
+        0x0806 => {
+            // ARP
+            (String::new(), String::new(), "ARP".into(), data.len() as u64)
+        }
+        _ => (String::new(), String::new(), "L2".into(), data.len() as u64),
+    }
+}

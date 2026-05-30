@@ -2,9 +2,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    div, point, prelude::FluentBuilder, px, App, AppContext, ClickEvent, Context, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Render, SharedString, Styled, Subscription, Window,
+    div, point, prelude::FluentBuilder, px, App, AppContext, ClickEvent, ClipboardItem, Context,
+    Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Render, SharedString, Styled,
+    Subscription, Window,
 };
 use gpui_component::{
     button::Button,
@@ -16,23 +17,17 @@ use gpui_component::{
 use icons::IconName;
 
 use crate::{
-    model::traffic::{TrafficFilter, TrafficRecord, record_stable_id},
     model::traffic::TrafficStore,
+    model::traffic::{record_stable_id, TrafficRecord, ViewMode},
+    ui::feedback,
     ui::session_list::TrafficList,
 };
-use settings::DaoSettings;
 use tracing::{error, info};
 
 #[derive(Debug, Clone)]
 pub enum TrafficPanelEvent {
     Selected(Rc<TrafficRecord>),
     Cleared,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum ViewMode {
-    Tree,
-    List,
 }
 
 pub struct TrafficPanel {
@@ -44,11 +39,6 @@ pub struct TrafficPanel {
     records: Vec<Rc<TrafficRecord>>,
     id_to_index: HashMap<String, usize>,
     record_list: Entity<ListState<TrafficList>>,
-    selected_record: Option<Rc<TrafficRecord>>,
-    view_mode: ViewMode,
-    status_filter: Option<u16>,
-    host_search: Option<String>,
-    tls_filter: Option<bool>,
     context_menu_pos: Option<Point<Pixels>>,
     context_menu_record: Option<Rc<TrafficRecord>>,
     _subscriptions: Vec<Subscription>,
@@ -91,11 +81,6 @@ impl TrafficPanel {
             id_to_index,
             focus_handle: cx.focus_handle(),
             record_list,
-            selected_record: None,
-            view_mode: ViewMode::Tree,
-            status_filter: None,
-            host_search: None,
-            tls_filter: None,
             context_menu_pos: None,
             context_menu_record: None,
             _subscriptions: subscriptions,
@@ -172,9 +157,7 @@ impl TrafficPanel {
             .collect()
     }
 
-    fn build_path_tree(
-        records: &[(String, Rc<TrafficRecord>)],
-    ) -> Vec<TreeItem> {
+    fn build_path_tree(records: &[(String, Rc<TrafficRecord>)]) -> Vec<TreeItem> {
         let mut root_children: std::collections::BTreeMap<String, PathTreeNode> =
             std::collections::BTreeMap::new();
 
@@ -190,7 +173,8 @@ impl TrafficPanel {
                 let node = root_children
                     .entry("/".to_string())
                     .or_insert_with(PathTreeNode::new);
-                node.leaves.push((stable_id.clone(), record.title().to_string()));
+                node.leaves
+                    .push((stable_id.clone(), record.title().to_string()));
                 continue;
             }
 
@@ -201,7 +185,8 @@ impl TrafficPanel {
                     let node = current
                         .entry(seg.to_string())
                         .or_insert_with(PathTreeNode::new);
-                    node.leaves.push((stable_id.clone(), record.title().to_string()));
+                    node.leaves
+                        .push((stable_id.clone(), record.title().to_string()));
                 } else {
                     current = &mut current
                         .entry(seg.to_string())
@@ -267,18 +252,19 @@ fn build_tree_items_from_node(
 
 impl TrafficPanel {
     fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
-        self.view_mode = mode;
+        TrafficStore::global_mut(cx).set_view(mode);
         cx.notify();
     }
 
     pub fn set_host_search(&mut self, host: Option<String>, cx: &mut Context<Self>) {
-        self.host_search = host;
+        TrafficStore::global_mut(cx).set_filter_search(host);
         self.rebuild_items(cx);
         cx.notify();
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        if self.selected_record.take().is_some() {
+        let mut store = TrafficStore::global_mut(cx);
+        if store.selected_id.take().is_some() {
             cx.emit(TrafficPanelEvent::Cleared);
         }
         cx.notify();
@@ -298,13 +284,14 @@ impl Render for TrafficPanel {
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
         let view = cx.entity();
-        let view_mode = self.view_mode;
+        let view_mode = TrafficStore::global(cx).view_mode;
+        let selected_record = TrafficStore::global(cx).selected_record();
 
         v_flex()
             .track_focus(&self.focus_handle)
             .size_full()
             .on_mouse_down(MouseButton::Right, {
-                let selected = self.selected_record.clone();
+                let selected = selected_record;
                 cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
                     if let Some(ref rec) = selected {
                         this.show_context_menu(rec.clone(), point(px(120.), px(40.)), cx);
@@ -312,6 +299,7 @@ impl Render for TrafficPanel {
                 })
             })
             .child(self.render_sidebar_header(cx))
+            .child(self.render_search(cx))
             .child(self.render_filter_bar(cx))
             .child(self.render_view_toggle(cx))
             .child(match view_mode {
@@ -322,13 +310,14 @@ impl Render for TrafficPanel {
                     .render_sequence_view(view.clone(), cx)
                     .into_any_element(),
             })
-            .child(self.render_sidebar_footer(cx))
             .child(self.render_context_menu(cx))
     }
 }
 
 impl TrafficPanel {
     fn render_sidebar_header(&self, cx: &Context<Self>) -> impl IntoElement {
+        let store = TrafficStore::global(cx);
+        let count = store.records().len();
         h_flex()
             .items_center()
             .justify_between()
@@ -344,65 +333,117 @@ impl TrafficPanel {
                     .child("REQUESTS"),
             )
             .child(
-                div()
-                    .text_xs()
-                    .px_2()
-                    .py(px(1.))
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().secondary)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(SharedString::from(format!("{}", self.records.len()))),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .px_2()
+                            .py(px(1.))
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().secondary)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(SharedString::from(format!("{}", count))),
+                    )
+                    .child(
+                        Button::new("clear-all")
+                            .small()
+                            .child("✕ Clear")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                TrafficStore::global_mut(cx).clear_all();
+                                this.rebuild_from_records(Vec::new(), cx);
+                                cx.emit(TrafficPanelEvent::Cleared);
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
-    fn render_sidebar_footer(&self, cx: &Context<Self>) -> impl IntoElement {
-        let port = DaoSettings::global(cx).http_port.unwrap_or(8080);
-        let total_size: u64 = self.records.iter().filter_map(|r| r.response_size()).sum();
-        let traffic = format_size(total_size);
+    fn render_search(&self, cx: &Context<Self>) -> impl IntoElement {
+        let store = TrafficStore::global(cx);
+        let search_value = store.filter.search.clone().unwrap_or_default();
+        let has_search = !search_value.is_empty();
+        let search_focus = self.focus_handle.clone();
+
         h_flex()
-            .items_center()
-            .gap_2()
-            .px_3()
+            .px_1()
             .py_1()
-            .border_t_1()
+            .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(SharedString::from(format!("Proxy :{}", port))),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("|"),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(SharedString::from(format!(
-                        "{} requests",
-                        self.records.len()
-                    ))),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("|"),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(SharedString::from(traffic)),
+                h_flex()
+                    .w_full()
+                    .h(px(28.))
+                    .mx(px(7.))
+                    .px_2()
+                    .items_center()
+                    .gap_1()
+                    .bg(cx.theme().muted)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius)
+                    .track_focus(&search_focus)
+                    .on_key_down(cx.listener(
+                        move |this, event: &KeyDownEvent, _window, cx| {
+                            let store = TrafficStore::global_mut(cx);
+                            let mut text = store.filter.search.clone().unwrap_or_default();
+                            match event.keystroke.key.as_str() {
+                                "backspace" => { text.pop(); }
+                                "escape" => { text.clear(); }
+                                _ => {
+                                    if let Some(ref ch) = event.keystroke.key_char {
+                                        if !ch.is_empty() { text.push_str(ch); }
+                                    }
+                                }
+                            }
+                            let query = if text.is_empty() { None } else { Some(text) };
+                            store.set_filter_search(query);
+                            this.rebuild_items(cx);
+                            cx.notify();
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("⌕"),
+                    )
+                    .child(if has_search {
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(cx.theme().foreground)
+                            .child(SharedString::from(search_value))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Filter host, path, status...")
+                            .into_any_element()
+                    })
+                    .child(if has_search {
+                        Button::new("search-clear")
+                            .small()
+                            .child("✕")
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, _window, cx| {
+                                    TrafficStore::global_mut(cx).set_filter_search(None);
+                                    this.rebuild_items(cx);
+                                    cx.notify();
+                                },
+                            ))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }),
             )
     }
 
     fn render_filter_bar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let filter = self.status_filter;
+        let filter = TrafficStore::global(cx).filter.status_filter;
         let filter_chips: Vec<_> = [
             (None, "All"),
             (Some(200), "2xx"),
@@ -415,6 +456,7 @@ impl TrafficPanel {
             let active = filter == *code;
             let code = *code;
             let mut chip = Button::new(SharedString::from(*label))
+                .label(*label)
                 .px_2()
                 .py(px(1.))
                 .text_xs()
@@ -430,7 +472,7 @@ impl TrafficPanel {
                     .font_weight(FontWeight::NORMAL);
             }
             chip.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                this.status_filter = code;
+                TrafficStore::global_mut(cx).set_filter_status(code);
                 this.rebuild_items(cx);
                 cx.notify();
             }))
@@ -444,14 +486,14 @@ impl TrafficPanel {
 
         // HTTPS filter
         {
-            let active = self.tls_filter == Some(true);
+            let tls_active = TrafficStore::global(cx).filter.tls_filter == Some(true);
             let mut chip = Button::new("filter-https")
                 .px_2()
                 .py(px(1.))
                 .text_xs()
                 .rounded(cx.theme().radius)
                 .child("HTTPS");
-            if active {
+            if tls_active {
                 chip = chip
                     .bg(cx.theme().accent)
                     .text_color(cx.theme().foreground)
@@ -463,11 +505,14 @@ impl TrafficPanel {
             }
             children.push(
                 chip.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                    this.tls_filter = if this.tls_filter == Some(true) {
+                    let store = TrafficStore::global_mut(cx);
+                    let current = store.filter.tls_filter;
+                    store.set_filter_tls(if current == Some(true) {
                         None
                     } else {
                         Some(true)
-                    };
+                    });
+                    drop(store);
                     this.rebuild_items(cx);
                     cx.notify();
                 }))
@@ -475,7 +520,8 @@ impl TrafficPanel {
             );
         }
 
-        if let Some(ref host) = self.host_search {
+        let host_search = TrafficStore::global(cx).filter.search.clone();
+        if let Some(ref host) = host_search {
             let h = host.clone();
             children.push(
                 h_flex()
@@ -496,7 +542,7 @@ impl TrafficPanel {
                             .small()
                             .child("✕")
                             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.host_search = None;
+                                TrafficStore::global_mut(cx).set_filter_search(None);
                                 this.rebuild_items(cx);
                                 cx.notify();
                             })),
@@ -556,8 +602,11 @@ impl TrafficPanel {
                         .small()
                         .icon(IconName::Copy)
                         .child(div().text_xs().child("Copy URL"))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            let _ = crate::util::clipboard::copy_url(&r1);
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            if let Some(url) = crate::util::clipboard::copy_url(&r1) {
+                                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                                feedback::success(window, cx, SharedString::from("URL copied to clipboard"));
+                            }
                             this.dismiss_context_menu(cx);
                         }))
                         .into_any_element(),
@@ -566,8 +615,11 @@ impl TrafficPanel {
                         .small()
                         .icon(IconName::Terminal)
                         .child(div().text_xs().child("Copy as cURL"))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            let _ = crate::util::clipboard::copy_as_curl(&r2);
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            if let Some(cmd) = crate::util::clipboard::copy_as_curl(&r2) {
+                                cx.write_to_clipboard(ClipboardItem::new_string(cmd));
+                                feedback::success(window, cx, SharedString::from("cURL command copied to clipboard"));
+                            }
                             this.dismiss_context_menu(cx);
                         }))
                         .into_any_element(),
@@ -578,7 +630,7 @@ impl TrafficPanel {
                         .child(div().text_xs().child("Focus Host"))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                             if let Some(ref h) = host {
-                                this.host_search = Some(h.clone());
+                                TrafficStore::global_mut(cx).set_filter_search(Some(h.clone()));
                                 this.rebuild_items(cx);
                             }
                             this.dismiss_context_menu(cx);
@@ -589,7 +641,7 @@ impl TrafficPanel {
                         .small()
                         .icon(IconName::Download)
                         .child(div().text_xs().child("Export as HAR"))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             let flat: Vec<&proxy::TrafficRecord> =
                                 this.records.iter().filter_map(|r| r.as_proxy()).collect();
                             if !flat.is_empty() {
@@ -597,6 +649,14 @@ impl TrafficPanel {
                                     Ok(har_json) => {
                                         let export_dir = paths::config_dir().join("exports");
                                         if let Err(e) = std::fs::create_dir_all(&export_dir) {
+                                            feedback::error(
+                                                window,
+                                                cx,
+                                                SharedString::from(format!(
+                                                    "HAR export failed: {}",
+                                                    e
+                                                )),
+                                            );
                                             error!("Failed to create HAR export dir: {}", e);
                                         } else {
                                             let timestamp =
@@ -604,16 +664,39 @@ impl TrafficPanel {
                                             let filename = format!("qianlier_{}.har", timestamp);
                                             let path = export_dir.join(&filename);
                                             if let Err(e) = std::fs::write(&path, &har_json) {
+                                                feedback::error(
+                                                    window,
+                                                    cx,
+                                                    SharedString::from(format!(
+                                                        "HAR export failed: {}",
+                                                        e
+                                                    )),
+                                                );
                                                 error!("Failed to save HAR: {}", e);
                                             } else {
+                                                feedback::success(
+                                                    window,
+                                                    cx,
+                                                    SharedString::from(format!(
+                                                        "HAR exported: {}",
+                                                        filename
+                                                    )),
+                                                );
                                                 info!("HAR exported to {:?}", path);
                                             }
                                         }
                                     }
                                     Err(e) => {
+                                        feedback::error(
+                                            window,
+                                            cx,
+                                            SharedString::from(format!("HAR export failed: {}", e)),
+                                        );
                                         error!("HAR export failed: {}", e);
                                     }
                                 }
+                            } else {
+                                feedback::error(window, cx, "No proxy records to export");
                             }
                             this.dismiss_context_menu(cx);
                         }))
@@ -624,17 +707,12 @@ impl TrafficPanel {
 
     fn rebuild_items(&mut self, cx: &mut Context<Self>) {
         let store = TrafficStore::global(cx);
-        let filter = TrafficFilter {
-            status_filter: self.status_filter,
-            search: self.host_search.clone(),
-            tls_filter: self.tls_filter,
-        };
-        let all = filter.apply_to_records(store.records());
+        let all = store.filter.apply_to_records(store.records());
         self.rebuild_from_records(all, cx);
     }
 
     fn rebuild_from_records(&mut self, records: Vec<Rc<TrafficRecord>>, cx: &mut Context<Self>) {
-        let selected_id = self.selected_record.as_ref().map(|record| record_stable_id(record));
+        let selected_id = TrafficStore::global(cx).selected_id.clone();
         let id_to_index: HashMap<String, usize> = records
             .iter()
             .enumerate()
@@ -648,16 +726,12 @@ impl TrafficPanel {
         self.items = items;
         self.sequence_items = sequence_items;
 
-        if let Some(selected_id) = selected_id {
-            self.selected_record = self
-                .id_to_index
-                .get(&selected_id)
-                .and_then(|index| self.records.get(*index))
-                .cloned();
-
-            if self.selected_record.is_none() {
-                cx.emit(TrafficPanelEvent::Cleared);
-            }
+        let selection_still_valid = selected_id
+            .as_ref()
+            .and_then(|id| self.id_to_index.get(id))
+            .is_some();
+        if !selection_still_valid {
+            cx.emit(TrafficPanelEvent::Cleared);
         }
 
         self.tree_state.update(cx, |state, cx| {
@@ -681,7 +755,7 @@ impl TrafficPanel {
     }
 
     fn view_button(&self, label: &str, mode: ViewMode, cx: &Context<Self>) -> gpui::AnyElement {
-        let is_active = self.view_mode == mode;
+        let is_active = TrafficStore::global(cx).view_mode == mode;
         let id = if label == "Tree" {
             "view-toggle-tree"
         } else {
@@ -748,8 +822,8 @@ impl TrafficPanel {
                         let record_idx = stable_id.and_then(|id| this.id_to_index.get(id));
                         let record = record_idx.and_then(|&i| this.records.get(i));
 
-                        let is_selected = match (&this.selected_record, record) {
-                            (Some(sel), Some(rec)) => Rc::ptr_eq(sel, rec),
+                        let is_selected = match (&TrafficStore::global(cx).selected_record(), record) {
+                            (Some(sel), Some(rec)) => Rc::ptr_eq(&sel, rec),
                             _ => false,
                         };
 
@@ -770,7 +844,7 @@ impl TrafficPanel {
                         let method_color = match method.as_str() {
                             "GET" => cx.theme().info,
                             "POST" => cx.theme().success,
-                            "DELETE" => cx.theme().danger,
+                            "DEL" => cx.theme().danger,
                             "PUT" | "PATCH" => cx.theme().warning,
                             _ => cx.theme().muted_foreground,
                         };
@@ -856,7 +930,7 @@ impl TrafficPanel {
                                 let record = record.cloned();
                                 cx.listener(move |this, _: &ClickEvent, _window, cx| {
                                     if let Some(ref r) = record {
-                                        this.selected_record = Some(r.clone());
+                                        TrafficStore::global_mut(cx).select(Some(record_stable_id(r)));
                                         cx.emit(TrafficPanelEvent::Selected(r.clone()));
                                     }
                                 })
@@ -879,8 +953,8 @@ impl TrafficPanel {
                         let stable_id = item.id.strip_prefix("record_");
                         let record_idx = stable_id.and_then(|id| this.id_to_index.get(id));
                         let record = record_idx.and_then(|&i| this.records.get(i));
-                        let is_selected = match (&this.selected_record, record) {
-                            (Some(sel), Some(rec)) => Rc::ptr_eq(sel, rec),
+                        let is_selected = match (&TrafficStore::global(cx).selected_record(), record) {
+                            (Some(sel), Some(rec)) => Rc::ptr_eq(&sel, rec),
                             _ => false,
                         };
 
@@ -1002,7 +1076,7 @@ impl TrafficPanel {
                             let record = record.cloned();
                             cx.listener(move |this, _: &ClickEvent, _window, cx| {
                                 if let Some(ref r) = record {
-                                    this.selected_record = Some(r.clone());
+                                    TrafficStore::global_mut(cx).select(Some(record_stable_id(r)));
                                     cx.emit(TrafficPanelEvent::Selected(r.clone()));
                                 }
                             })
@@ -1013,16 +1087,6 @@ impl TrafficPanel {
             .border_b_1()
             .border_color(cx.theme().border),
         )
-    }
-}
-
-fn format_size(bytes: u64) -> String {
-    if bytes >= 1_048_576 {
-        format!("{:.1}MB", bytes as f64 / 1_048_576.0)
-    } else if bytes >= 1024 {
-        format!("{:.1}KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{}B", bytes)
     }
 }
 

@@ -1,10 +1,13 @@
 use std::rc::Rc;
 
-use gpui::{self, div, px, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled, Window};
+use gpui::{
+    self, div, px, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight,
+    IntoElement, ParentElement, Render, SharedString, Styled, Window,
+};
 use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 
 use crate::model::traffic::TrafficRecord;
-use proxy::cookie::{parse_set_cookie, parse_cookie_header};
+use proxy::cookie::{parse_cookie_header, parse_set_cookie};
 
 pub(super) struct CookiePanel {
     focus_handle: FocusHandle,
@@ -13,7 +16,10 @@ pub(super) struct CookiePanel {
 
 impl CookiePanel {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { focus_handle: cx.focus_handle(), record: None }
+        Self {
+            focus_handle: cx.focus_handle(),
+            record: None,
+        }
     }
 
     pub fn view(window: &mut Window, cx: &mut App) -> Entity<Self> {
@@ -26,27 +32,58 @@ impl CookiePanel {
 }
 
 impl Focusable for CookiePanel {
-    fn focus_handle(&self, _: &App) -> FocusHandle { self.focus_handle.clone() }
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
 }
 
 fn section_header(title: &str, cx: &Context<CookiePanel>) -> impl IntoElement {
-    div().text_sm().font_weight(FontWeight::BOLD).text_color(cx.theme().foreground).child(SharedString::from(title.to_owned()))
+    div()
+        .text_sm()
+        .font_weight(FontWeight::BOLD)
+        .text_color(cx.theme().foreground)
+        .child(SharedString::from(title.to_owned()))
 }
 
 fn cookie_row(name: &str, value: &str, cx: &Context<CookiePanel>) -> impl IntoElement {
-    h_flex().gap_2().items_center().child(
-        div().text_xs().font_weight(FontWeight::MEDIUM).font_family("monospace").text_color(cx.theme().info).w(px(120.)).child(SharedString::from(name.to_owned()))
-    ).child(
-        div().text_xs().font_family("monospace").text_color(cx.theme().foreground).child(SharedString::from(value.to_owned()))
-    )
+    h_flex()
+        .gap_2()
+        .items_center()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .font_family("monospace")
+                .text_color(cx.theme().info)
+                .w(px(120.))
+                .child(SharedString::from(name.to_owned())),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_family("monospace")
+                .text_color(cx.theme().foreground)
+                .child(SharedString::from(value.to_owned())),
+        )
 }
 
 fn attr_row(label: &str, value: &str, cx: &Context<CookiePanel>) -> impl IntoElement {
-    h_flex().gap_2().items_center().child(
-        div().text_xs().text_color(cx.theme().muted_foreground).w(px(80.)).child(SharedString::from(label.to_owned()))
-    ).child(
-        div().text_xs().text_color(cx.theme().foreground).child(SharedString::from(value.to_owned()))
-    )
+    h_flex()
+        .gap_2()
+        .items_center()
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .w(px(80.))
+                .child(SharedString::from(label.to_owned())),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .child(SharedString::from(value.to_owned())),
+        )
 }
 
 impl Render for CookiePanel {
@@ -58,16 +95,19 @@ impl Render for CookiePanel {
             let req_headers = &r.request.headers;
             let resp_headers = r.response.as_ref().map(|resp| &resp.headers);
 
-            let request_cookies: Vec<_> = req_headers.iter()
+            let request_cookies: Vec<_> = req_headers
+                .iter()
                 .filter(|(k, _)| k.eq_ignore_ascii_case("cookie"))
                 .flat_map(|(_, values)| values.iter().flat_map(|v| parse_cookie_header(v)))
                 .collect();
 
-            let response_cookies: Vec<_> = resp_headers.iter()
-                .flat_map(|h| h.iter()
-                    .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
-                    .flat_map(|(_, values)| values.iter().flat_map(|v| parse_set_cookie(v)))
-                )
+            let response_cookies: Vec<_> = resp_headers
+                .iter()
+                .flat_map(|h| {
+                    h.iter()
+                        .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+                        .flat_map(|(_, values)| values.iter().flat_map(|v| parse_set_cookie(v)))
+                })
                 .collect();
 
             if !request_cookies.is_empty() {
@@ -93,7 +133,9 @@ impl Render for CookiePanel {
                         items.push(attr_row("Expires", expires, cx).into_any_element());
                     }
                     if let Some(max_age) = cookie.max_age {
-                        items.push(attr_row("Max-Age", &format!("{}s", max_age), cx).into_any_element());
+                        items.push(
+                            attr_row("Max-Age", &format!("{}s", max_age), cx).into_any_element(),
+                        );
                     }
                     let flags = format!(
                         "{}{}{}",
@@ -110,14 +152,20 @@ impl Render for CookiePanel {
 
             if request_cookies.is_empty() && response_cookies.is_empty() {
                 items.push(
-                    div().text_sm().text_color(cx.theme().muted_foreground).p_4()
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .p_4()
                         .child("No cookies found in this request/response.")
                         .into_any_element(),
                 );
             }
         } else {
             items.push(
-                div().text_sm().text_color(cx.theme().muted_foreground).p_4()
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .p_4()
                     .child("Select a record to view cookies.")
                     .into_any_element(),
             );

@@ -1,10 +1,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    self, App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
-    Render, Styled, Window, div,
+    self, div, App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement,
+    ParentElement, Render, Styled, Window,
 };
-use gpui_component::{ActiveTheme as _, v_flex};
+use gpui_component::{v_flex, ActiveTheme as _};
 
 use crate::model::traffic::TrafficRecord;
 

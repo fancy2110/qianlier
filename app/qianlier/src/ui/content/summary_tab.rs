@@ -123,7 +123,8 @@ fn headers_table(
         .flat_map(|(name, values)| {
             let n = SharedString::from(name.clone());
             values.iter().map(move |val| {
-                let v = SharedString::from(val.clone());
+                let display_value = util::redact::redact_header(name, val);
+                let v = SharedString::from(display_value);
                 h_flex()
                     .gap_4()
                     .items_center()
