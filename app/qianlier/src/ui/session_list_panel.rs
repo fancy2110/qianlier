@@ -1025,3 +1025,91 @@ fn format_size(bytes: u64) -> String {
         format!("{}B", bytes)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proxy_record(id: &str, host: &str, path: &str, duration_ms: u64) -> Rc<TrafficRecord> {
+        Rc::new(TrafficRecord::Proxy(proxy::TrafficRecord {
+            id: id.to_string(),
+            request: proxy::RequestRecord {
+                method: "GET".to_string(),
+                uri: format!("https://{}{}", host, path),
+                scheme: Some("https".to_string()),
+                host: Some(host.to_string()),
+                path: path.to_string(),
+                query: None,
+                headers: std::collections::HashMap::new(),
+                body: None,
+                content_type: None,
+                content_length: None,
+            },
+            response: Some(proxy::ResponseRecord {
+                status_code: 200,
+                status_text: String::new(),
+                headers: std::collections::HashMap::new(),
+                body: None,
+                content_type: None,
+                content_length: None,
+            }),
+            timing: proxy::TimingRecord {
+                start_time: 0,
+                dns_end: None,
+                connect_end: None,
+                tls_end: None,
+                request_time: None,
+                ttfb: None,
+                response_time: None,
+                end_time: None,
+                total_duration_ms: Some(duration_ms),
+            },
+            metadata: proxy::MetadataRecord {
+                client_addr: String::new(),
+                server_addr: String::new(),
+                tls_enabled: true,
+                tls_version: None,
+                cipher_suite: None,
+                http_version: "HTTP/1.1".to_string(),
+                tags: Vec::new(),
+                notes: None,
+            },
+        }))
+    }
+
+    fn collect_leaf_ids(items: &[TreeItem], ids: &mut Vec<String>) {
+        for item in items {
+            let id = item.id.to_string();
+            if id.starts_with("leaf_") {
+                ids.push(id);
+            }
+            collect_leaf_ids(&item.children, ids);
+        }
+    }
+
+    #[test]
+    fn tree_leaf_ids_resolve_to_records_after_sorting() {
+        let records = vec![
+            proxy_record("short", "api.example.test", "/v1/users", 10),
+            proxy_record("long", "api.example.test", "/v1/projects", 50),
+        ];
+        let id_to_index: HashMap<String, usize> = records
+            .iter()
+            .enumerate()
+            .map(|(index, record)| (record_stable_id(record), index))
+            .collect();
+
+        let items = TrafficPanel::build_items_from_records(&records, &id_to_index);
+        let mut leaf_ids = Vec::new();
+        collect_leaf_ids(&items, &mut leaf_ids);
+
+        assert_eq!(leaf_ids.len(), 2);
+        for leaf_id in leaf_ids {
+            let stable_id = leaf_id.trim_start_matches("leaf_");
+            let Some(record_index) = id_to_index.get(stable_id) else {
+                panic!("leaf id did not map to a record: {}", leaf_id);
+            };
+            assert_eq!(record_stable_id(&records[*record_index]), stable_id);
+        }
+    }
+}
