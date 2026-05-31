@@ -88,7 +88,7 @@ pub trait Settings: 'static + Send + Sync + Sized {
     // }
 
     #[track_caller]
-    fn try_get(cx: &App) -> Option<&Self>
+    fn try_get(_cx: &App) -> Option<&Self>
     where
         Self: Sized,
     {
@@ -100,7 +100,7 @@ pub trait Settings: 'static + Send + Sync + Sized {
     }
 
     #[track_caller]
-    fn try_read_global<R>(cx: &AsyncApp, f: impl FnOnce(&Self) -> R) -> Option<R>
+    fn try_read_global<R>(_cx: &AsyncApp, _f: impl FnOnce(&Self) -> R) -> Option<R>
     where
         Self: Sized,
     {
@@ -109,7 +109,7 @@ pub trait Settings: 'static + Send + Sync + Sized {
     }
 
     #[track_caller]
-    fn override_global(settings: Self, cx: &mut App)
+    fn override_global(_settings: Self, _cx: &mut App)
     where
         Self: Sized,
     {
@@ -241,7 +241,7 @@ impl SettingsStore {
     pub fn register_setting<T: Settings>(&mut self) {}
 
     fn load_settings_types(&mut self) {
-        for registered_setting in inventory::iter::<RegisteredSetting>() {
+        for _registered_setting in inventory::iter::<RegisteredSetting>() {
             // self.register_setting_internal(registered_setting);
         }
     }
@@ -471,7 +471,7 @@ impl SettingsStore {
         user_settings_content: &str,
         file: SettingsFile,
     ) -> (Option<SettingsContentType>, SettingsParseResult) {
-        let mut migration_status = MigrationStatus::NotNeeded;
+        let migration_status = MigrationStatus::NotNeeded;
         let (settings, parse_status) = if user_settings_content.is_empty() {
             fallible_options::parse_json("{}")
         } else {

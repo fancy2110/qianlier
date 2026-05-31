@@ -363,7 +363,16 @@ reversed_empty_ranges = "allow"
 single_range_in_vec_init = "allow"
 style = { level = "allow", priority = -1 }
 todo = "deny"
+too_many_arguments = "allow"
 type_complexity = "allow"
+unnecessary_filter_map = "allow"
+unnecessary_cast = "allow"
+vec_init_then_push = "allow"
+unnecessary_sort_by = "allow"
+empty_docs = "allow"
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(rust_analyzer)', 'cfg(http3)', 'cfg(perf_enabled)'] }
 
 [profile.dev]
 codegen-units = 16

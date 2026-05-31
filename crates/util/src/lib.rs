@@ -2,7 +2,6 @@
 use regex::Regex;
 #[cfg(target_os = "macos")]
 use std::sync::LazyLock;
-use tracing::{error, info};
 
 pub mod archive;
 pub mod command;
@@ -16,19 +15,12 @@ pub mod serde;
 pub mod shell;
 pub mod test;
 
-use anyhow::{Context as _, Result};
-use itertools::Either;
-use paths::PathExt;
-use std::path::PathBuf;
+use anyhow::Result;
 use std::{
     borrow::Cow,
-    cmp::{self, Ordering},
-    env,
-    ops::{AddAssign, Range, RangeInclusive},
+    cmp::{self},
+    ops::{Range, RangeInclusive},
     panic::Location,
-    pin::Pin,
-    task::{Context, Poll},
-    time::Instant,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -282,7 +274,7 @@ where
     }
 }
 
-fn log_error_with_caller<E>(caller: core::panic::Location<'_>, error: E, level: tracing::Level)
+fn log_error_with_caller<E>(caller: core::panic::Location<'_>, _error: E, _level: tracing::Level)
 where
     E: std::fmt::Debug,
 {
@@ -295,14 +287,14 @@ where
     let file = file.split_once("crates/");
     let target = file.as_ref().and_then(|(_, s)| s.split_once("/src/"));
 
-    let module_path = target.map(|(krate, module)| {
+    let _module_path = target.map(|(krate, module)| {
         if module.starts_with(krate) {
             module.trim_end_matches(".rs").replace('/', "::")
         } else {
             krate.to_owned() + "::" + &module.trim_end_matches(".rs").replace('/', "::")
         }
     });
-    let file = file.map(|(_, file)| format!("crates/{file}"));
+    let _file = file.map(|(_, file)| format!("crates/{file}"));
     // tracing::logger().log(
     //     &log::Record::builder()
     //         .target(module_path.as_deref().unwrap_or(""))

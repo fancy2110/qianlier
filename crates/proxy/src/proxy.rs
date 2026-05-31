@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 mod body;
 pub mod breakpoint;
 pub mod ca;

@@ -1,10 +1,7 @@
 mod assertions;
 mod marked_text;
 
-use std::{
-    ffi::OsStr,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 pub use assertions::*;

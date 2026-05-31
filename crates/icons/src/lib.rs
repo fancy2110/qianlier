@@ -1,7 +1,7 @@
 use anyhow::anyhow;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext, AssetSource, Context, Hsla, IntoElement, Radians, RenderOnce, Result,
+    App, AppContext, AssetSource, Hsla, IntoElement, Radians, RenderOnce, Result,
     SharedString, StyleRefinement, Styled, Svg, Transformation, Window, svg,
 };
 use gpui_component::Size;
