@@ -294,9 +294,11 @@ fn body_summary(body: &proxy::BodyRecord) -> String {
     use proxy::BodyContent;
     match &body.content {
         BodyContent::Text(t) => {
-            let limit = 131_072; // 128KB cap
+            let limit = 131_072; // 128KB cap in bytes
             if t.len() > limit {
-                format!("{}{}", &t[..limit], "… [truncated]")
+                // Use floor_char_boundary to avoid panicking on multi-byte UTF-8 boundary
+                let safe_boundary = t.floor_char_boundary(limit);
+                format!("{}{}", &t[..safe_boundary], "… [truncated]")
             } else {
                 t.clone()
             }
@@ -552,7 +554,9 @@ impl TrafficStore {
                             // Skip if > 256KB to avoid I/O spikes
                             continue;
                         }
-                        let _ = std::fs::write(&path, &json);
+                        if let Err(e) = std::fs::write(&path, &json) {
+                            warn!("Failed to persist body data for {}: {}", record.id, e);
+                        }
                     }
                     Err(e) => {
                         warn!("Failed to serialize body data for {}: {}", record.id, e);
