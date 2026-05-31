@@ -6,6 +6,7 @@ use crate::constants::RESPONSE_HEADER_SERVER;
 use crate::dns_spoof::DnsSpoofEngine;
 use crate::error::{ProxyError, ProxyResult};
 use crate::forwarder::{ForwardRequest, HttpsForwarder};
+use crate::map::MapEngine;
 use crate::no_cache::apply_no_caching;
 use crate::record::{
     current_timestamp_millis, BodyRecord, RequestRecord, ResponseRecord, TrafficRecord,
@@ -32,6 +33,7 @@ pub struct HttpMessageHandler {
     rewrite_engine: Arc<std::sync::Mutex<RewriteEngine>>,
     throttle_engine: Arc<std::sync::Mutex<ThrottleEngine>>,
     dns_engine: Arc<std::sync::Mutex<DnsSpoofEngine>>,
+    map_engine: Arc<std::sync::Mutex<MapEngine>>,
     no_cache_enabled: bool,
 }
 
@@ -50,6 +52,7 @@ impl HttpMessageHandler {
             rewrite_engine: Arc::new(std::sync::Mutex::new(RewriteEngine::new())),
             throttle_engine: Arc::new(std::sync::Mutex::new(ThrottleEngine::new())),
             dns_engine: Arc::new(std::sync::Mutex::new(DnsSpoofEngine::load())),
+            map_engine: Arc::new(std::sync::Mutex::new(MapEngine::load())),
             no_cache_enabled: false,
         }
     }
@@ -194,6 +197,7 @@ impl HttpMessageHandler {
             rewrite_engine: self.rewrite_engine.clone(),
             throttle_engine: self.throttle_engine.clone(),
             dns_engine: self.dns_engine.clone(),
+            map_engine: self.map_engine.clone(),
             no_cache_enabled: self.no_cache_enabled,
         }
     }
@@ -583,6 +587,7 @@ impl HttpMessageHandlerBuilder {
                 .throttle_engine
                 .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(ThrottleEngine::new()))),
             dns_engine: Arc::new(std::sync::Mutex::new(DnsSpoofEngine::load())),
+            map_engine: Arc::new(std::sync::Mutex::new(MapEngine::load())),
             no_cache_enabled: false,
         })
     }
