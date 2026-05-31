@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::{
     self, div, prelude::FluentBuilder as _, px, App, AppContext, Context, Entity, FocusHandle,
-    Focusable, FontWeight, Hsla, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    Focusable, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled, Window,
 };
 use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 

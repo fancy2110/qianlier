@@ -51,7 +51,7 @@ impl Render for StatusBar {
         let service = Service::global(cx);
         let service_status = service.status().clone();
         let settings = DaoSettings::global(cx);
-        let http_port = settings.http_port.unwrap_or(8080);
+        let _http_port = settings.http_port.unwrap_or(8080);
 
         let count_str = if record_count == 0 {
             "0 requests".to_string()

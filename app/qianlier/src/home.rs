@@ -1,111 +1,95 @@
-use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Window, div, px,
-};
-use gpui_component::{
-    Root,
-    resizable::{h_resizable, resizable_panel},
-    v_flex,
-};
+use gpui::*;
+use gpui_component::{Root, v_flex};
 
 use crate::{
+    model::traffic::TrafficStore,
+    service::NetworkMode,
     title_bar::AppTitleBar,
     ui::{
-        content::ContentPanel,
-        session_list_panel::{TrafficPanel, TrafficPanelEvent},
+        content::{pcap_panel::PcapPanel, vpn_panel::VpnPanel},
+        proxy_panel::ProxyPanel,
         status_bar::StatusBar,
         toolbar::ToolBar,
     },
 };
-/// App主页, 包含整个App的主要框架
+
+/// App主页 — 根据模式切换三个独立面板。
 pub struct Home {
     title_bar: Entity<AppTitleBar>,
     toolbar: Entity<ToolBar>,
-    session_panel: Entity<TrafficPanel>,
-    content_panel: Entity<ContentPanel>,
+    proxy_panel: Entity<ProxyPanel>,
+    pcap_panel: Entity<PcapPanel>,
+    vpn_panel: Entity<VpnPanel>,
     status_bar: Entity<StatusBar>,
-    pub focus_handle: gpui::FocusHandle,
+    pub focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Home {
-    pub fn new(
-        title: impl Into<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(title: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title_bar = cx.new(|cx| AppTitleBar::new(title, window, cx));
         let toolbar = cx.new(|cx| ToolBar::new(window, cx));
-        let session_panel = TrafficPanel::view(window, cx);
         let status_bar = StatusBar::view(window, cx);
-        let content_panel = ContentPanel::view(window, cx);
 
-        let session_subscription = cx.subscribe(&session_panel, {
-            let content_panel = content_panel.clone();
-            move |_this, _emitter, event: &TrafficPanelEvent, cx| match event {
-                TrafficPanelEvent::Selected(record) => {
-                    let record = record.clone();
-                    content_panel.update(cx, |panel, cx| {
-                        panel.set_record(record, cx);
-                    });
+        // Three parallel panels — only one rendered at a time
+        let proxy_panel = ProxyPanel::view(window, cx);
+        let pcap_panel = PcapPanel::view(window, cx);
+        let vpn_panel = VpnPanel::view(window, cx);
+
+        // ToolBar mode changes → re-render Home to switch active panel
+        let toolbar_sub = cx.subscribe(
+            &toolbar,
+            |_: &mut Home, _, event: &crate::ui::toolbar::ToolBarEvent, cx| {
+                if matches!(event, crate::ui::toolbar::ToolBarEvent::ModeChanged(_)) {
+                    cx.notify();
                 }
-                TrafficPanelEvent::Cleared => { /* content already reads from store */ }
-            }
-        });
+            },
+        );
 
-        // ToolBar events handled directly via TrafficStore/Service — no cross-panel wiring needed
-        let _toolbar_subscription = cx.subscribe(&toolbar, |_, _, _: &crate::ui::toolbar::ToolBarEvent, _| {});
-
-        let focus_handle = cx.focus_handle();
         Self {
             title_bar,
             toolbar,
-            session_panel,
-            content_panel,
+            proxy_panel,
+            pcap_panel,
+            vpn_panel,
             status_bar,
-            focus_handle,
-            _subscriptions: vec![session_subscription, _toolbar_subscription],
+            focus_handle: cx.focus_handle(),
+            _subscriptions: vec![toolbar_sub],
         }
     }
 
-    fn render_content(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .h_full()
-            .overflow_x_hidden()
-            .child(
-                h_resizable("proxy-container")
-                    .child(
-                        resizable_panel()
-                            .size(px(255.))
-                            .size_range(px(200.)..px(320.))
-                            .child(self.session_panel.clone()),
-                    )
-                    .child(self.content_panel.clone().into_any_element()),
-            )
-            .child(div().flex_1().child(self.status_bar.clone()))
+    fn active_panel_element(&self, cx: &App) -> gpui::AnyElement {
+        let mode = TrafficStore::global(cx).mode;
+        match mode {
+            NetworkMode::Pcap => self.pcap_panel.clone().into_any_element(),
+            NetworkMode::Vpn => self.vpn_panel.clone().into_any_element(),
+            NetworkMode::Proxy => self.proxy_panel.clone().into_any_element(),
+        }
     }
 }
 
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dialog_layer = Root::render_dialog_layer(window, cx);
-        let sheet_layer = Root::render_sheet_layer(window, cx);
-        let notification_layer = Root::render_notification_layer(window, cx);
         div().size_full().child(
             v_flex()
                 .size_full()
                 .child(self.title_bar.clone())
                 .child(self.toolbar.clone())
                 .child(
-                    div()
-                        .track_focus(&self.focus_handle)
-                        .flex_1()
-                        .overflow_hidden()
-                        .child(self.render_content(window, cx)),
+                    v_flex()
+                        .h_full()
+                        .child(
+                            div()
+                                .track_focus(&self.focus_handle)
+                                .flex_1()
+                                .overflow_hidden()
+                                .child(self.active_panel_element(cx)),
+                        )
+                        .child(self.status_bar.clone()),
                 )
-                .children(sheet_layer)
-                .children(dialog_layer)
-                .children(notification_layer),
+                .children(Root::render_sheet_layer(window, cx))
+                .children(Root::render_dialog_layer(window, cx))
+                .children(Root::render_notification_layer(window, cx)),
         )
     }
 }

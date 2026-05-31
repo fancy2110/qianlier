@@ -4,8 +4,7 @@ use gpui::{
 };
 use gpui_component::{
     h_flex,
-    select::{Select, SelectEvent, SelectItem, SelectState},
-    v_flex, ActiveTheme as _, Sizable, Size,
+    select::{Select, SelectEvent, SelectItem, SelectState}, Sizable, Size,
 };
 use settings::DaoSettings;
 

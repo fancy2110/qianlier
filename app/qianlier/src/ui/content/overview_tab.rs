@@ -112,8 +112,8 @@ impl Render for OverviewPanel {
 
         if let Some(r) = proxy_record {
             let method = &r.request.method;
-            let host = r.request.host.as_deref().unwrap_or("");
-            let path = &r.request.path;
+            let _host = r.request.host.as_deref().unwrap_or("");
+            let _path = &r.request.path;
             let uri = &r.request.uri;
             let code = r.response.as_ref().map(|rsp| rsp.status_code);
             let st = r

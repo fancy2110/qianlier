@@ -1,5 +1,5 @@
 use gpui::{
-    div, px, Action, AppContext, Context, Corner, Entity, FocusHandle, InteractiveElement as _,
+    div, px, AppContext, Context, Corner, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
 };
 use gpui_component::{

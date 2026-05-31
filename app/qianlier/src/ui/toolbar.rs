@@ -1,9 +1,11 @@
 use gpui::{
-    div, px, ClickEvent, Context, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Window,
+    div, px, ClickEvent, Context, EventEmitter, FocusHandle, FontWeight, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Window,
 };
-use gpui_component::{button::Button, h_flex, ActiveTheme as _, Sizable};
+use gpui_component::{
+    button::{Button, ButtonVariants as _},
+    h_flex, ActiveTheme as _, Sizable,
+};
 use settings::DaoSettings;
 
 use crate::{
@@ -90,20 +92,21 @@ impl Render for ToolBar {
             .bg(cx.theme().background)
             .child(self.render_mode_pills(mode, cx))
             .child(div().flex_1())
-            .child(
-                Button::new("toolbar-start")
-                    .small()
-                    .child(if running { "● Running" } else { "▶ Start" })
-                    .on_click(cx.listener(Self::on_start))
-                    .into_any_element(),
-            )
-            .child(
-                Button::new("toolbar-stop")
-                    .small()
-                    .child("⏸ Pause")
-                    .on_click(cx.listener(Self::on_stop))
-                    .into_any_element(),
-            )
+            // ── Merged Start/Stop button ──
+            .child({
+                let btn = Button::new("toolbar-start-stop").small();
+                if running {
+                    btn.warning()
+                        .child("⏸ Pause")
+                        .on_click(cx.listener(Self::on_stop))
+                        .into_any_element()
+                } else {
+                    btn.success()
+                        .child("▶ Start")
+                        .on_click(cx.listener(Self::on_start))
+                        .into_any_element()
+                }
+            })
     }
 }
 
@@ -135,7 +138,8 @@ impl ToolBar {
                         .child(SharedString::from(label))
                         .into_any_element()
                 } else {
-                    Button::new("mode-pill")
+                    let id = SharedString::from(format!("mode-pill-{}", mode.label().to_lowercase()));
+                    Button::new(id)
                         .small()
                         .child(label)
                         .on_click(

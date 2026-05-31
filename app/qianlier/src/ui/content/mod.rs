@@ -9,6 +9,7 @@ use gpui_component::{button::Button, h_flex, tab::TabBar, v_flex, ActiveTheme as
 
 use crate::{
     model::traffic::{TrafficRecord, TrafficStore},
+    service::NetworkMode,
     ui::content::{
         chart_tab::ChartPanel, cookie_tab::CookiePanel, notes_tab::NotesPanel,
         overview_tab::OverviewPanel, payload_tab::PayloadPanel, request_tab::RequestTab,
@@ -28,6 +29,8 @@ pub mod request_tab;
 pub mod response_tab;
 pub mod ssl_tab;
 pub mod summary_tab;
+pub mod pcap_panel;
+pub mod vpn_panel;
 
 pub mod websocket_viewer;
 
@@ -63,8 +66,6 @@ pub struct ContentPanel {
     notes_panel: Entity<NotesPanel>,
     chart_panel: Entity<ChartPanel>,
     cookie_panel: Entity<CookiePanel>,
-    
-    
     active_tab_ix: usize,
 }
 
@@ -572,9 +573,7 @@ impl Render for ContentPanel {
         &mut self,
         _: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
-        let mode = TrafficStore::global(cx).mode;
-
+    ) -> gpui::AnyElement {
         // ── Proxy mode (unchanged existing logic) ──
         let record_opt = TrafficStore::global(cx).selected_record();
         let has_record = record_opt.is_some();
@@ -643,5 +642,6 @@ impl Render for ContentPanel {
                             .into_any_element()
                     }),
             )
+            .into_any_element()
     }
 }

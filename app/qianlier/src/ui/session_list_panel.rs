@@ -12,7 +12,7 @@ use gpui_component::{
     h_flex,
     list::{ListItem, ListState},
     tree::{self, TreeItem, TreeState},
-    v_flex, ActiveTheme as _, Icon, Selectable, Sizable,
+    v_flex, ActiveTheme as _, Icon, Sizable,
 };
 use icons::IconName;
 
@@ -263,7 +263,7 @@ impl TrafficPanel {
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        let mut store = TrafficStore::global_mut(cx);
+        let store = TrafficStore::global_mut(cx);
         if store.selected_id.take().is_some() {
             cx.emit(TrafficPanelEvent::Cleared);
         }
@@ -583,7 +583,7 @@ impl TrafficPanel {
 
         let r1 = record.clone();
         let r2 = record.clone();
-        let r3 = record.clone();
+        let _r3 = record.clone();
         let host = record.as_proxy().and_then(|p| p.request.host.clone());
 
         div()
@@ -828,7 +828,7 @@ impl TrafficPanel {
                         };
 
                         let method = record.map(|r| r.method().to_string()).unwrap_or_default();
-                        let path = record.map(|r| r.path().to_string()).unwrap_or_default();
+                        let _path = record.map(|r| r.path().to_string()).unwrap_or_default();
                         let status = record
                             .and_then(|r| r.status_code())
                             .map(|c| c.to_string())
@@ -928,7 +928,7 @@ impl TrafficPanel {
                             )
                             .on_click({
                                 let record = record.cloned();
-                                cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                cx.listener(move |_this, _: &ClickEvent, _window, cx| {
                                     if let Some(ref r) = record {
                                         TrafficStore::global_mut(cx).select(Some(record_stable_id(r)));
                                         cx.emit(TrafficPanelEvent::Selected(r.clone()));
@@ -1074,7 +1074,7 @@ impl TrafficPanel {
                         )
                         .on_click({
                             let record = record.cloned();
-                            cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            cx.listener(move |_this, _: &ClickEvent, _window, cx| {
                                 if let Some(ref r) = record {
                                     TrafficStore::global_mut(cx).select(Some(record_stable_id(r)));
                                     cx.emit(TrafficPanelEvent::Selected(r.clone()));
