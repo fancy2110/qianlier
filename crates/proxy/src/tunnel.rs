@@ -90,11 +90,14 @@ fn build_tls_config(cert: &GeneratedCert) -> Result<ServerConfig, rustls::Error>
     let provider = rustls::crypto::CryptoProvider::get_default()
         .ok_or(rustls::Error::General("no crypto provider".to_string()))?;
 
-    let config = ServerConfig::builder_with_provider(provider.clone())
+    let mut config = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
         .map_err(|_| rustls::Error::General("bad protocol versions".to_string()))?
         .with_no_client_auth()
         .with_single_cert(cert_chain.into_iter().flatten().collect(), key)?;
+
+    // Advertise HTTP/2 support via ALPN so clients can negotiate h2
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
 
     Ok(config)
 }
