@@ -23,10 +23,12 @@ pub mod cookie_tab;
 pub mod notes_tab;
 pub mod overview_tab;
 pub mod payload_tab;
+
 pub mod request_tab;
 pub mod response_tab;
 pub mod ssl_tab;
 pub mod summary_tab;
+
 pub mod websocket_viewer;
 
 fn status_color(code: u16, cx: &Context<ContentPanel>) -> Hsla {
@@ -61,6 +63,8 @@ pub struct ContentPanel {
     notes_panel: Entity<NotesPanel>,
     chart_panel: Entity<ChartPanel>,
     cookie_panel: Entity<CookiePanel>,
+    
+    
     active_tab_ix: usize,
 }
 
@@ -569,6 +573,9 @@ impl Render for ContentPanel {
         _: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
+        let mode = TrafficStore::global(cx).mode;
+
+        // ── Proxy mode (unchanged existing logic) ──
         let record_opt = TrafficStore::global(cx).selected_record();
         let has_record = record_opt.is_some();
         let is_proxy = record_opt
