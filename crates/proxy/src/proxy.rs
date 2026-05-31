@@ -32,6 +32,7 @@ mod storage;
 mod throttle;
 mod tunnel;
 pub mod waterfall;
+pub mod websocket;
 
 pub use body::{BoxBody, CapturedBody, RequestBody, ResponseBody};
 pub use cache::{

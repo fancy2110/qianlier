@@ -27,6 +27,7 @@ pub mod request_tab;
 pub mod response_tab;
 pub mod ssl_tab;
 pub mod summary_tab;
+pub mod websocket_viewer;
 
 fn status_color(code: u16, cx: &Context<ContentPanel>) -> Hsla {
     match code {
