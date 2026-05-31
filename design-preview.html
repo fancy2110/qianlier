@@ -3,1389 +3,702 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Qianlier Interactive Prototype</title>
+<title>Qianlier — Proxy / Pcap / VPN Design Preview</title>
 <style>
-  :root {
-    color-scheme: dark;
-    --window-bg: #17191d;
-    --panel: #202329;
-    --panel-raised: #262a31;
-    --panel-soft: #2d323b;
-    --border: #373c46;
-    --border-soft: rgba(255, 255, 255, 0.07);
-    --text: #e5e7eb;
-    --text-muted: #9ca3af;
-    --text-dim: #6b7280;
-    --blue: #4f8cff;
-    --cyan: #22d3ee;
-    --green: #35d07f;
-    --amber: #f5b84b;
-    --red: #f87171;
-    --violet: #a78bfa;
-    --radius: 6px;
-    --mono: "SF Mono", Menlo, Consolas, monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
-  }
+/* ============================================================
+   DESIGN SYSTEM — Qianlier v2.0
+   Inspirations: Wireshark (Pcap), Surge/Proxyman (VPN), Charles (Proxy)
+   ============================================================ */
+:root {
+  color-scheme: dark;
+  --bg: #17191d;
+  --panel: #202329;
+  --panel-raised: #262a31;
+  --panel-soft: #2d323b;
+  --border: #373c46;
+  --border-soft: rgba(255,255,255,0.07);
+  --text: #e5e7eb;
+  --text-muted: #9ca3af;
+  --text-dim: #6b7280;
+  --blue: #4f8cff;
+  --cyan: #22d3ee;
+  --green: #35d07f;
+  --amber: #f5b84b;
+  --red: #f87171;
+  --violet: #a78bfa;
+  --pink: #f472b6;
+  --radius: 6px;
+  --mono: "SF Mono", Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--sans);font-size:12px;color:var(--text);background:var(--bg);overflow:hidden;height:100vh;display:flex;flex-direction:column}
 
-  * { box-sizing: border-box; }
-  html, body { min-height: 100%; }
-  body {
-    margin: 0;
-    background: #0d0f13;
-    color: var(--text);
-    font-family: var(--sans);
-    font-size: 12px;
-    -webkit-font-smoothing: antialiased;
-  }
-  button, input, textarea, select { font: inherit; }
-  button { color: inherit; }
+/* ─── TITLE BAR ─── */
+#titlebar{display:flex;align-items:center;justify-content:space-between;height:36px;padding:0 12px;background:var(--panel);border-bottom:1px solid var(--border);-webkit-app-region:drag}
+#titlebar .title{font-size:13px;font-weight:600;color:var(--text-muted)}
+#titlebar .actions{display:flex;gap:4px;-webkit-app-region:no-drag}
+#titlebar .actions button{font-size:13px;width:26px;height:24px;border:none;background:none;color:var(--text-muted);cursor:pointer;border-radius:4px}
+#titlebar .actions button:hover{background:var(--panel-raised);color:var(--text)}
 
-  .prototype-shell {
-    width: min(1440px, 100vw);
-    height: min(920px, 100vh);
-    min-height: 720px;
-    margin: 0 auto;
-    padding: 18px;
-    display: grid;
-  }
+/* ─── TOOLBAR ─── */
+#toolbar{display:flex;align-items:center;justify-content:space-between;height:38px;padding:0 12px;background:var(--panel);border-bottom:1px solid var(--border);gap:8px}
+#toolbar .mode-group{display:flex;gap:0;background:var(--panel-soft);border-radius:var(--radius);overflow:hidden}
+#toolbar .mode-btn{padding:5px 16px;font-size:12px;border:none;background:none;color:var(--text-muted);cursor:pointer;transition:all .15s;font-family:var(--sans)}
+#toolbar .mode-btn:hover{color:var(--text)}
+#toolbar .mode-btn.active{background:var(--blue);color:#fff;font-weight:600}
+#toolbar .mode-btn .icon{font-size:14px;margin-right:4px}
+#toolbar .right{display:flex;align-items:center;gap:10px}
+#toolbar .start-btn{padding:5px 20px;font-size:12px;font-weight:600;border:none;border-radius:var(--radius);cursor:pointer;background:var(--green);color:#000;font-family:var(--sans)}
+#toolbar .start-btn:hover{opacity:.9}
+#toolbar .start-btn.pause{background:var(--amber)}
+#toolbar .status-dot{width:8px;height:8px;border-radius:50%;background:var(--green)}
+#toolbar .status-dot.idle{background:var(--text-dim)}
 
-  .app-window {
-    min-width: 0;
-    min-height: 0;
-    display: grid;
-    grid-template-rows: 38px 46px minmax(0, 1fr) 28px;
-    overflow: hidden;
-    background: var(--window-bg);
-    border: 1px solid #2c313a;
-    border-radius: 10px;
-    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.48);
-  }
+/* ─── MODE PANELS (show/hide via data-mode) ─── */
+body[data-mode="proxy"] .mode-proxy{display:flex}
+body[data-mode="pcap"] .mode-pcap{display:flex}
+body[data-mode="vpn"] .mode-vpn{display:flex}
+.mode-proxy,.mode-pcap,.mode-vpn{display:none;flex:1;overflow:hidden}
 
-  .titlebar, .toolbar, .statusbar {
-    background: var(--panel);
-    border-color: var(--border);
-  }
+/* ============================================================
+   MODE 1: PROXY (Charles/Proxyman style — existing design)
+   ============================================================ */
+.mode-proxy{flex-direction:row}
+.mode-proxy .sidebar{width:292px;min-width:232px;display:flex;flex-direction:column;border-right:1px solid var(--border);background:var(--panel)}
+.mode-proxy .sidebar-header{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--border)}
+.mode-proxy .sidebar-header .count{font-size:11px;color:var(--text-muted)}
+.mode-proxy .sidebar-header .clear-btn{font-size:11px;color:var(--red);cursor:pointer;background:none;border:none}
+.mode-proxy .sidebar-header .clear-btn:hover{opacity:.8}
 
-  .titlebar {
-    display: grid;
-    grid-template-columns: 110px 1fr 110px;
-    align-items: center;
-    border-bottom: 1px solid var(--border);
-    padding: 0 12px;
-  }
-  .window-dots { display: flex; gap: 7px; }
-  .window-dot { width: 11px; height: 11px; border-radius: 50%; }
-  .window-dot.red { background: #ff5f57; }
-  .window-dot.yellow { background: #febc2e; }
-  .window-dot.green { background: #28c840; }
-  .title {
-    justify-self: center;
-    color: var(--text-muted);
-    font-weight: 650;
-  }
-  .title-actions {
-    justify-self: end;
-    display: flex;
-    gap: 6px;
-  }
+/* search */
+.mode-proxy .search-wrap{padding:6px 10px;border-bottom:1px solid var(--border)}
+.mode-proxy .search-box{display:flex;align-items:center;background:var(--panel-soft);border:1px solid var(--border);border-radius:var(--radius);padding:4px 8px;gap:6px}
+.mode-proxy .search-box input{flex:1;background:none;border:none;font-size:12px;color:var(--text);outline:none;font-family:var(--sans)}
+.mode-proxy .search-box input::placeholder{color:var(--text-dim)}
+.mode-proxy .search-box .search-icon{color:var(--text-dim);font-size:14px}
+.mode-proxy .search-box .search-clear{color:var(--text-dim);cursor:pointer;font-size:13px;background:none;border:none;display:none}
+.mode-proxy .search-box .search-clear.visible{display:block}
 
-  .icon-button, .small-icon-button {
-    display: inline-grid;
-    place-items: center;
-    border: 1px solid transparent;
-    background: transparent;
-    border-radius: var(--radius);
-    cursor: pointer;
-  }
-  .icon-button { width: 28px; height: 26px; font-size: 15px; }
-  .small-icon-button { width: 24px; height: 22px; font-size: 13px; }
-  .icon-button:hover, .small-icon-button:hover {
-    background: var(--panel-soft);
-    border-color: var(--border-soft);
-  }
+/* filter chips */
+.mode-proxy .filter-bar{display:flex;gap:4px;padding:6px 10px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.mode-proxy .filter-chip{padding:2px 8px;font-size:11px;border-radius:4px;cursor:pointer;border:none;background:none;color:var(--text-muted)}
+.mode-proxy .filter-chip:hover{background:var(--panel-soft);color:var(--text)}
+.mode-proxy .filter-chip.active{background:var(--blue);color:#fff;font-weight:600}
 
-  .toolbar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 12px;
-    border-bottom: 1px solid var(--border);
-    min-width: 0;
-  }
+/* view toggle */
+.mode-proxy .view-toggle{display:flex;gap:0;padding:4px 10px;border-bottom:1px solid var(--border)}
+.mode-proxy .view-btn{padding:3px 10px;font-size:11px;border:none;background:none;color:var(--text-muted);cursor:pointer;border-radius:4px}
+.mode-proxy .view-btn.active{background:var(--blue);color:#fff;font-weight:600}
+.mode-proxy .view-btn .icon{font-size:13px}
 
-  .status-pill {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 28px;
-    padding: 0 10px;
-    border-radius: var(--radius);
-    background: var(--panel-raised);
-    border: 1px solid var(--border-soft);
-    white-space: nowrap;
-  }
-  .live-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--green);
-    box-shadow: 0 0 10px rgba(53, 208, 127, 0.7);
-  }
-  .live-dot.idle {
-    background: var(--text-dim);
-    box-shadow: none;
-  }
-  .port {
-    color: var(--text-dim);
-    font-family: var(--mono);
-  }
+/* tree/list items */
+.mode-proxy .records-list{flex:1;overflow-y:auto}
+.mode-proxy .record-item{display:grid;grid-template-columns:42px 1fr 58px;align-items:center;padding:6px 12px;cursor:pointer;border-bottom:1px solid var(--border-soft);font-size:11px}
+.mode-proxy .record-item:hover{background:var(--panel-soft)}
+.mode-proxy .record-item.selected{background:var(--panel-raised)}
+.mode-proxy .record-item .method{font-weight:700;font-size:10px;text-transform:uppercase;padding:1px 4px;border-radius:3px}
+.mode-proxy .record-item .method.get{color:var(--green)}
+.mode-proxy .record-item .method.post{color:var(--blue)}
+.mode-proxy .record-item .method.put{color:var(--amber)}
+.mode-proxy .record-item .method.delete{color:var(--red)}
+.mode-proxy .record-item .path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.mode-proxy .record-item .status{text-align:right;font-size:11px}
+.mode-proxy .record-item .status.s2xx{color:var(--green)}
+.mode-proxy .record-item .status.s4xx{color:var(--amber)}
+.mode-proxy .record-item .status.s5xx{color:var(--red)}
 
-  .btn {
-    height: 28px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    padding: 0 10px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--panel-raised);
-    color: var(--text);
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .btn:hover { background: var(--panel-soft); }
-  .btn.primary {
-    background: var(--blue);
-    border-color: var(--blue);
-    color: white;
-    font-weight: 650;
-  }
-  .btn.danger {
-    color: var(--red);
-    border-color: transparent;
-  }
-  .btn.danger:hover {
-    background: rgba(248, 113, 113, 0.12);
-    border-color: rgba(248, 113, 113, 0.25);
-  }
-  .btn-sm {
-    height: 22px;
-    font-size: 11px;
-    padding: 0 7px;
-  }
+/* detail content */
+.mode-proxy .content-panel{flex:1;display:flex;flex-direction:column;overflow:hidden}
+.mode-proxy .record-header{display:flex;align-items:center;gap:8px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--border);flex-wrap:wrap}
+.mode-proxy .record-header .url{font-size:13px;color:var(--text);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}
+.mode-proxy .record-header .status-badge{padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600}
+.mode-proxy .record-header .tls-badge{padding:2px 6px;border-radius:4px;font-size:10px;background:var(--panel-soft);color:var(--violet)}
+.mode-proxy .tab-bar{display:flex;border-bottom:1px solid var(--border);background:var(--panel)}
+.mode-proxy .tab{font-size:12px;padding:8px 16px;cursor:pointer;border:none;background:none;color:var(--text-muted);border-bottom:2px solid transparent}
+.mode-proxy .tab:hover{color:var(--text)}
+.mode-proxy .tab.active{color:var(--text);border-bottom-color:var(--blue);font-weight:500}
+.mode-proxy .tab-content{flex:1;overflow-y:auto;padding:16px}
 
-  .segmented {
-    height: 30px;
-    display: inline-flex;
-    align-items: center;
-    padding: 2px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--panel-raised);
-  }
-  .segment {
-    height: 24px;
-    min-width: 56px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-  }
-  .segment.active {
-    background: var(--blue);
-    color: white;
-    font-weight: 700;
-  }
+/* status bar */
+.statusbar{display:flex;align-items:center;justify-content:space-between;height:28px;padding:0 12px;background:var(--panel);border-top:1px solid var(--border);font-size:11px;color:var(--text-muted);flex-shrink:0}
+.statusbar .left,.statusbar .right{display:flex;align-items:center;gap:8px}
+.statusbar .sep{color:var(--border)}
+.statusbar .warn{color:var(--amber)}
 
-  .toolbar-spacer { flex: 1; min-width: 8px; }
+/* ============================================================
+   MODE 2: PCAP (Wireshark-inspired 3-pane layout)
+   ============================================================ */
+.mode-pcap{flex-direction:column}
+.mode-pcap .pcap-toolbar{display:flex;align-items:center;padding:6px 10px;gap:6px;background:var(--panel-soft);border-bottom:1px solid var(--border)}
+.mode-pcap .pcap-toolbar .filter-input{flex:1;background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:4px 10px;font-size:12px;color:var(--text);font-family:var(--mono);outline:none}
+.mode-pcap .pcap-toolbar .filter-input::placeholder{color:var(--text-dim)}
+.mode-pcap .pcap-toolbar .filter-hint{font-size:10px;color:var(--text-dim)}
+.mode-pcap .pcap-main{flex:1;display:flex;flex-direction:column;overflow:hidden}
 
-  .search {
-    width: min(360px, 30vw);
-    height: 30px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 10px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--panel-raised);
-    font-size: 13px;
-  }
-  .search span {
-    font-size: 14px;
-    color: var(--text-dim);
-  }
-  .search input {
-    min-width: 0;
-    width: 100%;
-    border: 0;
-    outline: 0;
-    background: transparent;
-    color: var(--text);
-  }
-  .search input::placeholder { color: var(--text-dim); }
-  .sidebar .search {
-    width: auto;
-    margin: 6px 8px;
-  }
+/* ── Packet List (top pane) ── */
+.mode-pcap .pkt-list-pane{flex:1;overflow-y:auto;min-height:0}
+.mode-pcap .pkt-table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:11px}
+.mode-pcap .pkt-table th{position:sticky;top:0;background:var(--panel-raised);padding:5px 10px;text-align:left;font-weight:600;color:var(--text-muted);border-bottom:2px solid var(--border);font-size:10px;text-transform:uppercase;z-index:2}
+.mode-pcap .pkt-table td{padding:3px 10px;border-bottom:1px solid var(--border-soft);white-space:nowrap}
+.mode-pcap .pkt-table tr{cursor:pointer}
+.mode-pcap .pkt-table tr:hover{background:var(--panel-soft)}
+.mode-pcap .pkt-table tr.selected{background:rgba(79,140,255,0.15);outline:1px solid rgba(79,140,255,0.3)}
+/* Wireshark-style color coding */
+.mode-pcap .pkt-table tr.tcp{color:var(--green)}
+.mode-pcap .pkt-table tr.udp{color:var(--blue)}
+.mode-pcap .pkt-table tr.dns{color:var(--cyan)}
+.mode-pcap .pkt-table tr.icmp{color:var(--amber)}
+.mode-pcap .pkt-table tr.tls{color:var(--violet)}
+.mode-pcap .pkt-table tr.http{color:var(--pink)}
+.mode-pcap .pkt-table tr.error{background:rgba(248,113,113,0.08)}
+.mode-pcap .pkt-table tr.error:hover{background:rgba(248,113,113,0.15)}
+.mode-pcap .pkt-table tr.control{color:var(--amber)}
+.mode-pcap .pkt-table td.no{width:50px;color:var(--text-dim);text-align:right}
+.mode-pcap .pkt-table td.time{width:85px}
+.mode-pcap .pkt-table td.src{width:160px}
+.mode-pcap .pkt-table td.dst{width:160px}
+.mode-pcap .pkt-table td.protocol{width:65px;font-weight:600}
+.mode-pcap .pkt-table td.length{width:60px;text-align:right}
+.mode-pcap .pkt-table td.info{overflow:hidden;text-overflow:ellipsis}
 
-  .workspace {
-    min-height: 0;
-    display: grid;
-    grid-template-columns: minmax(280px, 336px) minmax(0, 1fr);
-    overflow: hidden;
-  }
+/* ── Bottom pane: details + bytes ── */
+.mode-pcap .pcap-bottom{display:flex;height:220px;border-top:2px solid var(--border);flex-shrink:0}
+.mode-pcap .pkt-details-pane{flex:1;overflow-y:auto;font-family:var(--mono);font-size:11px;padding:8px 12px;background:var(--panel)}
+.mode-pcap .tree-node{margin-left:0}
+.mode-pcap .tree-node .children{margin-left:16px;border-left:1px solid var(--border);padding-left:6px}
+.mode-pcap .tree-node .label{cursor:pointer;padding:2px 4px;border-radius:3px;display:flex;align-items:center;gap:4px}
+.mode-pcap .tree-node .label:hover{background:var(--panel-soft)}
+.mode-pcap .tree-node .label .arrow{font-size:10px;color:var(--text-dim);width:12px;text-align:center;flex-shrink:0}
+.mode-pcap .tree-node .label .key{color:var(--blue)}
+.mode-pcap .tree-node .label .val{color:var(--text);margin-left:4px}
+.mode-pcap .tree-node .label .gen{color:var(--text-dim);font-style:italic}
+.mode-pcap .pkt-bytes-pane{width:380px;overflow-y:auto;font-family:var(--mono);font-size:11px;padding:8px 12px;background:var(--panel);border-left:1px solid var(--border)}
+.mode-pcap .hex-row{display:flex;gap:12px;align-items:baseline;padding:1px 0}
+.mode-pcap .hex-row .offset{color:var(--text-dim);width:60px;text-align:right;flex-shrink:0}
+.mode-pcap .hex-row .hex{color:var(--text);flex:1}
+.mode-pcap .hex-row .hex span{padding:0 2px}
+.mode-pcap .hex-row .hex span.hl{background:rgba(79,140,255,0.3);border-radius:2px}
+.mode-pcap .hex-row .ascii{color:var(--green);width:120px;flex-shrink:0}
+.mode-pcap .hex-row .ascii .dot{color:var(--text-dim)}
 
-  .sidebar {
-    min-width: 0;
-    min-height: 0;
-    display: grid;
-    grid-template-rows: auto auto auto auto minmax(0, 1fr);
-    background: var(--panel);
-    border-right: 1px solid var(--border);
-  }
+/* ── Stats sidebar (collapsible) ── */
+.mode-pcap .pcap-stats-toggle{position:absolute;right:0;top:50%;transform:translateY(-50%);width:20px;height:48px;background:var(--panel-raised);border:1px solid var(--border);border-right:none;border-radius:4px 0 0 4px;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:10px;color:var(--text-muted)}
+.mode-pcap .pcap-stats{display:none;flex-direction:column;width:240px;border-left:1px solid var(--border);background:var(--panel);font-size:11px;overflow-y:auto}
+.mode-pcap .pcap-stats.open{display:flex}
+.mode-pcap .pcap-stats h3{font-size:11px;font-weight:600;color:var(--text-muted);padding:8px 12px;border-bottom:1px solid var(--border);text-transform:uppercase;letter-spacing:.5px}
+.mode-pcap .pcap-stats .stat-row{display:flex;justify-content:space-between;padding:4px 12px;border-bottom:1px solid var(--border-soft)}
+.mode-pcap .pcap-stats .stat-row .label{color:var(--text-muted)}
+.mode-pcap .pcap-stats .stat-row .value{color:var(--text);font-family:var(--mono);font-size:10px}
 
-  .sidebar-header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 7px 12px;
-    border-bottom: 1px solid var(--border);
-  }
-  .eyebrow {
-    color: var(--text-dim);
-    text-transform: uppercase;
-    font-size: 12px;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-  }
-  .count {
-    color: var(--text-muted);
-    background: var(--panel-raised);
-    border-radius: 999px;
-    padding: 2px 8px;
-    font-variant-numeric: tabular-nums;
-    font-size: 11px;
-  }
+/* ============================================================
+   MODE 3: VPN (Surge/Clash-style dashboard)
+   ============================================================ */
+.mode-vpn{flex-direction:column;overflow-y:auto}
+/* Speed dashboard */
+.mode-vpn .vpn-dashboard{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;padding:12px}
+.mode-vpn .vpn-metric{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:14px;text-align:center}
+.mode-vpn .vpn-metric .metric-value{font-size:28px;font-weight:700;font-family:var(--mono);line-height:1.2}
+.mode-vpn .vpn-metric .metric-label{font-size:11px;color:var(--text-muted);margin-top:4px}
+.mode-vpn .vpn-metric .metric-unit{font-size:14px;font-weight:400;color:var(--text-muted)}
+.mode-vpn .vpn-metric.up .metric-value{color:var(--green)}
+.mode-vpn .vpn-metric.down .metric-value{color:var(--blue)}
+.mode-vpn .vpn-metric.conn .metric-value{color:var(--cyan)}
+.mode-vpn .vpn-metric.total .metric-value{color:var(--violet)}
 
-  .mode-summary {
-    display: grid;
-    gap: 6px;
-    padding: 9px 12px;
-    border-bottom: 1px solid var(--border);
-  }
-  .summary-line {
-    display: grid;
-    grid-template-columns: 84px minmax(0, 1fr);
-    gap: 8px;
-  }
-  .summary-key { color: var(--text-muted); }
-  .summary-value {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-family: var(--mono);
-  }
+/* Tunnel status */
+.mode-vpn .vpn-tunnels{padding:0 12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px}
+.mode-vpn .vpn-tunnel-card{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:12px}
+.mode-vpn .vpn-tunnel-card .card-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.mode-vpn .vpn-tunnel-card .tunnel-name{font-weight:600;font-size:12px}
+.mode-vpn .vpn-tunnel-card .tunnel-status{padding:2px 8px;border-radius:4px;font-size:10px;font-weight:600}
+.mode-vpn .vpn-tunnel-card .tunnel-status.active{background:rgba(53,208,127,0.15);color:var(--green)}
+.mode-vpn .vpn-tunnel-card .tunnel-status.idle{background:var(--panel-soft);color:var(--text-dim)}
+.mode-vpn .vpn-tunnel-card .tunnel-detail{font-size:11px;color:var(--text-muted);display:flex;gap:12px;flex-wrap:wrap}
+.mode-vpn .vpn-tunnel-card .tunnel-leak{color:var(--red);font-weight:600}
+.mode-vpn .vpn-tunnel-card .tunnel-ok{color:var(--green)}
 
-  .filter-row {
-    display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--border);
-  }
-  .chip {
-    height: 24px;
-    border: 0;
-    border-radius: 4px;
-    padding: 0 8px;
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-  }
-  .chip:hover {
-    background: var(--panel-raised);
-    color: var(--text);
-  }
-  .chip.active {
-    background: var(--blue);
-    color: white;
-    font-weight: 700;
-  }
+/* Connection list */
+.mode-vpn .vpn-section-title{font-size:11px;font-weight:600;color:var(--text-muted);padding:10px 12px 6px;text-transform:uppercase;letter-spacing:.5px}
+.mode-vpn .vpn-conn-list{padding:0 12px;display:flex;flex-direction:column;gap:4px}
+.mode-vpn .vpn-conn-row{display:grid;grid-template-columns:120px 120px 1fr 80px 80px;align-items:center;padding:6px 10px;background:var(--panel);border:1px solid var(--border-soft);border-radius:4px;font-size:11px}
+.mode-vpn .vpn-conn-row:hover{background:var(--panel-soft)}
+.mode-vpn .vpn-conn-row .conn-src{font-family:var(--mono);color:var(--text)}
+.mode-vpn .vpn-conn-row .conn-dst{font-family:var(--mono);color:var(--text)}
+.mode-vpn .vpn-conn-row .conn-proto{padding:1px 6px;border-radius:3px;font-size:10px;font-weight:600;justify-self:start}
+.mode-vpn .vpn-conn-row .conn-proto.tcp{background:rgba(53,208,127,0.15);color:var(--green)}
+.mode-vpn .vpn-conn-row .conn-proto.udp{background:rgba(79,140,255,0.15);color:var(--blue)}
+.mode-vpn .vpn-conn-row .conn-size{text-align:right;font-family:var(--mono);color:var(--text-dim)}
+.mode-vpn .vpn-conn-row .conn-encryption{text-align:right;font-size:10px}
+.mode-vpn .vpn-conn-row .conn-encryption.wg{color:var(--green)}
+.mode-vpn .vpn-conn-row .conn-encryption.ovpn{color:var(--amber)}
+.mode-vpn .vpn-conn-row .conn-encryption.ipsec{color:var(--cyan)}
+.mode-vpn .vpn-conn-row .conn-leak{grid-column:1/-1;font-size:10px;color:var(--red);margin-top:2px;padding:2px 0;border-top:1px solid rgba(248,113,113,0.15)}
+.mode-vpn .vpn-conn-row .conn-leak::before{content:"⚠ "}
 
-  .view-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--border);
-  }
-  .view-row .segmented {
-    height: 28px;
-    width: 100%;
-  }
-  .view-row .segment {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .records {
-    min-height: 0;
-    overflow: auto;
-  }
-
-  .record-row {
-    width: 100%;
-    min-height: 48px;
-    display: grid;
-    grid-template-columns: 48px minmax(0, 1fr) 72px;
-    align-items: center;
-    gap: 8px;
-    padding: 7px 10px;
-    border: 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
-    background: transparent;
-    color: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-  .record-row:hover { background: rgba(255, 255, 255, 0.045); }
-  .record-row.selected {
-    background: rgba(79, 140, 255, 0.15);
-    box-shadow: inset 2px 0 0 var(--blue);
-  }
-
-  .method, .protocol, .appmark {
-    height: 22px;
-    display: inline-grid;
-    place-items: center;
-    border-radius: 4px;
-    font-size: 10px;
-    font-weight: 800;
-    letter-spacing: 0;
-  }
-  .method.get, .protocol.tcp { color: var(--cyan); background: rgba(34, 211, 238, 0.13); }
-  .method.post, .protocol.udp { color: var(--green); background: rgba(53, 208, 127, 0.13); }
-  .method.put, .method.patch, .protocol.quic { color: var(--amber); background: rgba(245, 184, 75, 0.14); }
-  .method.delete, .protocol.icmp { color: var(--red); background: rgba(248, 113, 113, 0.14); }
-  .appmark { color: var(--violet); background: rgba(167, 139, 250, 0.14); }
-
-  .record-main {
-    min-width: 0;
-    display: grid;
-    gap: 2px;
-  }
-  .host {
-    overflow: hidden;
-    color: var(--text);
-    font-weight: 650;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .path {
-    overflow: hidden;
-    color: var(--text-muted);
-    font-family: var(--mono);
-    font-size: 11px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .record-extra {
-    display: flex;
-    gap: 5px;
-    min-width: 0;
-    overflow: hidden;
-    color: var(--text-dim);
-    font-family: var(--mono);
-    font-size: 10px;
-    white-space: nowrap;
-  }
-  .record-meta {
-    min-width: 0;
-    display: grid;
-    justify-items: end;
-    gap: 2px;
-  }
-  .status {
-    font-weight: 800;
-    font-variant-numeric: tabular-nums;
-  }
-  .status.s2 { color: var(--green); }
-  .status.s3 { color: var(--cyan); }
-  .status.s4 { color: var(--amber); }
-  .status.s5 { color: var(--red); }
-  .status.ok { color: var(--green); }
-  .status.warn { color: var(--amber); }
-  .status.danger { color: var(--red); }
-  .duration {
-    color: var(--text-dim);
-    font-family: var(--mono);
-    font-size: 10px;
-  }
-
-  .tree-group {
-    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-  }
-  .tree-heading {
-    width: 100%;
-    min-height: 32px;
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 6px 10px;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-  .tree-heading:hover { background: rgba(255, 255, 255, 0.045); }
-  .tree-label {
-    min-width: 0;
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .tree-count {
-    color: var(--text-dim);
-    background: var(--panel-raised);
-    border-radius: 999px;
-    padding: 1px 7px;
-    font-size: 10px;
-  }
-  .tree-children .record-row {
-    padding-left: 22px;
-    min-height: 42px;
-  }
-
-  .detail {
-    min-width: 0;
-    min-height: 0;
-    display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
-    background: var(--window-bg);
-  }
-  .request-header {
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 9px 12px;
-    background: var(--panel);
-    border-bottom: 1px solid var(--border);
-  }
-  .url {
-    min-width: 0;
-    flex: 1;
-    overflow: hidden;
-    color: var(--text);
-    font-family: var(--mono);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .lock { font-size: 12px; line-height: 1; }
-
-  .tabs {
-    display: flex;
-    gap: 2px;
-    overflow-x: auto;
-    background: var(--panel);
-    border-bottom: 1px solid var(--border);
-    padding: 0 6px;
-  }
-  .tab {
-    height: 36px;
-    display: inline-flex;
-    align-items: center;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    padding: 0 12px;
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .tab:hover { color: var(--text); }
-  .tab.active {
-    color: var(--blue);
-    border-bottom-color: var(--blue);
-    font-weight: 700;
-  }
-
-  .tab-content {
-    min-height: 0;
-    overflow: auto;
-    padding: 14px;
-  }
-
-  .overview-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
-  }
-  .card {
-    min-width: 0;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--panel);
-    padding: 12px;
-  }
-  .card.full { grid-column: 1 / -1; }
-  .card-title {
-    margin-bottom: 9px;
-    color: var(--text-dim);
-    text-transform: uppercase;
-    font-size: 12px;
-    font-weight: 850;
-    letter-spacing: 0.08em;
-  }
-
-  .kv-row {
-    min-width: 0;
-    display: grid;
-    grid-template-columns: minmax(104px, 150px) minmax(0, 1fr);
-    gap: 10px;
-    padding: 4px 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-  }
-  .kv-row:last-child { border-bottom: 0; }
-  .kv-key { color: var(--text-muted); }
-  .kv-val {
-    min-width: 0;
-    overflow-wrap: anywhere;
-    color: var(--text);
-    font-family: var(--mono);
-  }
-
-  .timing-row {
-    display: grid;
-    grid-template-columns: 106px minmax(0, 1fr) 52px;
-    align-items: center;
-    gap: 8px;
-    margin: 7px 0;
-  }
-  .timing-label { color: var(--text-muted); }
-  .bar-shell {
-    height: 15px;
-    overflow: hidden;
-    border-radius: 3px;
-    background: var(--panel-soft);
-  }
-  .bar {
-    height: 100%;
-    min-width: 2px;
-    border-radius: 3px;
-  }
-  .bar.dns { background: var(--violet); }
-  .bar.tcp { background: var(--cyan); }
-  .bar.tls { background: var(--blue); }
-  .bar.request { background: var(--amber); }
-  .bar.ttfb { background: var(--green); }
-  .bar.download { background: #84cc16; }
-
-  .packet-strip {
-    display: grid;
-    gap: 6px;
-  }
-  .packet-line {
-    display: grid;
-    grid-template-columns: 72px minmax(0, 1fr) 68px;
-    gap: 8px;
-    align-items: center;
-    padding: 6px 8px;
-    border: 1px solid var(--border-soft);
-    border-radius: 4px;
-    background: rgba(255, 255, 255, 0.02);
-    font-family: var(--mono);
-  }
-  .policy-decision {
-    display: inline-flex;
-    width: fit-content;
-    align-items: center;
-    height: 24px;
-    padding: 0 8px;
-    border-radius: 999px;
-    background: rgba(53, 208, 127, 0.14);
-    color: var(--green);
-    font-weight: 800;
-  }
-  .policy-decision.blocked {
-    background: rgba(248, 113, 113, 0.14);
-    color: var(--red);
-  }
-
-  .code-block {
-    overflow: auto;
-    max-height: 360px;
-    margin: 0;
-    padding: 12px;
-    border: 1px solid var(--border-soft);
-    border-radius: var(--radius);
-    background: #171a20;
-    color: #dbe4f0;
-    font-family: var(--mono);
-    font-size: 11px;
-    line-height: 1.55;
-    white-space: pre;
-  }
-
-  .table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-  .table th, .table td {
-    padding: 7px 8px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-    text-align: left;
-    vertical-align: top;
-  }
-  .table th {
-    color: var(--text-muted);
-    font-weight: 750;
-  }
-  .table td {
-    font-family: var(--mono);
-    overflow-wrap: anywhere;
-  }
-
-  .split {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
-  }
-  .note-area {
-    width: 100%;
-    min-height: 180px;
-    resize: vertical;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: #171a20;
-    color: var(--text);
-    padding: 10px;
-    outline: 0;
-  }
-  .empty {
-    height: 100%;
-    display: grid;
-    place-items: center;
-    color: var(--text-dim);
-  }
-
-  .statusbar {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 0 10px;
-    border-top: 1px solid var(--border);
-    color: var(--text-muted);
-    font-size: 12px;
-    white-space: nowrap;
-  }
-  .statusbar .grow { flex: 1; }
-
-  .context-menu {
-    position: fixed;
-    z-index: 20;
-    display: none;
-    width: 190px;
-    padding: 5px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--panel-raised);
-    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
-  }
-  .context-menu.open { display: grid; }
-  .menu-item {
-    height: 30px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--text);
-    cursor: pointer;
-    text-align: left;
-    padding: 0 8px;
-  }
-  .menu-item:hover { background: var(--panel-soft); }
-
-  .toast {
-    position: fixed;
-    right: 28px;
-    bottom: 24px;
-    z-index: 30;
-    display: none;
-    max-width: min(360px, calc(100vw - 40px));
-    padding: 10px 12px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: #242831;
-    color: var(--text);
-    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.42);
-  }
-  .toast.show { display: block; }
-
-  .settings-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 25;
-    display: none;
-    place-items: center;
-    background: rgba(0, 0, 0, 0.42);
-  }
-  .settings-backdrop.open { display: grid; }
-  .settings-dialog {
-    width: min(760px, calc(100vw - 32px));
-    max-height: min(620px, calc(100vh - 32px));
-    display: grid;
-    grid-template-rows: 42px minmax(0, 1fr);
-    overflow: hidden;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--panel);
-    box-shadow: 0 30px 90px rgba(0, 0, 0, 0.58);
-  }
-  .settings-title {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 12px;
-    border-bottom: 1px solid var(--border);
-    font-weight: 750;
-  }
-  .settings-body {
-    min-height: 0;
-    display: grid;
-    grid-template-columns: 170px minmax(0, 1fr);
-  }
-  .settings-nav {
-    padding: 10px;
-    border-right: 1px solid var(--border);
-  }
-  .settings-nav button {
-    width: 100%;
-    height: 32px;
-    margin-bottom: 4px;
-    border: 0;
-    border-radius: var(--radius);
-    background: transparent;
-    color: var(--text-muted);
-    text-align: left;
-    cursor: pointer;
-    padding: 0 10px;
-  }
-  .settings-nav button.active {
-    background: rgba(79, 140, 255, 0.16);
-    color: var(--text);
-  }
-  .settings-panel {
-    overflow: auto;
-    padding: 14px;
-  }
-  .setting-row {
-    display: grid;
-    grid-template-columns: minmax(130px, 180px) minmax(0, 1fr);
-    gap: 12px;
-    align-items: center;
-    padding: 10px 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-  }
-  .field {
-    height: 30px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: #171a20;
-    color: var(--text);
-    padding: 0 8px;
-    outline: 0;
-  }
-  .switch {
-    width: 42px;
-    height: 24px;
-    display: inline-flex;
-    align-items: center;
-    padding: 2px;
-    border: 0;
-    border-radius: 999px;
-    background: var(--panel-soft);
-    cursor: pointer;
-  }
-  .switch::after {
-    content: "";
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--text-muted);
-    transition: transform 0.15s ease, background 0.15s ease;
-  }
-  .switch.on { background: rgba(53, 208, 127, 0.22); }
-  .switch.on::after {
-    transform: translateX(18px);
-    background: var(--green);
-  }
-
-  @media (max-width: 920px) {
-    .prototype-shell {
-      padding: 0;
-      height: 100vh;
-      min-height: 680px;
-    }
-    .app-window {
-      border-radius: 0;
-      border-left: 0;
-      border-right: 0;
-    }
-    .toolbar { overflow-x: auto; }
-    .workspace { grid-template-columns: minmax(250px, 40vw) minmax(0, 1fr); }
-    .request-header .btn { display: none; }
-    .overview-grid, .split { grid-template-columns: 1fr; }
-    .card.full { grid-column: auto; }
-  }
+/* DNS section */
+.mode-vpn .vpn-dns-section{padding:0 12px;margin-bottom:12px}
+.mode-vpn .vpn-dns-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:6px}
+.mode-vpn .vpn-dns-item{background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:8px 10px;font-size:11px}
+.mode-vpn .vpn-dns-item .dns-domain{font-family:var(--mono);color:var(--text)}
+.mode-vpn .vpn-dns-item .dns-server{color:var(--text-dim);font-size:10px;margin-top:2px}
+.mode-vpn .vpn-dns-item .dns-leak-warn{color:var(--red);font-size:10px;margin-top:2px;font-weight:600}
 </style>
 </head>
-<body>
-<main class="prototype-shell">
-  <section class="app-window" aria-label="Qianlier prototype">
-    <header class="titlebar">
-      <div class="window-dots" aria-hidden="true">
-        <span class="window-dot red"></span><span class="window-dot yellow"></span><span class="window-dot green"></span>
-      </div>
-      <div class="title">Qianlier Network Inspector</div>
-      <div class="title-actions">
-        <button class="icon-button" id="themeToggle" title="Toggle theme" aria-label="Toggle theme">◐</button>
-        <button class="icon-button" id="settingsButton" title="Settings" aria-label="Settings">⚙</button>
-      </div>
-    </header>
+<body data-mode="proxy">
 
-    <div class="toolbar">
-      <div class="segmented" id="modeSegments" aria-label="Capture mode">
-        <button class="segment active" data-mode="Proxy">Proxy</button>
-        <button class="segment" data-mode="PCAP">PCAP</button>
-        <button class="segment" data-mode="VPN">VPN</button>
+<!-- ═══ TITLE BAR ═══ -->
+<div id="titlebar">
+  <span class="title">Qianlier — Traffic Inspector</span>
+  <div class="actions">
+    <button title="Theme">◐</button>
+    <button title="Settings">⚙</button>
+  </div>
+</div>
+
+<!-- ═══ TOOLBAR ═══ -->
+<div id="toolbar">
+  <div class="mode-group">
+    <button class="mode-btn active" data-select="proxy" onclick="selectMode('proxy')">
+      <span class="icon">🌐</span>Proxy
+    </button>
+    <button class="mode-btn" data-select="pcap" onclick="selectMode('pcap')">
+      <span class="icon">📦</span>Pcap
+    </button>
+    <button class="mode-btn" data-select="vpn" onclick="selectMode('vpn')">
+      <span class="icon">🔒</span>VPN
+    </button>
+  </div>
+  <div class="right">
+    <span class="status-dot" id="statusDot"></span>
+    <button class="start-btn" id="startBtn" onclick="toggleRunning()">▶ Start</button>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════
+     MODE 1: PROXY — Charles/Proxyman style
+     ═══════════════════════════════════════════════ -->
+<div class="mode-proxy">
+  <!-- Sidebar -->
+  <div class="sidebar">
+    <div class="sidebar-header">
+      <span style="font-weight:600;font-size:12px">REQUESTS</span>
+      <span style="display:flex;align-items:center;gap:8px">
+        <span class="count">34 requests</span>
+        <button class="clear-btn">✕ Clear</button>
+      </span>
+    </div>
+    <div class="search-wrap">
+      <div class="search-box">
+        <span class="search-icon">⌕</span>
+        <input type="text" placeholder="Filter host, path, status...">
+        <button class="search-clear visible">✕</button>
       </div>
-      <div class="status-pill">
-        <span class="live-dot" id="toolbarDot"></span>
-        <span id="modeEndpoint">127.0.0.1:8080</span>
+    </div>
+    <div class="filter-bar">
+      <button class="filter-chip active">All</button>
+      <button class="filter-chip">2xx</button>
+      <button class="filter-chip">3xx</button>
+      <button class="filter-chip">4xx</button>
+      <button class="filter-chip">5xx</button>
+      <button class="filter-chip">🔒 HTTPS</button>
+    </div>
+    <div class="view-toggle">
+      <button class="view-btn active"><span class="icon">⊞</span> Tree</button>
+      <button class="view-btn"><span class="icon">☰</span> List</button>
+    </div>
+    <div class="records-list">
+      <div class="record-item selected">
+        <span class="method get">GET</span>
+        <span class="path">/api/v2/users</span>
+        <span class="status s2xx">200 4.2 KB</span>
       </div>
-      <div class="toolbar-spacer"></div>
-      <label class="search">
-        <span aria-hidden="true">⌕</span>
-        <input id="globalSearch" type="search" placeholder="Filter current mode...">
-      </label>
-      <button class="btn primary" id="startButton">● Running</button>
-      <button class="btn" id="pauseButton">Ⅱ Pause</button>
+      <div class="record-item">
+        <span class="method post">POST</span>
+        <span class="path">/v2/auth/login</span>
+        <span class="status s2xx">200 1.2 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method get">GET</span>
+        <span class="path">/styles/main.css</span>
+        <span class="status s2xx">200 8.4 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method get">GET</span>
+        <span class="path">/scripts/app.js</span>
+        <span class="status s2xx">200 128 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method post">POST</span>
+        <span class="path">/v2/orders</span>
+        <span class="status s2xx">201 2.4 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method get">GET</span>
+        <span class="path">/images/hero.jpg</span>
+        <span class="status s2xx">200 185 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method get">GET</span>
+        <span class="path">/v2/admin/users</span>
+        <span class="status s4xx">401 0.6 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method get">GET</span>
+        <span class="path">/v2/health</span>
+        <span class="status s5xx">500 0.5 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method post">POST</span>
+        <span class="path">/graphql</span>
+        <span class="status s2xx">200 3.2 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method delete">DEL</span>
+        <span class="path">/v2/sessions/abc123</span>
+        <span class="status s2xx">204</span>
+      </div>
+      <div class="record-item">
+        <span class="method put">PUT</span>
+        <span class="path">/v2/users/42/profile</span>
+        <span class="status s2xx">200 1.5 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method get">GET</span>
+        <span class="path">/nonexistent</span>
+        <span class="status s4xx">404 1.2 KB</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Content -->
+  <div class="content-panel">
+    <div class="record-header">
+      <span class="method get" style="padding:2px 6px;border-radius:3px;font-size:11px;font-weight:700;color:var(--green)">GET</span>
+      <span class="url">https://api.example.com/v2/users?page=1&limit=20</span>
+      <span class="status-badge" style="background:rgba(53,208,127,0.15);color:var(--green)">200 OK</span>
+      <span class="tls-badge">🔒 TLSv1.3</span>
+      <span style="font-size:11px;color:var(--text-dim)">⏱ 42ms</span>
+      <button style="font-size:11px;background:var(--panel-soft);border:none;color:var(--text);padding:3px 8px;border-radius:4px;cursor:pointer">⌘ cURL</button>
+      <button style="font-size:11px;background:var(--panel-soft);border:none;color:var(--text);padding:3px 8px;border-radius:4px;cursor:pointer">↺ Replay</button>
+    </div>
+    <div class="tab-bar">
+      <button class="tab active">Overview</button><button class="tab">Request</button><button class="tab">Response</button><button class="tab">Headers</button><button class="tab">Cookies</button><button class="tab">SSL</button><button class="tab">Timing</button><button class="tab">Notes</button>
+    </div>
+    <div class="tab-content">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div style="background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:12px">
+          <h3 style="font-size:11px;color:var(--text-muted);margin-bottom:8px;text-transform:uppercase">General</h3>
+          <div style="font-size:11px;color:var(--text-dim)">Request URL: <span style="color:var(--text);font-family:var(--mono)">https://api.example.com/v2/users</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:4px">Method: <span style="color:var(--text)">GET</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:4px">Status: <span style="color:var(--green)">200 OK</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:4px">Server: <span style="color:var(--text)">nginx/1.25.0</span></div>
+        </div>
+        <div style="background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:12px">
+          <h3 style="font-size:11px;color:var(--text-muted);margin-bottom:8px;text-transform:uppercase">Timing</h3>
+          <div style="font-size:11px;color:var(--text-dim)">DNS: <span style="color:var(--text);font-family:var(--mono)">12ms</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:2px">Connect: <span style="color:var(--text);font-family:var(--mono)">8ms</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:2px">TLS: <span style="color:var(--text);font-family:var(--mono)">15ms</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:2px">TTFB: <span style="color:var(--text);font-family:var(--mono)">42ms</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:2px">Total: <span style="color:var(--green);font-family:var(--mono)">55ms</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════
+     MODE 2: PCAP — Wireshark-inspired 3-pane layout
+     ═══════════════════════════════════════════════ -->
+<div class="mode-pcap">
+  <!-- Filter toolbar -->
+  <div class="pcap-toolbar">
+    <span style="font-size:11px;color:var(--text-muted);font-weight:600">Filter:</span>
+    <input class="filter-input" type="text" placeholder="e.g. tcp.port == 443 or dns or ip.addr == 192.168.1.100" value="">
+    <span class="filter-hint">24 packets captured</span>
+  </div>
+
+  <div class="pcap-main" style="position:relative">
+    <!-- Packet List (top pane) -->
+    <div class="pkt-list-pane">
+      <table class="pkt-table">
+        <thead><tr><th>No.</th><th>Time</th><th>Source</th><th>Destination</th><th>Protocol</th><th>Length</th><th>Info</th></tr></thead>
+        <tbody>
+          <tr class="tcp"><td class="no">1</td><td class="time">14:22:01.001</td><td class="src">192.168.1.100</td><td class="dst">93.184.216.34</td><td class="protocol">TCP</td><td class="length">74</td><td class="info">52341 → 80 [SYN] Seq=0 Win=65535 Len=0 MSS=1460</td></tr>
+          <tr class="tcp"><td class="no">2</td><td class="time">14:22:01.023</td><td class="src">93.184.216.34</td><td class="dst">192.168.1.100</td><td class="protocol">TCP</td><td class="length">74</td><td class="info">80 → 52341 [SYN,ACK] Seq=0 Ack=1 Win=65535</td></tr>
+          <tr class="tcp control"><td class="no">3</td><td class="time">14:22:01.024</td><td class="src">192.168.1.100</td><td class="dst">93.184.216.34</td><td class="protocol">TCP</td><td class="length">66</td><td class="info">52341 → 80 [ACK] Seq=1 Ack=1 Win=65535</td></tr>
+          <tr class="dns"><td class="no">4</td><td class="time">14:22:01.045</td><td class="src">192.168.1.100</td><td class="dst">8.8.8.8</td><td class="protocol">DNS</td><td class="length">78</td><td class="info">Standard query A example.com</td></tr>
+          <tr class="dns"><td class="no">5</td><td class="time">14:22:01.068</td><td class="src">8.8.8.8</td><td class="dst">192.168.1.100</td><td class="protocol">DNS</td><td class="length">142</td><td class="info">Standard query response A 93.184.216.34 TTL=300</td></tr>
+          <tr class="http tcp"><td class="no">6</td><td class="time">14:22:01.085</td><td class="src">192.168.1.100</td><td class="dst">93.184.216.34</td><td class="protocol">HTTP</td><td class="length">484</td><td class="info">GET /index.html HTTP/1.1 Host: example.com</td></tr>
+          <tr class="tcp"><td class="no">7</td><td class="time">14:22:01.086</td><td class="src">93.184.216.34</td><td class="dst">192.168.1.100</td><td class="protocol">TCP</td><td class="length">66</td><td class="info">80 → 52341 [ACK] Seq=1 Ack=419 Win=65535</td></tr>
+          <tr class="http tcp"><td class="no">8</td><td class="time">14:22:01.142</td><td class="src">93.184.216.34</td><td class="dst">192.168.1.100</td><td class="protocol">HTTP</td><td class="length">1514</td><td class="info">HTTP/1.1 200 OK text/html (part 1/3)</td></tr>
+          <tr class="tcp"><td class="no">9</td><td class="time">14:22:01.143</td><td class="src">192.168.1.100</td><td class="dst">93.184.216.34</td><td class="protocol">TCP</td><td class="length">66</td><td class="info">52341 → 80 [ACK] Seq=419 Ack=1461 Win=65535</td></tr>
+          <tr class="http tcp"><td class="no">10</td><td class="time">14:22:01.143</td><td class="src">93.184.216.34</td><td class="dst">192.168.1.100</td><td class="protocol">HTTP</td><td class="length">1514</td><td class="info">HTTP/1.1 200 OK text/html (part 2/3)</td></tr>
+          <tr class="selected tls tcp"><td class="no">11</td><td class="time">14:22:02.210</td><td class="src">192.168.1.100</td><td class="dst">142.250.80.46</td><td class="protocol">TLSv1.3</td><td class="length">583</td><td class="info">Client Hello (SNI=google.com)</td></tr>
+          <tr class="tls tcp"><td class="no">12</td><td class="time">14:22:02.235</td><td class="src">142.250.80.46</td><td class="dst">192.168.1.100</td><td class="protocol">TLSv1.3</td><td class="length">1514</td><td class="info">Server Hello, Certificate, Server Key Exchange</td></tr>
+          <tr class="udp"><td class="no">13</td><td class="time">14:22:03.500</td><td class="src">192.168.1.100</td><td class="dst">224.0.0.251</td><td class="protocol">MDNS</td><td class="length">256</td><td class="info">Standard query _http._tcp.local PTR</td></tr>
+          <tr class="icmp"><td class="no">14</td><td class="time">14:22:04.100</td><td class="src">192.168.1.100</td><td class="dst">8.8.8.8</td><td class="protocol">ICMP</td><td class="length">84</td><td class="info">Echo (ping) request id=0x1234 seq=1</td></tr>
+          <tr class="icmp"><td class="no">15</td><td class="time">14:22:04.125</td><td class="src">8.8.8.8</td><td class="dst">192.168.1.100</td><td class="protocol">ICMP</td><td class="length">84</td><td class="info">Echo (ping) reply id=0x1234 seq=1 ttl=117</td></tr>
+          <tr class="tcp control"><td class="no">16</td><td class="time">14:22:05.001</td><td class="src">192.168.1.100</td><td class="dst">93.184.216.34</td><td class="protocol">TCP</td><td class="length">66</td><td class="info">52341 → 80 [FIN,ACK] Seq=419 Ack=4382</td></tr>
+          <tr class="tcp error"><td class="no">17</td><td class="time">14:22:05.050</td><td class="src">192.168.1.100</td><td class="dst">104.16.132.229</td><td class="protocol">TCP</td><td class="length">66</td><td class="info">52350 → 443 [RST] Seq=1 Win=0 Len=0</td></tr>
+          <tr class="udp"><td class="no">18</td><td class="time">14:22:06.300</td><td class="src">192.168.1.100</td><td class="dst">239.255.255.250</td><td class="protocol">SSDP</td><td class="length">312</td><td class="info">M-SEARCH * HTTP/1.1</td></tr>
+          <tr class="tls tcp"><td class="no">19</td><td class="time">14:22:07.000</td><td class="src">192.168.1.100</td><td class="dst">34.107.221.82</td><td class="protocol">TLSv1.3</td><td class="length">1312</td><td class="info">Application Data (WebSocket frame)</td></tr>
+          <tr class="tcp"><td class="no">20</td><td class="time">14:22:08.500</td><td class="src">192.168.1.100</td><td class="dst">140.82.113.3</td><td class="protocol">SSH</td><td class="length">104</td><td class="info">Client: Protocol (SSH-2.0-OpenSSH_9.6)</td></tr>
+        </tbody>
+      </table>
     </div>
 
-    <section class="workspace">
-      <aside class="sidebar">
-        <div class="sidebar-header">
-          <span class="eyebrow" id="listTitle">HTTP Sessions</span>
-          <span class="count" id="visibleCount">0</span>
-          <div class="toolbar-spacer"></div>
-          <button class="btn danger btn-sm" id="clearButton">× Clear</button>
-        </div>
-        <div class="mode-summary" id="modeSummary"></div>
-        <div class="filter-row" id="filterRow"></div>
-        <div class="view-row">
-          <div class="segmented" id="viewSegments" aria-label="Record view">
-            <button class="segment active" data-view="list">List</button>
-            <button class="segment" data-view="group">Group</button>
+    <!-- Bottom: Details + Bytes panes -->
+    <div class="pcap-bottom">
+      <div class="pkt-details-pane">
+        <div class="tree-node">
+          <div class="label"><span class="arrow">▾</span><span class="key">Frame 11</span><span class="val">: 583 bytes on wire (4664 bits)</span></div>
+          <div class="children">
+            <div class="label"><span class="arrow">▸</span><span class="key">Interface</span><span class="val">: en0</span></div>
+            <div class="label"><span class="arrow">▸</span><span class="gen">[Time delta from previous: 0.001 sec]</span></div>
           </div>
         </div>
-        <div class="records" id="recordList"></div>
-      </aside>
-
-      <section class="detail">
-        <div class="request-header" id="requestHeader"></div>
-        <nav class="tabs" id="tabs" aria-label="Record detail tabs"></nav>
-        <div class="tab-content" id="tabContent"></div>
-      </section>
-    </section>
-
-    <footer class="statusbar">
-      <span><span class="live-dot" id="statusDot"></span></span>
-      <strong id="statusRunning">Running</strong>
-      <span>|</span>
-      <span id="statusMode">Proxy</span>
-      <span>|</span>
-      <span id="statusCount">0 items</span>
-      <span>|</span>
-      <span id="statusTraffic">↑ 0B ↓ 0B</span>
-      <span class="grow"></span>
-      <span id="statusFocus">No selection</span>
-    </footer>
-  </section>
-</main>
-
-<div class="context-menu" id="contextMenu">
-  <button class="menu-item" data-action="copy-primary">Copy Primary</button>
-  <button class="menu-item" data-action="focus-group">Focus Group</button>
-  <button class="menu-item" data-action="export">Export Selection</button>
-</div>
-
-<div class="settings-backdrop" id="settingsBackdrop">
-  <section class="settings-dialog" role="dialog" aria-modal="true" aria-label="Settings">
-    <header class="settings-title">
-      <span>Settings</span>
-      <button class="small-icon-button" id="closeSettings" aria-label="Close settings">×</button>
-    </header>
-    <div class="settings-body">
-      <nav class="settings-nav" id="settingsNav">
-        <button class="active" data-page="General">General</button>
-        <button data-page="Proxy">Proxy</button>
-        <button data-page="PCAP">PCAP</button>
-        <button data-page="VPN">VPN</button>
-      </nav>
-      <div class="settings-panel" id="settingsPanel"></div>
+        <div class="tree-node">
+          <div class="label"><span class="arrow">▾</span><span class="key">Ethernet II</span><span class="val">, Src: aa:bb:cc:dd:ee:ff, Dst: 11:22:33:44:55:66</span></div>
+          <div class="children">
+            <div class="label"><span class="key">Destination</span><span class="val">: 11:22:33:44:55:66</span></div>
+            <div class="label"><span class="key">Source</span><span class="val">: aa:bb:cc:dd:ee:ff</span></div>
+            <div class="label"><span class="key">Type</span><span class="val">: IPv4 (0x0800)</span></div>
+          </div>
+        </div>
+        <div class="tree-node">
+          <div class="label"><span class="arrow">▾</span><span class="key">Internet Protocol Version 4</span><span class="val">, Src: 192.168.1.100, Dst: 142.250.80.46</span></div>
+          <div class="children">
+            <div class="label"><span class="key">Version</span><span class="val">: 4</span></div>
+            <div class="label"><span class="key">Header Length</span><span class="val">: 20 bytes</span></div>
+            <div class="label"><span class="key">Total Length</span><span class="val">: 583</span></div>
+            <div class="label"><span class="key">Protocol</span><span class="val">: TCP (6)</span></div>
+            <div class="label"><span class="key">Source Address</span><span class="val">: 192.168.1.100</span></div>
+            <div class="label"><span class="key">Destination Address</span><span class="val">: 142.250.80.46</span></div>
+          </div>
+        </div>
+        <div class="tree-node">
+          <div class="label"><span class="arrow">▾</span><span class="key">Transmission Control Protocol</span><span class="val">, Src Port: 52352, Dst Port: 443</span></div>
+          <div class="children">
+            <div class="label"><span class="key">Source Port</span><span class="val">: 52352</span></div>
+            <div class="label"><span class="key">Destination Port</span><span class="val">: 443</span></div>
+            <div class="label"><span class="key">Sequence Number</span><span class="val">: 1 (relative)</span></div>
+            <div class="label"><span class="key">Flags</span><span class="val">: 0x018 (PSH, ACK)</span></div>
+            <div class="label"><span class="gen">[TCP Analysis: Connection OK]</span></div>
+          </div>
+        </div>
+        <div class="tree-node">
+          <div class="label"><span class="arrow">▾</span><span class="key">Transport Layer Security</span><span class="val">: TLSv1.3</span></div>
+          <div class="children">
+            <div class="label"><span class="key">Content Type</span><span class="val">: Handshake (22)</span></div>
+            <div class="label"><span class="key">Version</span><span class="val">: TLS 1.2 (0x0303) — TLSv1.3</span></div>
+            <div class="label"><span class="key">Handshake Type</span><span class="val">: Client Hello (1)</span></div>
+            <div class="label"><span class="key">Server Name (SNI)</span><span class="val">: google.com</span></div>
+            <div class="label"><span class="key">Supported Ciphers</span><span class="val">: 17 suites</span></div>
+            <div class="label"><span class="key">ALPN</span><span class="val">: h2, http/1.1</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="pkt-bytes-pane">
+        <div class="hex-row"><span class="offset">00000000</span><span class="hex"><span>aa</span> <span>bb</span> <span>cc</span> <span>dd</span> <span>ee</span> <span>ff</span> <span>11</span> <span>22</span> <span>33</span> <span>44</span> <span>55</span> <span>66</span> <span>08</span> <span>00</span> <span class="hl">45</span> <span class="hl">00</span></span><span class="ascii">......"3DUf<span class="dot">..</span><span>E.</span></span></div>
+        <div class="hex-row"><span class="offset">00000010</span><span class="hex"><span class="hl">02</span> <span class="hl">47</span> <span class="hl">00</span> <span class="hl">00</span> <span class="hl">40</span> <span class="hl">00</span> <span class="hl">36</span> <span class="hl">06</span> <span>c0</span> <span>a8</span> <span>01</span> <span>64</span> <span>8e</span> <span>fa</span> <span>50</span></span><span class="ascii"><span>.G..@.6.</span>......P</span></div>
+        <div class="hex-row"><span class="offset">00000020</span><span class="hex"><span>2e</span> <span>cc</span> <span>80</span> <span>01</span> <span>bb</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>01</span> <span>50</span> <span>18</span></span><span class="ascii">.............P.<span class="dot">.</span></span></div>
+        <div class="hex-row"><span class="offset">00000030</span><span class="hex"><span>ff</span> <span>ff</span> <span>00</span> <span>00</span> <span>16</span> <span>03</span> <span>01</span> <span>02</span> <span>00</span> <span>01</span> <span>fc</span> <span>03</span> <span>03</span> <span>7f</span> <span>8b</span></span><span class="ascii">...............<span class="dot">..</span></span></div>
+        <div class="hex-row"><span class="offset">00000040</span><span class="hex"><span>c2</span> <span>a1</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span></span><span class="ascii">................</span></div>
+      </div>
     </div>
-  </section>
+  </div>
 </div>
 
-<div class="toast" id="toast"></div>
+<!-- ═══════════════════════════════════════════════
+     MODE 3: VPN — Surge/Clash Dashboard style
+     ═══════════════════════════════════════════════ -->
+<div class="mode-vpn">
+  <!-- Speed Dashboard -->
+  <div class="vpn-dashboard">
+    <div class="vpn-metric up">
+      <div class="metric-value">3.2<span class="metric-unit">MB/s</span></div>
+      <div class="metric-label">↑ Upload Speed</div>
+    </div>
+    <div class="vpn-metric down">
+      <div class="metric-value">12.8<span class="metric-unit">MB/s</span></div>
+      <div class="metric-label">↓ Download Speed</div>
+    </div>
+    <div class="vpn-metric conn">
+      <div class="metric-value">42</div>
+      <div class="metric-label">Active Connections</div>
+    </div>
+    <div class="vpn-metric total">
+      <div class="metric-value">1.4<span class="metric-unit">GB</span></div>
+      <div class="metric-label">Total Data</div>
+    </div>
+  </div>
 
+  <!-- Tunnel Status Cards -->
+  <div class="vpn-tunnels">
+    <div class="vpn-tunnel-card">
+      <div class="card-header">
+        <span class="tunnel-name">🔒 WireGuard — wg0</span>
+        <span class="tunnel-status active">Active</span>
+      </div>
+      <div class="tunnel-detail">
+        <span>Endpoint: 203.0.113.10:51820</span>
+        <span>Encryption: ChaCha20Poly1305</span>
+        <span>Handshake: 23s ago</span>
+        <span class="tunnel-ok">Transfer: 234 MB ↑ / 1.2 GB ↓</span>
+      </div>
+    </div>
+    <div class="vpn-tunnel-card">
+      <div class="card-header">
+        <span class="tunnel-name">🔒 OpenVPN — tun0</span>
+        <span class="tunnel-status idle">Idle</span>
+      </div>
+      <div class="tunnel-detail">
+        <span>Encryption: AES-256-GCM</span>
+        <span>Status: Standby</span>
+        <span class="tunnel-ok">Last active: 12 min ago</span>
+      </div>
+    </div>
+    <div class="vpn-tunnel-card">
+      <div class="card-header">
+        <span class="tunnel-name">🔒 IPSec — ipsec0</span>
+        <span class="tunnel-status active">Active</span>
+      </div>
+      <div class="tunnel-detail">
+        <span>SPI: 0xCAFEBABE</span>
+        <span>Encryption: AES-256-CBC</span>
+        <span class="tunnel-leak">⚠ DNS Leak Detected</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Active Connections -->
+  <div class="vpn-section-title">Active Connections</div>
+  <div class="vpn-conn-list">
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54321</span>
+      <span class="conn-dst">93.184.216.34:443</span>
+      <span class="conn-proto tcp">TCP</span>
+      <span class="conn-size">1.2 KB</span>
+      <span class="conn-encryption wg">WireGuard</span>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54322</span>
+      <span class="conn-dst">142.250.80.46:443</span>
+      <span class="conn-proto tcp">TCP</span>
+      <span class="conn-size">4.8 KB</span>
+      <span class="conn-encryption wg">WireGuard</span>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54323</span>
+      <span class="conn-dst">8.8.8.8:53</span>
+      <span class="conn-proto udp">UDP</span>
+      <span class="conn-size">72 B</span>
+      <span class="conn-encryption ovpn">OpenVPN</span>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54324</span>
+      <span class="conn-dst">151.101.1.140:443</span>
+      <span class="conn-proto tcp">TCP</span>
+      <span class="conn-size">876 B</span>
+      <span class="conn-encryption wg">WireGuard</span>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54325</span>
+      <span class="conn-dst">1.1.1.1:53</span>
+      <span class="conn-proto udp">UDP</span>
+      <span class="conn-size">64 B</span>
+      <span class="conn-encryption wg">WireGuard</span>
+      <div class="conn-leak">DNS Leak: request to 1.1.1.1 bypassing VPN tunnel via ISP DNS</div>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54326</span>
+      <span class="conn-dst">34.107.221.82:443</span>
+      <span class="conn-proto tcp">TCP</span>
+      <span class="conn-size">1.3 KB</span>
+      <span class="conn-encryption ovpn">OpenVPN</span>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54327</span>
+      <span class="conn-dst">239.255.255.250:1900</span>
+      <span class="conn-proto udp">UDP</span>
+      <span class="conn-size">312 B</span>
+      <span class="conn-encryption wg">WireGuard</span>
+      <div class="conn-leak">LAN Leak: SSDP multicast leaking to local network via tunnel</div>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54328</span>
+      <span class="conn-dst">192.168.1.1:53</span>
+      <span class="conn-proto udp">UDP</span>
+      <span class="conn-size">86 B</span>
+      <span class="conn-encryption ipsec">IPSec</span>
+      <div class="conn-leak">DNS Leak: request sent to Local Router (192.168.1.1)</div>
+    </div>
+  </div>
+
+  <!-- DNS Resolution Log -->
+  <div class="vpn-section-title">DNS Resolution</div>
+  <div class="vpn-dns-section">
+    <div class="vpn-dns-grid">
+      <div class="vpn-dns-item">
+        <div class="dns-domain">api.example.com → 93.184.216.34</div>
+        <div class="dns-server">✓ via 8.8.8.8 (encrypted tunnel)</div>
+      </div>
+      <div class="vpn-dns-item">
+        <div class="dns-domain">google.com → 142.250.80.46</div>
+        <div class="dns-server">✓ via 8.8.4.4 (encrypted tunnel)</div>
+      </div>
+      <div class="vpn-dns-item">
+        <div class="dns-domain">cdn.cloudflare.com → 104.16.132.229</div>
+        <div class="dns-server">✓ via 1.1.1.1 (encrypted tunnel)</div>
+      </div>
+      <div class="vpn-dns-item">
+        <div class="dns-domain">tracker.example.org → 203.0.113.5</div>
+        <div class="dns-leak-warn">⚠ Leaked via ISP DNS (192.168.1.1)</div>
+      </div>
+      <div class="vpn-dns-item">
+        <div class="dns-domain">ipv6-test.example.com → 2606:2800:220:1::1</div>
+        <div class="dns-server">✓ via 8.8.8.8 (encrypted tunnel)</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ STATUS BAR ═══ -->
+<div class="statusbar">
+  <div class="left">
+    <span style="color:var(--green)">● Running</span>
+    <span class="sep">|</span>
+    <span>34 requests</span>
+    <span class="sep">|</span>
+    <span>↑ 3.2 MB ↓ 12.8 MB</span>
+  </div>
+  <div class="right">
+    <span class="warn">⚠ 2 dropped</span>
+  </div>
+</div>
+
+<!-- ═══ SCRIPTS ═══ -->
 <script>
-const data = {
-  Proxy: [
-    { id:"px1", method:"POST", host:"auth.example.com", path:"/api/v2/login", url:"https://auth.example.com/api/v2/login", status:200, statusText:"OK", duration:142, tls:true, size:312, upload:124, protocol:"HTTP/2", remote:"34.120.45.211:443", group:"auth.example.com", requestHeaders:{"Content-Type":"application/json",Authorization:"Bearer eyJhbGciOi...",Accept:"application/json"}, responseHeaders:{"Content-Type":"application/json","Set-Cookie":"session_id=abc...; HttpOnly; Secure","Cache-Control":"no-store"}, requestBody:{username:"dev@example.com",password:"********",remember:true}, responseBody:{status:"ok",data:{expires_in:3600,role:"admin"}}, timing:{dns:6,tcp:8,tls:17,request:7,ttfb:88,download:16}, note:"Login happy path." },
-    { id:"px2", method:"GET", host:"api.github.com", path:"/repos/zed-industries/zed", url:"https://api.github.com/repos/zed-industries/zed", status:200, statusText:"OK", duration:234, tls:true, size:48211, upload:420, protocol:"HTTP/2", remote:"140.82.114.6:443", group:"api.github.com", requestHeaders:{Accept:"application/vnd.github+json",Authorization:"Bearer ghp_********","User-Agent":"Qianlier/1.0"}, responseHeaders:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"public, max-age=60"}, requestBody:"", responseBody:{id:7031404,name:"zed",private:false,language:"Rust"}, timing:{dns:18,tcp:26,tls:42,request:4,ttfb:128,download:16}, note:"Repository metadata call." },
-    { id:"px3", method:"PUT", host:"storage.s3.amazonaws.com", path:"/uploads/avatar.png", url:"https://storage.s3.amazonaws.com/uploads/avatar.png", status:403, statusText:"Forbidden", duration:321, tls:true, size:894, upload:182411, protocol:"HTTP/2", remote:"52.217.95.76:443", group:"storage.s3.amazonaws.com", requestHeaders:{"Content-Type":"image/png","Content-Length":"182411"}, responseHeaders:{"Content-Type":"application/xml",Server:"AmazonS3"}, requestBody:"[binary image/png, 182411 bytes]", responseBody:"<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>", timing:{dns:22,tcp:38,tls:57,request:31,ttfb:154,download:19}, note:"Failed upload." },
-    { id:"px4", method:"POST", host:"analytics.example.com", path:"/events/pageview", url:"https://analytics.example.com/events/pageview", status:500, statusText:"Internal Server Error", duration:2100, tls:true, size:182, upload:96, protocol:"HTTP/2", remote:"35.190.20.13:443", group:"analytics.example.com", requestHeaders:{"Content-Type":"application/json","X-Batch-Id":"batch-9971"}, responseHeaders:{"Content-Type":"application/json","Retry-After":"30"}, requestBody:{event:"pageview",route:"/dashboard"}, responseBody:{error:"collector_unavailable"}, timing:{dns:11,tcp:21,tls:34,request:12,ttfb:1960,download:62}, note:"Latency outlier." },
-    { id:"px5", method:"GET", host:"localhost:3000", path:"/api/health", url:"http://localhost:3000/api/health", status:200, statusText:"OK", duration:1, tls:false, size:18, upload:0, protocol:"HTTP/1.1", remote:"127.0.0.1:3000", group:"localhost:3000", requestHeaders:{Accept:"application/json"}, responseHeaders:{"Content-Type":"application/json"}, requestBody:"", responseBody:{ok:true}, timing:{dns:0,tcp:0,tls:0,request:0,ttfb:1,download:0}, note:"Local health check." }
-  ],
-  PCAP: [
-    { id:"pc1", protocol:"TCP", source:"10.0.0.23:52918", destination:"140.82.114.6:443", host:"api.github.com", packets:48, bytes:52488, duration:286, state:"Closed", group:"api.github.com", flags:"SYN, ACK, FIN", handshake:"3-way complete", loss:"0%", retransmit:0, dns:"A api.github.com -> 140.82.114.6", tls:"TLS 1.3 / h2", packetLines:[["0.000","10.0.0.23 → 140.82.114.6","SYN"],["0.018","140.82.114.6 → 10.0.0.23","SYN ACK"],["0.024","10.0.0.23 → 140.82.114.6","ClientHello"],["0.202","140.82.114.6 → 10.0.0.23","Application Data"]], note:"Normal HTTPS flow." },
-    { id:"pc2", protocol:"UDP", source:"10.0.0.23:61012", destination:"1.1.1.1:53", host:"cloudflare-dns.com", packets:2, bytes:164, duration:18, state:"Complete", group:"DNS", flags:"query,response", handshake:"-", loss:"0%", retransmit:0, dns:"AAAA auth.example.com", tls:"-", packetLines:[["0.000","10.0.0.23 → 1.1.1.1","DNS query"],["0.018","1.1.1.1 → 10.0.0.23","DNS response"]], note:"DNS lookup." },
-    { id:"pc3", protocol:"QUIC", source:"10.0.0.23:54022", destination:"104.16.132.229:443", host:"cdn.cloudflare.com", packets:64, bytes:341120, duration:44, state:"Active", group:"cdn.cloudflare.com", flags:"1-RTT", handshake:"QUIC established", loss:"0.4%", retransmit:1, dns:"A cdn.cloudflare.com -> 104.16.132.229", tls:"TLS 1.3 in QUIC", packetLines:[["0.000","10.0.0.23 → 104.16.132.229","Initial"],["0.007","104.16.132.229 → 10.0.0.23","Handshake"],["0.018","10.0.0.23 → 104.16.132.229","1-RTT"],["0.044","104.16.132.229 → 10.0.0.23","Stream data"]], note:"Large static asset." },
-    { id:"pc4", protocol:"TCP", source:"10.0.0.23:53818", destination:"52.217.95.76:443", host:"storage.s3.amazonaws.com", packets:32, bytes:185622, duration:372, state:"Reset", group:"storage.s3.amazonaws.com", flags:"RST", handshake:"3-way complete", loss:"1.8%", retransmit:3, dns:"A storage.s3.amazonaws.com -> 52.217.95.76", tls:"TLS 1.3 / h2", packetLines:[["0.000","10.0.0.23 → 52.217.95.76","SYN"],["0.061","52.217.95.76 → 10.0.0.23","SYN ACK"],["0.280","10.0.0.23 → 52.217.95.76","Retransmission"],["0.372","52.217.95.76 → 10.0.0.23","RST"]], note:"Reset with retransmissions." }
-  ],
-  VPN: [
-    { id:"vp1", app:"Safari", bundle:"com.apple.Safari", device:"MacBook Pro", destination:"auth.example.com:443", domain:"auth.example.com", route:"Proxy", decision:"Allowed", rule:"Work profile", bytesIn:18420, bytesOut:4290, duration:142, group:"Safari", protocol:"TLS", remote:"34.120.45.211:443", process:"Safari Web Content", category:"Identity", note:"Routed through Proxy for inspection." },
-    { id:"vp2", app:"Slack", bundle:"com.tinyspeck.slackmacgap", device:"MacBook Pro", destination:"wss-primary.slack.com:443", domain:"wss-primary.slack.com", route:"Direct", decision:"Allowed", rule:"Collaboration direct", bytesIn:92340, bytesOut:11420, duration:8840, group:"Slack", protocol:"WebSocket", remote:"3.33.186.135:443", process:"Slack Helper", category:"Collaboration", note:"Long-lived socket." },
-    { id:"vp3", app:"Unknown", bundle:"-", device:"iPhone 15", destination:"tracker.bad.test:443", domain:"tracker.bad.test", route:"Blocked", decision:"Blocked", rule:"Privacy blocklist", bytesIn:0, bytesOut:620, duration:14, group:"iPhone 15", protocol:"TLS", remote:"198.51.100.42:443", process:"Network Extension", category:"Tracking", note:"Blocked before tunnel egress." },
-    { id:"vp4", app:"Docker", bundle:"com.docker.docker", device:"MacBook Pro", destination:"registry-1.docker.io:443", domain:"registry-1.docker.io", route:"Direct", decision:"Allowed", rule:"Developer tools", bytesIn:841220, bytesOut:32380, duration:1260, group:"Docker", protocol:"TLS", remote:"44.205.64.79:443", process:"com.docker.backend", category:"Developer", note:"Large image metadata response." }
-  ]
-};
-
-const configs = {
-  Proxy: {
-    title: "HTTP Sessions",
-    endpoint: "127.0.0.1:8080",
-    search: "Filter URL, host, status...",
-    filters: [["all","All"],["2","2xx"],["3","3xx"],["4","4xx"],["5","5xx"],["tls","TLS"],["slow","Slow"]],
-    tabs: ["Overview","Request","Response","Headers","Timing","Notes"],
-    groupLabel: record => record.group,
-    primary: record => record.url,
-    actions: ["Copy URL","Copy cURL","Replay","Export HAR"]
-  },
-  PCAP: {
-    title: "Packet Flows",
-    endpoint: "en0 · live capture",
-    search: "Filter endpoint, protocol, host...",
-    filters: [["all","All"],["TCP","TCP"],["UDP","UDP"],["QUIC","QUIC"],["loss","Loss"],["active","Active"]],
-    tabs: ["Flow","Packets","DNS/TLS","Stats","Notes"],
-    groupLabel: record => record.group,
-    primary: record => `${record.source} → ${record.destination}`,
-    actions: ["Copy Endpoint","Follow Flow","Export PCAP"]
-  },
-  VPN: {
-    title: "App Connections",
-    endpoint: "utun6 · system tunnel",
-    search: "Filter app, domain, policy...",
-    filters: [["all","All"],["Allowed","Allowed"],["Blocked","Blocked"],["Proxy","Proxy"],["Direct","Direct"],["device","Device"]],
-    tabs: ["App","Connection","Policy","Traffic","Notes"],
-    groupLabel: record => record.group,
-    primary: record => `${record.app} → ${record.destination}`,
-    actions: ["Copy Domain","Create Rule","Export Log"]
-  }
-};
-
-const state = {
-  running: true,
-  mode: "Proxy",
-  view: "list",
-  filter: "all",
-  query: "",
-  selectedId: "px1",
-  activeTab: "Overview",
-  contextRecordId: null,
-  settingsPage: "General",
-  dark: true
-};
-
-const $ = id => document.getElementById(id);
-const esc = value => String(value ?? "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
-const fmt = bytes => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)}MB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)}KB` : `${bytes}B`;
-const statusClass = value => typeof value === "number" ? `s${Math.floor(value / 100)}` : value === "Blocked" || value === "Reset" ? "danger" : value === "Active" ? "warn" : "ok";
-const pretty = value => {
-  if (value === null || value === undefined || value === "") return "";
-  return typeof value === "string" ? value : JSON.stringify(value, null, 2);
-};
-const currentConfig = () => configs[state.mode];
-const records = () => data[state.mode];
-const selected = () => records().find(record => record.id === state.selectedId) || records()[0] || null;
-const kv = (key, value) => `<div class="kv-row"><span class="kv-key">${esc(key)}</span><span class="kv-val">${esc(value)}</span></div>`;
-const rowsFrom = object => {
-  const entries = Object.entries(object || {});
-  return entries.length ? entries.map(([key, value]) => `<tr><th>${esc(key)}</th><td>${esc(value)}</td></tr>`).join("") : `<tr><td colspan="2">-</td></tr>`;
-};
-
-let toastTimer;
-function toast(message) {
-  const node = $("toast");
-  node.textContent = message;
-  node.classList.add("show");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => node.classList.remove("show"), 1700);
-}
-
-function filtered() {
-  const query = state.query.trim().toLowerCase();
-  return records().filter(record => {
-    let pass = state.filter === "all";
-    if (state.mode === "Proxy") {
-      pass = pass || String(record.status).startsWith(state.filter) || (state.filter === "tls" && record.tls) || (state.filter === "slow" && record.duration >= 500);
-    } else if (state.mode === "PCAP") {
-      pass = pass || record.protocol === state.filter || (state.filter === "loss" && (record.retransmit > 0 || parseFloat(record.loss) > 0)) || (state.filter === "active" && record.state === "Active");
-    } else {
-      pass = pass || record.decision === state.filter || record.route === state.filter || (state.filter === "device" && record.device !== "MacBook Pro");
-    }
-    const haystack = JSON.stringify(record).toLowerCase();
-    return pass && (!query || haystack.includes(query));
+function selectMode(mode) {
+  document.body.setAttribute('data-mode', mode);
+  document.querySelectorAll('.mode-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.select === mode);
   });
 }
-
-function renderModeSummary() {
-  const current = records();
-  const totalDown = current.reduce((sum, record) => sum + (record.size || record.bytesIn || record.bytes || 0), 0);
-  const totalUp = current.reduce((sum, record) => sum + (record.upload || record.bytesOut || 0), 0);
-  const errors = current.filter(record => record.status >= 400 || record.state === "Reset" || record.decision === "Blocked").length;
-  if (state.mode === "Proxy") {
-    return `${summary("Capture", currentConfig().endpoint)}${summary("HTTP", `${current.length} sessions · ${errors} errors`)}${summary("Traffic", `↑ ${fmt(totalUp)} ↓ ${fmt(totalDown)}`)}`;
-  }
-  if (state.mode === "PCAP") {
-    const packets = current.reduce((sum, record) => sum + record.packets, 0);
-    return `${summary("Interface", currentConfig().endpoint)}${summary("Flows", `${current.length} flows · ${packets} packets`)}${summary("Issues", `${errors} abnormal flows`)}`;
-  }
-  return `${summary("Tunnel", currentConfig().endpoint)}${summary("Apps", `${new Set(current.map(record => record.app)).size} apps · ${errors} blocked`)}${summary("Traffic", `↑ ${fmt(totalUp)} ↓ ${fmt(totalDown)}`)}`;
-}
-
-function summary(key, value) {
-  return `<div class="summary-line"><span class="summary-key">${esc(key)}</span><span class="summary-value">${esc(value)}</span></div>`;
-}
-
-function renderRecord(record) {
-  if (state.mode === "Proxy") return renderProxyRow(record);
-  if (state.mode === "PCAP") return renderPcapRow(record);
-  return renderVpnRow(record);
-}
-
-function renderProxyRow(record) {
-  const label = record.method === "DELETE" ? "DEL" : record.method;
-  return `<button class="record-row${record.id === state.selectedId ? " selected" : ""}" data-record-id="${record.id}">
-    <span class="method ${record.method.toLowerCase()}">${esc(label)}</span>
-    <span class="record-main"><span class="host">${esc(record.host)}</span><span class="path">${esc(record.path)}</span><span class="record-extra"><span>${record.tls ? "TLS" : "Plain"}</span><span>${esc(record.protocol)}</span><span>${fmt(record.size)}</span></span></span>
-    <span class="record-meta"><span class="status ${statusClass(record.status)}">${record.status}</span><span class="duration">${record.duration >= 1000 ? (record.duration / 1000).toFixed(1) + "s" : record.duration + "ms"}</span></span>
-  </button>`;
-}
-
-function renderPcapRow(record) {
-  return `<button class="record-row${record.id === state.selectedId ? " selected" : ""}" data-record-id="${record.id}">
-    <span class="protocol ${record.protocol.toLowerCase()}">${esc(record.protocol)}</span>
-    <span class="record-main"><span class="host">${esc(record.host)}</span><span class="path">${esc(record.source)} → ${esc(record.destination)}</span><span class="record-extra"><span>${record.packets} pkt</span><span>${fmt(record.bytes)}</span><span>loss ${esc(record.loss)}</span></span></span>
-    <span class="record-meta"><span class="status ${statusClass(record.state)}">${esc(record.state)}</span><span class="duration">${record.duration}ms</span></span>
-  </button>`;
-}
-
-function renderVpnRow(record) {
-  return `<button class="record-row${record.id === state.selectedId ? " selected" : ""}" data-record-id="${record.id}">
-    <span class="appmark">${esc(record.app.slice(0, 3).toUpperCase())}</span>
-    <span class="record-main"><span class="host">${esc(record.app)}</span><span class="path">${esc(record.domain)}</span><span class="record-extra"><span>${esc(record.device)}</span><span>${esc(record.route)}</span><span>${esc(record.category)}</span></span></span>
-    <span class="record-meta"><span class="status ${statusClass(record.decision)}">${esc(record.decision)}</span><span class="duration">${fmt(record.bytesIn + record.bytesOut)}</span></span>
-  </button>`;
-}
-
-function renderGroup(recordsToRender) {
-  const groups = new Map();
-  recordsToRender.forEach(record => {
-    const key = currentConfig().groupLabel(record);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(record);
-  });
-  return Array.from(groups.entries()).map(([key, grouped]) => `<section class="tree-group"><button class="tree-heading"><span class="tree-label">${esc(key)}</span><span class="tree-count">${grouped.length}</span></button><div class="tree-children">${grouped.map(renderRecord).join("")}</div></section>`).join("");
-}
-
-function timingBars(record) {
-  const entries = [["DNS Lookup","dns",record.timing.dns],["TCP Connect","tcp",record.timing.tcp],["TLS Handshake","tls",record.timing.tls],["Request Sent","request",record.timing.request],["TTFB","ttfb",record.timing.ttfb],["Download","download",record.timing.download]];
-  const max = Math.max(...entries.map(entry => entry[2]), 1);
-  return entries.map(([label, key, value]) => `<div class="timing-row"><span class="timing-label">${esc(label)}</span><span class="bar-shell"><span class="bar ${key}" style="width:${Math.max(2, value / max * 100)}%"></span></span><span class="duration">${value}ms</span></div>`).join("");
-}
-
-function packetLines(record) {
-  return `<div class="packet-strip">${record.packetLines.map(line => `<div class="packet-line"><span>${esc(line[0])}</span><span>${esc(line[1])}</span><span>${esc(line[2])}</span></div>`).join("")}</div>`;
-}
-
-function renderTabs(record) {
-  if (!record) {
-    $("tabContent").innerHTML = `<div class="empty">Select an item to inspect</div>`;
-    return;
-  }
-  const tab = state.activeTab;
-  if (state.mode === "Proxy") renderProxyTab(record, tab);
-  else if (state.mode === "PCAP") renderPcapTab(record, tab);
-  else renderVpnTab(record, tab);
-}
-
-function renderProxyTab(record, tab) {
-  if (tab === "Overview") {
-    $("tabContent").innerHTML = `<div class="overview-grid"><section class="card"><div class="card-title">General</div>${kv("Request URL",record.url)}${kv("Request Method",record.method)}${kv("Status Code",`${record.status} ${record.statusText}`)}${kv("Remote Address",record.remote)}${kv("Protocol",`${record.protocol}${record.tls ? " (TLS)" : ""}`)}</section><section class="card"><div class="card-title">Timing Breakdown</div>${timingBars(record)}</section><section class="card full"><div class="card-title">Body Preview</div><pre class="code-block">${esc(pretty(record.responseBody) || "[empty]")}</pre></section></div>`;
-  } else if (tab === "Request") {
-    $("tabContent").innerHTML = `<div class="split"><section class="card"><div class="card-title">Request Headers</div><table class="table"><tbody>${rowsFrom(record.requestHeaders)}</tbody></table></section><section class="card"><div class="card-title">Payload</div><pre class="code-block">${esc(pretty(record.requestBody) || "[empty]")}</pre></section></div>`;
-  } else if (tab === "Response") {
-    $("tabContent").innerHTML = `<div class="split"><section class="card"><div class="card-title">Response Headers</div><table class="table"><tbody>${rowsFrom(record.responseHeaders)}</tbody></table></section><section class="card"><div class="card-title">Body</div><pre class="code-block">${esc(pretty(record.responseBody) || "[empty]")}</pre></section></div>`;
-  } else if (tab === "Headers") {
-    $("tabContent").innerHTML = `<div class="split"><section class="card"><div class="card-title">Request</div><table class="table"><tbody>${rowsFrom(record.requestHeaders)}</tbody></table></section><section class="card"><div class="card-title">Response</div><table class="table"><tbody>${rowsFrom(record.responseHeaders)}</tbody></table></section></div>`;
-  } else if (tab === "Timing") {
-    $("tabContent").innerHTML = `<section class="card"><div class="card-title">Waterfall</div>${timingBars(record)}</section>`;
+function toggleRunning() {
+  const btn = document.getElementById('startBtn');
+  const dot = document.getElementById('statusDot');
+  if (btn.textContent.includes('Start')) {
+    btn.textContent = '⏸ Pause';
+    btn.classList.add('pause');
+    dot.classList.remove('idle');
   } else {
-    renderNotes(record);
+    btn.textContent = '▶ Start';
+    btn.classList.remove('pause');
+    dot.classList.add('idle');
   }
 }
-
-function renderPcapTab(record, tab) {
-  if (tab === "Flow") {
-    $("tabContent").innerHTML = `<div class="overview-grid"><section class="card"><div class="card-title">Endpoints</div>${kv("Source",record.source)}${kv("Destination",record.destination)}${kv("Host",record.host)}${kv("Protocol",record.protocol)}${kv("State",record.state)}</section><section class="card"><div class="card-title">Transport</div>${kv("Packets",record.packets)}${kv("Bytes",fmt(record.bytes))}${kv("Flags",record.flags)}${kv("Handshake",record.handshake)}${kv("Retransmits",record.retransmit)}</section></div>`;
-  } else if (tab === "Packets") {
-    $("tabContent").innerHTML = `<section class="card"><div class="card-title">Packet Timeline</div>${packetLines(record)}</section>`;
-  } else if (tab === "DNS/TLS") {
-    $("tabContent").innerHTML = `<div class="split"><section class="card"><div class="card-title">DNS</div>${kv("Resolution",record.dns)}</section><section class="card"><div class="card-title">TLS</div>${kv("Session",record.tls)}</section></div>`;
-  } else if (tab === "Stats") {
-    $("tabContent").innerHTML = `<section class="card"><div class="card-title">Flow Health</div>${kv("Duration",`${record.duration}ms`)}${kv("Loss",record.loss)}${kv("Retransmits",record.retransmit)}${kv("Throughput",`${fmt(Math.round(record.bytes / Math.max(record.duration, 1) * 1000))}/s`)}</section>`;
-  } else {
-    renderNotes(record);
-  }
-}
-
-function renderVpnTab(record, tab) {
-  if (tab === "App") {
-    $("tabContent").innerHTML = `<div class="overview-grid"><section class="card"><div class="card-title">Application</div>${kv("App",record.app)}${kv("Bundle",record.bundle)}${kv("Process",record.process)}${kv("Device",record.device)}</section><section class="card"><div class="card-title">Current Route</div>${kv("Destination",record.destination)}${kv("Protocol",record.protocol)}${kv("Remote",record.remote)}${kv("Category",record.category)}</section></div>`;
-  } else if (tab === "Connection") {
-    $("tabContent").innerHTML = `<section class="card"><div class="card-title">Connection</div>${kv("Domain",record.domain)}${kv("Destination",record.destination)}${kv("Duration",`${record.duration}ms`)}${kv("Traffic",`↑ ${fmt(record.bytesOut)} ↓ ${fmt(record.bytesIn)}`)}</section>`;
-  } else if (tab === "Policy") {
-    $("tabContent").innerHTML = `<section class="card"><div class="card-title">Decision</div><div class="policy-decision${record.decision === "Blocked" ? " blocked" : ""}">${esc(record.decision)}</div>${kv("Route",record.route)}${kv("Rule",record.rule)}${kv("Category",record.category)}</section>`;
-  } else if (tab === "Traffic") {
-    $("tabContent").innerHTML = `<section class="card"><div class="card-title">Traffic</div>${kv("Uploaded",fmt(record.bytesOut))}${kv("Downloaded",fmt(record.bytesIn))}${kv("Total",fmt(record.bytesIn + record.bytesOut))}</section>`;
-  } else {
-    renderNotes(record);
-  }
-}
-
-function renderNotes(record) {
-  $("tabContent").innerHTML = `<section class="card"><div class="card-title">Notes</div><textarea class="note-area" id="noteArea">${esc(record.note || "")}</textarea></section>`;
-  $("noteArea").addEventListener("input", event => record.note = event.target.value);
-}
-
-function renderSettings() {
-  document.querySelectorAll("#settingsNav button").forEach(button => button.classList.toggle("active", button.dataset.page === state.settingsPage));
-  const panel = $("settingsPanel");
-  if (state.settingsPage === "General") {
-    panel.innerHTML = `<div class="setting-row"><strong>Theme</strong><select class="field" id="themeSelect"><option ${state.dark ? "selected" : ""}>Dark</option><option ${!state.dark ? "selected" : ""}>Light</option></select></div><div class="setting-row"><strong>Persist sessions</strong><button class="switch on" data-switch></button></div><div class="setting-row"><strong>Max records</strong><input class="field" value="5000"></div>`;
-    $("themeSelect").addEventListener("change", event => { state.dark = event.target.value === "Dark"; applyTheme(); });
-  } else if (state.settingsPage === "Proxy") {
-    panel.innerHTML = `<div class="setting-row"><strong>HTTP port</strong><input class="field" value="8080"></div><div class="setting-row"><strong>HTTPS intercept</strong><button class="switch on" data-switch></button></div><div class="setting-row"><strong>Capture body</strong><button class="switch on" data-switch></button></div>`;
-  } else if (state.settingsPage === "PCAP") {
-    panel.innerHTML = `<div class="setting-row"><strong>Interface</strong><select class="field"><option>en0</option><option>lo0</option></select></div><div class="setting-row"><strong>BPF filter</strong><input class="field" value="tcp or udp"></div><div class="setting-row"><strong>Decode TLS metadata</strong><button class="switch on" data-switch></button></div>`;
-  } else {
-    panel.innerHTML = `<div class="setting-row"><strong>Tunnel mode</strong><select class="field"><option>System</option><option>Per-app</option></select></div><div class="setting-row"><strong>Blocklist</strong><button class="switch on" data-switch></button></div><div class="setting-row"><strong>Default route</strong><select class="field"><option>Direct</option><option>Proxy</option></select></div>`;
-  }
-}
-
-function applyTheme() {
-  const root = document.documentElement;
-  if (state.dark) {
-    root.style.cssText = "";
-    $("themeToggle").textContent = "◐";
-    return;
-  }
-  root.style.setProperty("color-scheme", "light");
-  root.style.setProperty("--window-bg", "#f8f9fa");
-  root.style.setProperty("--panel", "#ffffff");
-  root.style.setProperty("--panel-raised", "#f1f3f5");
-  root.style.setProperty("--panel-soft", "#e9ecef");
-  root.style.setProperty("--border", "#dee2e6");
-  root.style.setProperty("--border-soft", "rgba(0,0,0,0.04)");
-  root.style.setProperty("--text", "#212529");
-  root.style.setProperty("--text-muted", "#6c757d");
-  root.style.setProperty("--text-dim", "#adb5bd");
-  $("themeToggle").textContent = "◑";
-}
-
-function render() {
-  const config = currentConfig();
-  const visible = filtered();
-  if (!selected()) state.selectedId = visible[0]?.id || records()[0]?.id || null;
-  if (!config.tabs.includes(state.activeTab)) state.activeTab = config.tabs[0];
-
-  $("listTitle").textContent = config.title;
-  $("modeEndpoint").textContent = config.endpoint;
-  $("globalSearch").placeholder = config.search;
-  $("visibleCount").textContent = visible.length;
-  $("modeSummary").innerHTML = renderModeSummary();
-  $("filterRow").innerHTML = config.filters.map(([key, label]) => `<button class="chip${state.filter === key ? " active" : ""}" data-filter="${key}">${label}</button>`).join("");
-  document.querySelectorAll("#modeSegments .segment").forEach(segment => segment.classList.toggle("active", segment.dataset.mode === state.mode));
-  document.querySelectorAll("#viewSegments .segment").forEach(segment => segment.classList.toggle("active", segment.dataset.view === state.view));
-
-  $("recordList").innerHTML = visible.length ? (state.view === "group" ? renderGroup(visible) : visible.map(renderRecord).join("")) : `<div class="empty">No matching data</div>`;
-
-  const record = selected();
-  $("requestHeader").innerHTML = record ? renderHeader(record) : `<span class="url">Select an item to inspect</span>`;
-  $("tabs").innerHTML = config.tabs.map(tab => `<button class="tab${tab === state.activeTab ? " active" : ""}" data-tab="${tab}">${tab}</button>`).join("");
-  renderTabs(record);
-
-  const modeRecords = records();
-  const down = modeRecords.reduce((sum, record) => sum + (record.size || record.bytes || record.bytesIn || 0), 0);
-  const up = modeRecords.reduce((sum, record) => sum + (record.upload || record.bytesOut || 0), 0);
-  $("statusRunning").textContent = state.running ? "Running" : "Paused";
-  $("statusMode").textContent = state.mode;
-  $("statusCount").textContent = `${visible.length} ${state.mode === "Proxy" ? "sessions" : state.mode === "PCAP" ? "flows" : "connections"}`;
-  $("statusTraffic").textContent = `↑ ${fmt(up)} ↓ ${fmt(down)}`;
-  $("statusFocus").textContent = record ? config.primary(record) : "No selection";
-  $("statusDot").classList.toggle("idle", !state.running);
-  $("toolbarDot").classList.toggle("idle", !state.running);
-  $("startButton").innerHTML = state.running ? "● Running" : "▶ Start";
-  $("startButton").classList.toggle("primary", !state.running);
-}
-
-function renderHeader(record) {
-  const config = currentConfig();
-  const marker = state.mode === "Proxy"
-    ? `<span class="method ${record.method.toLowerCase()}">${esc(record.method)}</span>`
-    : state.mode === "PCAP"
-      ? `<span class="protocol ${record.protocol.toLowerCase()}">${esc(record.protocol)}</span>`
-      : `<span class="appmark">${esc(record.app.slice(0, 3).toUpperCase())}</span>`;
-  const status = state.mode === "Proxy" ? `${record.status} ${record.statusText}` : state.mode === "PCAP" ? record.state : record.decision;
-  return `${marker}<span class="url">${esc(config.primary(record))}</span><span class="status ${statusClass(status)}">${esc(status)}</span>${record.tls || record.protocol === "TLS" ? `<span class="lock">🔒</span>` : ""}<button class="btn" data-header-action="primary">${esc(config.actions[0])}</button><button class="btn" data-header-action="secondary">${esc(config.actions[1])}</button>`;
-}
-
-$("themeToggle").addEventListener("click", () => {
-  state.dark = !state.dark;
-  applyTheme();
-  toast(state.dark ? "Dark mode" : "Light mode");
-});
-$("settingsButton").addEventListener("click", () => {
-  $("settingsBackdrop").classList.add("open");
-  renderSettings();
-});
-$("closeSettings").addEventListener("click", () => $("settingsBackdrop").classList.remove("open"));
-$("settingsBackdrop").addEventListener("click", event => {
-  if (event.target === $("settingsBackdrop")) $("settingsBackdrop").classList.remove("open");
-});
-$("settingsNav").addEventListener("click", event => {
-  const button = event.target.closest("[data-page]");
-  if (!button) return;
-  state.settingsPage = button.dataset.page;
-  renderSettings();
-});
-$("settingsPanel").addEventListener("click", event => {
-  const toggle = event.target.closest("[data-switch]");
-  if (toggle) toggle.classList.toggle("on");
-});
-$("modeSegments").addEventListener("click", event => {
-  const segment = event.target.closest("[data-mode]");
-  if (!segment) return;
-  state.mode = segment.dataset.mode;
-  state.filter = "all";
-  state.query = "";
-  state.selectedId = records()[0]?.id || null;
-  state.activeTab = currentConfig().tabs[0];
-  $("globalSearch").value = "";
-  toast(`${state.mode} mode`);
-  render();
-});
-$("filterRow").addEventListener("click", event => {
-  const chip = event.target.closest("[data-filter]");
-  if (!chip) return;
-  state.filter = chip.dataset.filter;
-  render();
-});
-$("viewSegments").addEventListener("click", event => {
-  const segment = event.target.closest("[data-view]");
-  if (!segment) return;
-  state.view = segment.dataset.view;
-  render();
-});
-$("globalSearch").addEventListener("input", event => {
-  state.query = event.target.value;
-  render();
-});
-$("startButton").addEventListener("click", () => {
-  state.running = true;
-  toast("Capture started");
-  render();
-});
-$("pauseButton").addEventListener("click", () => {
-  state.running = false;
-  toast("Capture paused");
-  render();
-});
-$("clearButton").addEventListener("click", () => {
-  data[state.mode].length = 0;
-  state.selectedId = null;
-  toast(`${state.mode} data cleared`);
-  render();
-});
-$("recordList").addEventListener("click", event => {
-  const item = event.target.closest("[data-record-id]");
-  if (!item) return;
-  state.selectedId = item.dataset.recordId;
-  render();
-});
-$("recordList").addEventListener("contextmenu", event => {
-  const item = event.target.closest("[data-record-id]");
-  if (!item) return;
-  event.preventDefault();
-  state.contextRecordId = item.dataset.recordId;
-  const menu = $("contextMenu");
-  menu.style.left = `${Math.min(event.clientX, window.innerWidth - 205)}px`;
-  menu.style.top = `${Math.min(event.clientY, window.innerHeight - 140)}px`;
-  menu.classList.add("open");
-});
-document.addEventListener("click", event => {
-  if (!event.target.closest("#contextMenu")) $("contextMenu").classList.remove("open");
-});
-$("contextMenu").addEventListener("click", event => {
-  const action = event.target.closest("[data-action]")?.dataset.action;
-  if (!action) return;
-  if (action === "focus-group") {
-    const record = records().find(item => item.id === state.contextRecordId);
-    if (record) {
-      state.query = currentConfig().groupLabel(record);
-      $("globalSearch").value = state.query;
-    }
-  }
-  toast(action === "export" ? "Selection exported" : "Copied");
-  $("contextMenu").classList.remove("open");
-  render();
-});
-$("tabs").addEventListener("click", event => {
-  const tab = event.target.closest("[data-tab]");
-  if (!tab) return;
-  state.activeTab = tab.dataset.tab;
-  render();
-});
-$("requestHeader").addEventListener("click", event => {
-  const action = event.target.closest("[data-header-action]")?.dataset.headerAction;
-  if (!action) return;
-  toast(action === "primary" ? currentConfig().actions[0] : currentConfig().actions[1]);
-});
-
-applyTheme();
-render();
 </script>
 </body>
 </html>
