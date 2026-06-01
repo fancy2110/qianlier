@@ -1,34 +1,48 @@
-use gpui::{
-    div, px, AppContext, Context, Corner, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
-};
+use gpui::*;
 use gpui_component::{
-    button::{Button, ButtonVariants as _, DropdownButton},
-    scroll::ScrollbarShow,
-    ActiveTheme as _, PixelsExt, Sizable as _, Theme, TitleBar,
+    button::{Button, ButtonVariants as _},
+    ActiveTheme as _, Sizable as _, TitleBar,
 };
 use icons::IconName;
 
-use crate::{SelectFont, SelectRadius, SelectScrollbarShow};
+// ── Events emitted by AppTitleBar ──
+#[derive(Debug, Clone)]
+pub enum TitleBarEvent {
+    OpenSettings,
+    ToggleTheme,
+}
+
+impl EventEmitter<TitleBarEvent> for AppTitleBar {}
 
 pub struct AppTitleBar {
-    font_size_selector: Entity<FontSizeSelector>,
+    focus_handle: FocusHandle,
 }
 
 impl AppTitleBar {
     pub fn new(
         _title: impl Into<SharedString>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let font_size_selector = cx.new(|cx| FontSizeSelector::new(window, cx));
+        Self {
+            focus_handle: cx.focus_handle(),
+        }
+    }
 
-        Self { font_size_selector }
+    fn on_settings(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TitleBarEvent::OpenSettings);
+    }
+
+    fn on_toggle_theme(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TitleBarEvent::ToggleTheme);
     }
 }
 
 impl Render for AppTitleBar {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_dark = cx.theme().mode.is_dark();
+        let theme_icon = if is_dark { IconName::Moon } else { IconName::Sun };
+
         TitleBar::new()
             .child(
                 div()
@@ -42,110 +56,23 @@ impl Render for AppTitleBar {
                     .items_center()
                     .justify_end()
                     .px_2()
-                    .child(self.font_size_selector.clone()),
-            )
-    }
-}
-
-struct FontSizeSelector {
-    focus_handle: FocusHandle,
-}
-
-impl FontSizeSelector {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self {
-            focus_handle: cx.focus_handle(),
-        }
-    }
-
-    fn on_select_font(
-        &mut self,
-        font_size: &SelectFont,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        Theme::global_mut(cx).font_size = px(font_size.0 as f32);
-        window.refresh();
-    }
-
-    fn on_select_radius(
-        &mut self,
-        radius: &SelectRadius,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        Theme::global_mut(cx).radius = px(radius.0 as f32);
-        window.refresh();
-    }
-
-    fn on_select_scrollbar_show(
-        &mut self,
-        show: &SelectScrollbarShow,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        Theme::global_mut(cx).scrollbar_show = show.0;
-        window.refresh();
-    }
-}
-
-impl Render for FontSizeSelector {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focus_handle = self.focus_handle.clone();
-        let font_size = cx.theme().font_size.as_f32() as i32;
-        let radius = cx.theme().radius.as_f32() as i32;
-        let scroll_show = cx.theme().scrollbar_show;
-
-        div()
-            .id("font-size-selector")
-            .track_focus(&focus_handle)
-            .on_action(cx.listener(Self::on_select_font))
-            .on_action(cx.listener(Self::on_select_radius))
-            .on_action(cx.listener(Self::on_select_scrollbar_show))
-            .child(
-                DropdownButton::new("btn")
-                    .small()
-                    .ghost()
-                    .button(Button::new("btn1").icon(IconName::Settings2))
-                    .dropdown_menu_with_anchor(Corner::TopRight, move |this, _, _| {
-                        this.scrollable(true)
-                            .max_h(px(480.))
-                            .label("Font Size")
-                            .menu_with_check("Large", font_size == 18, Box::new(SelectFont(18)))
-                            .menu_with_check(
-                                "Medium (default)",
-                                font_size == 16,
-                                Box::new(SelectFont(16)),
-                            )
-                            .menu_with_check("Small", font_size == 14, Box::new(SelectFont(14)))
-                            .separator()
-                            .label("Border Radius")
-                            .menu_with_check("8px", radius == 8, Box::new(SelectRadius(8)))
-                            .menu_with_check(
-                                "6px (default)",
-                                radius == 6,
-                                Box::new(SelectRadius(6)),
-                            )
-                            .menu_with_check("4px", radius == 4, Box::new(SelectRadius(4)))
-                            .menu_with_check("0px", radius == 0, Box::new(SelectRadius(0)))
-                            .separator()
-                            .label("Scrollbar")
-                            .menu_with_check(
-                                "Scrolling to show",
-                                scroll_show == ScrollbarShow::Scrolling,
-                                Box::new(SelectScrollbarShow(ScrollbarShow::Scrolling)),
-                            )
-                            .menu_with_check(
-                                "Hover to show",
-                                scroll_show == ScrollbarShow::Hover,
-                                Box::new(SelectScrollbarShow(ScrollbarShow::Hover)),
-                            )
-                            .menu_with_check(
-                                "Always show",
-                                scroll_show == ScrollbarShow::Always,
-                                Box::new(SelectScrollbarShow(ScrollbarShow::Always)),
-                            )
-                    }),
+                    .gap(px(4.))
+                    // ── Theme toggle (replaces font selector) ──
+                    .child(
+                        Button::new("toggle-theme")
+                            .small()
+                            .ghost()
+                            .icon(theme_icon)
+                            .on_click(cx.listener(Self::on_toggle_theme)),
+                    )
+                    // ── Settings button ──
+                    .child(
+                        Button::new("open-settings")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Settings2)
+                            .on_click(cx.listener(Self::on_settings)),
+                    ),
             )
     }
 }

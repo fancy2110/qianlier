@@ -1,10 +1,10 @@
 use gpui::*;
-use gpui_component::{Root, v_flex};
+use gpui_component::{Root, Theme, ThemeMode, v_flex};
 
 use crate::{
     model::traffic::TrafficStore,
     service::NetworkMode,
-    title_bar::AppTitleBar,
+    title_bar::{AppTitleBar, TitleBarEvent},
     ui::{
         content::{pcap_panel::PcapPanel, vpn_panel::VpnPanel},
         proxy_panel::ProxyPanel,
@@ -26,22 +26,42 @@ pub struct Home {
 }
 
 impl Home {
-    pub fn new(title: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        title: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let title_bar = cx.new(|cx| AppTitleBar::new(title, window, cx));
         let toolbar = cx.new(|cx| ToolBar::new(window, cx));
         let status_bar = StatusBar::view(window, cx);
 
-        // Three parallel panels — only one rendered at a time
         let proxy_panel = ProxyPanel::view(window, cx);
         let pcap_panel = PcapPanel::view(window, cx);
         let vpn_panel = VpnPanel::view(window, cx);
 
-        // ToolBar mode changes → re-render Home to switch active panel
         let toolbar_sub = cx.subscribe(
             &toolbar,
             |_: &mut Home, _, event: &crate::ui::toolbar::ToolBarEvent, cx| {
                 if matches!(event, crate::ui::toolbar::ToolBarEvent::ModeChanged(_)) {
                     cx.notify();
+                }
+            },
+        );
+
+        // TitleBar events: Context derefs to &mut App, so we can call App-level APIs directly
+        let title_bar_sub = cx.subscribe(
+            &title_bar,
+            |_: &mut Home, _, event: &TitleBarEvent, cx| match event {
+                TitleBarEvent::OpenSettings => {
+                    crate::open_settings_editor(cx);
+                }
+                TitleBarEvent::ToggleTheme => {
+                    let current = Theme::global(cx).mode;
+                    let new_mode = match current {
+                        ThemeMode::Dark => ThemeMode::Light,
+                        ThemeMode::Light => ThemeMode::Dark,
+                    };
+                    Theme::change(new_mode, None, cx);
                 }
             },
         );
@@ -54,7 +74,7 @@ impl Home {
             vpn_panel,
             status_bar,
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![toolbar_sub],
+            _subscriptions: vec![toolbar_sub, title_bar_sub],
         }
     }
 

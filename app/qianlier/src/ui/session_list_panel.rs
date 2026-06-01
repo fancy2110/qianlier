@@ -4,8 +4,8 @@ use std::rc::Rc;
 use gpui::{
     div, point, prelude::FluentBuilder, px, App, AppContext, ClickEvent, ClipboardItem, Context,
     Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Render, SharedString, Styled,
-    Subscription, Window,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use gpui_component::{
     button::Button,
@@ -37,6 +37,7 @@ pub struct TrafficPanel {
     items: Vec<TreeItem>,
     sequence_items: Vec<TreeItem>,
     records: Vec<Rc<TrafficRecord>>,
+    record_count: usize,
     id_to_index: HashMap<String, usize>,
     record_list: Entity<ListState<TrafficList>>,
     context_menu_pos: Option<Point<Pixels>>,
@@ -50,6 +51,7 @@ impl TrafficPanel {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = TrafficStore::global(cx);
         let records: Vec<Rc<TrafficRecord>> = store.records().to_vec();
+        let record_count = records.len();
         let id_to_index: HashMap<String, usize> = records
             .iter()
             .enumerate()
@@ -68,6 +70,11 @@ impl TrafficPanel {
         let store_sub = cx.observe_global::<TrafficStore>(move |this: &mut TrafficPanel, cx| {
             let store = TrafficStore::global(cx);
             let records: Vec<Rc<TrafficRecord>> = store.records().to_vec();
+            // Skip full rebuild if only metadata (selection/filter) changed, not records
+            if records.len() == this.record_count {
+                cx.notify();
+                return;
+            }
             this.rebuild_from_records(records, cx);
         });
         subscriptions.push(store_sub);
@@ -78,6 +85,7 @@ impl TrafficPanel {
             items,
             sequence_items,
             records,
+            record_count,
             id_to_index,
             focus_handle: cx.focus_handle(),
             record_list,
@@ -551,7 +559,17 @@ impl TrafficPanel {
             );
         }
 
-        h_flex().gap_1().p_1().items_center().children(children)
+        div()
+            .id("filter-bar-container")
+            .overflow_x_scroll()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .p_1()
+                    .items_center()
+                    .flex_shrink_0()
+                    .children(children),
+            )
     }
 
     fn show_context_menu(

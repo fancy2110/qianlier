@@ -1,15 +1,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    self, div, px, AnyView, App, AppContext, ClickEvent, ClipboardItem, Context, Entity,
-    FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    self, AnyView, App, AppContext, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
+    FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_component::{button::Button, h_flex, tab::TabBar, v_flex, ActiveTheme as _, Sizable};
+use gpui_component::{ActiveTheme as _, Sizable, button::Button, h_flex, tab::TabBar, v_flex};
 
 use crate::{
     model::traffic::{TrafficRecord, TrafficStore},
-    service::NetworkMode,
     ui::content::{
         chart_tab::ChartPanel, cookie_tab::CookiePanel, notes_tab::NotesPanel,
         overview_tab::OverviewPanel, payload_tab::PayloadPanel, request_tab::RequestTab,
@@ -25,11 +24,11 @@ pub mod notes_tab;
 pub mod overview_tab;
 pub mod payload_tab;
 
+pub mod pcap_panel;
 pub mod request_tab;
 pub mod response_tab;
 pub mod ssl_tab;
 pub mod summary_tab;
-pub mod pcap_panel;
 pub mod vpn_panel;
 
 pub mod websocket_viewer;
@@ -166,8 +165,8 @@ impl ContentPanel {
                 let mut header = h_flex()
                     .px_3()
                     .py_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
+                    // .border_b_0()
+                    // .border_color(cx.theme().border)
                     .gap_3()
                     .items_center();
 
@@ -253,9 +252,7 @@ impl ContentPanel {
                             .on_click({
                                 let rec = record.clone();
                                 cx.listener(move |_this, _: &ClickEvent, window, cx| {
-                                    if let Some(cmd) =
-                                        crate::util::clipboard::copy_as_curl(&rec)
-                                    {
+                                    if let Some(cmd) = crate::util::clipboard::copy_as_curl(&rec) {
                                         cx.write_to_clipboard(ClipboardItem::new_string(cmd));
                                         feedback::success(
                                             window,
@@ -289,7 +286,9 @@ impl ContentPanel {
                                         feedback::error(
                                             window,
                                             cx,
-                                            SharedString::from("Replay: only available for proxy records"),
+                                            SharedString::from(
+                                                "Replay: only available for proxy records",
+                                            ),
                                         );
                                     }
                                 })
@@ -362,10 +361,7 @@ impl ContentPanel {
                         }
 
                         // 时间戳
-                        let ts_str = raw
-                            .timestamp
-                            .format("%H:%M:%S")
-                            .to_string();
+                        let ts_str = raw.timestamp.format("%H:%M:%S").to_string();
                         header = header.child(
                             div()
                                 .text_xs()
@@ -381,7 +377,6 @@ impl ContentPanel {
             }
             None => h_flex()
                 .p_2()
-                .border_b_1()
                 .border_color(cx.theme().border)
                 .gap_2()
                 .child(
@@ -403,25 +398,18 @@ impl ContentPanel {
 
         match raw {
             Some(data) => {
-                let ts = data.timestamp.format("%Y-%m-%d %H:%M:%S%.3f UTC").to_string();
+                let ts = data
+                    .timestamp
+                    .format("%Y-%m-%d %H:%M:%S%.3f UTC")
+                    .to_string();
                 v_flex()
                     .p_4()
                     .gap_3()
-                    .child(
-                        detail_card("Source", &data.source, cx),
-                    )
-                    .child(
-                        detail_card("Destination", &data.destination, cx),
-                    )
-                    .child(
-                        detail_card("Protocol", &data.protocol, cx),
-                    )
-                    .child(
-                        detail_card("Size", &format_size(data.size), cx),
-                    )
-                    .child(
-                        detail_card("Timestamp", &ts, cx),
-                    )
+                    .child(detail_card("Source", &data.source, cx))
+                    .child(detail_card("Destination", &data.destination, cx))
+                    .child(detail_card("Protocol", &data.protocol, cx))
+                    .child(detail_card("Size", &format_size(data.size), cx))
+                    .child(detail_card("Timestamp", &ts, cx))
                     .child(if !data.metadata.is_empty() {
                         let meta_items: Vec<gpui::AnyElement> = data
                             .metadata
@@ -462,14 +450,12 @@ impl ContentPanel {
                         div().into_any_element()
                     })
             }
-            None => v_flex()
-                .p_4()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("No raw traffic data available"),
-                ),
+            None => v_flex().p_4().child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No raw traffic data available"),
+            ),
         }
     }
 
@@ -501,30 +487,26 @@ impl ContentPanel {
                     data.metadata.len(),
                 );
 
-                v_flex()
-                    .p_4()
-                    .child(
-                        div()
-                            .p_3()
-                            .rounded(cx.theme().radius)
-                            .bg(cx.theme().secondary)
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family("monospace")
-                                    .text_color(cx.theme().foreground)
-                                    .child(SharedString::from(summary)),
-                            ),
-                    )
-            }
-            None => v_flex()
-                .p_4()
-                .child(
+                v_flex().p_4().child(
                     div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("No raw data available"),
-                ),
+                        .p_3()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().secondary)
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family("monospace")
+                                .text_color(cx.theme().foreground)
+                                .child(SharedString::from(summary)),
+                        ),
+                )
+            }
+            None => v_flex().p_4().child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No raw data available"),
+            ),
         }
     }
 }
@@ -569,11 +551,7 @@ fn format_size(bytes: u64) -> String {
 }
 
 impl Render for ContentPanel {
-    fn render(
-        &mut self,
-        _: &mut gpui::Window,
-        cx: &mut gpui::Context<Self>,
-    ) -> gpui::AnyElement {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> gpui::AnyElement {
         // ── Proxy mode (unchanged existing logic) ──
         let record_opt = TrafficStore::global(cx).selected_record();
         let has_record = record_opt.is_some();
@@ -610,11 +588,13 @@ impl Render for ContentPanel {
             .child(self.render_record_header(cx))
             .child(
                 TabBar::new("segmented")
-                    .border_0()
+                    .border_t_1()
+                    .menu(true)
+                    .border_color(cx.theme().border)
+                    .selected_index(self.active_tab_ix)
                     .bg(cx.theme().accent)
                     .w_full()
-                    .segmented()
-                    .selected_index(self.active_tab_ix)
+                    // .segmented()
                     .on_click(cx.listener(|this, ix: &usize, window, cx| {
                         this.set_active_tab(*ix, window, cx);
                     }))
