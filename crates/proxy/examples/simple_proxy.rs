@@ -29,7 +29,7 @@ async fn main() -> anyhow::Result<()> {
     info!("Starting proxy server on http://0.0.0.0:8080");
     info!("Press Ctrl+C to stop (or wait 60 seconds for auto-shutdown)");
 
-    let runtime = ProxyRuntime::new(options).await?;
+    let runtime = ProxyRuntime::new(options, None).await?;
     let cancel_token = runtime.cancel_token();
 
     let mut traffic_receiver = runtime.run().await?;

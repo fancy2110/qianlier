@@ -41,7 +41,7 @@ async fn start_test_proxy(
 ) -> (ProxyRuntime, mpsc::UnboundedReceiver<TrafficRecord>) {
     let config = test_config(http_port);
     let options = ProxyOptions::new(config).with_storage(false);
-    let runtime = ProxyRuntime::new(options)
+    let runtime = ProxyRuntime::new(options, None)
         .await
         .expect("ProxyRuntime::new should succeed");
     let receiver = runtime
@@ -79,7 +79,7 @@ async fn test_proxy_runtime_creates_successfully() {
     let port = ephemeral_port().await;
     let config = test_config(port);
     let options = ProxyOptions::new(config).with_storage(false);
-    let runtime = ProxyRuntime::new(options).await;
+    let runtime = ProxyRuntime::new(options, None).await;
     assert!(
         runtime.is_ok(),
         "ProxyRuntime::new failed: {:?}",

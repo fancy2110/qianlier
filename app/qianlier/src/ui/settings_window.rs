@@ -53,6 +53,7 @@ impl SettingsWindow {
             self.proxy_setting_page(resettable, cx),
             self.update_setting_page(resettable),
             self.about_setting_page(resettable),
+            self.help_setting_page(resettable, cx),
         ]
     }
 }

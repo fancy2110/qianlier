@@ -2,10 +2,10 @@ use std::rc::Rc;
 
 use crate::model::traffic::TrafficRecord;
 use gpui::{
-    self, div, px, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla,
-    IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    self, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement,
+    ParentElement, Render, SharedString, Styled, Window, div, px,
 };
-use gpui_component::{h_flex, v_flex, ActiveTheme as _};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 pub(super) struct OverviewPanel {
     focus_handle: FocusHandle,
@@ -92,23 +92,6 @@ impl Render for OverviewPanel {
         } else {
             ("Packet Captured", cx.theme().info, cx.theme().info)
         };
-        items.push(
-            h_flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .rounded(cx.theme().radius)
-                .bg(conn_bg)
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(conn_fg)
-                        .child(SharedString::from(conn_label)),
-                )
-                .into_any_element(),
-        );
 
         if let Some(r) = proxy_record {
             let method = &r.request.method;
@@ -158,7 +141,7 @@ impl Render for OverviewPanel {
                 ("TLS Handshake", timing.tls_duration_ms().unwrap_or(0)),
                 ("Request Sent", request_sent_ms),
                 ("TTFB", timing.ttfb_ms().unwrap_or(0)),
-                ("Content Download", timing.transfer_ms().unwrap_or(0)),
+                ("Data Load", timing.transfer_ms().unwrap_or(0)),
             ];
             let max_ms = bars.iter().map(|(_, m)| *m).max().unwrap_or(1).max(1);
             let colors = [
@@ -197,12 +180,15 @@ impl Render for OverviewPanel {
                                 .bg(cx.theme().secondary)
                                 .rounded(px(2.))
                                 .child(
-                                    div().h_full().bg(color).rounded(px(2.)).w(px(bar_w)).child(
-                                        div()
-                                            .text_xs()
-                                            .px_1()
-                                            .child(SharedString::from(format!("{}ms", ms))),
-                                    ),
+                                    div()
+                                        .h_full()
+                                        .child(div().bg(color).rounded(px(2.)).w(px(bar_w)))
+                                        .child(
+                                            div()
+                                                .bg(Hsla::transparent_black())
+                                                .text_xs()
+                                                .child(SharedString::from(format!("{}ms", ms))),
+                                        ),
                                 ),
                         )
                         .into_any_element()
@@ -310,11 +296,13 @@ impl Render for OverviewPanel {
                     _ => "[binary]".into(),
                 })
                 .unwrap_or_else(|| "[empty]".into());
-            let req_body_vec: Vec<gpui::AnyElement> = vec![div()
-                .text_xs()
-                .font_family("monospace")
-                .child(SharedString::from(req_body_text))
-                .into_any_element()];
+            let req_body_vec: Vec<gpui::AnyElement> = vec![
+                div()
+                    .text_xs()
+                    .font_family("monospace")
+                    .child(SharedString::from(req_body_text))
+                    .into_any_element(),
+            ];
             items.push(card_v("Request Body", req_body_vec, cx).into_any_element());
 
             // Row 4: Response Body
@@ -334,11 +322,13 @@ impl Render for OverviewPanel {
                     _ => "[binary]".into(),
                 })
                 .unwrap_or_else(|| "[empty]".into());
-            let resp_body_vec: Vec<gpui::AnyElement> = vec![div()
-                .text_xs()
-                .font_family("monospace")
-                .child(SharedString::from(resp_body_text))
-                .into_any_element()];
+            let resp_body_vec: Vec<gpui::AnyElement> = vec![
+                div()
+                    .text_xs()
+                    .font_family("monospace")
+                    .child(SharedString::from(resp_body_text))
+                    .into_any_element(),
+            ];
             items.push(card_v("Response Body", resp_body_vec, cx).into_any_element());
         }
 
@@ -424,11 +414,13 @@ fn card_v(
     cx: &Context<OverviewPanel>,
 ) -> gpui::AnyElement {
     let content = if children.is_empty() {
-        vec![div()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child("—")
-            .into_any_element()]
+        vec![
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("—")
+                .into_any_element(),
+        ]
     } else {
         children
     };

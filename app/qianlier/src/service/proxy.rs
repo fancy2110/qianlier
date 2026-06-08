@@ -1,9 +1,9 @@
-use std::{collections::HashMap, sync::Mutex};
+use std::{collections::HashMap, sync::{Arc, Mutex}};
 
 use anyhow::{anyhow, Result};
 use proxy::{ProxyConfig, ProxyOptions, ProxyRuntime};
 use tokio::sync::broadcast;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::{
     define_agent,
@@ -90,10 +90,22 @@ impl NetAgent for ProxyService {
             anyhow!(msg)
         })?;
 
+        // ── Create CA for HTTPS MITM ──
+        let ca = proxy::ca::RootCa::load_or_create(proxy::ca::CaAlgorithm::EcdsaP256)
+            .map_err(|e| anyhow!("Failed to load/create Root CA: {}", e))?;
+        let cert_cache = Arc::new(proxy::ca::CertCache::new(ca, 256));
+        info!("Root CA ready at {:?}", cert_cache.ca().cert_path());
+
+        // Auto-copy cert to Downloads for easy sharing
+        match crate::cert_util::copy_cert_to_downloads(cert_cache.ca()) {
+            Ok(path) => info!("CA cert copied to {}", path),
+            Err(e) => warn!("Failed to copy cert to Downloads: {}", e),
+        }
+
         let options = ProxyOptions::new(self.config.clone());
 
         let proxy_rt = rt
-            .block_on(async { ProxyRuntime::new(options).await })
+            .block_on(async { ProxyRuntime::new(options, Some(cert_cache)).await })
             .map_err(|e| {
                 let msg = format!("Failed to create proxy runtime: {}", e);
                 error!("{}", msg);

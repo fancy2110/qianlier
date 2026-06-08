@@ -7,6 +7,7 @@ mod config;
 mod constants;
 pub mod cookie;
 pub mod dns_spoof;
+mod engine;
 mod error;
 mod executor;
 mod filter;
@@ -16,12 +17,15 @@ mod forwarder;
 mod h3_server;
 mod handler;
 pub mod har;
+mod infra;
 mod load_balance;
 mod map;
 pub mod metrics;
 pub mod mock;
 mod no_cache;
 mod persistence;
+mod pipeline;
+mod protocol;
 pub mod query;
 mod record;
 mod repeat;
@@ -30,7 +34,9 @@ mod rewrite;
 mod server;
 mod storage;
 mod throttle;
+mod transport;
 mod tunnel;
+pub mod types;
 pub mod waterfall;
 pub mod websocket;
 
@@ -43,6 +49,7 @@ pub use config::{
     StorageConfigBuilder,
 };
 pub use constants::*;
+pub use engine::{ProxyEngine, ProxyEngineBuilder};
 pub use error::{ProxyError, ProxyResult};
 pub use executor::{LocalExecutor, TokioTimer};
 pub use filter::ProxyFilter;
@@ -122,7 +129,10 @@ pub struct ProxyRuntime {
 }
 
 impl ProxyRuntime {
-    pub async fn new(options: ProxyOptions) -> ProxyResult<Self> {
+    pub async fn new(
+        options: ProxyOptions,
+        cert_cache: Option<Arc<crate::ca::CertCache>>,
+    ) -> ProxyResult<Self> {
         ensure_crypto_provider();
 
         let storage = if options.storage_enabled {
@@ -131,10 +141,13 @@ impl ProxyRuntime {
             Arc::new(TrafficStorage::new_in_memory().await?)
         };
 
-        let server = ProxyServerBuilder::new()
+        let mut builder = ProxyServerBuilder::new()
             .config(options.config)
-            .storage(storage.clone())
-            .build();
+            .storage(storage.clone());
+        if let Some(cc) = cert_cache {
+            builder = builder.cert_cache(cc);
+        }
+        let server = builder.build();
 
         let cancel_token = CancellationToken::new();
 
@@ -188,7 +201,7 @@ impl ProxyRuntime {
 
 pub async fn start_proxy(options: ProxyOptions) -> ProxyResult<ProxyRuntime> {
     ensure_crypto_provider();
-    ProxyRuntime::new(options).await
+    ProxyRuntime::new(options, None).await
 }
 
 pub async fn start_simple_proxy(http_port: u16) -> ProxyResult<ProxyRuntime> {
@@ -199,7 +212,7 @@ pub async fn start_simple_proxy(http_port: u16) -> ProxyResult<ProxyRuntime> {
         .build();
 
     let options = ProxyOptions::new(config);
-    ProxyRuntime::new(options).await
+    ProxyRuntime::new(options, None).await
 }
 
 #[cfg(test)]

@@ -37,6 +37,7 @@ fake = {version = "2.10.0", features = ["dummy"]}
 itertools = "0.14.0"
 lsp-types.workspace = true
 pcap = "2.3.0"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rand = "0.8"
 raw-window-handle = {version = "0.6", features = ["std"]}
 regex = "1"

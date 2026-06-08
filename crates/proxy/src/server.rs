@@ -23,6 +23,7 @@ use tracing::{debug, error, info, trace, warn};
 pub struct ProxyServer {
     config: Arc<ProxyConfig>,
     storage: Option<Arc<TrafficStorage>>,
+    cert_cache: Option<Arc<crate::ca::CertCache>>,
     request_count: Arc<AtomicUsize>,
     runtime_handle: tokio::runtime::Handle,
 }
@@ -32,6 +33,7 @@ impl ProxyServer {
         Self {
             config: Arc::new(config),
             storage: None,
+            cert_cache: None,
             request_count: Arc::new(AtomicUsize::new(0)),
             runtime_handle: tokio::runtime::Handle::current(),
         }
@@ -39,6 +41,11 @@ impl ProxyServer {
 
     pub fn with_storage(mut self, storage: Arc<TrafficStorage>) -> Self {
         self.storage = Some(storage);
+        self
+    }
+
+    pub fn with_cert_cache(mut self, cert_cache: Arc<crate::ca::CertCache>) -> Self {
+        self.cert_cache = Some(cert_cache);
         self
     }
 
@@ -57,13 +64,16 @@ impl ProxyServer {
 
         let (traffic_sender, traffic_receiver) = mpsc::unbounded_channel();
 
-        let handler = Arc::new(
-            HttpMessageHandlerBuilder::new()
-                .config(self.config.clone())
-                .forwarder(forwarder)
-                .traffic_sender(traffic_sender)
-                .build()?,
-        );
+        let mut handler_builder = HttpMessageHandlerBuilder::new()
+            .config(self.config.clone())
+            .forwarder(forwarder)
+            .traffic_sender(traffic_sender);
+
+        if let Some(ref cert_cache) = self.cert_cache {
+            handler_builder = handler_builder.cert_cache(cert_cache.clone());
+        }
+
+        let handler = Arc::new(handler_builder.build()?);
 
         let connection_builder = Arc::new(self.build_connection_builder());
 
@@ -304,6 +314,7 @@ impl ProxyServer {
 pub struct ProxyServerBuilder {
     config: ProxyConfig,
     storage: Option<Arc<TrafficStorage>>,
+    cert_cache: Option<Arc<crate::ca::CertCache>>,
     runtime_handle: Option<tokio::runtime::Handle>,
 }
 
@@ -312,6 +323,7 @@ impl ProxyServerBuilder {
         Self {
             config: ProxyConfig::default(),
             storage: None,
+            cert_cache: None,
             runtime_handle: None,
         }
     }
@@ -326,6 +338,11 @@ impl ProxyServerBuilder {
         self
     }
 
+    pub fn cert_cache(mut self, cert_cache: Arc<crate::ca::CertCache>) -> Self {
+        self.cert_cache = Some(cert_cache);
+        self
+    }
+
     pub fn runtime_handle(mut self, handle: tokio::runtime::Handle) -> Self {
         self.runtime_handle = Some(handle);
         self
@@ -336,6 +353,10 @@ impl ProxyServerBuilder {
 
         if let Some(storage) = self.storage {
             server = server.with_storage(storage);
+        }
+
+        if let Some(cert_cache) = self.cert_cache {
+            server = server.with_cert_cache(cert_cache);
         }
 
         if let Some(handle) = self.runtime_handle {

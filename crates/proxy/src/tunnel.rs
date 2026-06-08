@@ -1,5 +1,4 @@
 use crate::ca::{CertCache, GeneratedCert};
-use crate::handler::HttpMessageHandler;
 use crate::record::TrafficRecord;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
@@ -8,18 +7,17 @@ use hyper_util::rt::TokioIo;
 use rustls::ServerConfig;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 pub async fn handle_connect_tunnel(
     req: Request<Incoming>,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
     cert_cache: Arc<CertCache>,
-    handler: Arc<HttpMessageHandler>,
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
 ) -> Result<Response<http_body_util::Full<Bytes>>, hyper::Error> {
     use http_body_util::Full;
@@ -33,7 +31,6 @@ pub async fn handle_connect_tunnel(
     }
 
     let hostname = host.split(':').next().unwrap_or(&host).to_string();
-
     debug!("CONNECT tunnel requested for: {}", hostname);
 
     let generated_cert = match cert_cache.get_or_sign(&hostname) {
@@ -64,7 +61,7 @@ pub async fn handle_connect_tunnel(
         match hyper::upgrade::on(req).await {
             Ok(upgraded) => {
                 let io = TokioIo::new(upgraded);
-                tunnel_connection(io, acceptor, hostname, client_addr, server_addr, handler, traffic_sender).await;
+                mitm_relay(io, acceptor, hostname, client_addr, server_addr, traffic_sender).await;
             }
             Err(e) => {
                 error!("CONNECT upgrade failed: {}", e);
@@ -96,35 +93,48 @@ fn build_tls_config(cert: &GeneratedCert) -> Result<ServerConfig, rustls::Error>
         .with_no_client_auth()
         .with_single_cert(cert_chain.into_iter().flatten().collect(), key)?;
 
-    // Advertise HTTP/2 support via ALPN so clients can negotiate h2
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-
     Ok(config)
 }
 
-async fn tunnel_connection<I>(
-    io: I,
+/// MITM relay: decrypt client TLS, connect to upstream via TLS, relay bytes bidirectionally.
+/// Records the CONNECT event as a TrafficRecord for UI visibility.
+async fn mitm_relay<I>(
+    client_io: I,
     acceptor: TlsAcceptor,
     hostname: String,
     client_addr: SocketAddr,
-    _server_addr: SocketAddr,
-    _handler: Arc<HttpMessageHandler>,
-    _traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    server_addr: SocketAddr,
+    traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
 ) where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let _tls_stream = match acceptor.accept(io).await {
+    // ── Step 1: Accept TLS from client with our signed cert ──
+    let client_tls = match acceptor.accept(client_io).await {
         Ok(s) => s,
         Err(e) => {
-            error!("TLS handshake failed with client {}: {}", client_addr, e);
+            // Client rejected our MITM certificate (UnknownCA). This is expected
+            // when the client hasn't installed our CA certificate. The connection
+            // is already established — the client sent CONNECT, we responded 200,
+            // then it aborted during TLS negotiation because it doesn't trust us.
+            warn!(
+                "Client TLS handshake failed for {} from {}: {}. \
+                 Install the proxy CA certificate on the client to fix this.",
+                hostname, client_addr, e
+            );
             return;
         }
     };
 
-    debug!("TLS tunnel established for {} from {}", hostname, client_addr);
+    let alpn = client_tls.get_ref().1.alpn_protocol();
+    info!(
+        "MITM TLS accepted for {} from {} (ALPN: {:?})",
+        hostname, client_addr, alpn
+    );
 
-    let stream = TcpStream::connect(format!("{}:443", hostname)).await;
-    let _server_stream = match stream {
+    // ── Step 2: Connect to real upstream ──
+    let upstream_addr = format!("{}:443", hostname);
+    let upstream_tcp = match TcpStream::connect(&upstream_addr).await {
         Ok(s) => s,
         Err(e) => {
             error!("Failed to connect to upstream {}: {}", hostname, e);
@@ -132,5 +142,107 @@ async fn tunnel_connection<I>(
         }
     };
 
-    info!("CONNECT tunnel for {} established", hostname);
+    // Create upstream TLS connector using platform verifier (OS trust store).
+    // The MITM trust boundary is client ↔ proxy; proxy ↔ upstream uses standard TLS.
+    let upstream_tls_config = {
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .ok_or_else(|| {
+                error!("No crypto provider available");
+                rustls::Error::General("no crypto provider".to_string())
+            })
+            .unwrap()
+            .clone();
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
+            .expect("bad protocol versions")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(
+                rustls_platform_verifier::Verifier::new(),
+            ))
+            .with_no_client_auth()
+    };
+
+    let upstream_connector = tokio_rustls::TlsConnector::from(Arc::new(upstream_tls_config));
+    let server_name = match rustls::pki_types::ServerName::try_from(hostname.clone()) {
+        Ok(n) => n,
+        Err(_) => {
+            error!("Invalid hostname for upstream TLS: {}", hostname);
+            return;
+        }
+    };
+
+    let upstream_tls = match upstream_connector.connect(server_name, upstream_tcp).await {
+        Ok(s) => s,
+        Err(e) => {
+            error!("Upstream TLS handshake failed for {}: {}", hostname, e);
+            return;
+        }
+    };
+
+    // ── Step 3: Record CONNECT event ──
+    {
+        use crate::record::{RequestRecord, ResponseRecord};
+        let request_record = RequestRecord {
+            method: "CONNECT".to_string(),
+            uri: format!("https://{}", hostname),
+            scheme: Some("https".to_string()),
+            host: Some(hostname.clone()),
+            path: "/".to_string(),
+            query: None,
+            headers: std::collections::HashMap::new(),
+            body: None,
+            content_length: None,
+            content_type: None,
+        };
+        let response_record = ResponseRecord {
+            status_code: 200,
+            status_text: "Connection Established".to_string(),
+            headers: std::collections::HashMap::new(),
+            body: None,
+            content_type: None,
+            content_length: None,
+        };
+        let mut traffic = TrafficRecord::new(request_record, client_addr, server_addr);
+        traffic.set_response(response_record);
+        traffic.set_tls_info(true, None);
+        let _ = traffic_sender.send(traffic);
+    }
+
+    // ── Step 4: Bidirectional byte relay ──
+    let (mut client_read, mut client_write) = tokio::io::split(client_tls);
+    let (mut upstream_read, mut upstream_write) = tokio::io::split(upstream_tls);
+
+    let client_to_upstream = tokio::spawn(async move {
+        let mut buf = vec![0u8; 8192];
+        loop {
+            match client_read.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if upstream_write.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let upstream_to_client = tokio::spawn(async move {
+        let mut buf = vec![0u8; 8192];
+        loop {
+            match upstream_read.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if client_write.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let _ = tokio::join!(client_to_upstream, upstream_to_client);
+
+    info!("MITM tunnel closed for {}", hostname);
 }

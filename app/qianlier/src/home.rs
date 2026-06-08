@@ -52,7 +52,7 @@ impl Home {
         let title_bar_sub = cx.subscribe(
             &title_bar,
             |_: &mut Home, _, event: &TitleBarEvent, cx| match event {
-                TitleBarEvent::OpenSettings => {
+                TitleBarEvent::OpenSettings | TitleBarEvent::OpenHelp => {
                     crate::open_settings_editor(cx);
                 }
                 TitleBarEvent::ToggleTheme => {

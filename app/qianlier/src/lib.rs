@@ -1,5 +1,6 @@
 mod app_menus;
 mod boot_tasks;
+mod cert_util;
 mod config;
 mod home;
 pub mod log;

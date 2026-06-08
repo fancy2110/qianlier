@@ -154,7 +154,6 @@ impl HttpMessageHandler {
                 client_addr,
                 server_addr,
                 cert_cache.clone(),
-                Arc::new(self.clone_handler()),
                 self.traffic_sender.clone(),
             )
             .await;

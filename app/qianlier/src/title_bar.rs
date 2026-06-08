@@ -9,6 +9,7 @@ use icons::IconName;
 #[derive(Debug, Clone)]
 pub enum TitleBarEvent {
     OpenSettings,
+    OpenHelp,
     ToggleTheme,
 }
 
@@ -31,6 +32,10 @@ impl AppTitleBar {
 
     fn on_settings(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(TitleBarEvent::OpenSettings);
+    }
+
+    fn on_help(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TitleBarEvent::OpenHelp);
     }
 
     fn on_toggle_theme(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -57,7 +62,15 @@ impl Render for AppTitleBar {
                     .justify_end()
                     .px_2()
                     .gap(px(4.))
-                    // ── Theme toggle (replaces font selector) ──
+                    // ── Help ──
+                    .child(
+                        Button::new("open-help")
+                            .small()
+                            .ghost()
+                            .icon(IconName::HelpCircle)
+                            .on_click(cx.listener(Self::on_help)),
+                    )
+                    // ── Theme toggle ──
                     .child(
                         Button::new("toggle-theme")
                             .small()
@@ -65,7 +78,7 @@ impl Render for AppTitleBar {
                             .icon(theme_icon)
                             .on_click(cx.listener(Self::on_toggle_theme)),
                     )
-                    // ── Settings button ──
+                    // ── Settings ──
                     .child(
                         Button::new("open-settings")
                             .small()

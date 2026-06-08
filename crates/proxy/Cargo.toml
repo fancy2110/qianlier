@@ -48,6 +48,7 @@ hyper-tls = {workspace = true, optional = true}
 # tls and cert management for server
 rcgen.workspace = true
 rustls-pemfile = "2"
+rustls-platform-verifier.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 
@@ -69,8 +70,8 @@ rusqlite = {version = "0.33", features = ["bundled"]}
 base64.workspace = true
 chrono.workspace = true
 regex.workspace = true
-uuid = {workspace = true, features = ["v4"]}
 util.workspace = true
+uuid = {workspace = true, features = ["v4"]}
 
 # Cache
 lru.workspace = true
