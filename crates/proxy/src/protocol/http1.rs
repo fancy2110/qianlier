@@ -58,6 +58,9 @@ impl Http1Handler {
     }
 
     fn from_hyper_response(resp: HttpResponse<ResponseBody>) -> ProxyResponse {
+        // NOTE: Response body is intentionally dropped here.
+        // Body capture is handled separately by the BodyCaptureMiddleware
+        // in the pipeline. This keeps the protocol handler focused on forwarding.
         let status_code = resp.status().as_u16();
         let status_text = resp
             .status()
