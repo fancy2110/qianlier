@@ -14,7 +14,8 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // 2. 初始化日志 (TODO: 配置日志路径)
 
     // 3. 初始化 TrafficStore
-    let traffic_store = crate::model::traffic::TrafficStore::new();
+    let traffic_store =
+        crate::model::traffic::TrafficStore::new_with_persistence(dao_settings.full_persistence);
 
     // 4. 初始化 Service
     let network_mode = crate::service::network_mode_from_settings(&dao_settings.network_mode);

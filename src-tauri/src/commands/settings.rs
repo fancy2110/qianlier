@@ -13,8 +13,15 @@ pub async fn update_settings(
     state: State<'_, AppState>,
     new_settings: DaoSettings,
 ) -> Result<(), String> {
-    let mut s = state.settings.lock().await;
-    *s = new_settings;
-    s.save_to_file();
+    let full_persistence = new_settings.full_persistence;
+
+    {
+        let mut settings = state.settings.lock().await;
+        *settings = new_settings;
+        settings.save_to_file();
+    }
+
+    let mut traffic_store = state.traffic_store.lock().await;
+    traffic_store.set_full_persistence(full_persistence);
     Ok(())
 }

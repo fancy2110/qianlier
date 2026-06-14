@@ -363,13 +363,17 @@ impl TrafficStore {
     }
 
     pub fn new() -> Self {
+        Self::new_with_persistence(false)
+    }
+
+    pub fn new_with_persistence(full_persistence: bool) -> Self {
         let path = Self::settings_path();
         let records = Self::load_persisted(&path);
 
         let store = Self {
             records,
             persist_path: path,
-            full_persistence: false,
+            full_persistence,
             dirty: false,
             focus_host: None,
             selected_id: None,
@@ -386,6 +390,14 @@ impl TrafficStore {
             store.records.len()
         );
         store
+    }
+
+    pub fn set_full_persistence(&mut self, full_persistence: bool) {
+        self.full_persistence = full_persistence;
+    }
+
+    pub fn full_persistence(&self) -> bool {
+        self.full_persistence
     }
 
     fn load_persisted(path: &std::path::Path) -> Vec<Arc<TrafficRecord>> {
@@ -799,5 +811,14 @@ mod tests {
         assert_eq!(path_filter.apply_to_records(&records).len(), 1);
         assert_eq!(method_filter.apply_to_records(&records).len(), 1);
         assert_eq!(status_filter.apply_to_records(&records).len(), 1);
+    }
+
+    #[test]
+    fn traffic_store_uses_configured_persistence_mode() {
+        let mut store = TrafficStore::new_with_persistence(true);
+        assert!(store.full_persistence());
+
+        store.set_full_persistence(false);
+        assert!(!store.full_persistence());
     }
 }
