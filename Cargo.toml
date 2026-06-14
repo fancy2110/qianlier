@@ -1,6 +1,7 @@
 [workspace]
-default-members = ["app/qianlier"]
+default-members = ["src-tauri"]
 members = [
+    "src-tauri",
     # "crates/macros",
     "crates/reqwest_client",
     "crates/proxy",
@@ -28,13 +29,13 @@ members = [
     # "crates/ui",
     #
     #
-    "app/qianlier",
-    "app/actions",
+    # "app/qianlier", # 已迁移到 src-tauri, 保留代码参考
+    # "app/actions",  # 已迁移到 src-tauri, 保留代码参考
     #
     # Tooling
     #
     "tooling/perf",
-    "app/actions", "crates/task_graph",
+    "crates/task_graph",
 ]
 resolver = "2"
 

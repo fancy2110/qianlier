@@ -1,0 +1,206 @@
+use std::{collections::HashMap, sync::{Arc, Mutex}};
+
+use anyhow::{anyhow, Result};
+use proxy::{ProxyConfig, ProxyOptions, ProxyRuntime};
+use tokio::sync::broadcast;
+use tracing::{error, info};
+
+use crate::model::traffic::NetworkMode;
+use crate::service::{
+    agent::NetAgent,
+    device::{DeviceEvent, DeviceInfo, ProxyDevice},
+    filter::FilterConfig,
+    traffic::TrafficRecord,
+};
+
+pub(crate) struct ProxyService {
+    proxy_runtime: Option<ProxyRuntime>,
+    tokio_rt: Option<tokio::runtime::Runtime>,
+    config: ProxyConfig,
+    running: bool,
+    traffic_tx: broadcast::Sender<TrafficRecord>,
+    filter: FilterConfig,
+    device_cache: Mutex<HashMap<String, DeviceInfo>>,
+    device_tx: broadcast::Sender<DeviceEvent>,
+    target_device: Mutex<Option<DeviceInfo>>,
+}
+
+impl ProxyService {
+    pub fn new(config: ProxyConfig) -> Self {
+        let (traffic_tx, _) = broadcast::channel(1024);
+        let (device_tx, _) = broadcast::channel(64);
+
+        Self {
+            proxy_runtime: None,
+            tokio_rt: None,
+            config,
+            running: false,
+            traffic_tx,
+            filter: FilterConfig::default(),
+            device_cache: Mutex::new(HashMap::new()),
+            device_tx,
+            target_device: Mutex::new(None),
+        }
+    }
+
+    pub fn update_config(&mut self, config: ProxyConfig) {
+        self.config = config;
+    }
+
+    fn build_device_list(config: &ProxyConfig) -> Vec<DeviceInfo> {
+        let http_addr = format!("127.0.0.1:{}", config.http_port.unwrap_or(8080));
+        let https_addr = format!("127.0.0.1:{}", config.https_port.unwrap_or(8443));
+
+        vec![
+            DeviceInfo::Proxy(ProxyDevice {
+                listen_addr: http_addr,
+                server_info: "HTTP Proxy".into(),
+            }),
+            DeviceInfo::Proxy(ProxyDevice {
+                listen_addr: https_addr,
+                server_info: "HTTPS Proxy".into(),
+            }),
+        ]
+    }
+
+    fn convert_record(record: proxy::TrafficRecord) -> TrafficRecord {
+        TrafficRecord::Proxy(record)
+    }
+}
+
+fn proxy_key(dev: &DeviceInfo) -> String {
+    match dev {
+        DeviceInfo::Proxy(d) => d.listen_addr.clone(),
+        _ => String::new(),
+    }
+}
+
+impl NetAgent for ProxyService {
+    fn start(&mut self) -> Result<()> {
+        if self.running {
+            info!("Proxy is already running, stopping first");
+            self.stop();
+        }
+
+        let rt = tokio::runtime::Runtime::new().map_err(|e| {
+            let msg = format!("Failed to create tokio runtime: {}", e);
+            error!("{}", msg);
+            anyhow!(msg)
+        })?;
+
+        let ca = proxy::ca::RootCa::load_or_create(proxy::ca::CaAlgorithm::EcdsaP256)
+            .map_err(|e| anyhow!("Failed to load/create Root CA: {}", e))?;
+        let cert_cache = Arc::new(proxy::ca::CertCache::new(ca, 256));
+        info!("Root CA ready at {:?}", cert_cache.ca().cert_path());
+
+        let options = ProxyOptions::new(self.config.clone());
+
+        let proxy_rt = rt
+            .block_on(async { ProxyRuntime::new(options, Some(cert_cache)).await })
+            .map_err(|e| {
+                let msg = format!("Failed to create proxy runtime: {}", e);
+                error!("{}", msg);
+                anyhow!(msg)
+            })?;
+
+        let receiver = rt.block_on(async { proxy_rt.run().await }).map_err(|e| {
+            let msg = format!("Failed to start proxy server: {}", e);
+            error!("{}", msg);
+            anyhow!(msg)
+        })?;
+
+        let traffic_tx = self.traffic_tx.clone();
+        rt.spawn(async move {
+            let mut rx = receiver;
+            while let Some(proxy_record) = rx.recv().await {
+                let record = ProxyService::convert_record(proxy_record);
+                if traffic_tx.send(record).is_err() {
+                    break;
+                }
+            }
+            info!("Proxy traffic receiver closed");
+        });
+
+        self.proxy_runtime = Some(proxy_rt);
+        self.tokio_rt = Some(rt);
+        self.running = true;
+
+        let devices = Self::build_device_list(&self.config);
+        if let Ok(mut cache) = self.device_cache.lock() {
+            for dev in &devices {
+                let key = proxy_key(dev);
+                let _ = self.device_tx.send(DeviceEvent::Added(dev.clone()));
+                cache.insert(key, dev.clone());
+            }
+        }
+
+        info!("Proxy service started successfully");
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        if !self.running {
+            return;
+        }
+
+        info!("Stopping proxy service...");
+
+        if let Ok(mut cache) = self.device_cache.lock() {
+            for dev in cache.values() {
+                let _ = self.device_tx.send(DeviceEvent::Removed(dev.clone()));
+            }
+            cache.clear();
+        }
+
+        if let Some(ref rt) = self.proxy_runtime {
+            rt.shutdown();
+        }
+
+        self.proxy_runtime.take();
+        self.tokio_rt.take();
+        self.running = false;
+
+        info!("Proxy service stopped");
+    }
+
+    fn is_running(&self) -> bool {
+        self.running
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<TrafficRecord> {
+        self.traffic_tx.subscribe()
+    }
+
+    fn set_filter(&mut self, filter: FilterConfig) {
+        self.filter = filter;
+    }
+
+    fn network_mode(&self) -> NetworkMode {
+        NetworkMode::Proxy
+    }
+
+    fn name(&self) -> &'static str {
+        "Proxy"
+    }
+
+    fn all_devices(&self) -> Vec<DeviceInfo> {
+        let Ok(cache) = self.device_cache.lock() else {
+            return Vec::new();
+        };
+        cache.values().cloned().collect()
+    }
+
+    fn set_target_device(&mut self, device: Option<DeviceInfo>) {
+        if let Ok(mut target) = self.target_device.lock() {
+            *target = device;
+        }
+    }
+
+    fn observe_devices(&self) -> broadcast::Receiver<DeviceEvent> {
+        self.device_tx.subscribe()
+    }
+}
+
+pub fn factory_proxy(config: ProxyConfig) -> Box<dyn NetAgent> {
+    Box::new(ProxyService::new(config))
+}
