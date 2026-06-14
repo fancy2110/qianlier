@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Qianlier Icon V2 Seal</title>
+  <desc id="desc">Chinese seal-inspired Qianlier icon with an abstract ear and thousand-mile sound lines.</desc>
+  <defs>
+    <linearGradient id="bg" x1="136" y1="116" x2="892" y2="900" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1b1714"/>
+      <stop offset="1" stop-color="#080f12"/>
+    </linearGradient>
+    <linearGradient id="seal" x1="230" y1="202" x2="800" y2="804" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f5c35a"/>
+      <stop offset="1" stop-color="#c74a32"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="610" y1="340" x2="802" y2="650" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8ff8ff"/>
+      <stop offset="1" stop-color="#31c9ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="216" fill="url(#bg)"/>
+  <rect x="238" y="206" width="548" height="612" rx="96" fill="none" stroke="url(#seal)" stroke-width="44"/>
+  <path d="M360 330h160M430 330v210M348 476h178" fill="none" stroke="#f6d58b" stroke-width="34" stroke-linecap="round"/>
+  <path d="M554 668c-56 38-122 14-122-50 0-44 28-68 58-91 42-32 66-66 66-122 0-72-48-122-118-122" fill="none" stroke="#f6d58b" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M640 390c42 30 66 70 66 114s-24 84-66 114" fill="none" stroke="url(#cyan)" stroke-width="30" stroke-linecap="round"/>
+  <path d="M716 338c58 44 92 104 92 166s-34 122-92 166" fill="none" stroke="url(#cyan)" stroke-width="24" stroke-linecap="round" opacity="0.76"/>
+</svg>

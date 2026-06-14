@@ -1,66 +1,36 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
-  <title id="title">Qianlier App Icon</title>
-  <desc id="desc">A minimal technology icon with a Q-shaped network ring and connected signal nodes.</desc>
+  <title id="title">Qianlier Icon V1 Ear Wave</title>
+  <desc id="desc">Minimal technology ear with network nodes and distant signal waves.</desc>
   <defs>
-    <linearGradient id="bg" x1="132" y1="96" x2="892" y2="928" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#17202c"/>
-      <stop offset="0.54" stop-color="#111827"/>
-      <stop offset="1" stop-color="#071014"/>
+    <linearGradient id="bg" x1="152" y1="112" x2="872" y2="912" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#101b2e"/>
+      <stop offset="0.52" stop-color="#081724"/>
+      <stop offset="1" stop-color="#061115"/>
     </linearGradient>
-    <linearGradient id="ring" x1="266" y1="232" x2="760" y2="806" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#8af7ff"/>
-      <stop offset="0.45" stop-color="#37d8ff"/>
-      <stop offset="1" stop-color="#39f29a"/>
+    <linearGradient id="ear" x1="300" y1="226" x2="592" y2="760" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8ff8ff"/>
+      <stop offset="0.48" stop-color="#2fd5ff"/>
+      <stop offset="1" stop-color="#31f0a5"/>
     </linearGradient>
-    <linearGradient id="tail" x1="574" y1="578" x2="806" y2="810" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#37d8ff"/>
-      <stop offset="1" stop-color="#39f29a"/>
+    <linearGradient id="inner" x1="360" y1="366" x2="520" y2="642" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#d9ffff"/>
+      <stop offset="1" stop-color="#6be7ff"/>
     </linearGradient>
-    <filter id="softGlow" x="-35%" y="-35%" width="170%" height="170%" color-interpolation-filters="sRGB">
-      <feGaussianBlur stdDeviation="20" result="blur"/>
-      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 0.18 0 0 0 0 0.86 0 0 0 0 1 0 0 0 0.55 0"/>
-      <feMerge>
-        <feMergeNode/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-    <filter id="nodeGlow" x="-80%" y="-80%" width="260%" height="260%" color-interpolation-filters="sRGB">
-      <feGaussianBlur stdDeviation="10" result="blur"/>
-      <feMerge>
-        <feMergeNode in="blur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
+    <linearGradient id="wave" x1="630" y1="318" x2="812" y2="682" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#60a5ff"/>
+      <stop offset="1" stop-color="#31f0a5"/>
+    </linearGradient>
   </defs>
-
-  <rect width="1024" height="1024" rx="224" fill="url(#bg)"/>
-  <path d="M178 692C288 780 434 826 580 804C703 785 805 717 860 620" fill="none" stroke="#37d8ff" stroke-width="18" stroke-linecap="round" opacity="0.14"/>
-  <path d="M178 338C291 246 443 204 592 229C714 250 808 317 860 413" fill="none" stroke="#39f29a" stroke-width="14" stroke-linecap="round" opacity="0.10"/>
-
-  <g filter="url(#softGlow)">
-    <circle cx="512" cy="500" r="258" fill="none" stroke="url(#ring)" stroke-width="76" stroke-linecap="round" stroke-dasharray="1338 284" transform="rotate(-34 512 500)"/>
-    <path d="M620 632L790 802" fill="none" stroke="url(#tail)" stroke-width="78" stroke-linecap="round"/>
-  </g>
-
-  <circle cx="512" cy="500" r="154" fill="#0b1218" opacity="0.94"/>
-  <circle cx="512" cy="500" r="112" fill="none" stroke="#1e3441" stroke-width="20"/>
-
-  <g fill="none" stroke="#86f7ff" stroke-width="16" stroke-linecap="round" opacity="0.9">
-    <path d="M404 470H512L608 416"/>
-    <path d="M512 500L640 538"/>
-    <path d="M512 528L450 610"/>
-  </g>
-
-  <g filter="url(#nodeGlow)">
-    <circle cx="404" cy="470" r="34" fill="#37d8ff"/>
-    <circle cx="608" cy="416" r="28" fill="#8af7ff"/>
-    <circle cx="640" cy="538" r="30" fill="#39f29a"/>
-    <circle cx="450" cy="610" r="26" fill="#37d8ff"/>
-  </g>
-
-  <g opacity="0.36">
-    <path d="M264 296H380" stroke="#8af7ff" stroke-width="18" stroke-linecap="round"/>
-    <path d="M236 356H330" stroke="#39f29a" stroke-width="14" stroke-linecap="round"/>
-    <path d="M706 284H782" stroke="#8af7ff" stroke-width="14" stroke-linecap="round"/>
-  </g>
+  <rect width="1024" height="1024" rx="216" fill="url(#bg)"/>
+  <path d="M230 258h120M270 258v132M230 350h114" fill="none" stroke="#31f0a5" stroke-width="14" stroke-linecap="round" opacity="0.2"/>
+  <path d="M548 744c-70 48-154 18-154-62 0-54 34-80 68-106 52-40 82-84 82-154 0-92-60-156-148-156-100 0-170 78-170 182 0 68 30 124 82 156" fill="none" stroke="url(#ear)" stroke-width="66" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M404 420c30-58 116-38 116 32 0 38-18 64-50 92-28 24-44 48-44 82" fill="none" stroke="url(#inner)" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M464 678c30 18 66 18 98-4" fill="none" stroke="#6be7ff" stroke-width="26" stroke-linecap="round" opacity="0.9"/>
+  <path d="M610 446h62" stroke="#8ff8ff" stroke-width="18" stroke-linecap="round" opacity="0.92"/>
+  <path d="M568 562l84 46" stroke="#31f0a5" stroke-width="16" stroke-linecap="round" opacity="0.82"/>
+  <circle cx="682" cy="446" r="20" fill="#8ff8ff"/>
+  <circle cx="660" cy="612" r="18" fill="#31f0a5"/>
+  <path d="M646 360c42 32 66 82 66 140s-24 108-66 140" fill="none" stroke="url(#wave)" stroke-width="34" stroke-linecap="round"/>
+  <path d="M726 304c62 48 98 116 98 196s-36 148-98 196" fill="none" stroke="url(#wave)" stroke-width="28" stroke-linecap="round" opacity="0.68"/>
+  <circle cx="636" cy="500" r="18" fill="#60a5ff"/>
 </svg>

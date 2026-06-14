@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Qianlier Icon V3 Radar Ear</title>
+  <desc id="desc">Technology radar interpretation of Qianlier with an ear-shaped listening aperture.</desc>
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="72%">
+      <stop offset="0" stop-color="#162a34"/>
+      <stop offset="1" stop-color="#071014"/>
+    </radialGradient>
+    <linearGradient id="aqua" x1="250" y1="240" x2="820" y2="780" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#9dfbff"/>
+      <stop offset="0.55" stop-color="#35d6ff"/>
+      <stop offset="1" stop-color="#42f59f"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="340" y1="300" x2="560" y2="740" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffe1a0"/>
+      <stop offset="1" stop-color="#c69036"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="216" fill="url(#bg)"/>
+  <circle cx="512" cy="512" r="286" fill="none" stroke="#35d6ff" stroke-width="18" opacity="0.16"/>
+  <circle cx="512" cy="512" r="202" fill="none" stroke="#42f59f" stroke-width="14" opacity="0.14"/>
+  <path d="M512 512L780 348" stroke="#35d6ff" stroke-width="22" stroke-linecap="round" opacity="0.38"/>
+  <path d="M548 742c-72 48-158 18-158-64 0-54 34-82 70-110 50-39 78-80 78-148 0-88-58-150-144-150-96 0-164 76-164 176" fill="none" stroke="url(#gold)" stroke-width="70" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M638 368c62 42 98 92 98 144s-36 102-98 144" fill="none" stroke="url(#aqua)" stroke-width="42" stroke-linecap="round"/>
+  <circle cx="512" cy="512" r="30" fill="#9dfbff"/>
+  <path d="M276 246h126M318 246v126M276 344h118" fill="none" stroke="#d7a84d" stroke-width="18" stroke-linecap="round" opacity="0.42"/>
+</svg>
