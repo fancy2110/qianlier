@@ -1,9 +1,12 @@
-use std::{collections::HashMap, sync::{Arc, Mutex}};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{anyhow, Result};
 use proxy::{ProxyConfig, ProxyOptions, ProxyRuntime};
-use tokio::sync::broadcast;
-use tracing::{error, info};
+use tokio::{sync::broadcast, task::JoinHandle};
+use tracing::{debug, error, info};
 
 use crate::model::traffic::NetworkMode;
 use crate::service::{
@@ -16,6 +19,7 @@ use crate::service::{
 pub(crate) struct ProxyService {
     proxy_runtime: Option<ProxyRuntime>,
     tokio_rt: Option<tokio::runtime::Runtime>,
+    relay_task: Option<JoinHandle<()>>,
     config: ProxyConfig,
     running: bool,
     traffic_tx: broadcast::Sender<TrafficRecord>,
@@ -33,6 +37,7 @@ impl ProxyService {
         Self {
             proxy_runtime: None,
             tokio_rt: None,
+            relay_task: None,
             config,
             running: false,
             traffic_tx,
@@ -103,18 +108,23 @@ impl NetAgent for ProxyService {
                 anyhow!(msg)
             })?;
 
-        let receiver = rt.block_on(async { proxy_rt.run().await }).map_err(|e| {
-            let msg = format!("Failed to start proxy server: {}", e);
-            error!("{}", msg);
-            anyhow!(msg)
-        })?;
+        let receiver = match rt.block_on(async { proxy_rt.run().await }) {
+            Ok(receiver) => receiver,
+            Err(e) => {
+                proxy_rt.shutdown();
+                let msg = format!("Failed to start proxy server: {}", e);
+                error!("{}", msg);
+                return Err(anyhow!(msg));
+            }
+        };
 
         let traffic_tx = self.traffic_tx.clone();
-        rt.spawn(async move {
+        let relay_task = rt.spawn(async move {
             let mut rx = receiver;
             while let Some(proxy_record) = rx.recv().await {
                 let record = ProxyService::convert_record(proxy_record);
-                if traffic_tx.send(record).is_err() {
+                if let Err(err) = traffic_tx.send(record) {
+                    debug!("Proxy traffic relay has no receivers: {}", err);
                     break;
                 }
             }
@@ -122,6 +132,7 @@ impl NetAgent for ProxyService {
         });
 
         self.proxy_runtime = Some(proxy_rt);
+        self.relay_task = Some(relay_task);
         self.tokio_rt = Some(rt);
         self.running = true;
 
@@ -129,7 +140,9 @@ impl NetAgent for ProxyService {
         if let Ok(mut cache) = self.device_cache.lock() {
             for dev in &devices {
                 let key = proxy_key(dev);
-                let _ = self.device_tx.send(DeviceEvent::Added(dev.clone()));
+                if let Err(err) = self.device_tx.send(DeviceEvent::Added(dev.clone())) {
+                    debug!("Proxy device event has no receivers: {}", err);
+                }
                 cache.insert(key, dev.clone());
             }
         }
@@ -147,9 +160,15 @@ impl NetAgent for ProxyService {
 
         if let Ok(mut cache) = self.device_cache.lock() {
             for dev in cache.values() {
-                let _ = self.device_tx.send(DeviceEvent::Removed(dev.clone()));
+                if let Err(err) = self.device_tx.send(DeviceEvent::Removed(dev.clone())) {
+                    debug!("Proxy device event has no receivers: {}", err);
+                }
             }
             cache.clear();
+        }
+
+        if let Some(task) = self.relay_task.take() {
+            task.abort();
         }
 
         if let Some(ref rt) = self.proxy_runtime {
@@ -172,6 +191,7 @@ impl NetAgent for ProxyService {
     }
 
     fn set_filter(&mut self, filter: FilterConfig) {
+        // Proxy traffic is filtered in the UI TrafficFilter model; keep this value for future agent-side filtering.
         self.filter = filter;
     }
 
