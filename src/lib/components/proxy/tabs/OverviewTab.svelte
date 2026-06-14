@@ -1,8 +1,14 @@
 <script lang="ts">
   import { trafficStore } from '$lib/stores/trafficStore';
 
-  let selectedId = $derived(trafficStore.getState().selectedId);
-  let records = $derived(trafficStore.getState().records);
+  let selectedId = $state(trafficStore.getState().selectedId);
+  let records = $state(trafficStore.getState().records);
+
+  trafficStore.subscribe((s) => {
+    selectedId = s.selectedId;
+    records = s.records;
+  });
+
   let record = $derived(records.find(r => r.id === selectedId));
   let method = $derived(record?.method || '');
   let host = $derived(record?.host || '');

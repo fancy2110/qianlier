@@ -13,13 +13,13 @@ use tokio::sync::broadcast;
 use tracing::{debug, error, info, warn};
 
 use crate::model::traffic::NetworkMode;
+use crate::model::traffic::{RawTraffic, TrafficRecord};
 use crate::service::{
     agent::NetAgent,
     capture_context::CaptureContext,
     capture_source::CaptureSource,
     device::{DeviceEvent, DeviceInfo, PcapDevice},
     filter::FilterConfig,
-    traffic::{RawTraffic, TrafficRecord},
 };
 
 pub(crate) struct PcapService {

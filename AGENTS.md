@@ -1,143 +1,176 @@
-# Rust coding guidelines
+# Qianlier — Agent Coding Rules
 
-* Prioritize code correctness and clarity. Speed and efficiency are secondary priorities unless otherwise specified.
-* Do not write organizational or comments that summarize the code. Comments should only be written in order to explain "why" the code is written in some way in the case there is a reason that is tricky / non-obvious.
-* Prefer implementing functionality in existing files unless it is a new logical component. Avoid creating many small files.
-* Avoid using functions that panic like `unwrap()`, instead use mechanisms like `?` to propagate errors.
-* Be careful with operations like indexing which may panic if the indexes are out of bounds.
-* Never silently discard errors with `let _ =` on fallible operations. Always handle errors appropriately:
-  - Propagate errors with `?` when the calling function should handle them
-  - Use `.log_err()` or similar when you need to ignore errors but want visibility
-  - Use explicit error handling with `match` or `if let Err(...)` when you need custom logic
-  - Example: avoid `let _ = client.request(...).await?;` - use `client.request(...).await?;` instead
-* When implementing async operations that may fail, ensure errors propagate to the UI layer so users get meaningful feedback.
-* Never create files with `mod.rs` paths - prefer `src/some_module.rs` instead of `src/some_module/mod.rs`.
-* When creating new crates, prefer specifying the library root path in `Cargo.toml` using `[lib] path = "...rs"` instead of the default `lib.rs`, to maintain consistent and descriptive naming (e.g., `gpui.rs` or `main.rs`).
-* Avoid creative additions unless explicitly requested
-* Use full words for variable names (no abbreviations like "q" for "queue")
-* Use variable shadowing to scope clones in async contexts for clarity, minimizing the lifetime of borrowed references.
-  Example:
-  ```rust
-  executor.spawn({
-      let task_ran = task_ran.clone();
-      async move {
-          *task_ran.borrow_mut() = true;
-      }
-  });
-  ```
+> 适用于 Tauri 2 + Svelte 5 + Zustand + Tailwind CSS 4 技术栈
 
-# GPUI
+---
 
-GPUI is a UI framework which also provides primitives for state and concurrency management.
+## 技术栈速查
 
-## Context
+| 层 | 技术 | 关键 API |
+|---|------|---------|
+| 桌面壳 | Tauri 2 | `#[tauri::command]`, `State<'_, AppState>`, `app.get_webview_window("main")`, `emit/listen` |
+| 前端 UI | Svelte 5 | `$state()`, `$derived()`, `$effect()`, `$props()`, `onMount/onDestroy` |
+| 状态管理 | Zustand v5 (vanilla) | `createStore()`, `subscribe()`, `getState()`, `set()` |
+| 样式 | Tailwind CSS 4 | `@theme {}`, `@import "tailwindcss"`, CSS 变量 `var(--color-*)` |
+| IPC | Tauri invoke/listen | `invoke<T>('command', { args })`, `listen<T>('event', cb)` |
+| 包管理 | pnpm | `pnpm dev`, `pnpm build` |
 
-Context types allow interaction with global state, windows, entities, and system services. They are typically passed to functions as the argument named `cx`. When a function takes callbacks they come after the `cx` parameter.
+---
 
-* `App` is the root context type, providing access to global state and read and update of entities.
-* `Context<T>` is provided when updating an `Entity<T>`. This context dereferences into `App`, so functions which take `&App` can also take `&Context<T>`.
-* `AsyncApp` and `AsyncWindowContext` are provided by `cx.spawn` and `cx.spawn_in`. These can be held across await points.
+## Rust 后端规则
 
-## `Window`
+### Tauri Command 注册
 
-`Window` provides access to the state of an application window. It is passed to functions as an argument named `window` and comes before `cx` when present. It is used for managing focus, dispatching actions, directly drawing, getting user input state, etc.
-
-## Entities
-
-An `Entity<T>` is a handle to state of type `T`. With `thing: Entity<T>`:
-
-* `thing.entity_id()` returns `EntityId`
-* `thing.downgrade()` returns `WeakEntity<T>`
-* `thing.read(cx: &App)` returns `&T`.
-* `thing.read_with(cx, |thing: &T, cx: &App| ...)` returns the closure's return value.
-* `thing.update(cx, |thing: &mut T, cx: &mut Context<T>| ...)` allows the closure to mutate the state, and provides a `Context<T>` for interacting with the entity. It returns the closure's return value.
-* `thing.update_in(cx, |thing: &mut T, window: &mut Window, cx: &mut Context<T>| ...)` takes a `AsyncWindowContext` or `VisualTestContext`. It's the same as `update` while also providing the `Window`.
-
-Within the closures, the inner `cx` provided to the closure must be used instead of the outer `cx` to avoid issues with multiple borrows.
-
-Trying to update an entity while it's already being updated must be avoided as this will cause a panic.
-
-When  `read_with`, `update`, or `update_in` are used with an async context, the closure's return value is wrapped in an `anyhow::Result`.
-
-`WeakEntity<T>` is a weak handle. It has `read_with`, `update`, and `update_in` methods that work the same, but always return an `anyhow::Result` so that they can fail if the entity no longer exists. This can be useful to avoid memory leaks - if entities have mutually recursive handles to each other they will never be dropped.
-
-## Concurrency
-
-All use of entities and UI rendering occurs on a single foreground thread.
-
-`cx.spawn(async move |cx| ...)` runs an async closure on the foreground thread. Within the closure, `cx` is an async context like `AsyncApp` or `AsyncWindowContext`.
-
-When the outer cx is a `Context<T>`, the use of `spawn` instead looks like `cx.spawn(async move |handle, cx| ...)`, where `handle: WeakEntity<T>`.
-
-To do work on other threads, `cx.background_spawn(async move { ... })` is used. Often this background task is awaited on by a foreground task which uses the results to update state.
-
-Both `cx.spawn` and `cx.background_spawn` return a `Task<R>`, which is a future that can be awaited upon. If this task is dropped, then its work is cancelled. To prevent this one of the following must be done:
-
-* Awaiting the task in some other async context.
-* Detaching the task via `task.detach()` or `task.detach_and_log_err(cx)`, allowing it to run indefinitely.
-* Storing the task in a field, if the work should be halted when the struct is dropped.
-
-A task which doesn't do anything but provide a value can be created with `Task::ready(value)`.
-
-## Elements
-
-The `Render` trait is used to render some state into an element tree that is laid out using flexbox layout. An `Entity<T>` where `T` implements `Render` is sometimes called a "view".
-
-Example:
-
-```
-struct TextWithBorder(SharedString);
-
-impl Render for TextWithBorder {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().border_1().child(self.0.clone())
-    }
+```rust
+// 命令定义 (commands/proxy.rs)
+#[tauri::command]
+pub async fn start_proxy(state: State<'_, AppState>) -> Result<(), String> {
+    let mut service = state.service.lock().await;
+    let settings = state.settings.lock().await;
+    service.connect(&settings).map_err(|e| e.to_string())
 }
+
+// 命令注册 (lib.rs)
+.invoke_handler(tauri::generate_handler![
+    commands::proxy::start_proxy,
+    commands::proxy::stop_proxy,
+    // ...
+])
 ```
 
-Since `impl IntoElement for SharedString` exists, it can be used as an argument to `child`. `SharedString` is used to avoid copying strings, and is either an `&'static str` or `Arc<str>`.
+### 项目结构
 
-UI components that are constructed just to be turned into elements can instead implement the `RenderOnce` trait, which is similar to `Render`, but its `render` method takes ownership of `self`. Types that implement this trait can use `#[derive(IntoElement)]` to use them directly as children.
+```
+src-tauri/src/
+├── lib.rs          # Builder + invoke_handler 注册
+├── main.rs         # 入口
+├── state.rs        # AppState { traffic_store, service, settings, traffic_tx }
+├── setup.rs        # init_app(): 创建 channels → AppState → relay tasks
+├── settings.rs     # DaoSettings (load/save ~/.qianlier/dao_settings.json)
+├── commands/       # 每个模块对应一组 IPC 命令
+│   ├── mod.rs, proxy.rs, traffic.rs, settings.rs, pcap.rs, vpn.rs
+├── model/
+│   ├── mod.rs, traffic.rs    # TrafficStore, TrafficRecord, TrafficFilter
+└── service/
+    ├── mod.rs     # Service (connect/disconnect/status), ServiceStatus
+    ├── agent.rs   # NetAgent trait
+    ├── proxy.rs   # ProxyService (MITM proxy via crates/proxy)
+    ├── pcap.rs    # PcapService (packet capture via pcap crate)
+    └── vpn.rs     # VpnService (stub)
+```
 
-The style methods on elements are similar to those used by Tailwind CSS.
+### 禁止事项
 
-If some attributes or children of an element tree are conditional, `.when(condition, |this| ...)` can be used to run the closure only when `condition` is true. Similarly, `.when_some(option, |this, value| ...)` runs the closure when the `Option` has a value.
+- **禁止使用 `unwrap()`** — 使用 `map_err(|e| e.to_string())` 或 `anyhow::Context`
+- **禁止 `let _ = sender.send(...)`** — 使用 `.ok()` 显式忽略或 `.log_err()`
+- **禁止 `unsafe`** — 所有数据结构均为 `Send + Sync`，无需手动 unsafe impl
+- **禁止在 `setup.rs` 回调中 panic** — 错误应传播为 `Result<(), Box<dyn Error>>`
 
-## Input events
+---
 
-Input event handlers can be registered on an element via methods like `.on_click(|event, window, cx: &mut App| ...)`.
+## Svelte 5 前端规则
 
-Often event handlers will want to update the entity that's in the current `Context<T>`. The `cx.listener` method provides this - its use looks like `.on_click(cx.listener(|this: &mut T, event, window, cx: &mut Context<T>| ...)`.
+### Runes 速查
 
-## Actions
+```svelte
+<script>
+  // ≡ reactive state
+  let count = $state(0);
+  let obj = $state({ x: 1 });
 
-Actions are dispatched via user keyboard interaction or in code via `window.dispatch_action(SomeAction.boxed_clone(), cx)` or `focus_handle.dispatch_action(&SomeAction, window, cx)`.
+  // ≡ computed (auto-tracked)
+  let doubled = $derived(count * 2);
+  let heavy = $derived.by(() => expensiveCalc(count));
 
-Actions with no data defined with the `actions!(some_namespace, [SomeAction, AnotherAction])` macro call. Otherwise the `Action` derive macro is used. Doc comments on actions are displayed to the user.
+  // ≡ side effects (auto-cleanup on destroy)
+  $effect(() => {
+    console.log('count changed:', count);
+    return () => console.log('cleanup');  // optional
+  });
 
-Action handlers can be registered on an element via the event handler `.on_action(|action, window, cx| ...)`. Like other event handlers, this is often used with `cx.listener`.
+  // ≡ component props
+  let { title, onclose }: { title: string; onclose?: () => void } = $props();
+</script>
+```
 
-## Notify
+### Zustand Store 集成模式 (MANDATORY)
 
-When a view's state has changed in a way that may affect its rendering, it should call `cx.notify()`. This will cause the view to be rerendered. It will also cause any observe callbacks registered for the entity with `cx.observe` to be called.
+```svelte
+<script>
+  import { onDestroy } from 'svelte';
+  import { trafficStore } from '$lib/stores/trafficStore';
 
-## Entity events
+  // Step 1: Initialize $state from store snapshot
+  let records = $state(trafficStore.getState().records);
+  let selectedId = $state(trafficStore.getState().selectedId);
 
-While updating an entity (`cx: Context<T>`), it can emit an event using `cx.emit(event)`. Entities register which events they can emit by declaring `impl EventEmittor<EventType> for EntityType {}`.
+  // Step 2: Subscribe — store unsubscribe for cleanup
+  const unsub = trafficStore.subscribe((s) => {
+    records = s.records;
+    selectedId = s.selectedId;
+  });
 
-Other entities can then register a callback to handle these events by doing `cx.subscribe(other_entity, |this, other_entity, event, cx| ...)`. This will return a `Subscription` which deregisters the callback when dropped.  Typically `cx.subscribe` happens when creating a new entity and the subscriptions are stored in a `_subscriptions: Vec<Subscription>` field.
+  // Step 3: ALWAYS cleanup on destroy
+  onDestroy(() => unsub());
+</script>
+```
 
-## Recent API changes
+**禁止**：直接 `$derived(trafficStore.getState().xxx)` — 这只取一次快照，不会跟踪 store 变化。
 
-GPUI has had some changes to its APIs. Always write code using the new APIs:
+### 竞态条件防御
 
-* `spawn` methods now take async closures (`AsyncFn`), and so should be called like `cx.spawn(async move |cx| ...)`.
-* Use `Entity<T>`. This replaces `Model<T>` and `View<T>` which no longer exist and should NEVER be used.
-* Use `App` references. This replaces `AppContext` which no longer exists and should NEVER be used.
-* Use `Context<T>` references. This replaces `ModelContext<T>` which no longer exists and should NEVER be used.
-* `Window` is now passed around explicitly. The new interface adds a `Window` reference parameter to some methods, and adds some new "*_in" methods for plumbing `Window`. The old types `WindowContext` and `ViewContext<T>` should NEVER be used.
+`$effect` 中发起异步请求时，使用版本号防止旧响应覆盖新响应：
 
+```svelte
+let version = $state(0);
 
-## General guidelines
+$effect(() => {
+  const id = selectedId;
+  const v = ++version;  // mark current version
+  invoke('get_traffic_detail', { id }).then(d => {
+    if (v === version) detail = d;  // only apply if still latest
+  });
+});
+```
 
-- Use `./script/clippy` instead of `cargo clippy`
+---
+
+## IPC 类型安全
+
+| Rust 类型 | TypeScript 对应 |
+|----------|----------------|
+| `ServiceStatus` (enum) | `'Idle' \| 'Starting' \| 'Running' \| 'Stopping' \| 'Failed'` |
+| `TrafficRecord` (struct) | `TrafficRecord` interface in `src/lib/types/traffic.ts` |
+| `DaoSettings` (struct) | `DaoSettings` interface in `src/lib/types/settings.ts` |
+| `NetworkMode` (enum) | `'proxy' \| 'pcap' \| 'vpn'` |
+
+**规则**：前后端类型必须同步。修改 Rust struct 时同时更新对应的 TypeScript interface。
+
+---
+
+## 构建与验证
+
+```bash
+# Rust 检查
+cargo check --lib -p qianlier
+
+# 前端构建
+pnpm build
+
+# 完整启动
+cargo tauri dev
+
+# Rust lint + fmt
+cargo clippy --lib -p qianlier
+cargo fmt --all -- --check
+```
+
+---
+
+## 代码质量约定
+
+1. **命名**：组件 PascalCase (`SessionList.svelte`), stores camelCase (`trafficStore.ts`), CSS 类 kebab-case
+2. **Store 操作**：通过 store 封装方法（如 `trafficStore.getState().selectRecord(id)`），禁止组件直接 `setState()`
+3. **错误处理**：前端 `invoke` 调用必须 try/catch；后端命令返回 `Result<_, String>`
+4. **无死代码**：删除未使用的 imports、变量、函数
+5. **订阅清理**：所有 `store.subscribe()` 必须在 `onDestroy` 中 `unsubscribe()`

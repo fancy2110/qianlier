@@ -244,6 +244,7 @@ pub fn import_har(json: &str) -> Result<Vec<TrafficRecord>, anyhow::Error> {
                 tags: vec!["har-import".to_string()],
                 notes: None,
             },
+            ws_frame: None,
         }
     }).collect();
 

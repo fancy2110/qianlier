@@ -354,9 +354,6 @@ pub struct TrafficStore {
     pub context_menu: Option<ContextMenuState>,
 }
 
-unsafe impl Send for TrafficStore {}
-unsafe impl Sync for TrafficStore {}
-
 impl TrafficStore {
     fn settings_path() -> std::path::PathBuf {
         paths::config_dir().join(STORE_FILE)
@@ -462,6 +459,7 @@ impl TrafficStore {
                                 response,
                                 timing,
                                 metadata,
+                                ws_frame: None,
                             }))
                         })
                         .collect()
@@ -738,6 +736,7 @@ mod tests {
                 tags: Vec::new(),
                 notes: None,
             },
+            ws_frame: None,
         }))
     }
 

@@ -22,7 +22,7 @@
 
   function selectMode(mode: NetworkMode) {
     serviceStore.getState().setMode(mode);
-    trafficStore.getState().loadMockData();
+    trafficStore.getState().loadRecords();
   }
 
   function toggleRunning() {

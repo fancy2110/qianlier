@@ -1,3 +1,4 @@
+use crate::websocket::WsFrame;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -10,6 +11,7 @@ pub struct TrafficRecord {
     pub response: Option<ResponseRecord>,
     pub timing: TimingRecord,
     pub metadata: MetadataRecord,
+    pub ws_frame: Option<WsFrame>,
 }
 
 impl TrafficRecord {
@@ -42,6 +44,7 @@ impl TrafficRecord {
                 tags: Vec::new(),
                 notes: None,
             },
+            ws_frame: None,
         }
     }
 
@@ -85,6 +88,38 @@ impl TrafficRecord {
 
     pub fn set_http_version(&mut self, version: &http::Version) {
         self.metadata.http_version = format!("{:?}", version);
+    }
+
+    pub fn set_ws_frame(&mut self, frame: WsFrame) {
+        self.ws_frame = Some(frame);
+    }
+
+    pub fn from_ws_frame(
+        frame: WsFrame,
+        client_addr: SocketAddr,
+        server_addr: SocketAddr,
+        host: &str,
+    ) -> Self {
+        use crate::record::RequestRecord;
+        let direction = if frame.from_client { "sent" } else { "received" };
+        let uri = format!("ws://{}/", host);
+        let request_record = RequestRecord {
+            method: "WS-FRAME".to_string(),
+            uri,
+            scheme: Some("ws".to_string()),
+            host: Some(host.to_string()),
+            path: "/".to_string(),
+            query: None,
+            headers: HashMap::new(),
+            body: None,
+            content_length: Some(frame.payload_len),
+            content_type: None,
+        };
+        let mut record = Self::new(request_record, client_addr, server_addr);
+        record.set_ws_frame(frame);
+        record.metadata.http_version = "WebSocket".to_string();
+        record.add_tag(direction.to_string());
+        record
     }
 
     pub fn add_tag(&mut self, tag: String) {

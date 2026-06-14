@@ -34,6 +34,30 @@ impl NetworkMode {
 const DAO_SETTINGS_FILE: &str = "dao_settings.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RewriteRule {
+    pub pattern: String,
+    pub method: String,
+    pub action: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BreakpointRule {
+    pub pattern: String,
+    pub phase: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MapRule {
+    pub pattern: String,
+    #[serde(rename = "type")]
+    pub map_type: String,
+    pub target: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaoSettings {
     pub http_port: Option<u16>,
     pub https_port: Option<u16>,
@@ -71,6 +95,9 @@ pub struct DaoSettings {
     pub throttle_profile: String,
     pub no_cache_enabled: bool,
     pub full_persistence: bool,
+    pub rewrite_rules: Vec<RewriteRule>,
+    pub breakpoint_rules: Vec<BreakpointRule>,
+    pub map_rules: Vec<MapRule>,
 }
 
 impl Default for DaoSettings {
@@ -112,6 +139,9 @@ impl Default for DaoSettings {
             throttle_profile: "No Limit".to_string(),
             no_cache_enabled: false,
             full_persistence: false,
+            rewrite_rules: Vec::new(),
+            breakpoint_rules: Vec::new(),
+            map_rules: Vec::new(),
         }
     }
 }

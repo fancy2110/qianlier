@@ -1,18 +1,83 @@
-产品Idea
-* 这即是一个代理软件嗅探软件  
-* 这也是一个反向代理软件
-* 这也是一个小型的webserver + 配合反向代理可以和其他各种容器一起使用
+# Qianlier — Traffic Inspector
 
+HTTP/HTTPS 网络流量代理调试工具，支持 MITM 代理抓包、实时 PCAP 抓包、VPN 状态监控。
 
-下一步的工作内容
-[2025-12-25]
-* [x] 完成全局的菜单配置, 打通了菜单的基础框架
+## 技术栈
 
-[2026-01-27]
-* [x] 增加全局的app配置文件
-* [x] 修改应用名称为首字母大写
+| 层 | 技术 |
+|---|------|
+| 桌面壳 | Tauri 2 (Rust) |
+| 前端 UI | Svelte 5 + Tailwind CSS 4 |
+| 状态管理 | Zustand v5 (vanilla) |
+| 代理引擎 | crates/proxy (MITM TLS) |
+| 包管理 | pnpm (前端) + Cargo (Rust) |
 
-[TODO]
-* [ ] 阅读熟悉rpxy-lib 涉及到的一系列技术 
-* [ ] 参考rpxy-lib的技术方案, 启动代理服务器, 输出到日志
-* [ ] 获取拦截的网络请求
+## 快速开始
+
+### 前置条件
+
+- Rust toolchain (stable)
+- Node.js 18+ + pnpm
+- macOS 14+ (当前仅支持 macOS 构建)
+
+### 开发模式
+
+```bash
+# 1. 安装前端依赖
+pnpm install
+
+# 2. 启动 Tauri 开发环境 (自动启动 Vite + Rust)
+cargo tauri dev
+```
+
+### 仅前端预览
+
+```bash
+pnpm dev
+# 浏览器打开 http://localhost:1420
+```
+
+### 构建检查
+
+```bash
+# Rust 检查
+cargo check --lib -p qianlier
+
+# 前端构建
+pnpm build
+```
+
+## 项目结构
+
+```
+src/                         # Svelte 5 前端
+├── lib/components/          # UI 组件 (proxy/pcap/vpn 三大面板)
+├── lib/stores/              # Zustand stores (traffic/service/settings/vpn)
+└── lib/types/               # TypeScript 类型定义
+
+src-tauri/src/               # Tauri 2 Rust 后端
+├── commands/                # IPC 命令 (proxy/traffic/settings/pcap/vpn)
+├── service/                 # 核心服务编排 (NetAgent trait)
+├── model/                   # 流量数据模型 + 持久化
+└── settings.rs              # 应用配置 (~/.qianlier/)
+
+crates/proxy/                # 独立 MITM 代理引擎 (38 文件)
+```
+
+## 功能模式
+
+| 模式 | 状态 | 说明 |
+|------|------|------|
+| **Proxy** | 可用 | HTTP/HTTPS MITM 代理，支持 TLS 解密、请求/响应查看、cURL 导出、请求重放 |
+| **PCAP** | 可用 | 实时网络抓包，设备选择、数据包表格、协议解析、Hex dump |
+| **VPN** | 基础 | VPN 接口检测 (WireGuard/IPSec)、连接追踪、DNS 泄露检测 |
+
+## AI 开发辅助
+
+项目包含 `.trae/skills/` 目录下的 AI Skills:
+- `tauri.md` — Tauri 2 命令/IPC/窗口 API
+- `svelte5.md` — Svelte 5 Runes 与组件模式
+- `zustand.md` — Zustand vanilla API 与 Svelte 集成
+- `network.md` — 代理/网络架构参考
+
+编码规则见 [AGENTS.md](file:///Users/xiaocy/Documents/fancy2110/Qianlier/AGENTS.md) 和 [.trae/project_rules.md](file:///Users/xiaocy/Documents/fancy2110/Qianlier/.trae/project_rules.md)

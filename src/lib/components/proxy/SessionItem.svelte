@@ -1,10 +1,13 @@
 <script lang="ts">
   import type { TrafficRecord } from '$lib/types/traffic';
 
-  let { record, selected = false, onclick }: {
+  let { record, selected = false, diffSelected = false, hideHost = false, onclick, oncontextmenu }: {
     record: TrafficRecord;
-    selected: boolean;
-    onclick: () => void;
+    selected?: boolean;
+    diffSelected?: boolean;
+    hideHost?: boolean;
+    onclick?: (e: MouseEvent) => void;
+    oncontextmenu?: (e: MouseEvent) => void;
   } = $props();
 
   let method = $derived(record.method || '');
@@ -31,12 +34,19 @@
 <button
   class="record-row"
   class:selected={selected}
-  {onclick}
+  class:diff-selected={diffSelected}
+  onclick={(e) => onclick?.(e)}
+  oncontextmenu={(e) => { e.preventDefault(); oncontextmenu?.(e); }}
 >
   <span class="method {method.toLowerCase()}">{method === 'DELETE' ? 'DEL' : method}</span>
   <span class="record-main">
-    <span class="host">{record.host}</span>
+    {#if !hideHost}
+      <span class="host">{record.host}</span>
+    {/if}
     <span class="path">{path}</span>
+    {#if record.graphqlOperation}
+      <span class="gql-badge">GQL</span>
+    {/if}
     <span class="record-extra">
       <span>{record.tlsEnabled ? 'TLS' : 'Plain'}</span>
       <span>{record.protocol}</span>

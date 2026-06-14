@@ -6944,6 +6944,8 @@ dependencies = [
  "tokio",
  "tracing",
  "util",
+ "uuid",
+ "zed-reqwest",
 ]
 
 [[package]]

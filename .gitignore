@@ -22,3 +22,6 @@ captures
 *.log
 rustc-ice*
 proxy_traffic.db
+node_modules/
+dist/
+.svelte-kit/

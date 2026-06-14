@@ -1,26 +1,146 @@
 import { createStore } from 'zustand/vanilla';
-import type { TrafficRecord, TrafficFilter, ViewMode } from '$lib/types/traffic';
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type { TrafficRecord, TrafficFilter, ViewMode, TreeHostGroup } from '$lib/types/traffic';
+
+// ─── GraphQL detection helpers ───
+
+/** Check if a raw proxy record contains a GraphQL request */
+function isGraphQLRequest(raw: any): boolean {
+  // Check content-type header
+  const ct = raw.request?.content_type || '';
+  if (ct.includes('graphql')) return true;
+
+  // Check if the body looks like a GraphQL JSON payload
+  const body = raw.request?.body;
+  if (!body) return false;
+
+  let content = '';
+  if (body.content?.Text) {
+    content = body.content.Text;
+  } else if (typeof body.content === 'string') {
+    // body.content may be a tagged enum string or directly a string
+    content = body.content;
+  }
+
+  if (!content) return false;
+
+  // Quick check: does it look like a JSON body with query/operationName?
+  try {
+    const parsed = JSON.parse(content);
+    return !!(parsed.query || parsed.operationName);
+  } catch {
+    // Check for common GraphQL path patterns as fallback
+    return /\/graphql/i.test(raw.request?.path || '');
+  }
+}
+
+/** Extract a display-friendly operation name like "Query: getUsers" */
+function extractGraphQLOperation(raw: any): string | undefined {
+  const body = raw.request?.body;
+  if (!body) return undefined;
+
+  let content = '';
+  if (body.content?.Text) {
+    content = body.content.Text;
+  } else if (typeof body.content === 'string') {
+    content = body.content;
+  }
+  if (!content) return undefined;
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return undefined;
+  }
+
+  const opName = parsed.operationName;
+  const query = parsed.query || '';
+
+  if (opName && opName !== 'null') {
+    const type = query.startsWith('mutation') ? 'Mutation'
+      : query.startsWith('subscription') ? 'Subscription'
+      : 'Query';
+    return `${type}: ${opName}`;
+  }
+
+  // Try to extract from query string
+  const match = query.match(/^(?:query|mutation|subscription)\s+(\w+)/);
+  if (match) {
+    const type = query.startsWith('mutation') ? 'Mutation'
+      : query.startsWith('subscription') ? 'Subscription'
+      : 'Query';
+    return `${type}: ${match[1]}`;
+  }
+
+  // Anonymous query
+  const typeMatch = query.match(/^(?:query|mutation|subscription)\b/);
+  if (typeMatch) {
+    const t = typeMatch[0];
+    const type = t === 'mutation' ? 'Mutation'
+      : t === 'subscription' ? 'Subscription'
+      : 'Query';
+    return `${type}: (anonymous)`;
+  }
+
+  // Fallback: just mark as GraphQL
+  return 'GraphQL';
+}
 
 interface TrafficStore {
   records: TrafficRecord[];
   selectedId: string | null;
+  /** Two IDs selected for diff comparison */
+  diffIds: [string, string] | null;
   filter: TrafficFilter;
   viewMode: ViewMode;
-  treeData: { host: string; records: TrafficRecord[] }[];
+  treeData: TreeHostGroup[];
+  unlisten: UnlistenFn | null;
 
   loadRecords: () => Promise<void>;
   loadMockData: () => void;
   selectRecord: (id: string | null) => void;
+  /** Toggle a second record for diff comparison. Pass null to clear. */
+  toggleDiffSelect: (id: string) => void;
   setFilter: (filter: TrafficFilter) => void;
-  setSearch: (query: string) => void;
+  setSearch: (query: string | undefined) => void;
   setViewMode: (mode: ViewMode) => void;
-  clearAll: () => void;
+  clearAll: () => Promise<void>;
   startListening: () => Promise<void>;
+  addRecord: (record: TrafficRecord) => void;
 }
 
-// Mock data for development (mirrors design-preview.html)
+// ─── Tree builder ───
+function buildTree(records: TrafficRecord[]): TreeHostGroup[] {
+  const hostMap = new Map<string, TrafficRecord[]>();
+  for (const r of records) {
+    const host = r.host || r.title || 'unknown';
+    if (!hostMap.has(host)) hostMap.set(host, []);
+    hostMap.get(host)!.push(r);
+  }
+  return Array.from(hostMap.entries()).map(([host, recs]) => {
+    const opMap = new Map<string, TrafficRecord[]>();
+    const direct: TrafficRecord[] = [];
+    for (const r of recs) {
+      if (r.graphqlOperation) {
+        if (!opMap.has(r.graphqlOperation)) opMap.set(r.graphqlOperation, []);
+        opMap.get(r.graphqlOperation)!.push(r);
+      } else {
+        direct.push(r);
+      }
+    }
+    const opGroups = Array.from(opMap.entries()).map(([name, opRecs]) => ({
+      name,
+      records: opRecs,
+    }));
+    return { host, opGroups, records: direct };
+  });
+}
+
+// ─── Mock data for dev fallback ───
 function createMockRecords(): TrafficRecord[] {
-  const records: TrafficRecord[] = [
+  return [
     { id: '1', type: 'Proxy', method: 'GET', path: '/api/v2/users', host: 'api.example.com', statusCode: 200, tlsEnabled: true, durationMs: 42, responseSize: 4300, title: 'api.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
     { id: '2', type: 'Proxy', method: 'POST', path: '/v2/auth/login', host: 'api.example.com', statusCode: 200, tlsEnabled: true, durationMs: 85, responseSize: 1200, title: 'api.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
     { id: '3', type: 'Proxy', method: 'GET', path: '/styles/main.css', host: 'cdn.example.com', statusCode: 200, tlsEnabled: true, durationMs: 12, responseSize: 8600, title: 'cdn.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
@@ -29,36 +149,65 @@ function createMockRecords(): TrafficRecord[] {
     { id: '6', type: 'Proxy', method: 'GET', path: '/images/hero.jpg', host: 'cdn.example.com', statusCode: 200, tlsEnabled: true, durationMs: 320, responseSize: 189440, title: 'cdn.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
     { id: '7', type: 'Proxy', method: 'GET', path: '/v2/admin/users', host: 'api.example.com', statusCode: 401, tlsEnabled: true, durationMs: 8, responseSize: 600, title: 'api.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
     { id: '8', type: 'Proxy', method: 'GET', path: '/v2/health', host: 'api.example.com', statusCode: 500, tlsEnabled: false, durationMs: 5000, responseSize: 500, title: 'api.example.com', protocol: 'HTTP', sourceType: 'proxy' },
-    { id: '9', type: 'Proxy', method: 'POST', path: '/graphql', host: 'api.example.com', statusCode: 200, tlsEnabled: true, durationMs: 67, responseSize: 3200, title: 'api.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
+    { id: '9', type: 'Proxy', method: 'POST', path: '/graphql', host: 'api.example.com', statusCode: 200, tlsEnabled: true, durationMs: 67, responseSize: 3200, title: 'api.example.com', protocol: 'HTTPS', sourceType: 'proxy', graphqlOperation: 'Query: getUsers' },
     { id: '10', type: 'Proxy', method: 'DELETE', path: '/v2/sessions/abc123', host: 'api.example.com', statusCode: 204, tlsEnabled: true, durationMs: 34, responseSize: 0, title: 'api.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
-    { id: '11', type: 'Proxy', method: 'PUT', path: '/v2/users/42/profile', host: 'api.example.com', statusCode: 200, tlsEnabled: true, durationMs: 45, responseSize: 1500, title: 'api.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
-    { id: '12', type: 'Proxy', method: 'GET', path: '/nonexistent', host: 'legacy.example.com', statusCode: 404, tlsEnabled: false, durationMs: 5, responseSize: 1200, title: 'legacy.example.com', protocol: 'HTTP', sourceType: 'proxy' },
+    { id: '11', type: 'Proxy', method: 'POST', path: '/graphql', host: 'api.example.com', statusCode: 200, tlsEnabled: true, durationMs: 45, responseSize: 1800, title: 'api.example.com', protocol: 'HTTPS', sourceType: 'proxy', graphqlOperation: 'Mutation: updateUser' },
+    { id: '12', type: 'Proxy', method: 'POST', path: '/graphql', host: 'api.example.com', statusCode: 200, tlsEnabled: true, durationMs: 120, responseSize: 5600, title: 'api.example.com', protocol: 'HTTPS', sourceType: 'proxy', graphqlOperation: 'Query: getUsers' },
   ];
-  return records;
 }
 
-function buildTree(records: TrafficRecord[]): { host: string; records: TrafficRecord[] }[] {
-  const map = new Map<string, TrafficRecord[]>();
-  for (const r of records) {
-    const host = r.host || 'unknown';
-    if (!map.has(host)) map.set(host, []);
-    map.get(host)!.push(r);
-  }
-  return Array.from(map.entries()).map(([host, records]) => ({ host, records }));
+function mapRecords(raws: any[]): TrafficRecord[] {
+  return raws.map((r: any) => {
+    if (r.type === 'proxy' || r.type === 'Proxy') {
+      const gqlOp = isGraphQLRequest(r) ? extractGraphQLOperation(r) : undefined;
+      return {
+        id: r.id || r.request?.uri || '',
+        type: 'Proxy' as const,
+        method: r.request?.method || '',
+        path: r.request?.path || '',
+        host: r.request?.host || r.metadata?.host || '',
+        statusCode: r.response?.status_code,
+        tlsEnabled: r.metadata?.tls_enabled || false,
+        durationMs: r.timing?.total_duration_ms,
+        responseSize: r.response?.content_length ?? r.response?.body?.size,
+        title: r.request?.host || r.request?.path || '',
+        protocol: r.metadata?.tls_enabled ? 'HTTPS' : 'HTTP',
+        sourceType: 'proxy',
+        graphqlOperation: gqlOp,
+        ws_frame: r.ws_frame ?? undefined,
+      };
+    }
+    // Pcap / Vpn raw records
+    const raw = r.raw || r;
+    return {
+      id: r.id || `raw_${raw.timestamp || Date.now()}`,
+      type: (r.type === 'vpn' || r.type === 'Vpn') ? 'Vpn' : 'Pcap' as const,
+      title: raw.destination || raw.protocol || 'Unknown',
+      protocol: raw.protocol || '',
+      sourceType: (r.type === 'vpn' || r.type === 'Vpn') ? 'vpn' : 'pcap',
+    };
+  });
 }
 
 export const trafficStore = createStore<TrafficStore>((set, get) => ({
-  records: [],
-  selectedId: null,
+  records: createMockRecords(),
+  selectedId: '1',
+  diffIds: null,
   filter: {},
   viewMode: 'tree',
-  treeData: [],
+  treeData: buildTree(createMockRecords()),
+  unlisten: null,
 
   loadRecords: async () => {
-    // In production: invoke('get_traffic_records')
-    // For dev: use mock data
-    const records = createMockRecords();
-    set({ records, treeData: buildTree(records) });
+    try {
+      const raws: any[] = await invoke('get_traffic_records');
+      const records = mapRecords(raws);
+      set({ records, treeData: buildTree(records) });
+    } catch (e) {
+      console.warn('Failed to load records from backend, using mock data:', e);
+      const records = createMockRecords();
+      set({ records, treeData: buildTree(records) });
+    }
   },
 
   loadMockData: () => {
@@ -67,6 +216,24 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
   },
 
   selectRecord: (id) => set({ selectedId: id }),
+
+  toggleDiffSelect: (id) => {
+    const { diffIds, selectedId } = get();
+    if (!diffIds) {
+      // Start diff mode: use current selection as first, clicked as second
+      const first = selectedId;
+      if (!first || first === id) return; // need two different records
+      set({ diffIds: [first, id] });
+    } else {
+      // Already in diff mode: clicking one of the two clears diff
+      if (diffIds[0] === id || diffIds[1] === id) {
+        set({ diffIds: null });
+      } else {
+        // Replace the second
+        set({ diffIds: [diffIds[0], id] });
+      }
+    }
+  },
 
   setFilter: (filter) => {
     set({ filter });
@@ -105,11 +272,37 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
 
   setViewMode: (mode) => set({ viewMode: mode }),
 
-  clearAll: () => set({ records: [], treeData: [], selectedId: null }),
+  clearAll: async () => {
+    set({ records: [], treeData: [], selectedId: null, diffIds: null });
+    try {
+      await invoke('clear_traffic');
+    } catch (e) {
+      console.warn('Failed to clear traffic on backend:', e);
+    }
+  },
+
+  addRecord: (record) => {
+    const { records } = get();
+    const updated = [record, ...records];
+    set({ records: updated, treeData: buildTree(updated) });
+  },
 
   startListening: async () => {
-    // In production: listen to Tauri events
-    // For now, load mock data
-    get().loadMockData();
+    // Clean up existing listener
+    const { unlisten: prev } = get();
+    if (prev) prev();
+
+    const ul = await listen<any>('traffic-record', (event) => {
+      const raw = event.payload;
+      const mapped = mapRecords([raw]);
+      if (mapped.length > 0) {
+        get().addRecord(mapped[0]);
+      }
+    });
+
+    set({ unlisten: ul });
+
+    // Load existing records from backend
+    get().loadRecords();
   },
 }));

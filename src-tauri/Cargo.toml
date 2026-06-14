@@ -24,6 +24,8 @@ chrono.workspace = true
 pcap = "2.3.0"
 dirs = "5.0"
 base64.workspace = true
+reqwest.workspace = true
+uuid.workspace = true
 
 # 引用内部 crates (仅纯逻辑 crate，无 gpui 依赖)
 proxy = { path = "../crates/proxy" }

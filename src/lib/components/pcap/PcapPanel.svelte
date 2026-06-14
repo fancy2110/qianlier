@@ -1,39 +1,107 @@
 <script lang="ts">
-  // Mock pcap data matching design-preview.html
-  const mockPackets = [
-    { no: 1, time: '14:22:01.001', src: '192.168.1.100', dst: '93.184.216.34', protocol: 'TCP', length: 74, info: '52341 → 80 [SYN] Seq=0 Win=65535 Len=0 MSS=1460', cls: 'text-[var(--color-green)]' },
-    { no: 2, time: '14:22:01.023', src: '93.184.216.34', dst: '192.168.1.100', protocol: 'TCP', length: 74, info: '80 → 52341 [SYN,ACK] Seq=0 Ack=1', cls: 'text-[var(--color-green)]' },
-    { no: 3, time: '14:22:01.024', src: '192.168.1.100', dst: '93.184.216.34', protocol: 'TCP', length: 66, info: '52341 → 80 [ACK] Seq=1 Ack=1', cls: 'text-[var(--color-amber)]' },
-    { no: 4, time: '14:22:01.045', src: '192.168.1.100', dst: '8.8.8.8', protocol: 'DNS', length: 78, info: 'Standard query A example.com', cls: 'text-[var(--color-cyan)]' },
-    { no: 5, time: '14:22:01.068', src: '8.8.8.8', dst: '192.168.1.100', protocol: 'DNS', length: 142, info: 'Standard query response A 93.184.216.34', cls: 'text-[var(--color-cyan)]' },
-    { no: 6, time: '14:22:01.085', src: '192.168.1.100', dst: '93.184.216.34', protocol: 'HTTP', length: 484, info: 'GET /index.html HTTP/1.1 Host: example.com', cls: 'text-[var(--color-pink)]' },
-    { no: 7, time: '14:22:01.086', src: '93.184.216.34', dst: '192.168.1.100', protocol: 'TCP', length: 66, info: '80 → 52341 [ACK] Seq=1 Ack=419', cls: 'text-[var(--color-green)]' },
-    { no: 8, time: '14:22:01.142', src: '93.184.216.34', dst: '192.168.1.100', protocol: 'HTTP', length: 1514, info: 'HTTP/1.1 200 OK text/html (part 1/3)', cls: 'text-[var(--color-pink)]' },
-    { no: 9, time: '14:22:01.143', src: '192.168.1.100', dst: '93.184.216.34', protocol: 'TCP', length: 66, info: '52341 → 80 [ACK] Seq=419 Ack=1461', cls: 'text-[var(--color-green)]' },
-    { no: 10, time: '14:22:01.143', src: '93.184.216.34', dst: '192.168.1.100', protocol: 'HTTP', length: 1514, info: 'HTTP/1.1 200 OK text/html (part 2/3)', cls: 'text-[var(--color-pink)]' },
-    { no: 11, time: '14:22:02.210', src: '192.168.1.100', dst: '142.250.80.46', protocol: 'TLSv1.3', length: 583, info: 'Client Hello (SNI=google.com)', cls: 'text-[var(--color-violet)]' },
-    { no: 12, time: '14:22:02.235', src: '142.250.80.46', dst: '192.168.1.100', protocol: 'TLSv1.3', length: 1514, info: 'Server Hello, Certificate', cls: 'text-[var(--color-violet)]' },
-    { no: 13, time: '14:22:03.500', src: '192.168.1.100', dst: '224.0.0.251', protocol: 'MDNS', length: 256, info: 'Standard query _http._tcp.local PTR', cls: 'text-[var(--color-cyan)]' },
-    { no: 14, time: '14:22:04.100', src: '192.168.1.100', dst: '8.8.8.8', protocol: 'ICMP', length: 84, info: 'Echo (ping) request id=0x1234 seq=1', cls: 'text-[var(--color-amber)]' },
-    { no: 15, time: '14:22:04.125', src: '8.8.8.8', dst: '192.168.1.100', protocol: 'ICMP', length: 84, info: 'Echo (ping) reply id=0x1234 seq=1 ttl=117', cls: 'text-[var(--color-amber)]' },
-    { no: 16, time: '14:22:05.001', src: '192.168.1.100', dst: '93.184.216.34', protocol: 'TCP', length: 66, info: '52341 → 80 [FIN,ACK] Seq=419 Ack=4382', cls: 'text-[var(--color-amber)]' },
-    { no: 17, time: '14:22:05.050', src: '192.168.1.100', dst: '104.16.132.229', protocol: 'TCP', length: 66, info: '52350 → 443 [RST] Seq=1 Win=0', cls: 'text-[var(--color-red)]' },
-    { no: 18, time: '14:22:06.300', src: '192.168.1.100', dst: '239.255.255.250', protocol: 'SSDP', length: 312, info: 'M-SEARCH * HTTP/1.1', cls: 'text-[var(--color-text-muted)]' },
-    { no: 19, time: '14:22:07.000', src: '192.168.1.100', dst: '34.107.221.82', protocol: 'TLSv1.3', length: 1312, info: 'Application Data (WebSocket frame)', cls: 'text-[var(--color-violet)]' },
-    { no: 20, time: '14:22:08.500', src: '192.168.1.100', dst: '140.82.113.3', protocol: 'SSH', length: 104, info: 'Client: Protocol (SSH-2.0-OpenSSH_9.6)', cls: 'text-[var(--color-text-dim)]' },
-  ];
+  import { onMount } from 'svelte';
+  import { trafficStore } from '$lib/stores/trafficStore';
+  import { serviceStore } from '$lib/stores/serviceStore';
+  import { invoke } from '@tauri-apps/api/core';
+  import type { TrafficRecord } from '$lib/types/traffic';
 
-  let selectedNo = $state(11);
+  // ── Reactive store subscription ──
+  let records = $state(trafficStore.getState().records);
+
+  trafficStore.subscribe((s) => {
+    records = s.records;
+  });
+
+  // Filter only Pcap-type records
+  let pcapRecords = $derived(records.filter(r => r.type === 'Pcap'));
+
+  // ── Device list ──
+  interface NetDevice { name: string; description: string; addresses: string[]; }
+  let devices = $state<NetDevice[]>([]);
+  let selectedDevice = $state('');
+  let bpfFilter = $state('');
+  let selectedNo = $state<number | null>(null);
+
+  let selectedPkt = $derived(pcapRecords.find(r => {
+    if (selectedNo === null) return false;
+    return r.raw && r.raw.size === selectedNo;
+  }) ?? null);
+
+  onMount(async () => {
+    // Load device list
+    try {
+      devices = await invoke<NetDevice[]>('list_devices');
+      if (devices.length > 0) selectedDevice = devices[0].name;
+    } catch (e) {
+      console.warn('Failed to list devices:', e);
+    }
+  });
+
+  // ── Capture control ──
+  let running = $state(serviceStore.getState().isRunning);
+  serviceStore.subscribe((s) => { running = s.isRunning; });
+
+  async function toggleCapture() {
+    if (running) {
+      await serviceStore.getState().stop();
+    } else {
+      await invoke('start_capture', { device: selectedDevice, filter: bpfFilter || null });
+    }
+  }
+
+  // ── Protocol colors ──
+  function protoClass(p: string): string {
+    switch (p.toUpperCase()) {
+      case 'TCP': return 'text-[var(--color-green)]';
+      case 'UDP': return 'text-[var(--color-green)]';
+      case 'DNS': return 'text-[var(--color-cyan)]';
+      case 'HTTP': return 'text-[var(--color-pink)]';
+      case 'HTTPS': case 'TLS': case 'TLSv1.3': return 'text-[var(--color-violet)]';
+      case 'ICMP': case 'ICMPv6': return 'text-[var(--color-amber)]';
+      case 'SSH': return 'text-[var(--color-text-dim)]';
+      case 'ARP': return 'text-[var(--color-text-muted)]';
+      case 'MDNS': case 'SSDP': return 'text-[var(--color-text-muted)]';
+      default: return 'text-[var(--color-text-muted)]';
+    }
+  }
+
+  function timeStr(ts: number | undefined): string {
+    if (!ts) return '--:--:--.---';
+    const d = new Date(ts);
+    return d.toTimeString().split(' ')[0] + '.' + d.getMilliseconds().toString().padStart(3, '0');
+  }
+
+  function hexDump(data: string | undefined): string {
+    if (!data) return '';
+    const bytes = new TextEncoder().encode(data.substring(0, 80));
+    let result = '';
+    for (let i = 0; i < bytes.length; i += 16) {
+      const line = bytes.slice(i, i + 16);
+      const hex = Array.from(line).map(b => b.toString(16).padStart(2, '0')).join(' ');
+      const ascii = Array.from(line).map(b => b >= 32 && b <= 126 ? String.fromCharCode(b) : '.').join('');
+      result += `${i.toString(16).padStart(8, '0')}  ${hex.padEnd(48)}  ${ascii}\n`;
+    }
+    return result;
+  }
 </script>
 
 <div class="mode-panel">
   <div class="mode-panel-toolbar">
     <span class="eyebrow">Packet Filter</span>
-    <input
-      class="field mono"
-      placeholder="e.g. tcp.port == 443 or dns"
-    />
-    <span class="count">{mockPackets.length} packets</span>
+    {#if devices.length > 0}
+      <select class="field" bind:value={selectedDevice}>
+        {#each devices as d}
+          <option value={d.name}>{d.name} — {d.description}</option>
+        {/each}
+      </select>
+    {:else}
+      <input class="field mono" placeholder="No devices found" disabled />
+    {/if}
+    <input class="field mono" placeholder="e.g. tcp port 443" bind:value={bpfFilter} />
+    <span class="count">{pcapRecords.length} packets</span>
+    <button class="btn" class:primary={!running} onclick={toggleCapture}>
+      {running ? '● Stop' : '▶ Capture'}
+    </button>
   </div>
 
   <div class="pcap-workspace">
@@ -51,68 +119,67 @@
           </tr>
         </thead>
         <tbody>
-          {#each mockPackets as pkt}
+          {#each pcapRecords as pkt, i}
+            {@const raw = pkt.raw}
             <tr
-              class:selected={selectedNo === pkt.no}
-              onclick={() => selectedNo = pkt.no}
+              class:selected={selectedNo === (raw?.size || i)}
+              onclick={() => selectedNo = (raw?.size || i)}
             >
-              <td class="numeric">{pkt.no}</td>
-              <td>{pkt.time}</td>
-              <td>{pkt.src}</td>
-              <td>{pkt.dst}</td>
-              <td class={pkt.cls}>{pkt.protocol}</td>
-              <td class="numeric">{pkt.length}</td>
-              <td class="packet-info">{pkt.info}</td>
+              <td class="numeric">{i + 1}</td>
+              <td>{timeStr(raw?.timestamp)}</td>
+              <td>{raw?.source || '—'}</td>
+              <td>{raw?.destination || '—'}</td>
+              <td class={protoClass(raw?.protocol || '')}>{raw?.protocol || '—'}</td>
+              <td class="numeric">{raw?.size || 0}</td>
+              <td class="packet-info">{pkt.path || pkt.title || '—'}</td>
             </tr>
           {/each}
+          {#if pcapRecords.length === 0}
+            <tr><td colspan="7" class="text-center text-[var(--color-text-dim)] py-4">No packets captured. Click "Capture" to start.</td></tr>
+          {/if}
         </tbody>
       </table>
     </div>
 
     <div class="pcap-detail-pane">
       <div class="packet-tree">
-        <div class="pl-0">
-          <div class="packet-node">
-            <span class="packet-chevron">▾</span>
-            <span class="packet-node-title">Frame 11</span>
-            <span>: 583 bytes on wire</span>
+        {#if selectedPkt && selectedPkt.raw}
+          <div class="pl-0">
+            <div class="packet-node">
+              <span class="packet-chevron">▾</span>
+              <span class="packet-node-title">Packet</span>
+              <span>: {selectedPkt.raw.size} bytes, {selectedPkt.raw.protocol}</span>
+            </div>
+            <div class="packet-node">
+              <span class="packet-chevron">▾</span>
+              <span class="packet-node-title">Source</span>
+              <span>: {selectedPkt.raw.source}</span>
+            </div>
+            <div class="packet-node">
+              <span class="packet-chevron">▾</span>
+              <span class="packet-node-title">Destination</span>
+              <span>: {selectedPkt.raw.destination}</span>
+            </div>
+            {#if selectedPkt.method}
+              <div class="packet-node">
+                <span class="packet-chevron">▾</span>
+                <span class="packet-node-title">Method</span>
+                <span>: {selectedPkt.method}</span>
+              </div>
+            {/if}
           </div>
-        </div>
-        <div class="pl-0">
-          <div class="packet-node">
-            <span class="packet-chevron">▾</span>
-            <span class="packet-node-title">Ethernet II</span>
-            <span>, Src: aa:bb:cc:dd:ee:ff, Dst: 11:22:33:44:55:66</span>
-          </div>
-        </div>
-        <div class="pl-0">
-          <div class="packet-node">
-            <span class="packet-chevron">▾</span>
-            <span class="packet-node-title">IPv4</span>
-            <span>, Src: 192.168.1.100, Dst: 142.250.80.46</span>
-          </div>
-        </div>
-        <div class="pl-0">
-          <div class="packet-node">
-            <span class="packet-chevron">▾</span>
-            <span class="packet-node-title">TCP</span>
-            <span>, Src Port: 52352, Dst Port: 443</span>
-          </div>
-        </div>
-        <div class="pl-0">
-          <div class="packet-node">
-            <span class="packet-chevron">▾</span>
-            <span class="packet-node-title">TLSv1.3</span>
-            <span>: Client Hello (SNI=google.com)</span>
-          </div>
-        </div>
+        {:else if pcapRecords.length > 0}
+          <div class="packet-node text-[var(--color-text-dim)]">Select a packet to view details</div>
+        {:else}
+          <div class="packet-node text-[var(--color-text-dim)]">No packets captured yet</div>
+        {/if}
       </div>
       <div class="hex-pane">
-        <div class="hex-line"><span>00000000</span><code>aa bb cc dd ee ff 11 22 33 44 55 66 08 00 45 00</code><span>.."3DUf.E.</span></div>
-        <div class="hex-line"><span>00000010</span><code>02 47 00 00 40 00 36 06 c0 a8 01 64 8e fa 50</code><span>.G..@.6....P</span></div>
-        <div class="hex-line"><span>00000020</span><code>2e cc 80 01 bb 00 00 00 00 00 00 00 01 50 18</code><span>.............P.</span></div>
-        <div class="hex-line"><span>00000030</span><code>ff ff 00 00 16 03 01 02 00 01 fc 03 03 7f 8b</code><span>...............</span></div>
-        <div class="hex-line"><span>00000040</span><code>c2 a1 00 00 00 00 00 00 00 00 00 00 00 00 00 00</code><span>................</span></div>
+        {#if selectedPkt}
+          <pre class="font-mono text-[11px] text-[var(--color-green)] leading-relaxed whitespace-pre">{hexDump(selectedPkt.path)}</pre>
+        {:else}
+          <div class="text-[var(--color-text-dim)] text-[11px]">Hex dump will appear here</div>
+        {/if}
       </div>
     </div>
   </div>

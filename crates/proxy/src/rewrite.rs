@@ -1,3 +1,5 @@
+use http::uri::Uri;
+use http::{HeaderMap, HeaderValue, StatusCode};
 use serde::{Deserialize, Serialize};
 
 use crate::persistence;
@@ -65,6 +67,131 @@ impl RewriteAction {
             RewriteAction::RemoveQuery { .. } => "Remove Query",
         }
     }
+
+    pub fn apply_to_request(
+        &self,
+        headers: &mut HeaderMap,
+        uri: &mut Uri,
+        body: &mut Option<Vec<u8>>,
+    ) {
+        match self {
+            RewriteAction::SetHeader { name, value } => {
+                if let Ok(header_name) = name.parse::<http::header::HeaderName>() {
+                    if let Ok(header_value) = HeaderValue::from_str(value) {
+                        headers.insert(header_name, header_value);
+                    }
+                }
+            }
+            RewriteAction::RemoveHeader { name } => {
+                if let Ok(header_name) = name.parse::<http::header::HeaderName>() {
+                    headers.remove(&header_name);
+                }
+            }
+            RewriteAction::SetUrl { url } => {
+                if let Ok(new_uri) = url.parse::<Uri>() {
+                    *uri = new_uri;
+                }
+            }
+            RewriteAction::SetBody { body: body_str } => {
+                *body = Some(body_str.clone().into_bytes());
+            }
+            RewriteAction::SetQuery { key, value } => {
+                set_query_param(uri, key, Some(value));
+            }
+            RewriteAction::RemoveQuery { key } => {
+                set_query_param(uri, key, None);
+            }
+            RewriteAction::SetStatus { .. } => {
+                // not applicable to request
+            }
+        }
+    }
+
+    pub fn apply_to_response(
+        &self,
+        status: &mut StatusCode,
+        headers: &mut HeaderMap,
+        body: &mut Vec<u8>,
+    ) {
+        match self {
+            RewriteAction::SetHeader { name, value } => {
+                if let Ok(header_name) = name.parse::<http::header::HeaderName>() {
+                    if let Ok(header_value) = HeaderValue::from_str(value) {
+                        headers.insert(header_name, header_value);
+                    }
+                }
+            }
+            RewriteAction::RemoveHeader { name } => {
+                if let Ok(header_name) = name.parse::<http::header::HeaderName>() {
+                    headers.remove(&header_name);
+                }
+            }
+            RewriteAction::SetStatus { code } => {
+                *status = StatusCode::from_u16(*code).unwrap_or(StatusCode::OK);
+            }
+            RewriteAction::SetBody { body: body_str } => {
+                *body = body_str.clone().into_bytes();
+            }
+            _ => {
+                // SetUrl, SetQuery, RemoveQuery not applicable to response
+            }
+        }
+    }
+}
+
+/// Modify a query parameter in a URI.
+/// If `value` is Some, set/replace the parameter.
+/// If `value` is None, remove the parameter.
+fn set_query_param(uri: &mut Uri, key: &str, value: Option<&str>) {
+    let uri_str = uri.to_string();
+    let (base, query_part) = match uri_str.split_once('?') {
+        Some((b, q)) => (b, q),
+        None => (uri_str.as_str(), ""),
+    };
+
+    let mut pairs: Vec<(String, String)> = if query_part.is_empty() {
+        Vec::new()
+    } else {
+        query_part
+            .split('&')
+            .filter_map(|pair| {
+                let mut parts = pair.splitn(2, '=');
+                let k = parts.next()?;
+                let v = parts.next().unwrap_or("");
+                Some((k.to_string(), v.to_string()))
+            })
+            .collect()
+    };
+
+    match value {
+        Some(v) => {
+            let mut found = false;
+            for (k, old_v) in pairs.iter_mut() {
+                if k == key {
+                    *old_v = v.to_string();
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                pairs.push((key.to_string(), v.to_string()));
+            }
+        }
+        None => {
+            pairs.retain(|(k, _)| k != key);
+        }
+    }
+
+    let new_uri_str = if pairs.is_empty() {
+        base.to_string()
+    } else {
+        let query: Vec<String> = pairs.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
+        format!("{}?{}", base, query.join("&"))
+    };
+
+    if let Ok(new_uri) = new_uri_str.parse::<Uri>() {
+        *uri = new_uri;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -103,7 +230,40 @@ impl RewriteEngine {
     }
 
     pub fn find_matching(&self, method: &str, url: &str) -> Vec<&RewriteRule> {
-        self.rules.iter().filter(|r| r.matches(method, url)).collect()
+        self.rules
+            .iter()
+            .filter(|r| r.matches(method, url))
+            .collect()
+    }
+
+    pub fn apply_request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &mut HeaderMap,
+        uri: &mut Uri,
+        body: &mut Option<Vec<u8>>,
+    ) {
+        for rule in self.find_matching(method, url) {
+            for action in &rule.actions {
+                action.apply_to_request(headers, uri, body);
+            }
+        }
+    }
+
+    pub fn apply_response(
+        &self,
+        method: &str,
+        url: &str,
+        status: &mut StatusCode,
+        headers: &mut HeaderMap,
+        body: &mut Vec<u8>,
+    ) {
+        for rule in self.find_matching(method, url) {
+            for action in &rule.actions {
+                action.apply_to_response(status, headers, body);
+            }
+        }
     }
 }
 

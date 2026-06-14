@@ -197,6 +197,11 @@ impl ProxyRuntime {
         info!("Shutting down proxy runtime...");
         self.cancel_token.cancel();
     }
+
+    /// Resume the currently paused breakpoint.
+    pub fn respond_breakpoint(&self) {
+        self.server.respond_breakpoint();
+    }
 }
 
 pub async fn start_proxy(options: ProxyOptions) -> ProxyResult<ProxyRuntime> {

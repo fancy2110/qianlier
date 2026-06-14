@@ -5,11 +5,11 @@ use tokio::sync::broadcast;
 use tracing::info;
 
 use crate::model::traffic::NetworkMode;
+use crate::model::traffic::TrafficRecord;
 use crate::service::{
     agent::NetAgent,
     device::{DeviceEvent, DeviceInfo, VpnDevice},
     filter::FilterConfig,
-    traffic::TrafficRecord,
 };
 
 pub(crate) struct VpnService {
@@ -57,7 +57,7 @@ impl NetAgent for VpnService {
         if let Ok(mut cache) = self.device_cache.lock() {
             for dev in &devices {
                 let key = vpn_key(dev);
-                let _ = self.device_tx.send(DeviceEvent::Added(dev.clone()));
+                self.device_tx.send(DeviceEvent::Added(dev.clone()));
                 cache.insert(key, dev.clone());
             }
         }
@@ -71,7 +71,7 @@ impl NetAgent for VpnService {
 
         if let Ok(mut cache) = self.device_cache.lock() {
             for dev in cache.values() {
-                let _ = self.device_tx.send(DeviceEvent::Removed(dev.clone()));
+                self.device_tx.send(DeviceEvent::Removed(dev.clone()));
             }
             cache.clear();
         }

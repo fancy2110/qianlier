@@ -1,5 +1,6 @@
 use crate::ca::{CertCache, GeneratedCert};
 use crate::record::TrafficRecord;
+use crate::websocket::WsFrame;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use hyper::body::Incoming;
@@ -208,16 +209,29 @@ async fn mitm_relay<I>(
         let _ = traffic_sender.send(traffic);
     }
 
-    // ── Step 4: Bidirectional byte relay ──
+    // ── Step 4: Bidirectional byte relay with WebSocket frame detection ──
     let (mut client_read, mut client_write) = tokio::io::split(client_tls);
     let (mut upstream_read, mut upstream_write) = tokio::io::split(upstream_tls);
 
+    let hostname_clone = hostname.clone();
+    let traffic_sender_for_client = traffic_sender.clone();
     let client_to_upstream = tokio::spawn(async move {
-        let mut buf = vec![0u8; 8192];
+        let mut buf = vec![0u8; 65536];
+        let mut frame_seq: u64 = 0;
         loop {
             match client_read.read(&mut buf).await {
                 Ok(0) => break,
                 Ok(n) => {
+                    // Side-channel: try to parse WebSocket frames from client data
+                    sniff_ws_frames(
+                        &buf[..n],
+                        true, // from_client
+                        &mut frame_seq,
+                        &hostname_clone,
+                        client_addr,
+                        server_addr,
+                        &traffic_sender_for_client,
+                    );
                     if upstream_write.write_all(&buf[..n]).await.is_err() {
                         break;
                     }
@@ -227,12 +241,25 @@ async fn mitm_relay<I>(
         }
     });
 
+    let hostname_clone2 = hostname.clone();
+    let traffic_sender_for_upstream = traffic_sender;
     let upstream_to_client = tokio::spawn(async move {
-        let mut buf = vec![0u8; 8192];
+        let mut buf = vec![0u8; 65536];
+        let mut frame_seq: u64 = 0;
         loop {
             match upstream_read.read(&mut buf).await {
                 Ok(0) => break,
                 Ok(n) => {
+                    // Side-channel: try to parse WebSocket frames from upstream data
+                    sniff_ws_frames(
+                        &buf[..n],
+                        false, // from_client
+                        &mut frame_seq,
+                        &hostname_clone2,
+                        client_addr,
+                        server_addr,
+                        &traffic_sender_for_upstream,
+                    );
                     if client_write.write_all(&buf[..n]).await.is_err() {
                         break;
                     }
@@ -245,4 +272,184 @@ async fn mitm_relay<I>(
     let _ = tokio::join!(client_to_upstream, upstream_to_client);
 
     info!("MITM tunnel closed for {}", hostname);
+}
+
+/// Side-channel WebSocket frame detection.
+///
+/// Scans a data chunk for valid WebSocket frames and sends them through
+/// the traffic sender for UI display. Does not affect the relay data flow.
+fn sniff_ws_frames(
+    data: &[u8],
+    from_client: bool,
+    sequence: &mut u64,
+    hostname: &str,
+    client_addr: SocketAddr,
+    server_addr: SocketAddr,
+    traffic_sender: &mpsc::UnboundedSender<TrafficRecord>,
+) {
+    if data.len() < 2 {
+        return;
+    }
+
+    // Scan offsets to handle potential frame misalignment.
+    // Each offset is checked independently for valid WS frame headers.
+    for offset in 0..=3 {
+        if offset >= data.len() || data.len() - offset < 2 {
+            break;
+        }
+        let first_byte = data[offset];
+        let opcode = first_byte & 0x0F;
+        let is_fin = (first_byte & 0x80) != 0;
+
+        // Only try to parse if the byte at offset looks like a WebSocket frame header
+        if !is_fin || !matches!(opcode, 1 | 2 | 8 | 9 | 10) {
+            continue;
+        }
+
+        if let Some(frame) = WsFrame::parse(&data[offset..], from_client, *sequence) {
+            *sequence += 1;
+            let record = TrafficRecord::from_ws_frame(
+                frame,
+                client_addr,
+                server_addr,
+                hostname,
+            );
+            if traffic_sender.send(record).is_err() {
+                debug!("WS frame traffic sender closed for {}", hostname);
+            }
+            return; // Found a valid frame at this offset, stop scanning
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_addr() -> SocketAddr {
+        "127.0.0.1:8080".parse().unwrap()
+    }
+
+    #[test]
+    fn test_sniff_ws_text_frame_from_client() {
+        // Mask key: 0x37FA213D, payload: "Hello" (5 bytes)
+        let frame = b"\x81\x85\x37\xFA\x21\x3D\x7F\x9F\x4D\x51\x58";
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut seq: u64 = 0;
+
+        sniff_ws_frames(frame, true, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+
+        let record = rx.try_recv().unwrap();
+        assert!(record.ws_frame.is_some());
+        let ws = record.ws_frame.as_ref().unwrap();
+        assert_eq!(ws.opcode, 1);
+        assert_eq!(ws.opcode_label, "Text");
+        assert!(ws.is_final);
+        assert!(ws.is_masked);
+        assert!(ws.from_client);
+        assert_eq!(ws.payload_bytes, b"Hello");
+        assert_eq!(ws.sequence, 0);
+        assert_eq!(seq, 1);
+        assert!(record.metadata.tags.contains(&"sent".to_string()));
+    }
+
+    #[test]
+    fn test_sniff_ws_binary_frame_from_server() {
+        // Server frame, unmasked, binary opcode, payload: 0x01 0x02 0x03
+        let frame = b"\x82\x03\x01\x02\x03";
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut seq: u64 = 5;
+
+        sniff_ws_frames(frame, false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+
+        let record = rx.try_recv().unwrap();
+        let ws = record.ws_frame.as_ref().unwrap();
+        assert_eq!(ws.opcode, 2);
+        assert_eq!(ws.opcode_label, "Binary");
+        assert!(!ws.is_masked);
+        assert!(!ws.from_client);
+        assert_eq!(ws.payload_bytes, &[0x01, 0x02, 0x03]);
+        assert_eq!(ws.sequence, 5);
+        assert_eq!(seq, 6);
+        assert!(record.metadata.tags.contains(&"received".to_string()));
+    }
+
+    #[test]
+    fn test_sniff_ws_control_frames() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut seq: u64 = 0;
+
+        // Ping
+        sniff_ws_frames(b"\x89\x00", false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        assert_eq!(rx.len(), 1);
+
+        // Pong
+        sniff_ws_frames(b"\x8A\x00", false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        assert_eq!(rx.len(), 2);
+
+        // Close
+        sniff_ws_frames(b"\x88\x00", false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        assert_eq!(rx.len(), 3);
+    }
+
+    #[test]
+    fn test_sniff_non_ws_data_is_ignored() {
+        // HTTP/1.1 response line: "HTTP/1.1 200 OK\r\n"
+        let http_data = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>";
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut seq: u64 = 0;
+
+        sniff_ws_frames(http_data, false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        // 'H' (0x48) has opcode nibble 0x08 but FIN bit is not set (0x48 & 0x80 == 0)
+        assert!(rx.is_empty());
+    }
+
+    #[test]
+    fn test_sniff_empty_data() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut seq: u64 = 0;
+
+        sniff_ws_frames(&[], false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        assert!(rx.is_empty());
+
+        sniff_ws_frames(&[0x81], false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        assert!(rx.is_empty());
+    }
+
+    #[test]
+    fn test_sniff_frame_misalignment() {
+        // A WebSocket text frame "Hello" preceded by a garbage byte
+        let mut data = vec![0x00u8]; // garbage byte
+        data.extend_from_slice(b"\x81\x05Hello");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut seq: u64 = 0;
+
+        // sniff_ws_frames checks offsets 0..=3, so it should find the frame at offset 1
+        sniff_ws_frames(&data, false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        assert_eq!(rx.len(), 1);
+        let record = rx.try_recv().unwrap();
+        assert_eq!(record.ws_frame.as_ref().unwrap().payload_bytes, b"Hello");
+    }
+
+    #[test]
+    fn test_traffic_record_from_ws_frame() {
+        let frame = WsFrame::parse(b"\x81\x05Hello", false, 3).unwrap();
+        let record = TrafficRecord::from_ws_frame(
+            frame,
+            test_addr(),
+            test_addr(),
+            "ws.example.com",
+        );
+
+        assert_eq!(record.request.method, "WS-FRAME");
+        assert_eq!(record.request.uri, "ws://ws.example.com/");
+        assert_eq!(record.request.scheme, Some("ws".to_string()));
+        assert_eq!(record.request.content_length, Some(5));
+        assert_eq!(record.metadata.http_version, "WebSocket");
+        assert!(record.metadata.tags.contains(&"received".to_string()));
+        assert!(record.ws_frame.is_some());
+        let ws = record.ws_frame.unwrap();
+        assert_eq!(ws.opcode, 1);
+        assert_eq!(ws.sequence, 3);
+    }
 }

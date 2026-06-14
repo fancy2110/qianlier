@@ -1,8 +1,10 @@
-use tauri::{App, Manager};
+use tauri::{App, Emitter, Manager};
+use tokio::sync::broadcast;
 use tracing::info;
 
 use crate::state::AppState;
 use crate::settings::DaoSettings;
+use crate::service::ServiceStatus;
 
 pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     info!("Initializing Qianlier Tauri app...");
@@ -11,21 +13,55 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let dao_settings = DaoSettings::load_from_file();
     info!("Loaded DaoSettings: {:?}", dao_settings.network_mode);
 
-    // 2. 初始化日志 (TODO: 配置日志路径)
-
-    // 3. 初始化 TrafficStore
+    // 2. 初始化 TrafficStore
     let traffic_store =
         crate::model::traffic::TrafficStore::new_with_persistence(dao_settings.full_persistence);
 
-    // 4. 初始化 Service
+    // 3. 创建通道
+    let (traffic_tx, _traffic_rx) = broadcast::channel::<crate::model::traffic::TrafficRecord>(1024);
+    let (status_tx, _status_rx) = broadcast::channel::<ServiceStatus>(64);
+
+    // 4. 初始化 Service (with channels)
     let network_mode = crate::service::network_mode_from_settings(&dao_settings.network_mode);
-    let service = crate::service::Service::new(network_mode);
+    let service = crate::service::Service::new(network_mode, traffic_tx.clone(), status_tx.clone());
 
     // 5. 创建 AppState
-    let app_state = AppState::new(traffic_store, service, dao_settings);
+    let app_state = AppState::new(traffic_store, service, dao_settings, traffic_tx.clone());
 
     // 6. 注册全局状态
     app.manage(app_state);
+
+    // 7. 启动 Tauri → 前端 事件中继 (使用 tauri::async_runtime 而非 tokio::spawn)
+    let app_handle = app.handle().clone();
+    let mut traffic_rx = traffic_tx.subscribe();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match traffic_rx.recv().await {
+                Ok(record) => {
+                    let _ = app_handle.emit("traffic-record", record);
+                }
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::warn!("Tauri event relay lagged by {} records", n);
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    // Status relay
+    let mut status_rx = status_tx.subscribe();
+    let app_handle2 = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match status_rx.recv().await {
+                Ok(status) => {
+                    let _ = app_handle2.emit("service-status-changed", status);
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
 
     info!("Qianlier Tauri app initialized successfully");
     Ok(())

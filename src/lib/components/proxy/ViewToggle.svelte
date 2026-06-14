@@ -2,7 +2,11 @@
   import { trafficStore } from '$lib/stores/trafficStore';
   import type { ViewMode } from '$lib/types/traffic';
 
-  let activeMode = $derived(trafficStore.getState().viewMode);
+  let activeMode = $state(trafficStore.getState().viewMode);
+
+  trafficStore.subscribe((s) => {
+    activeMode = s.viewMode;
+  });
 
   function switchMode(mode: ViewMode) {
     trafficStore.getState().setViewMode(mode);

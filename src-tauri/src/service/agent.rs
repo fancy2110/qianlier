@@ -4,7 +4,7 @@ use tokio::sync::broadcast;
 use crate::model::traffic::NetworkMode;
 use crate::service::device::{DeviceEvent, DeviceInfo};
 use crate::service::filter::FilterConfig;
-use crate::service::traffic::TrafficRecord;
+use crate::model::traffic::TrafficRecord;
 
 pub(crate) trait NetAgent: Send + Sync {
     fn start(&mut self) -> Result<()>;
@@ -26,4 +26,7 @@ pub(crate) trait NetAgent: Send + Sync {
     fn set_target_device(&mut self, device: Option<DeviceInfo>);
 
     fn observe_devices(&self) -> broadcast::Receiver<DeviceEvent>;
+
+    /// Resume the currently paused breakpoint. Default: no-op (not all agents support breakpoints).
+    fn respond_breakpoint(&self) {}
 }

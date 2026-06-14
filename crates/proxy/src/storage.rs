@@ -498,6 +498,7 @@ impl TrafficStorage {
             response,
             timing,
             metadata,
+            ws_frame: None,
         })
     }
 

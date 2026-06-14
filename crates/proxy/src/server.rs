@@ -26,6 +26,9 @@ pub struct ProxyServer {
     cert_cache: Option<Arc<crate::ca::CertCache>>,
     request_count: Arc<AtomicUsize>,
     runtime_handle: tokio::runtime::Handle,
+    /// Shared oneshot sender for breakpoint resume. Created in start(), stored
+    /// here so ProxyRuntime can call respond_breakpoint().
+    breakpoint_respond_tx: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
 }
 
 impl ProxyServer {
@@ -36,6 +39,7 @@ impl ProxyServer {
             cert_cache: None,
             request_count: Arc::new(AtomicUsize::new(0)),
             runtime_handle: tokio::runtime::Handle::current(),
+            breakpoint_respond_tx: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -73,7 +77,9 @@ impl ProxyServer {
             handler_builder = handler_builder.cert_cache(cert_cache.clone());
         }
 
-        let handler = Arc::new(handler_builder.build()?);
+        let mut handler = handler_builder.build()?;
+        handler.set_breakpoint_respond_tx(self.breakpoint_respond_tx.clone());
+        let handler = Arc::new(handler);
 
         let connection_builder = Arc::new(self.build_connection_builder());
 
@@ -308,6 +314,21 @@ impl ProxyServer {
 
     pub fn current_connections(&self) -> usize {
         self.request_count.load(Ordering::SeqCst)
+    }
+
+    /// Resume the currently paused breakpoint.
+    pub fn respond_breakpoint(&self) {
+        let mut guard = match self.breakpoint_respond_tx.lock() {
+            Ok(g) => g,
+            Err(e) => {
+                warn!("Failed to lock breakpoint respond tx: {}", e);
+                return;
+            }
+        };
+        if let Some(sender) = guard.take() {
+            debug!("Resuming breakpoint (via ProxyServer)");
+            let _ = sender.send(());
+        }
     }
 }
 

@@ -30,6 +30,7 @@ pub struct HttpMessageHandler {
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
     cert_cache: Option<Arc<CertCache>>,
     breakpoint_engine: Arc<std::sync::Mutex<BreakpointEngine>>,
+    breakpoint_respond_tx: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     rewrite_engine: Arc<std::sync::Mutex<RewriteEngine>>,
     throttle_engine: Arc<std::sync::Mutex<ThrottleEngine>>,
     dns_engine: Arc<std::sync::Mutex<DnsSpoofEngine>>,
@@ -49,6 +50,7 @@ impl HttpMessageHandler {
             traffic_sender,
             cert_cache: None,
             breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
+            breakpoint_respond_tx: Arc::new(std::sync::Mutex::new(None)),
             rewrite_engine: Arc::new(std::sync::Mutex::new(RewriteEngine::new())),
             throttle_engine: Arc::new(std::sync::Mutex::new(ThrottleEngine::new())),
             dns_engine: Arc::new(std::sync::Mutex::new(DnsSpoofEngine::load())),
@@ -75,6 +77,29 @@ impl HttpMessageHandler {
 
     pub fn set_no_cache(&mut self, enabled: bool) {
         self.no_cache_enabled = enabled;
+    }
+
+    /// Inject a shared breakpoint respond channel (called from ProxyServer::start).
+    pub fn set_breakpoint_respond_tx(
+        &mut self,
+        tx: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    ) {
+        self.breakpoint_respond_tx = tx;
+    }
+
+    /// Resume the currently paused breakpoint (called from Tauri command).
+    pub fn respond_breakpoint(&self) {
+        let mut guard = match self.breakpoint_respond_tx.lock() {
+            Ok(g) => g,
+            Err(e) => {
+                warn!("Failed to lock breakpoint respond tx: {}", e);
+                return;
+            }
+        };
+        if let Some(sender) = guard.take() {
+            debug!("Resuming breakpoint");
+            let _ = sender.send(());
+        }
     }
 
     pub async fn handle_request(
@@ -193,6 +218,7 @@ impl HttpMessageHandler {
             traffic_sender: self.traffic_sender.clone(),
             cert_cache: self.cert_cache.clone(),
             breakpoint_engine: self.breakpoint_engine.clone(),
+            breakpoint_respond_tx: self.breakpoint_respond_tx.clone(),
             rewrite_engine: self.rewrite_engine.clone(),
             throttle_engine: self.throttle_engine.clone(),
             dns_engine: self.dns_engine.clone(),
@@ -214,30 +240,91 @@ impl HttpMessageHandler {
         let version = req.version();
         let headers = req.headers().clone();
 
+        // === BREAKPOINT REQUEST ===
         {
-            let engine = self.breakpoint_engine.lock().unwrap();
-            if engine
-                .should_break(&method_str, &uri_str, BreakpointPhase::Request)
-                .is_some()
-            {
+            let should_break = {
+                let engine = self.breakpoint_engine.lock().unwrap();
+                engine
+                    .should_break(&method_str, &uri_str, BreakpointPhase::Request)
+                    .is_some()
+            };
+            if should_break {
                 traffic_record.add_tag("breakpoint-request".to_string());
                 debug!("Breakpoint hit for request: {} {}", method_str, uri_str);
+                // Wait for frontend to call respond_breakpoint (oneshot channel)
+                let rx = {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let mut guard = self.breakpoint_respond_tx.lock().unwrap();
+                    *guard = Some(tx);
+                    rx
+                };
+                let _ = rx.await;
             }
         }
 
-        {
-            let engine = self.rewrite_engine.lock().unwrap();
-            if !engine.find_matching(&method_str, &uri_str).is_empty() {
-                traffic_record.add_tag("rewritten".to_string());
-                debug!("Rewrite matched for request: {} {}", method_str, uri_str);
-            }
-        }
-
+        // === MAP REMOTE ===
         let host_hdr = headers
             .get(http::header::HOST)
             .and_then(|v| v.to_str().ok());
-        let mut target_uri = self.build_target_uri(&uri, tls_enabled, host_hdr)?;
+        let mut target_uri = {
+            let map_engine = self.map_engine.lock().unwrap();
+            if let Some(remote_rule) = map_engine.find_remote(&uri_str) {
+                traffic_record.add_tag(format!("map-remote:{}", remote_rule.name));
+                debug!("Map Remote: {} -> {}", uri_str, remote_rule.target_url);
+                remote_rule.target_url.parse::<Uri>().unwrap_or_else(|_| {
+                    self.build_target_uri(&uri, tls_enabled, host_hdr)
+                        .unwrap_or(uri.clone())
+                })
+            } else {
+                self.build_target_uri(&uri, tls_enabled, host_hdr)?
+            }
+        };
 
+        // === MAP LOCAL ===
+        {
+            let target_uri_str = target_uri.to_string();
+            let map_engine = self.map_engine.lock().unwrap();
+            if let Some(local_rule) = map_engine.find_local(&target_uri_str) {
+                traffic_record.add_tag(format!("map-local:{}", local_rule.name));
+                debug!(
+                    "Map Local: {} -> {}",
+                    target_uri_str, local_rule.local_path
+                );
+                match std::fs::read_to_string(&local_rule.local_path) {
+                    Ok(content) => {
+                        let content_type = guess_content_type(&local_rule.local_path);
+                        let resp = Response::builder()
+                            .status(StatusCode::OK)
+                            .header(http::header::CONTENT_TYPE, content_type)
+                            .header(http::header::SERVER, RESPONSE_HEADER_SERVER)
+                            .body(ResponseBody::from_string(content))
+                            .map_err(|e| {
+                                ProxyError::FailedToGenerateUpstreamRequest(e.to_string())
+                            })?;
+                        return Ok(resp);
+                    }
+                    Err(e) => {
+                        warn!(
+                            "Map Local: failed to read {}: {}",
+                            local_rule.local_path, e
+                        );
+                        let resp = Response::builder()
+                            .status(StatusCode::NOT_FOUND)
+                            .header(http::header::SERVER, RESPONSE_HEADER_SERVER)
+                            .body(ResponseBody::from_string(format!(
+                                "Map Local file not found: {}",
+                                e
+                            )))
+                            .map_err(|e| {
+                                ProxyError::FailedToGenerateUpstreamRequest(e.to_string())
+                            })?;
+                        return Ok(resp);
+                    }
+                }
+            }
+        }
+
+        // === DNS SPOOF ===
         {
             let host = target_uri.host().unwrap_or("");
             let engine = self.dns_engine.lock().unwrap();
@@ -259,6 +346,7 @@ impl HttpMessageHandler {
             }
         }
 
+        // Self-redirect check
         {
             let target_host = target_uri.host().unwrap_or("");
             let target_port = target_uri.port_u16().unwrap_or(80);
@@ -276,27 +364,56 @@ impl HttpMessageHandler {
             }
         }
 
-        debug!("Forwarding request: {} {} -> {}", method, uri, target_uri);
+        debug!(
+            "Forwarding request: {} {} -> {}",
+            method, uri, target_uri
+        );
 
-        let (body_data, request_body) = if self.config.capture_body {
+        let (mut body_data, request_body) = if self.config.capture_body {
             self.capture_request_body(req.into_body()).await?
         } else {
             (None, RequestBody::incoming(req.into_body()))
         };
 
-        if let Some(body_data) = body_data {
+        if let Some(ref body_data) = body_data {
             let content_type = traffic_record.request.content_type.as_deref();
-            let body_record =
-                BodyRecord::from_bytes(&body_data, self.config.max_body_capture_size, content_type);
+            let body_record = BodyRecord::from_bytes(
+                body_data,
+                self.config.max_body_capture_size,
+                content_type,
+            );
             traffic_record.request.set_body(body_record);
         }
+
+        // === REWRITE REQUEST ===
+        let mut headers = headers.clone();
+        {
+            let engine = self.rewrite_engine.lock().unwrap();
+            let matched = engine.find_matching(&method_str, &uri_str);
+            if !matched.is_empty() {
+                traffic_record.add_tag("rewritten".to_string());
+                debug!("Rewrite applied for request: {} {}", method_str, uri_str);
+            }
+            engine.apply_request(
+                &method_str,
+                &uri_str,
+                &mut headers,
+                &mut target_uri,
+                &mut body_data,
+            );
+        }
+
+        let request_body = if let Some(ref modified_body) = body_data {
+            RequestBody::from(Bytes::from(modified_body.clone()))
+        } else {
+            request_body
+        };
 
         let mut forward_req = Request::builder()
             .method(&method)
             .uri(&target_uri)
             .version(version);
 
-        let mut headers = headers.clone();
         if self.no_cache_enabled {
             apply_no_caching(&method_str, &mut headers);
         }
@@ -346,14 +463,61 @@ impl HttpMessageHandler {
 
         let mut response = self.process_response(response, traffic_record).await?;
 
+        // === REWRITE RESPONSE ===
         {
-            let engine = self.breakpoint_engine.lock().unwrap();
-            if engine
-                .should_break(&method_str, &uri_str, BreakpointPhase::Response)
-                .is_some()
-            {
+            let has_rewrite = {
+                let engine = self.rewrite_engine.lock().unwrap();
+                !engine.find_matching(&method_str, &uri_str).is_empty()
+            };
+            if has_rewrite {
+                let (parts, body) = response.into_parts();
+                let mut resp_status = parts.status;
+                let mut resp_headers = parts.headers;
+
+                let mut body_bytes = Self::collect_response_body(body).await?;
+
+                {
+                    let engine = self.rewrite_engine.lock().unwrap();
+                    engine.apply_response(
+                        &method_str,
+                        &uri_str,
+                        &mut resp_status,
+                        &mut resp_headers,
+                        &mut body_bytes,
+                    );
+                }
+
+                let mut resp_builder = Response::builder().status(resp_status);
+                for (name, value) in resp_headers.iter() {
+                    resp_builder = resp_builder.header(name, value);
+                }
+                response = resp_builder
+                    .body(ResponseBody::from_bytes(Bytes::from(body_bytes)))
+                    .map_err(|e| {
+                        ProxyError::FailedToGenerateUpstreamRequest(e.to_string())
+                    })?;
+            }
+        }
+
+        // === BREAKPOINT RESPONSE ===
+        {
+            let should_break = {
+                let engine = self.breakpoint_engine.lock().unwrap();
+                engine
+                    .should_break(&method_str, &uri_str, BreakpointPhase::Response)
+                    .is_some()
+            };
+            if should_break {
                 traffic_record.add_tag("breakpoint-response".to_string());
                 debug!("Breakpoint hit for response: {} {}", method_str, uri_str);
+                // Wait for frontend to call respond_breakpoint (oneshot channel)
+                let rx = {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let mut guard = self.breakpoint_respond_tx.lock().unwrap();
+                    *guard = Some(tx);
+                    rx
+                };
+                let _ = rx.await;
             }
         }
 
@@ -363,6 +527,26 @@ impl HttpMessageHandler {
         );
 
         Ok(response)
+    }
+
+    async fn collect_response_body(body: ResponseBody) -> ProxyResult<Vec<u8>> {
+        match body {
+            ResponseBody::Incoming(incoming) => {
+                let collected = incoming
+                    .collect()
+                    .await
+                    .map_err(|e| ProxyError::HyperBodyManipulationError(e.to_string()))?;
+                Ok(collected.to_bytes().to_vec())
+            }
+            ResponseBody::Boxed(boxed) => {
+                let collected = boxed
+                    .collect()
+                    .await
+                    .map_err(|e| ProxyError::HyperBodyManipulationError(e.to_string()))?;
+                Ok(collected.to_bytes().to_vec())
+            }
+            ResponseBody::Streamed(_) | ResponseBody::Empty => Ok(Vec::new()),
+        }
     }
 
     fn build_target_uri(
@@ -581,6 +765,7 @@ impl HttpMessageHandlerBuilder {
             traffic_sender,
             cert_cache: self.cert_cache,
             breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
+            breakpoint_respond_tx: Arc::new(std::sync::Mutex::new(None)),
             rewrite_engine: Arc::new(std::sync::Mutex::new(RewriteEngine::new())),
             throttle_engine: self
                 .throttle_engine
@@ -589,6 +774,32 @@ impl HttpMessageHandlerBuilder {
             map_engine: Arc::new(std::sync::Mutex::new(MapEngine::load())),
             no_cache_enabled: false,
         })
+    }
+}
+
+fn guess_content_type(path: &str) -> &'static str {
+    if path.ends_with(".json") {
+        "application/json"
+    } else if path.ends_with(".html") || path.ends_with(".htm") {
+        "text/html; charset=utf-8"
+    } else if path.ends_with(".js") {
+        "application/javascript"
+    } else if path.ends_with(".css") {
+        "text/css"
+    } else if path.ends_with(".xml") {
+        "application/xml"
+    } else if path.ends_with(".txt") {
+        "text/plain"
+    } else if path.ends_with(".png") {
+        "image/png"
+    } else if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if path.ends_with(".svg") {
+        "image/svg+xml"
+    } else if path.ends_with(".gif") {
+        "image/gif"
+    } else {
+        "application/octet-stream"
     }
 }
 

@@ -9,11 +9,11 @@ use tokio::{sync::broadcast, task::JoinHandle};
 use tracing::{debug, error, info};
 
 use crate::model::traffic::NetworkMode;
+use crate::model::traffic::TrafficRecord;
 use crate::service::{
     agent::NetAgent,
     device::{DeviceEvent, DeviceInfo, ProxyDevice},
     filter::FilterConfig,
-    traffic::TrafficRecord,
 };
 
 pub(crate) struct ProxyService {
@@ -218,6 +218,12 @@ impl NetAgent for ProxyService {
 
     fn observe_devices(&self) -> broadcast::Receiver<DeviceEvent> {
         self.device_tx.subscribe()
+    }
+
+    fn respond_breakpoint(&self) {
+        if let Some(ref rt) = self.proxy_runtime {
+            rt.respond_breakpoint();
+        }
     }
 }
 

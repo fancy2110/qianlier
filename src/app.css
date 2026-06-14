@@ -46,6 +46,25 @@
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
 }
 
+[data-theme="light"] {
+  color-scheme: light;
+  --window-bg: #f8f9fa;
+  --panel: #ffffff;
+  --panel-raised: #f1f3f5;
+  --panel-soft: #e9ecef;
+  --border: #dee2e6;
+  --border-soft: rgba(0, 0, 0, 0.08);
+  --text: #212529;
+  --text-muted: #6c757d;
+  --text-dim: #adb5bd;
+  --blue: #3b7ddd;
+  --cyan: #0aa2c0;
+  --green: #1c9e5a;
+  --amber: #d49515;
+  --red: #dc3545;
+  --violet: #7c69ef;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
   margin: 0;
@@ -91,32 +110,6 @@ button {
   background: var(--text-dim);
 }
 
-.prototype-shell {
-  width: min(1440px, 100vw);
-  height: min(920px, 100vh);
-  min-height: 720px;
-  margin: 0 auto;
-  padding: 18px;
-  display: grid;
-}
-
-.app-window {
-  min-width: 0;
-  min-height: 0;
-  display: grid;
-  grid-template-rows: 38px 46px minmax(0, 1fr) 28px;
-  overflow: hidden;
-  background: var(--window-bg);
-  border: 1px solid #2c313a;
-  border-radius: 10px;
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.48);
-}
-
-.app-main {
-  min-height: 0;
-  overflow: hidden;
-}
-
 .titlebar,
 .toolbar,
 .statusbar {
@@ -125,37 +118,18 @@ button {
 }
 
 .titlebar {
-  display: grid;
-  grid-template-columns: 110px 1fr 110px;
-  align-items: center;
-  border-bottom: 1px solid var(--border);
-  padding: 0 12px;
-  user-select: none;
-}
-
-.window-dots {
   display: flex;
-  gap: 7px;
-}
-
-.window-dot {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-}
-
-.window-dot.red { background: #ff5f57; }
-.window-dot.yellow { background: #febc2e; }
-.window-dot.green { background: #28c840; }
-
-.title {
-  justify-self: center;
-  color: var(--text-muted);
-  font-weight: 650;
+  align-items: center;
+  justify-content: flex-end;
+  height: 38px;
+  padding: 0 12px;
+  padding-left: 80px;
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .title-actions {
-  justify-self: end;
   display: flex;
   gap: 6px;
 }
@@ -318,7 +292,7 @@ button {
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto auto auto minmax(0, 1fr);
   background: var(--panel);
   border-right: 1px solid var(--border);
 }
@@ -472,6 +446,11 @@ button {
   box-shadow: inset 2px 0 0 var(--blue);
 }
 
+.record-row.diff-selected {
+  box-shadow: inset 2px 0 0 var(--violet);
+  background: rgba(167, 139, 250, 0.12);
+}
+
 .method,
 .protocol,
 .appmark {
@@ -601,6 +580,7 @@ button {
   background: transparent;
   color: inherit;
   text-align: left;
+  cursor: pointer;
 }
 
 .tree-label {
@@ -617,6 +597,22 @@ button {
   border-radius: 999px;
   padding: 1px 7px;
   font-size: 10px;
+}
+
+.tree-heading:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.tree-chevron-open {
+  transform: rotate(90deg);
+}
+
+.tree-heading > span:first-child {
+  display: inline-block;
+  font-size: 10px;
+  color: var(--text-dim);
+  transition: transform 0.15s ease;
+  width: 12px;
 }
 
 .tree-children .record-row {
@@ -821,7 +817,7 @@ button {
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: #171a20;
+  background: var(--panel-raised);
   color: var(--text);
   padding: 0 8px;
   outline: 0;
@@ -1031,6 +1027,20 @@ button {
   color: var(--text-dim);
 }
 
+.gql-badge {
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  background: rgba(164, 57, 229, 0.18);
+  color: #c084fc;
+  flex-shrink: 0;
+}
+
 .danger-text {
   color: var(--red);
   font-weight: 700;
@@ -1172,6 +1182,27 @@ button {
   margin-bottom: 8px;
 }
 
+.toast {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 100;
+  padding: 8px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+  color: var(--text);
+  font-size: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  animation: toast-in 0.25s ease-out;
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(8px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+
 .setting-row {
   display: grid;
   grid-template-columns: minmax(130px, 180px) minmax(0, 1fr);
@@ -1189,6 +1220,14 @@ button {
 .setting-row input[type="checkbox"] {
   justify-self: start;
   accent-color: var(--blue);
+}
+
+.settings-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
 }
 
 .statusbar {
@@ -1236,4 +1275,31 @@ button {
   .pcap-detail-pane {
     grid-template-columns: 1fr;
   }
+}
+
+/* ─── Light theme overrides for hardcoded dark-only rgba values ─── */
+[data-theme="light"] .record-row {
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+}
+[data-theme="light"] .record-row:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+[data-theme="light"] .record-row.selected {
+  background: rgba(59, 125, 221, 0.12);
+  box-shadow: inset 2px 0 0 var(--blue);
+}
+[data-theme="light"] .tree-group {
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+}
+[data-theme="light"] .tree-heading:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+[data-theme="light"] .kv-row {
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+}
+[data-theme="light"] .packet-table tr:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+[data-theme="light"] .setting-row {
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
 }

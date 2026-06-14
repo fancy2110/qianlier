@@ -1,110 +1,110 @@
 <script lang="ts">
-  // Surge-style VPN dashboard (from design-preview.html)
+  import { onMount, onDestroy } from 'svelte';
+  import { vpnStore, type VpnStatus } from '$lib/stores/vpnStore';
+
+  let status = $state<VpnStatus | null>(vpnStore.getState().status);
+  let loading = $state(vpnStore.getState().loading);
+  let error = $state(vpnStore.getState().error);
+
+  vpnStore.subscribe((s) => {
+    status = s.status;
+    loading = s.loading;
+    error = s.error;
+  });
+
+  onMount(() => {
+    vpnStore.getState().startPolling();
+  });
+
+  onDestroy(() => {
+    vpnStore.getState().stopPolling();
+  });
 </script>
 
 <div class="mode-panel scrollable">
-  <div class="metric-grid">
-    <div class="metric-card">
-      <div class="metric-value green">3.2<span>MB/s</span></div>
-      <div class="metric-label">↑ Upload Speed</div>
+  {#if loading && !status}
+    <div class="empty">Loading VPN status…</div>
+  {:else if error && !status}
+    <div class="empty text-red">Error: {error}</div>
+  {:else}
+    <!-- Speed Dashboard -->
+    <div class="metric-grid">
+      <div class="metric-card">
+        <div class="metric-value green">{status?.metrics.upload_speed.toFixed(1) ?? '0.0'}<span>MB/s</span></div>
+        <div class="metric-label">↑ Upload Speed</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-value blue">{status?.metrics.download_speed.toFixed(1) ?? '0.0'}<span>MB/s</span></div>
+        <div class="metric-label">↓ Download Speed</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-value cyan">{status?.metrics.active_connections ?? 0}</div>
+        <div class="metric-label">Active Connections</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-value violet">{status?.metrics.total_data.toFixed(1) ?? '0.0'}<span>GB</span></div>
+        <div class="metric-label">Total Data</div>
+      </div>
     </div>
-    <div class="metric-card">
-      <div class="metric-value blue">12.8<span>MB/s</span></div>
-      <div class="metric-label">↓ Download Speed</div>
-    </div>
-    <div class="metric-card">
-      <div class="metric-value cyan">42</div>
-      <div class="metric-label">Active Connections</div>
-    </div>
-    <div class="metric-card">
-      <div class="metric-value violet">1.4<span>GB</span></div>
-      <div class="metric-label">Total Data</div>
-    </div>
-  </div>
 
-  <div class="card-grid">
-    <div class="card">
-      <div class="card-row">
-        <span class="card-heading">WireGuard — wg0</span>
-        <span class="pill success">Active</span>
+    <!-- Tunnel Cards -->
+    {#if status?.interfaces && status.interfaces.length > 0}
+      <div class="section-label">Tunnels</div>
+      <div class="card-grid">
+        {#each status.interfaces as iface}
+          <div class="card">
+            <div class="flex justify-between items-center mb-2">
+              <span class="font-semibold text-xs">🔒 {iface.protocol} — {iface.name}</span>
+              <span class="pill" class:success={iface.status === 'Active'} class:muted={iface.status !== 'Active'}>
+                {iface.status}
+              </span>
+            </div>
+            <div class="inline-meta">
+              {#if iface.endpoint !== '—'}<span>Endpoint: {iface.endpoint}</span>{/if}
+              {#if iface.encryption !== '—'}<span>Encryption: {iface.encryption}</span>{/if}
+              <span>Handshake: {iface.handshake}</span>
+              {#if iface.transfer !== '—'}<span class="text-[var(--color-green)]">Transfer: {iface.transfer}</span>{/if}
+            </div>
+            {#if iface.warning}
+              <div class="danger-text mt-1">{iface.warning}</div>
+            {/if}
+          </div>
+        {/each}
       </div>
-      <div class="inline-meta">
-        <span>Endpoint: 203.0.113.10:51820</span>
-        <span>Encryption: ChaCha20Poly1305</span>
-        <span>Handshake: 23s ago</span>
-        <span>Transfer: 234 MB ↑ / 1.2 GB ↓</span>
-      </div>
-    </div>
-    <div class="card">
-      <div class="card-row">
-        <span class="card-heading">OpenVPN — tun0</span>
-        <span class="pill muted">Idle</span>
-      </div>
-      <div class="inline-meta">
-        <span>Encryption: AES-256-GCM</span>
-        <span>Status: Standby</span>
-        <span>Last active: 12 min ago</span>
-      </div>
-    </div>
-    <div class="card">
-      <div class="card-row">
-        <span class="card-heading">IPSec — ipsec0</span>
-        <span class="pill success">Active</span>
-      </div>
-      <div class="inline-meta">
-        <span>SPI: 0xCAFEBABE</span>
-        <span>Encryption: AES-256-CBC</span>
-        <span class="danger-text">DNS Leak Detected</span>
-      </div>
-    </div>
-  </div>
+    {/if}
 
-  <div class="section-label">Active Connections</div>
-  <div class="connection-list">
-    <div class="connection-row">
-      <span>10.8.0.2:54321</span>
-      <span>93.184.216.34:443</span>
-      <span class="protocol tcp">TCP</span>
-      <span class="numeric">1.2 KB</span>
-      <span class="status ok">WireGuard</span>
-    </div>
-    <div class="connection-row">
-      <span>10.8.0.2:54322</span>
-      <span>142.250.80.46:443</span>
-      <span class="protocol tcp">TCP</span>
-      <span class="numeric">4.8 KB</span>
-      <span class="status ok">WireGuard</span>
-    </div>
-    <div class="connection-row">
-      <span>10.8.0.2:54323</span>
-      <span>8.8.8.8:53</span>
-      <span class="protocol udp">UDP</span>
-      <span class="numeric">72 B</span>
-      <span class="status warn">OpenVPN</span>
-    </div>
-    <div class="connection-row warning">
-      <span>10.8.0.2:54325</span>
-      <span>1.1.1.1:53</span>
-      <span class="protocol udp">UDP</span>
-      <span class="numeric">64 B</span>
-      <span class="status ok">WireGuard</span>
-      <div>DNS Leak: request to 1.1.1.1 bypassing VPN tunnel via ISP DNS</div>
-    </div>
-  </div>
+    <!-- Active Connections -->
+    {#if status?.connections && status.connections.length > 0}
+      <div class="section-label">Active Connections</div>
+      <div class="connection-list">
+        {#each status.connections as conn}
+          <div class="connection-row" class:warning={!!conn.tunnel.includes('⚠')}>
+            <span class="font-mono">{conn.source}</span>
+            <span class="font-mono">{conn.destination}</span>
+            <span class="pill {conn.protocol === 'TCP' ? 'success' : ''}">{conn.protocol}</span>
+            <span class="font-mono text-right text-[var(--color-text-dim)]">{conn.transferred}</span>
+            <span class="text-right text-[10px] text-[var(--color-green)]">{conn.tunnel}</span>
+          </div>
+        {/each}
+      </div>
+    {:else if status?.interfaces && status.interfaces.length > 0 && status.interfaces[0].status === 'Active'}
+      <div class="section-label">Active Connections</div>
+      <div class="connection-list">
+        <div class="text-[var(--color-text-dim)] px-3 py-2 text-[11px]">Connection tracking requires active traffic through VPN tunnel.</div>
+      </div>
+    {/if}
 
-  <div class="section-label">DNS Resolution</div>
-  <div class="dns-grid">
-    <div class="dns-card">
-      <div>api.example.com → 93.184.216.34</div>
-      <span>via 8.8.8.8 (encrypted tunnel)</span>
-    </div>
-    <div class="dns-card">
-      <div>google.com → 142.250.80.46</div>
-      <span>via 8.8.4.4 (encrypted tunnel)</span>
-    </div>
-    <div class="dns-card danger">
-      <div>tracker.example.org → 203.0.113.5</div>
-      <span>Leaked via ISP DNS (192.168.1.1)</span>
-    </div>
-  </div>
+    <!-- DNS Resolution -->
+    {#if status?.dns && status.dns.length > 0}
+      <div class="section-label">DNS Resolution</div>
+      <div class="dns-grid">
+        {#each status.dns as entry}
+          <div class="dns-card" class:danger={entry.leaked}>
+            <div class="font-mono">{entry.domain} → {entry.resolved}</div>
+            <span>{entry.leaked ? '⚠ Leaked via ' + entry.via : '✓ via ' + entry.via}</span>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  {/if}
 </div>

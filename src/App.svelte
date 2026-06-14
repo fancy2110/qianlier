@@ -24,11 +24,10 @@
   });
 </script>
 
-<div class="prototype-shell">
-  <section class="app-window">
+<div class="flex flex-col h-screen bg-[var(--color-bg)]">
   <TitleBar onsettings={() => showSettings = true} />
   <Toolbar />
-  <main class="app-main">
+  <main class="flex-1 overflow-hidden">
     {#if mode === 'proxy'}
       <ProxyPanel />
     {:else if mode === 'pcap'}
@@ -38,7 +37,6 @@
     {/if}
   </main>
   <StatusBar />
-  </section>
 
   {#if showSettings}
     <SettingsPage onclose={() => showSettings = false} />

@@ -18,8 +18,8 @@ impl AppState {
         traffic_store: TrafficStore,
         service: Service,
         settings: DaoSettings,
+        traffic_tx: broadcast::Sender<TrafficRecord>,
     ) -> Self {
-        let (traffic_tx, _) = broadcast::channel(1024);
         Self {
             traffic_store: Arc::new(Mutex::new(traffic_store)),
             service: Arc::new(Mutex::new(service)),

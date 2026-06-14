@@ -26,7 +26,6 @@ pub struct WsFrame {
     /// UTF-8 for text frames, base64 for binary frames.
     pub payload_preview: String,
     /// Full payload as bytes (for hex view). Capped at 64KB.
-    #[serde(skip)]
     pub payload_bytes: Vec<u8>,
     /// Direction: true = client→server (sent), false = server→client (received).
     pub from_client: bool,
