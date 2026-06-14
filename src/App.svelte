@@ -18,7 +18,7 @@
     trafficStore.getState().startListening();
     serviceStore.getState().startListening();
 
-    serviceStore.subscribe((s) => {
+    return serviceStore.subscribe((s) => {
       if (s.currentMode) mode = s.currentMode;
     });
   });

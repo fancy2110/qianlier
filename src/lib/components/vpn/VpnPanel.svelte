@@ -6,7 +6,7 @@
   let loading = $state(vpnStore.getState().loading);
   let error = $state(vpnStore.getState().error);
 
-  vpnStore.subscribe((s) => {
+  const unsubscribe = vpnStore.subscribe((s) => {
     status = s.status;
     loading = s.loading;
     error = s.error;
@@ -17,6 +17,7 @@
   });
 
   onDestroy(() => {
+    unsubscribe();
     vpnStore.getState().stopPolling();
   });
 </script>

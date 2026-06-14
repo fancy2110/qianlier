@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { trafficStore } from '$lib/stores/trafficStore';
   import OverviewTab from './tabs/OverviewTab.svelte';
   import RequestTab from './tabs/RequestTab.svelte';
@@ -16,11 +17,12 @@
   let selectedId = $state(trafficStore.getState().selectedId);
   let records = $state(trafficStore.getState().records);
 
-  trafficStore.subscribe((s) => {
+  const unsubscribe = trafficStore.subscribe((s) => {
     diffIds = s.diffIds;
     selectedId = s.selectedId;
     records = s.records;
   });
+  onDestroy(unsubscribe);
 
   let record = $derived(records.find(r => r.id === selectedId));
   let isWsFrame = $derived(!!record?.ws_frame);

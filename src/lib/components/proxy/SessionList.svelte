@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { trafficStore } from '$lib/stores/trafficStore';
   import type { TrafficRecord, TreeHostGroup } from '$lib/types/traffic';
   import SessionItem from './SessionItem.svelte';
@@ -33,6 +34,7 @@
       expandedHosts = new Set(s.treeData.map(g => g.host).filter(h => !collapsedBefore.has(h)));
     }
   });
+  onDestroy(unsub);
 
   function select(id: string) {
     trafficStore.getState().selectRecord(id);

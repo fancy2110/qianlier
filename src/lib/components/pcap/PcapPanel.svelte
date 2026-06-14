@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { trafficStore } from '$lib/stores/trafficStore';
   import { serviceStore } from '$lib/stores/serviceStore';
   import { invoke } from '@tauri-apps/api/core';
@@ -8,7 +8,7 @@
   // ── Reactive store subscription ──
   let records = $state(trafficStore.getState().records);
 
-  trafficStore.subscribe((s) => {
+  const unsubscribeTraffic = trafficStore.subscribe((s) => {
     records = s.records;
   });
 
@@ -39,7 +39,11 @@
 
   // ── Capture control ──
   let running = $state(serviceStore.getState().isRunning);
-  serviceStore.subscribe((s) => { running = s.isRunning; });
+  const unsubscribeService = serviceStore.subscribe((s) => { running = s.isRunning; });
+  onDestroy(() => {
+    unsubscribeTraffic();
+    unsubscribeService();
+  });
 
   async function toggleCapture() {
     if (running) {

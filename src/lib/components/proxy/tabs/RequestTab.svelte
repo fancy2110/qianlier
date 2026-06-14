@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { trafficStore } from '$lib/stores/trafficStore';
   import { invoke } from '@tauri-apps/api/core';
   import type { TrafficDetail, ProxyTrafficDetail } from '$lib/types/traffic';
@@ -6,10 +7,11 @@
   let selectedId = $state(trafficStore.getState().selectedId);
   let records = $state(trafficStore.getState().records);
 
-  trafficStore.subscribe((s) => {
+  const unsubscribe = trafficStore.subscribe((s) => {
     selectedId = s.selectedId;
     records = s.records;
   });
+  onDestroy(unsubscribe);
 
   let record = $derived(records.find(r => r.id === selectedId));
 
