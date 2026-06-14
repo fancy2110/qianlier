@@ -26,7 +26,8 @@ pub(crate) struct PcapService {
     device_cache: Mutex<HashMap<String, DeviceInfo>>,
     device_tx: broadcast::Sender<DeviceEvent>,
     target_device: Mutex<CaptureSource>,
-    capture_running: AtomicBool,
+    capture_running: Arc<AtomicBool>,
+    capture_cancel: Mutex<Option<Arc<AtomicBool>>>,
     capture_handle: Mutex<Option<thread::JoinHandle<()>>>,
     traffic_tx: broadcast::Sender<TrafficRecord>,
     filter: Mutex<FilterConfig>,
@@ -41,7 +42,8 @@ impl PcapService {
             device_cache: Mutex::new(HashMap::new()),
             device_tx,
             target_device: Mutex::new(CaptureSource::None),
-            capture_running: AtomicBool::new(false),
+            capture_running: Arc::new(AtomicBool::new(false)),
+            capture_cancel: Mutex::new(None),
             capture_handle: Mutex::new(None),
             traffic_tx,
             filter: Mutex::new(FilterConfig::default()),
@@ -69,11 +71,16 @@ impl PcapService {
 
                 match context {
                     CaptureContext::Live(live) => {
-                        self.capture_running.store(true, Ordering::SeqCst);
                         let traffic_tx = self.traffic_tx.clone();
                         let cancel = Arc::new(AtomicBool::new(false));
+                        let running = self.capture_running.clone();
+                        self.capture_cancel
+                            .lock()
+                            .map_err(|err| anyhow::anyhow!("Failed to lock cancel flag: {}", err))?
+                            .replace(cancel.clone());
+                        self.capture_running.store(true, Ordering::SeqCst);
                         let handle = thread::spawn(move || {
-                            capture_loop_live(live, traffic_tx, cancel);
+                            capture_loop_live(live, traffic_tx, cancel, running);
                         });
                         let mut guard = self.capture_handle.lock().map_err(|err| {
                             anyhow::anyhow!("Failed to lock capture handle: {}", err)
@@ -82,10 +89,16 @@ impl PcapService {
                         info!("Pcap capture loop started on device: {}", pcap_dev.name);
                     }
                     CaptureContext::Offline(offline) => {
-                        self.capture_running.store(true, Ordering::SeqCst);
                         let traffic_tx = self.traffic_tx.clone();
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        let running = self.capture_running.clone();
+                        self.capture_cancel
+                            .lock()
+                            .map_err(|err| anyhow::anyhow!("Failed to lock cancel flag: {}", err))?
+                            .replace(cancel.clone());
+                        self.capture_running.store(true, Ordering::SeqCst);
                         let handle = thread::spawn(move || {
-                            capture_loop_offline(offline, traffic_tx);
+                            capture_loop_offline(offline, traffic_tx, cancel, running);
                         });
                         let mut guard = self.capture_handle.lock().map_err(|err| {
                             anyhow::anyhow!("Failed to lock capture handle: {}", err)
@@ -101,10 +114,16 @@ impl PcapService {
 
                 match context {
                     CaptureContext::Offline(offline) => {
-                        self.capture_running.store(true, Ordering::SeqCst);
                         let traffic_tx = self.traffic_tx.clone();
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        let running = self.capture_running.clone();
+                        self.capture_cancel
+                            .lock()
+                            .map_err(|err| anyhow::anyhow!("Failed to lock cancel flag: {}", err))?
+                            .replace(cancel.clone());
+                        self.capture_running.store(true, Ordering::SeqCst);
                         let handle = thread::spawn(move || {
-                            capture_loop_offline(offline, traffic_tx);
+                            capture_loop_offline(offline, traffic_tx, cancel, running);
                         });
                         let mut guard = self.capture_handle.lock().map_err(|err| {
                             anyhow::anyhow!("Failed to lock capture handle: {}", err)
@@ -146,7 +165,9 @@ impl PcapService {
             let my_dev = DeviceInfo::Pcap(PcapDevice::from_pcap_device(dev));
             let key = pcap_key(&my_dev);
             info!("Found device: {}", my_dev);
-            let _ = self.device_tx.send(DeviceEvent::Added(my_dev.clone()));
+            if let Err(err) = self.device_tx.send(DeviceEvent::Added(my_dev.clone())) {
+                debug!("No pcap device observers available for add event: {}", err);
+            }
             cache.insert(key, my_dev);
         }
 
@@ -174,18 +195,28 @@ impl NetAgent for PcapService {
         }
 
         info!("Disconnecting capture...");
-        self.capture_running.store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = self.capture_cancel.lock() {
+            if let Some(cancel) = guard.take() {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        } else {
+            warn!("Failed to lock capture cancel flag during disconnect");
+        }
 
         if let Ok(mut guard) = self.capture_handle.lock() {
             if let Some(handle) = guard.take() {
                 debug!("Waiting for capture thread to finish...");
                 drop(guard);
-                let _ = handle.join();
-                info!("Capture thread joined");
+                match handle.join() {
+                    Ok(()) => info!("Capture thread joined"),
+                    Err(_) => error!("Capture thread panicked while stopping"),
+                }
             }
         } else {
             warn!("Failed to lock capture handle during disconnect");
         }
+
+        self.capture_running.store(false, Ordering::SeqCst);
     }
 
     fn is_running(&self) -> bool {
@@ -233,7 +264,9 @@ impl NetAgent for PcapService {
 
         if self.capture_running.load(Ordering::SeqCst) {
             self.stop();
-            let _ = self.connect_inner();
+            if let Err(err) = self.connect_inner() {
+                error!("Failed to reconnect pcap service after target change: {}", err);
+            }
         }
     }
 
@@ -257,6 +290,7 @@ fn capture_loop_live(
     mut live: crate::service::capture_context::Live,
     traffic_tx: broadcast::Sender<TrafficRecord>,
     cancel: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
 ) {
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -275,7 +309,9 @@ fn capture_loop_live(
                     size,
                     metadata: std::collections::HashMap::new(),
                 });
-                let _ = traffic_tx.send(record);
+                if let Err(err) = traffic_tx.send(record) {
+                    debug!("No pcap traffic subscribers available: {}", err);
+                }
             }
             Err(pcap::Error::TimeoutExpired) => {
                 continue;
@@ -286,15 +322,23 @@ fn capture_loop_live(
             }
         }
     }
+    running.store(false, Ordering::SeqCst);
     info!("Live capture loop ended");
 }
 
 fn capture_loop_offline(
     mut offline: crate::service::capture_context::Offline,
     traffic_tx: broadcast::Sender<TrafficRecord>,
+    cancel: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
 ) {
     let mut packet_count: u64 = 0;
     loop {
+        if cancel.load(Ordering::SeqCst) {
+            info!("Offline capture cancelled, {} packets processed", packet_count);
+            break;
+        }
+
         match offline.next_packet() {
             Ok(packet) => {
                 packet_count += 1;
@@ -312,7 +356,9 @@ fn capture_loop_offline(
                     size,
                     metadata: std::collections::HashMap::new(),
                 });
-                let _ = traffic_tx.send(record);
+                if let Err(err) = traffic_tx.send(record) {
+                    debug!("No pcap traffic subscribers available: {}", err);
+                }
             }
             Err(pcap::Error::NoMorePackets) => {
                 info!(
@@ -331,6 +377,7 @@ fn capture_loop_offline(
         "Offline capture loop ended, total packets: {}",
         packet_count
     );
+    running.store(false, Ordering::SeqCst);
 }
 
 /// Parse Ethernet/IP/TCP/UDP packet headers to extract source, destination, protocol, and size.
