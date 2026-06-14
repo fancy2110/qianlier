@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Mutex};
 
 use anyhow::Result;
 use tokio::sync::broadcast;
-use tracing::info;
+use tracing::{debug, info};
 
 use crate::model::traffic::NetworkMode;
 use crate::model::traffic::TrafficRecord;
@@ -57,7 +57,9 @@ impl NetAgent for VpnService {
         if let Ok(mut cache) = self.device_cache.lock() {
             for dev in &devices {
                 let key = vpn_key(dev);
-                self.device_tx.send(DeviceEvent::Added(dev.clone()));
+                if let Err(err) = self.device_tx.send(DeviceEvent::Added(dev.clone())) {
+                    debug!("No VPN device observers available for add event: {}", err);
+                }
                 cache.insert(key, dev.clone());
             }
         }
@@ -71,7 +73,9 @@ impl NetAgent for VpnService {
 
         if let Ok(mut cache) = self.device_cache.lock() {
             for dev in cache.values() {
-                self.device_tx.send(DeviceEvent::Removed(dev.clone()));
+                if let Err(err) = self.device_tx.send(DeviceEvent::Removed(dev.clone())) {
+                    debug!("No VPN device observers available for remove event: {}", err);
+                }
             }
             cache.clear();
         }

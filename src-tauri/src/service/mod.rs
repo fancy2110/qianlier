@@ -75,6 +75,12 @@ impl Service {
         &self.status
     }
 
+    fn publish_status(&self, status: ServiceStatus) {
+        if let Err(err) = self.status_tx.send(status) {
+            debug!("No service status subscribers available: {}", err);
+        }
+    }
+
     pub fn current_mode(&self) -> NetworkMode {
         self.current_mode
     }
@@ -124,7 +130,7 @@ impl Service {
 
         self.last_error = None;
         self.status = ServiceStatus::Starting;
-        self.status_tx.send(ServiceStatus::Starting).ok();
+        self.publish_status(ServiceStatus::Starting);
         info!("Connecting with network mode: {}", self.current_mode);
 
         // ── Create and start the agent ──
@@ -149,7 +155,7 @@ impl Service {
                 // Vpn agent not yet implemented — use stub
                 self.status = ServiceStatus::Running;
                 self.is_active = true;
-                self.status_tx.send(ServiceStatus::Running).ok();
+                self.publish_status(ServiceStatus::Running);
                 info!("{} mode active (stub)", self.current_mode);
                 return Ok(());
             }
@@ -159,7 +165,7 @@ impl Service {
             let msg = format!("Failed to start {} agent: {}", agent.name(), e);
             error!("{}", msg);
             self.status = ServiceStatus::Failed(msg.clone());
-            self.status_tx.send(self.status.clone());
+            self.publish_status(self.status.clone());
             anyhow::anyhow!(msg)
         })?;
 
@@ -193,14 +199,16 @@ impl Service {
                 }
             }
             info!("{} traffic relay stopped ({} records relayed)", agent_name, count);
-            status_tx.send(ServiceStatus::Idle).ok();
+            if let Err(err) = status_tx.send(ServiceStatus::Idle) {
+                debug!("No service status subscribers available: {}", err);
+            }
         });
 
         self.relay_handle = Some(relay);
         self.agent = Some(agent);
         self.is_active = true;
         self.status = ServiceStatus::Running;
-        self.status_tx.send(ServiceStatus::Running).ok();
+        self.publish_status(ServiceStatus::Running);
         info!("Service connected successfully");
         Ok(())
     }
@@ -211,7 +219,7 @@ impl Service {
         }
 
         self.status = ServiceStatus::Stopping;
-        self.status_tx.send(ServiceStatus::Stopping).ok();
+        self.publish_status(ServiceStatus::Stopping);
         info!("Disconnecting from mode: {}", self.current_mode);
 
         // Abort relay task
@@ -227,6 +235,6 @@ impl Service {
 
         self.is_active = false;
         self.status = ServiceStatus::Idle;
-        self.status_tx.send(ServiceStatus::Idle).ok();
+        self.publish_status(ServiceStatus::Idle);
     }
 }

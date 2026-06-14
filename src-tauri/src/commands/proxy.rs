@@ -1,4 +1,6 @@
 use tauri::State;
+use tracing::debug;
+
 use crate::state::AppState;
 
 #[tauri::command]
@@ -157,7 +159,9 @@ pub async fn replay_request(
     let mut store = state.traffic_store.lock().await;
     store.add_traffic_record(traffic_record.clone());
 
-    state.traffic_tx.send(traffic_record.clone());
+    if let Err(err) = state.traffic_tx.send(traffic_record.clone()) {
+        debug!("No traffic subscribers available for replay record: {}", err);
+    }
 
     Ok(traffic_record)
 }
