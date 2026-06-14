@@ -75,9 +75,15 @@ crates/proxy/                # 独立 MITM 代理引擎 (38 文件)
 ## AI 开发辅助
 
 项目包含 `.trae/skills/` 目录下的 AI Skills:
+- `qianlier-architecture.md` — 当前 Tauri/Svelte 架构、IPC、验证与文档规则
 - `tauri.md` — Tauri 2 命令/IPC/窗口 API
 - `svelte5.md` — Svelte 5 Runes 与组件模式
 - `zustand.md` — Zustand vanilla API 与 Svelte 集成
 - `network.md` — 代理/网络架构参考
+
+架构与协议入口:
+- [docs/architecture.md](docs/architecture.md)
+- [docs/ipc-protocol.md](docs/ipc-protocol.md)
+- [docs/persistence-policy.md](docs/persistence-policy.md)
 
 编码规则见 [AGENTS.md](file:///Users/xiaocy/Documents/fancy2110/Qianlier/AGENTS.md) 和 [.trae/project_rules.md](file:///Users/xiaocy/Documents/fancy2110/Qianlier/.trae/project_rules.md)

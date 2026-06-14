@@ -1,0 +1,72 @@
+# Qianlier IPC Protocol
+
+This document defines the frontend/backend boundary for the active Tauri application.
+
+## Command Rules
+
+- Commands live under `src-tauri/src/commands/`.
+- Commands return `Result<T, String>` for Tauri compatibility.
+- Commands should hold async mutex locks for the shortest practical scope.
+- Commands may call `Service`, `TrafficStore`, or `DaoSettings`; business behavior belongs in those modules.
+- Frontend callers should treat command failures as user-visible errors.
+
+## Commands
+
+| Command | Request | Response | Owner | Notes |
+|---|---|---|---|---|
+| `start_proxy` | none | `()` | `commands/proxy.rs` | Starts current service mode using loaded settings. |
+| `stop_proxy` | none | `()` | `commands/proxy.rs` | Disconnects current service. |
+| `get_proxy_status` | none | `String` | `commands/proxy.rs` | Temporary debug shape; should become typed status DTO. |
+| `breakpoint_respond` | none | `()` | `commands/proxy.rs` | Placeholder until breakpoint state is modeled. |
+| `copy_cert_to_downloads` | none | `String` | `commands/proxy.rs` | Returns a user-facing message. |
+| `replay_request` | `{ id: string }` | `TrafficRecord` | `commands/proxy.rs` | Adds replay result to `TrafficStore` and traffic broadcast. |
+| `get_traffic_records` | none | `TrafficRecord[]` | `commands/traffic.rs` | Reads persisted/in-memory traffic summaries. |
+| `get_traffic_detail` | `{ id: string }` | `TrafficRecord | null` | `commands/traffic.rs` | Currently proxy-id oriented. |
+| `clear_traffic` | none | `()` | `commands/traffic.rs` | Clears records and selection. |
+| `filter_traffic` | `TrafficFilter` | `TrafficRecord[]` | `commands/traffic.rs` | Uses current store filter; request payload is not yet applied. |
+| `get_settings` | none | `DaoSettings` | `commands/settings.rs` | Loads current in-memory settings. |
+| `update_settings` | `{ newSettings: DaoSettings }` | `()` | `commands/settings.rs` | Saves settings and syncs runtime persistence mode. |
+| `start_capture` | `{ device: string, filter?: string }` | `()` | `commands/pcap.rs` | Selects PCAP device then starts service. |
+| `stop_capture` | none | `()` | `commands/pcap.rs` | Disconnects current service. |
+| `list_devices` | none | `{ name, description, addresses }[]` | `commands/pcap.rs` | Lists OS PCAP devices. |
+| `start_vpn` | none | `()` | `commands/vpn.rs` | Starts service in current mode. |
+| `stop_vpn` | none | `()` | `commands/vpn.rs` | Disconnects current service. |
+| `get_vpn_status` | none | `VpnStatus` | `commands/vpn.rs` | macOS-oriented VPN interface scan. |
+
+## Events
+
+| Event | Payload | Producer | Consumer | Status |
+|---|---|---|---|---|
+| `traffic-record` | `TrafficRecord` | setup/service relay | `trafficStore.startListening()` | Active target pattern. |
+| `service-status-changed` | `ServiceStatus` | service status channel | `serviceStore.startListening()` | Active target pattern. |
+| `traffic-dropped` | `{ count: number }` | service relay | `serviceStore` / `StatusBar` | Planned. |
+
+Event names should stay kebab-case and domain-prefixed when the domain is not obvious.
+
+## DTO Conventions
+
+- Rust serialized enums use serde tags or snake_case field names.
+- TypeScript interfaces in `src/lib/types/` are the frontend contract mirror.
+- New DTOs should be added to both Rust and TypeScript in the same task.
+- Avoid exposing raw engine types directly when the UI only needs summaries.
+
+## Error Shape
+
+Current commands return `String` errors. The target contract is:
+
+```ts
+interface CommandError {
+  code: string;
+  message: string;
+  recoverable: boolean;
+}
+```
+
+Until this is implemented, command callers must still display or store the returned error string.
+
+## Known Protocol Gaps
+
+- `copy_curl`, `export_har`, and `update_traffic_notes` are called by some frontend components but are not registered Tauri commands yet.
+- `filter_traffic` accepts a filter payload but currently returns `store.filtered_records()` without applying that payload.
+- `get_proxy_status` should return typed `ServiceStatus` instead of a formatted debug string.
+- Dropped event counts exist in Rust service state but need a stable frontend event or command query.
