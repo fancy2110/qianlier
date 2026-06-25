@@ -1,6 +1,6 @@
 <script lang="ts">
   import { trafficStore } from '$lib/stores/trafficStore';
-  import { invoke } from '@tauri-apps/api/core';
+  import { writeText } from '@tauri-apps/plugin-clipboard-manager';
   import type { TrafficRecord } from '$lib/types/traffic';
 
   let { record, x, y, onclose }: {
@@ -25,15 +25,15 @@
 
   async function copyUrl() {
     try {
-      await navigator.clipboard.writeText(buildUrl(record));
-    } catch { /* clipboard unavailable */ }
+      await writeText(buildUrl(record));
+    } catch { /* ignore */ }
     onclose();
   }
 
   async function copyCurl() {
     try {
-      await navigator.clipboard.writeText(buildCurl(record));
-    } catch { /* clipboard unavailable */ }
+      await writeText(buildCurl(record));
+    } catch { /* ignore */ }
     onclose();
   }
 
@@ -44,7 +44,25 @@
 
   async function exportHar() {
     try {
-      await invoke('export_har', { id: record.id });
+      const url = `${record.tlsEnabled ? 'https' : 'http'}://${record.host || ''}${record.path || '/'}`;
+      const har = {
+        log: {
+          version: '1.2',
+          creator: { name: 'Qianlier', version: '0.0.1' },
+          entries: [{
+            startedDateTime: new Date().toISOString(),
+            request: { method: record.method || 'GET', url, bodySize: record.responseSize || 0 },
+            response: { status: record.statusCode || 200, bodySize: record.responseSize || 0 },
+            time: record.durationMs || 0,
+          }]
+        }
+      };
+      const blob = new Blob([JSON.stringify(har, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${record.host || 'record'}-${Date.now()}.har`;
+      a.click();
+      URL.revokeObjectURL(a.href);
     } catch (e) {
       console.warn('Failed to export HAR:', e);
     }

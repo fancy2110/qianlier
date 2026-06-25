@@ -38,7 +38,9 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         loop {
             match traffic_rx.recv().await {
                 Ok(record) => {
-                    let _ = app_handle.emit("traffic-record", record);
+                    if let Err(e) = app_handle.emit("traffic-record", record) {
+                        tracing::debug!("Emit traffic-record failed (no listeners): {}", e);
+                    }
                 }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     tracing::warn!("Tauri event relay lagged by {} records", n);

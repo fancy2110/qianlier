@@ -52,8 +52,7 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   setMode: async (mode: NetworkMode) => {
     set({ currentMode: mode });
     try {
-      // Update backend settings with new mode
-      await invoke('update_settings', { newSettings: { network_mode: mode } });
+      await invoke('set_network_mode', { mode });
     } catch (e) {
       console.warn('Failed to persist mode change:', e);
     }

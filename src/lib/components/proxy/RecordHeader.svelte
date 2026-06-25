@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import { trafficStore } from '$lib/stores/trafficStore';
   import { invoke } from '@tauri-apps/api/core';
+  import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 
   let selectedId = $state(trafficStore.getState().selectedId);
   let records = $state(trafficStore.getState().records);
@@ -45,13 +46,9 @@
     if (!record) return;
     const curl = buildCurl(record);
     try {
-      await navigator.clipboard.writeText(curl);
+      await writeText(curl);
     } catch {
-      try {
-        await invoke('copy_curl', { id: record.id });
-      } catch {
-        console.log('cURL command (clipboard unavailable):', curl);
-      }
+      // writeText unavailable — silent
     }
     showToast('cURL command copied');
   }

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#00d4ff"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <linearGradient id="sweep" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#00d4ff" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="glow">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <filter id="soft">
+      <feGaussianBlur stdDeviation="50"/>
+    </filter>
+    <clipPath id="r">
+      <rect width="1024" height="1024" rx="184"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#r)">
+    <rect width="1024" height="1024" fill="#0d1117"/>
+
+    <g transform="translate(512,520)">
+
+      <!-- 背景光 -->
+      <circle r="180" fill="url(#g)" opacity="0.03" filter="url(#soft)"/>
+
+      <!-- 四重同心圆 -->
+      <circle r="330" fill="none" stroke="url(#g)" stroke-width="1.5" opacity="0.05"/>
+      <circle r="250" fill="none" stroke="url(#g)" stroke-width="2" opacity="0.12"/>
+      <circle r="170" fill="none" stroke="url(#g)" stroke-width="2.5" opacity="0.25"/>
+      <circle r="90" fill="none" stroke="url(#g)" stroke-width="3" opacity="0.45"/>
+
+      <!-- 外部三个网络端点 -->
+      <circle cx="0" cy="-330" r="4" fill="#00d4ff" opacity="0.6"/>
+      <circle cx="286" cy="165" r="4" fill="#8b5cf6" opacity="0.6"/>
+      <circle cx="-286" cy="165" r="4" fill="#00d4ff" opacity="0.6"/>
+
+      <!-- 关键：一条数据流从右上螺旋吸入中心 —— 打破对称，制造动感 -->
+      <path d="
+        M 240,-220
+        Q 160,-200 100,-140
+        Q 40,-80 30,-30
+        Q 20,20 0,0
+      " fill="none" stroke="url(#sweep)" stroke-width="5" stroke-linecap="round"/>
+
+      <!-- 数据流上的粒子 -->
+      <circle cx="240" cy="-220" r="3.5" fill="#00d4ff" opacity="0.7"/>
+      <circle cx="100" cy="-140" r="2.5" fill="#8b5cf6" opacity="0.5"/>
+      <circle cx="30" cy="-30" r="2" fill="#00d4ff" opacity="0.4"/>
+
+      <!-- 核心 -->
+      <circle r="36" fill="url(#g)" opacity="0.1"/>
+      <circle r="18" fill="url(#g)" opacity="0.25"/>
+      <circle r="9" fill="url(#g)" filter="url(#glow)"/>
+      <circle r="3.5" fill="#fff"/>
+
+    </g>
+  </g>
+</svg>

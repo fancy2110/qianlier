@@ -28,6 +28,9 @@
   function toggleRunning() {
     if (isRunning) {
       serviceStore.getState().stop();
+    } else if (currentMode === 'pcap') {
+      // PCAP capture starts from the PCAP panel with device selection
+      return;
     } else {
       serviceStore.getState().start();
     }
@@ -56,9 +59,11 @@
     <button
       class="btn"
       class:primary={!isRunning}
+      class:disabled={currentMode === 'pcap' && !isRunning}
       onclick={toggleRunning}
+      title={currentMode === 'pcap' && !isRunning ? 'Select device in PCAP panel first' : ''}
     >
-      {isRunning ? '● Running' : '▶ Start'}
+      {isRunning ? '● Running' : currentMode === 'pcap' ? '▶ PCAP Panel' : '▶ Start'}
     </button>
     <button class="btn" onclick={() => serviceStore.getState().stop()}>Ⅱ Pause</button>
   </div>

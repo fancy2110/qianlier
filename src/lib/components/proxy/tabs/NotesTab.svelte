@@ -46,10 +46,7 @@
     if (saving || !selectedId) return;
     saving = true;
     try {
-      // Notes are persisted via the metadata.notes field on the backend.
-      // We update by re-fetching or via a dedicated save endpoint.
-      // For now, store notes in the TrafficRecord's metadata.
-      await invoke('update_traffic_notes', { id: selectedId, notes });
+      trafficStore.getState().setNote(selectedId, notes);
       saved = true;
     } catch (e) {
       error = 'Failed to save: ' + String(e);
