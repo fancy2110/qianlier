@@ -31,14 +31,7 @@ pub async fn breakpoint_respond(state: State<'_, AppState>) -> Result<(), String
 }
 
 #[tauri::command]
-pub async fn copy_cert_to_downloads(state: State<'_, AppState>) -> Result<String, String> {
-    let service = state.service.lock().await;
-    let devices = service.all_devices();
-    if devices.is_empty() {
-        return Ok("No proxy running — start proxy first to generate CA cert".to_string());
-    }
-    // CA cert is auto-generated when proxy starts.
-    // Path: ~/.qianlier/ca/
+pub async fn copy_cert_to_downloads(_state: State<'_, AppState>) -> Result<String, String> {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     let cert_path = format!("{}/.qianlier/ca/root-ca.pem", home);
     let downloads = format!("{}/Downloads/qianlier-ca.pem", home);

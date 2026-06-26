@@ -200,14 +200,30 @@ impl HttpMessageHandler {
                 ))),
             }
         } else {
-            warn!("CONNECT received but no cert cache configured");
-            let resp = Response::builder()
-                .status(StatusCode::NOT_IMPLEMENTED)
-                .body(ResponseBody::from_string(
-                    "CONNECT tunneling not configured".to_string(),
-                ))
-                .unwrap();
-            Ok(resp)
+            let result = tunnel::handle_connect_passthrough(
+                req,
+                client_addr,
+                server_addr,
+                self.traffic_sender.clone(),
+            )
+            .await;
+
+            match result {
+                Ok(response) => {
+                    let (parts, body) = response.into_parts();
+                    let bytes = body
+                        .collect()
+                        .await
+                        .map(|b| b.to_bytes())
+                        .unwrap_or_default();
+                    let resp_body = ResponseBody::from_bytes(bytes);
+                    Ok(Response::from_parts(parts, resp_body))
+                }
+                Err(e) => Err(ProxyError::FailedToUpgrade(format!(
+                    "CONNECT passthrough error: {}",
+                    e
+                ))),
+            }
         }
     }
 

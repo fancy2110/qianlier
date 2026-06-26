@@ -23,16 +23,16 @@ pub async fn handle_connect_tunnel(
 ) -> Result<Response<http_body_util::Full<Bytes>>, hyper::Error> {
     use http_body_util::Full;
 
-    let host = req.uri().authority().map(|a| a.to_string()).unwrap_or_default();
-    if host.is_empty() {
+    let Some(authority) = req.uri().authority() else {
         return Ok(Response::builder()
             .status(StatusCode::BAD_REQUEST)
             .body(Full::new(Bytes::from("Bad Request: missing host")))
             .unwrap());
-    }
+    };
 
-    let hostname = host.split(':').next().unwrap_or(&host).to_string();
-    debug!("CONNECT tunnel requested for: {}", hostname);
+    let hostname = authority.host().to_string();
+    let upstream_port = authority.port_u16().unwrap_or(443);
+    debug!("CONNECT tunnel requested for: {}:{}", hostname, upstream_port);
 
     let generated_cert = match cert_cache.get_or_sign(&hostname) {
         Ok(c) => c,
@@ -62,10 +62,66 @@ pub async fn handle_connect_tunnel(
         match hyper::upgrade::on(req).await {
             Ok(upgraded) => {
                 let io = TokioIo::new(upgraded);
-                mitm_relay(io, acceptor, hostname, client_addr, server_addr, traffic_sender).await;
+                mitm_relay(
+                    io,
+                    acceptor,
+                    hostname,
+                    upstream_port,
+                    client_addr,
+                    server_addr,
+                    traffic_sender,
+                )
+                .await;
             }
             Err(e) => {
                 error!("CONNECT upgrade failed: {}", e);
+            }
+        }
+    });
+
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .body(Full::new(Bytes::from("Connection Established")))
+        .unwrap())
+}
+
+pub async fn handle_connect_passthrough(
+    req: Request<Incoming>,
+    client_addr: SocketAddr,
+    server_addr: SocketAddr,
+    traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+) -> Result<Response<http_body_util::Full<Bytes>>, hyper::Error> {
+    use http_body_util::Full;
+
+    let Some(authority) = req.uri().authority() else {
+        return Ok(Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .body(Full::new(Bytes::from("Bad Request: missing host")))
+            .unwrap());
+    };
+
+    let hostname = authority.host().to_string();
+    let upstream_port = authority.port_u16().unwrap_or(443);
+    debug!(
+        "CONNECT passthrough requested for: {}:{}",
+        hostname, upstream_port
+    );
+
+    tokio::spawn(async move {
+        match hyper::upgrade::on(req).await {
+            Ok(upgraded) => {
+                passthrough_relay(
+                    TokioIo::new(upgraded),
+                    hostname,
+                    upstream_port,
+                    client_addr,
+                    server_addr,
+                    traffic_sender,
+                )
+                .await;
+            }
+            Err(err) => {
+                error!("CONNECT passthrough upgrade failed: {}", err);
             }
         }
     });
@@ -94,8 +150,34 @@ fn build_tls_config(cert: &GeneratedCert) -> Result<ServerConfig, rustls::Error>
         .with_no_client_auth()
         .with_single_cert(cert_chain.into_iter().flatten().collect(), key)?;
 
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(config)
+}
+
+async fn passthrough_relay<I>(
+    mut client_io: I,
+    hostname: String,
+    upstream_port: u16,
+    client_addr: SocketAddr,
+    server_addr: SocketAddr,
+    traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+) where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let upstream_addr = format!("{}:{}", hostname, upstream_port);
+    let mut upstream_tcp = match TcpStream::connect(&upstream_addr).await {
+        Ok(stream) => stream,
+        Err(err) => {
+            error!("Failed to connect passthrough upstream {}: {}", upstream_addr, err);
+            return;
+        }
+    };
+
+    send_connect_record(&hostname, client_addr, server_addr, false, &traffic_sender);
+
+    if let Err(err) = tokio::io::copy_bidirectional(&mut client_io, &mut upstream_tcp).await {
+        debug!("CONNECT passthrough relay closed for {}: {}", hostname, err);
+    }
 }
 
 /// MITM relay: decrypt client TLS, connect to upstream via TLS, relay bytes bidirectionally.
@@ -104,6 +186,7 @@ async fn mitm_relay<I>(
     client_io: I,
     acceptor: TlsAcceptor,
     hostname: String,
+    upstream_port: u16,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
@@ -134,7 +217,7 @@ async fn mitm_relay<I>(
     );
 
     // ── Step 2: Connect to real upstream ──
-    let upstream_addr = format!("{}:443", hostname);
+    let upstream_addr = format!("{}:{}", hostname, upstream_port);
     let upstream_tcp = match TcpStream::connect(&upstream_addr).await {
         Ok(s) => s,
         Err(e) => {
@@ -146,21 +229,28 @@ async fn mitm_relay<I>(
     // Create upstream TLS connector using platform verifier (OS trust store).
     // The MITM trust boundary is client ↔ proxy; proxy ↔ upstream uses standard TLS.
     let upstream_tls_config = {
-        let provider = rustls::crypto::CryptoProvider::get_default()
-            .ok_or_else(|| {
-                error!("No crypto provider available");
-                rustls::Error::General("no crypto provider".to_string())
-            })
-            .unwrap()
-            .clone();
-        rustls::ClientConfig::builder_with_provider(provider)
+        let Some(provider) = rustls::crypto::CryptoProvider::get_default().cloned() else {
+            error!("No crypto provider available");
+            return;
+        };
+        let builder = match rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
-            .expect("bad protocol versions")
+        {
+            Ok(builder) => builder,
+            Err(err) => {
+                error!("Failed to configure upstream TLS versions: {}", err);
+                return;
+            }
+        };
+
+        let mut config = builder
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(
                 rustls_platform_verifier::Verifier::new(),
             ))
-            .with_no_client_auth()
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        config
     };
 
     let upstream_connector = tokio_rustls::TlsConnector::from(Arc::new(upstream_tls_config));
@@ -181,33 +271,7 @@ async fn mitm_relay<I>(
     };
 
     // ── Step 3: Record CONNECT event ──
-    {
-        use crate::record::{RequestRecord, ResponseRecord};
-        let request_record = RequestRecord {
-            method: "CONNECT".to_string(),
-            uri: format!("https://{}", hostname),
-            scheme: Some("https".to_string()),
-            host: Some(hostname.clone()),
-            path: "/".to_string(),
-            query: None,
-            headers: std::collections::HashMap::new(),
-            body: None,
-            content_length: None,
-            content_type: None,
-        };
-        let response_record = ResponseRecord {
-            status_code: 200,
-            status_text: "Connection Established".to_string(),
-            headers: std::collections::HashMap::new(),
-            body: None,
-            content_type: None,
-            content_length: None,
-        };
-        let mut traffic = TrafficRecord::new(request_record, client_addr, server_addr);
-        traffic.set_response(response_record);
-        traffic.set_tls_info(true, None);
-        let _ = traffic_sender.send(traffic);
-    }
+    send_connect_record(&hostname, client_addr, server_addr, true, &traffic_sender);
 
     // ── Step 4: Bidirectional byte relay with WebSocket frame detection ──
     let (mut client_read, mut client_write) = tokio::io::split(client_tls);
@@ -272,6 +336,42 @@ async fn mitm_relay<I>(
     let _ = tokio::join!(client_to_upstream, upstream_to_client);
 
     info!("MITM tunnel closed for {}", hostname);
+}
+
+fn send_connect_record(
+    hostname: &str,
+    client_addr: SocketAddr,
+    server_addr: SocketAddr,
+    tls_enabled: bool,
+    traffic_sender: &mpsc::UnboundedSender<TrafficRecord>,
+) {
+    use crate::record::{RequestRecord, ResponseRecord};
+    let request_record = RequestRecord {
+        method: "CONNECT".to_string(),
+        uri: format!("https://{}", hostname),
+        scheme: Some("https".to_string()),
+        host: Some(hostname.to_string()),
+        path: "/".to_string(),
+        query: None,
+        headers: std::collections::HashMap::new(),
+        body: None,
+        content_length: None,
+        content_type: None,
+    };
+    let response_record = ResponseRecord {
+        status_code: 200,
+        status_text: "Connection Established".to_string(),
+        headers: std::collections::HashMap::new(),
+        body: None,
+        content_type: None,
+        content_length: None,
+    };
+    let mut traffic = TrafficRecord::new(request_record, client_addr, server_addr);
+    traffic.set_response(response_record);
+    traffic.set_tls_info(tls_enabled, None);
+    if traffic_sender.send(traffic).is_err() {
+        debug!("CONNECT traffic receiver dropped");
+    }
 }
 
 /// Side-channel WebSocket frame detection.
@@ -376,7 +476,7 @@ mod tests {
 
     #[test]
     fn test_sniff_ws_control_frames() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::unbounded_channel();
         let mut seq: u64 = 0;
 
         // Ping

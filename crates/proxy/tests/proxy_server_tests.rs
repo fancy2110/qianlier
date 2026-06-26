@@ -11,6 +11,7 @@ use std::time::Duration;
 use proxy::{
     ProxyConfig, ProxyOptions, ProxyRuntime, TrafficRecord, ensure_crypto_provider, start_proxy,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -29,6 +30,7 @@ async fn ephemeral_port() -> u16 {
 fn test_config(http_port: u16) -> ProxyConfig {
     ProxyConfig::builder()
         .http_port(http_port)
+        .disable_https_port()
         .capture_body(true)
         .max_clients(32)
         .build()
@@ -168,6 +170,37 @@ async fn spawn_origin_server(body: &'static str) -> SocketAddr {
     addr
 }
 
+async fn spawn_tcp_echo_server() -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind echo origin");
+    let addr = listener.local_addr().expect("echo origin addr");
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buffer = [0_u8; 1024];
+                loop {
+                    let Ok(bytes_read) = stream.read(&mut buffer).await else {
+                        break;
+                    };
+                    if bytes_read == 0 {
+                        break;
+                    }
+                    if stream.write_all(&buffer[..bytes_read]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    addr
+}
+
 /// Send an HTTP request *through* the proxy by constructing an absolute-form
 /// URI (the way an HTTP/1.1 proxy client does).
 async fn send_via_proxy(
@@ -200,6 +233,39 @@ async fn send_via_proxy(
     Ok((status, body_str))
 }
 
+async fn send_connect_echo(
+    proxy_addr: SocketAddr,
+    target_addr: SocketAddr,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut stream = tokio::net::TcpStream::connect(proxy_addr).await?;
+    let request = format!(
+        "CONNECT {} HTTP/1.1\r\nHost: {}\r\n\r\n",
+        target_addr, target_addr
+    );
+    stream.write_all(request.as_bytes()).await?;
+
+    let mut response = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !response.ends_with(b"\r\n\r\n") {
+        let bytes_read = stream.read(&mut byte).await?;
+        if bytes_read == 0 {
+            break;
+        }
+        response.push(byte[0]);
+    }
+
+    let response_text = String::from_utf8_lossy(&response);
+    if !response_text.starts_with("HTTP/1.1 200") {
+        return Err(format!("unexpected CONNECT response: {}", response_text).into());
+    }
+
+    stream.write_all(b"ping-through-connect").await?;
+    let mut echoed = vec![0_u8; "ping-through-connect".len()];
+    stream.read_exact(&mut echoed).await?;
+
+    Ok(String::from_utf8(echoed)?)
+}
+
 #[tokio::test]
 async fn test_proxy_forwards_http_request() {
     ensure_crypto_provider();
@@ -227,6 +293,34 @@ async fn test_proxy_forwards_http_request() {
 
     assert_eq!(status, 200, "origin should return 200");
     assert_eq!(body, origin_body, "body should match origin response");
+
+    runtime.shutdown();
+}
+
+#[tokio::test]
+async fn test_connect_passthrough_relays_bytes() {
+    ensure_crypto_provider();
+
+    let origin_addr = spawn_tcp_echo_server().await;
+    let proxy_port = ephemeral_port().await;
+    let (runtime, mut receiver) = start_test_proxy(proxy_port).await;
+
+    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
+    wait_for_listener(proxy_addr).await;
+
+    let echoed = timeout(Duration::from_secs(5), send_connect_echo(proxy_addr, origin_addr))
+        .await
+        .expect("CONNECT tunnel should not time out")
+        .expect("CONNECT tunnel should relay bytes");
+
+    assert_eq!(echoed, "ping-through-connect");
+
+    let record = timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .expect("traffic record should arrive")
+        .expect("traffic receiver should stay open");
+    assert_eq!(record.request.method, "CONNECT");
+    assert_eq!(record.response.as_ref().map(|r| r.status_code), Some(200));
 
     runtime.shutdown();
 }

@@ -1,6 +1,8 @@
 use std::{
     collections::HashMap,
+    sync::mpsc,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use anyhow::{anyhow, Result};
@@ -20,6 +22,7 @@ pub(crate) struct ProxyService {
     proxy_runtime: Arc<Mutex<Option<ProxyRuntime>>>,
     relay_task: Option<JoinHandle<()>>,
     config: ProxyConfig,
+    ssl_proxying_enabled: bool,
     running: bool,
     traffic_tx: broadcast::Sender<TrafficRecord>,
     filter: FilterConfig,
@@ -29,7 +32,7 @@ pub(crate) struct ProxyService {
 }
 
 impl ProxyService {
-    pub fn new(config: ProxyConfig) -> Self {
+    pub fn new(config: ProxyConfig, ssl_proxying_enabled: bool) -> Self {
         let (traffic_tx, _) = broadcast::channel(1024);
         let (device_tx, _) = broadcast::channel(64);
 
@@ -37,6 +40,7 @@ impl ProxyService {
             proxy_runtime: Arc::new(Mutex::new(None)),
             relay_task: None,
             config,
+            ssl_proxying_enabled,
             running: false,
             traffic_tx,
             filter: FilterConfig::default(),
@@ -85,69 +89,69 @@ impl NetAgent for ProxyService {
             self.stop();
         }
 
-        let ca = proxy::ca::RootCa::load_or_create(proxy::ca::CaAlgorithm::EcdsaP256)
-            .map_err(|e| anyhow!("Failed to load/create Root CA: {}", e))?;
-        let cert_cache = Arc::new(proxy::ca::CertCache::new(ca, 256));
-        info!("Root CA ready at {:?}", cert_cache.ca().cert_path());
+        let cert_cache = if self.ssl_proxying_enabled {
+            let ca = proxy::ca::RootCa::load_or_create(proxy::ca::CaAlgorithm::EcdsaP256)
+                .map_err(|e| anyhow!("Failed to load/create Root CA: {}", e))?;
+            let cert_cache = Arc::new(proxy::ca::CertCache::new(ca, 256));
+            info!("Root CA ready at {:?}", cert_cache.ca().cert_path());
+            Some(cert_cache)
+        } else {
+            info!("SSL proxying disabled; HTTPS CONNECT will use passthrough tunneling");
+            None
+        };
 
         let config = self.config.clone();
         let traffic_tx = self.traffic_tx.clone();
-        let device_tx = self.device_tx.clone();
         let proxy_rt_ref = self.proxy_runtime.clone();
+        let (startup_tx, startup_rx) = mpsc::sync_channel(1);
 
-        // Spawn the proxy on Tauri's async runtime to avoid blocking
         let handle = tokio::spawn(async move {
             let options = ProxyOptions::new(config.clone());
 
-            let proxy_rt = match ProxyRuntime::new(options, Some(cert_cache)).await {
+            let proxy_rt = match ProxyRuntime::new(options, cert_cache).await {
                 Ok(rt) => rt,
                 Err(e) => {
-                    error!("Failed to create proxy runtime: {}", e);
+                    let msg = format!("Failed to create proxy runtime: {}", e);
+                    error!("{}", msg);
+                    if startup_tx.send(Err(msg)).is_err() {
+                        debug!("Proxy startup receiver dropped");
+                    }
                     return;
                 }
-            };
-
-            // Store proxy_rt for stop()/respond_breakpoint() access
-            {
-                let mut guard = proxy_rt_ref.lock().unwrap();
-                *guard = Some(proxy_rt);
-                // Drop guard before any await to keep future Send
-            }
-
-            // Take proxy_rt out of shared ref to avoid holding MutexGuard across await
-            let proxy_rt = {
-                let mut guard = proxy_rt_ref.lock().unwrap();
-                guard.take().expect("proxy_rt just stored")
             };
 
             let receiver = match proxy_rt.run().await {
                 Ok(rx) => rx,
                 Err(e) => {
-                    error!("Failed to start proxy server: {}", e);
+                    let msg = format!("Failed to start proxy server: {}", e);
+                    error!("{}", msg);
                     proxy_rt.shutdown();
+                    if startup_tx.send(Err(msg)).is_err() {
+                        debug!("Proxy startup receiver dropped");
+                    }
                     return;
                 }
             };
 
-            // Store back for stop() access during relay loop
-            {
-                let mut guard = proxy_rt_ref.lock().unwrap();
-                *guard = Some(proxy_rt);
-            }
-
-            info!("Proxy server started on ports {:?} / {:?}", config.http_port, config.https_port);
-
-            // Publish device list
-            let devices = Self::build_device_list(&config);
-            for dev in &devices {
-                let key = proxy_key(dev);
-                info!("Proxy device: {}", key);
-                if let Err(err) = device_tx.send(DeviceEvent::Added(dev.clone())) {
-                    debug!("Proxy device event has no receivers: {}", err);
+            match proxy_rt_ref.lock() {
+                Ok(mut guard) => {
+                    *guard = Some(proxy_rt);
+                }
+                Err(err) => {
+                    let msg = format!("Failed to store proxy runtime: {}", err);
+                    error!("{}", msg);
+                    if startup_tx.send(Err(msg)).is_err() {
+                        debug!("Proxy startup receiver dropped");
+                    }
+                    return;
                 }
             }
 
-            // Relay traffic
+            info!("Proxy server started on ports {:?} / {:?}", config.http_port, config.https_port);
+            if startup_tx.send(Ok(())).is_err() {
+                debug!("Proxy startup receiver dropped");
+            }
+
             let mut rx = receiver;
             while let Some(proxy_record) = rx.recv().await {
                 let record = Self::convert_record(proxy_record);
@@ -158,23 +162,46 @@ impl NetAgent for ProxyService {
             }
             info!("Proxy traffic receiver closed");
 
-            // Cleanup
-            for dev in &devices {
-                if let Err(err) = device_tx.send(DeviceEvent::Removed(dev.clone())) {
-                    debug!("Proxy device event has no receivers: {}", err);
-                }
-            }
-            {
-                let mut guard = proxy_rt_ref.lock().unwrap();
+            if let Ok(mut guard) = proxy_rt_ref.lock() {
                 if let Some(rt) = guard.take() {
                     rt.shutdown();
                 }
+            } else {
+                error!("Failed to lock proxy runtime during cleanup");
             }
         });
 
+        match startup_rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(Ok(())) => {}
+            Ok(Err(msg)) => {
+                handle.abort();
+                return Err(anyhow!(msg));
+            }
+            Err(err) => {
+                handle.abort();
+                return Err(anyhow!("Timed out waiting for proxy startup: {}", err));
+            }
+        }
+
+        let devices = Self::build_device_list(&self.config);
+        if let Ok(mut cache) = self.device_cache.lock() {
+            cache.clear();
+            for dev in &devices {
+                let key = proxy_key(dev);
+                info!("Proxy device: {}", key);
+                cache.insert(key, dev.clone());
+                if let Err(err) = self.device_tx.send(DeviceEvent::Added(dev.clone())) {
+                    debug!("Proxy device event has no receivers: {}", err);
+                }
+            }
+        } else {
+            handle.abort();
+            return Err(anyhow!("Failed to lock proxy device cache"));
+        }
+
         self.relay_task = Some(handle);
         self.running = true;
-        info!("Proxy service start initiated");
+        info!("Proxy service started successfully");
 
         Ok(())
     }
@@ -256,6 +283,6 @@ impl NetAgent for ProxyService {
     }
 }
 
-pub fn factory_proxy(config: ProxyConfig) -> Box<dyn NetAgent> {
-    Box::new(ProxyService::new(config))
+pub fn factory_proxy(config: ProxyConfig, ssl_proxying_enabled: bool) -> Box<dyn NetAgent> {
+    Box::new(ProxyService::new(config, ssl_proxying_enabled))
 }

@@ -214,6 +214,7 @@ pub struct ProxyConfigBuilder {
     listen_sockets: Option<Vec<SocketAddr>>,
     http_port: Option<u16>,
     https_port: Option<u16>,
+    https_port_disabled: bool,
     tcp_listen_backlog: Option<u32>,
     proxy_idle_timeout: Option<Duration>,
     upstream_idle_timeout: Option<Duration>,
@@ -244,6 +245,13 @@ impl ProxyConfigBuilder {
 
     pub fn https_port(mut self, port: u16) -> Self {
         self.https_port = Some(port);
+        self.https_port_disabled = false;
+        self
+    }
+
+    pub fn disable_https_port(mut self) -> Self {
+        self.https_port = None;
+        self.https_port_disabled = true;
         self
     }
 
@@ -313,7 +321,11 @@ impl ProxyConfigBuilder {
         ProxyConfig {
             listen_sockets: self.listen_sockets.unwrap_or(default.listen_sockets),
             http_port: self.http_port.or(default.http_port),
-            https_port: self.https_port.or(default.https_port),
+            https_port: if self.https_port_disabled {
+                None
+            } else {
+                self.https_port.or(default.https_port)
+            },
             tcp_listen_backlog: self
                 .tcp_listen_backlog
                 .unwrap_or(default.tcp_listen_backlog),

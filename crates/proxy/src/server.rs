@@ -86,15 +86,11 @@ impl ProxyServer {
         let mut join_handles = Vec::new();
 
         for socket_addr in &self.config.listen_sockets {
-            let is_tls = self
-                .config
-                .https_port
-                .map(|p| p == socket_addr.port())
-                .unwrap_or(false);
-
+            let listener = Self::bind_tcp_listener(socket_addr).await?;
             let handle = self.spawn_listener(
+                listener,
                 *socket_addr,
-                is_tls,
+                false,
                 connection_builder.clone(),
                 handler.clone(),
                 cancel_token.clone(),
@@ -111,7 +107,9 @@ impl ProxyServer {
 
             if !already_listening {
                 let addr = SocketAddr::from(([0, 0, 0, 0], http_port));
+                let listener = Self::bind_tcp_listener(&addr).await?;
                 let handle = self.spawn_listener(
+                    listener,
                     addr,
                     false,
                     connection_builder.clone(),
@@ -131,9 +129,11 @@ impl ProxyServer {
 
             if !already_listening {
                 let addr = SocketAddr::from(([0, 0, 0, 0], https_port));
+                let listener = Self::bind_tcp_listener(&addr).await?;
                 let handle = self.spawn_listener(
+                    listener,
                     addr,
-                    true,
+                    false,
                     connection_builder.clone(),
                     handler.clone(),
                     cancel_token.clone(),
@@ -148,7 +148,9 @@ impl ProxyServer {
                 "No listen addresses configured, using default: {}",
                 default_addr
             );
+            let listener = Self::bind_tcp_listener(&default_addr).await?;
             let handle = self.spawn_listener(
+                listener,
                 default_addr,
                 false,
                 connection_builder,
@@ -208,6 +210,7 @@ impl ProxyServer {
 
     fn spawn_listener(
         &self,
+        listener: TcpListener,
         addr: SocketAddr,
         tls_enabled: bool,
         connection_builder: Arc<ConnectionBuilder<LocalExecutor>>,
@@ -219,8 +222,6 @@ impl ProxyServer {
         let runtime_handle = self.runtime_handle.clone();
 
         self.runtime_handle.spawn(async move {
-            let listener = Self::bind_tcp_listener(&addr).await?;
-
             info!(
                 "Listening on {} (TLS: {})",
                 addr,

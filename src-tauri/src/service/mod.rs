@@ -146,7 +146,7 @@ impl Service {
                     .capture_body(settings.capture_body)
                     .max_body_capture_size(settings.max_body_capture_size)
                     .build();
-                crate::service::proxy::factory_proxy(config)
+                crate::service::proxy::factory_proxy(config, settings.ssl_proxying_enabled)
             }
             NetworkMode::Pcap => {
                 crate::service::pcap::factory_pcap()
