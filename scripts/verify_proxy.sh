@@ -122,16 +122,16 @@ else
 fi
 
 # ─── Level 3: HTTPS CONNECT 隧道（跳过代理证书验证） ───
-echo -e "\n${YELLOW}=== Level 3: HTTPS CONNECT 隧道（MITM --proxy-insecure）===${NC}"
+echo -e "\n${YELLOW}=== Level 3: HTTPS CONNECT 隧道（MITM --proxy-insecure -k）===${NC}"
 
-HTTPS_RESP=$(curl -s -o /dev/null -w "%{http_code}" -x "${PROXY}" --connect-timeout 10 --proxy-insecure https://httpbin.org/get 2>&1) || HTTPS_RESP="000"
+HTTPS_RESP=$(curl -s -o /dev/null -w "%{http_code}" -x "${PROXY}" --connect-timeout 10 --proxy-insecure -k https://httpbin.org/get 2>&1) || HTTPS_RESP="000"
 if [ "${HTTPS_RESP}" = "200" ]; then
     result 0 "HTTPS CONNECT via proxy → httpbin.org → 200"
 else
     result 1 "HTTPS CONNECT via proxy → httpbin.org → ${HTTPS_RESP} (expected 200)"
 fi
 
-HTTPS_RESP=$(curl -s -o /dev/null -w "%{http_code}" -x "${PROXY}" --connect-timeout 10 --proxy-insecure https://example.com 2>&1) || HTTPS_RESP="000"
+HTTPS_RESP=$(curl -s -o /dev/null -w "%{http_code}" -x "${PROXY}" --connect-timeout 10 --proxy-insecure -k https://example.com 2>&1) || HTTPS_RESP="000"
 if [ "${HTTPS_RESP}" = "200" ]; then
     result 0 "HTTPS CONNECT via proxy → example.com → 200"
 else
@@ -185,8 +185,8 @@ curl -s -x "${PROXY}" --connect-timeout 5 http://httpbin.org/get | python3 -m js
 echo
 
 echo -e "  ${BLUE}--- HTTPS 请求详情 (httpbin.org/get) ---${NC}"
-curl -s -x "${PROXY}" --connect-timeout 10 --proxy-insecure https://httpbin.org/get | python3 -m json.tool 2>/dev/null | head -12 || \
-    curl -s -x "${PROXY}" --connect-timeout 10 --proxy-insecure https://httpbin.org/get | head -12
+curl -s -x "${PROXY}" --connect-timeout 10 --proxy-insecure -k https://httpbin.org/get | python3 -m json.tool 2>/dev/null | head -12 || \
+    curl -s -x "${PROXY}" --connect-timeout 10 --proxy-insecure -k https://httpbin.org/get | head -12
 echo
 
 # ─── 汇总 ───
@@ -205,7 +205,7 @@ if [ "${FAIL}" -gt 0 ]; then
     echo "  3. 查看应用日志排查 TLS 握手错误"
     echo "  4. 检查防火墙/代理设置是否阻止了 127.0.0.1 连接"
     echo "  5. 对于 HTTPS CONNECT 失败：确认上游 TLS 修复已编译后重启应用"
-    echo "  6. 尝试手动测试: curl -v -x ${PROXY} https://httpbin.org/get --proxy-insecure"
+    echo "  6. 尝试手动测试: curl -v -x ${PROXY} https://httpbin.org/get --proxy-insecure -k"
 fi
 
 exit "${FAIL}"

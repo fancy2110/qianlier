@@ -17,8 +17,7 @@ use crate::service::{
 };
 
 pub(crate) struct ProxyService {
-    proxy_runtime: Option<ProxyRuntime>,
-    tokio_rt: Option<tokio::runtime::Runtime>,
+    proxy_runtime: Arc<Mutex<Option<ProxyRuntime>>>,
     relay_task: Option<JoinHandle<()>>,
     config: ProxyConfig,
     running: bool,
@@ -35,8 +34,7 @@ impl ProxyService {
         let (device_tx, _) = broadcast::channel(64);
 
         Self {
-            proxy_runtime: None,
-            tokio_rt: None,
+            proxy_runtime: Arc::new(Mutex::new(None)),
             relay_task: None,
             config,
             running: false,
@@ -87,67 +85,97 @@ impl NetAgent for ProxyService {
             self.stop();
         }
 
-        let rt = tokio::runtime::Runtime::new().map_err(|e| {
-            let msg = format!("Failed to create tokio runtime: {}", e);
-            error!("{}", msg);
-            anyhow!(msg)
-        })?;
-
         let ca = proxy::ca::RootCa::load_or_create(proxy::ca::CaAlgorithm::EcdsaP256)
             .map_err(|e| anyhow!("Failed to load/create Root CA: {}", e))?;
         let cert_cache = Arc::new(proxy::ca::CertCache::new(ca, 256));
         info!("Root CA ready at {:?}", cert_cache.ca().cert_path());
 
-        let options = ProxyOptions::new(self.config.clone());
-
-        let proxy_rt = rt
-            .block_on(async { ProxyRuntime::new(options, Some(cert_cache)).await })
-            .map_err(|e| {
-                let msg = format!("Failed to create proxy runtime: {}", e);
-                error!("{}", msg);
-                anyhow!(msg)
-            })?;
-
-        let receiver = match rt.block_on(async { proxy_rt.run().await }) {
-            Ok(receiver) => receiver,
-            Err(e) => {
-                proxy_rt.shutdown();
-                let msg = format!("Failed to start proxy server: {}", e);
-                error!("{}", msg);
-                return Err(anyhow!(msg));
-            }
-        };
-
+        let config = self.config.clone();
         let traffic_tx = self.traffic_tx.clone();
-        let relay_task = rt.spawn(async move {
+        let device_tx = self.device_tx.clone();
+        let proxy_rt_ref = self.proxy_runtime.clone();
+
+        // Spawn the proxy on Tauri's async runtime to avoid blocking
+        let handle = tokio::spawn(async move {
+            let options = ProxyOptions::new(config.clone());
+
+            let proxy_rt = match ProxyRuntime::new(options, Some(cert_cache)).await {
+                Ok(rt) => rt,
+                Err(e) => {
+                    error!("Failed to create proxy runtime: {}", e);
+                    return;
+                }
+            };
+
+            // Store proxy_rt for stop()/respond_breakpoint() access
+            {
+                let mut guard = proxy_rt_ref.lock().unwrap();
+                *guard = Some(proxy_rt);
+                // Drop guard before any await to keep future Send
+            }
+
+            // Take proxy_rt out of shared ref to avoid holding MutexGuard across await
+            let proxy_rt = {
+                let mut guard = proxy_rt_ref.lock().unwrap();
+                guard.take().expect("proxy_rt just stored")
+            };
+
+            let receiver = match proxy_rt.run().await {
+                Ok(rx) => rx,
+                Err(e) => {
+                    error!("Failed to start proxy server: {}", e);
+                    proxy_rt.shutdown();
+                    return;
+                }
+            };
+
+            // Store back for stop() access during relay loop
+            {
+                let mut guard = proxy_rt_ref.lock().unwrap();
+                *guard = Some(proxy_rt);
+            }
+
+            info!("Proxy server started on ports {:?} / {:?}", config.http_port, config.https_port);
+
+            // Publish device list
+            let devices = Self::build_device_list(&config);
+            for dev in &devices {
+                let key = proxy_key(dev);
+                info!("Proxy device: {}", key);
+                if let Err(err) = device_tx.send(DeviceEvent::Added(dev.clone())) {
+                    debug!("Proxy device event has no receivers: {}", err);
+                }
+            }
+
+            // Relay traffic
             let mut rx = receiver;
             while let Some(proxy_record) = rx.recv().await {
-                let record = ProxyService::convert_record(proxy_record);
+                let record = Self::convert_record(proxy_record);
                 if let Err(err) = traffic_tx.send(record) {
                     debug!("Proxy traffic relay has no receivers: {}", err);
                     break;
                 }
             }
             info!("Proxy traffic receiver closed");
-        });
 
-        self.proxy_runtime = Some(proxy_rt);
-        self.relay_task = Some(relay_task);
-        self.tokio_rt = Some(rt);
-        self.running = true;
-
-        let devices = Self::build_device_list(&self.config);
-        if let Ok(mut cache) = self.device_cache.lock() {
+            // Cleanup
             for dev in &devices {
-                let key = proxy_key(dev);
-                if let Err(err) = self.device_tx.send(DeviceEvent::Added(dev.clone())) {
+                if let Err(err) = device_tx.send(DeviceEvent::Removed(dev.clone())) {
                     debug!("Proxy device event has no receivers: {}", err);
                 }
-                cache.insert(key, dev.clone());
             }
-        }
+            {
+                let mut guard = proxy_rt_ref.lock().unwrap();
+                if let Some(rt) = guard.take() {
+                    rt.shutdown();
+                }
+            }
+        });
 
-        info!("Proxy service started successfully");
+        self.relay_task = Some(handle);
+        self.running = true;
+        info!("Proxy service start initiated");
+
         Ok(())
     }
 
@@ -171,12 +199,12 @@ impl NetAgent for ProxyService {
             task.abort();
         }
 
-        if let Some(ref rt) = self.proxy_runtime {
-            rt.shutdown();
+        if let Ok(mut guard) = self.proxy_runtime.lock() {
+            if let Some(rt) = guard.take() {
+                rt.shutdown();
+            }
         }
 
-        self.proxy_runtime.take();
-        self.tokio_rt.take();
         self.running = false;
 
         info!("Proxy service stopped");
@@ -191,7 +219,6 @@ impl NetAgent for ProxyService {
     }
 
     fn set_filter(&mut self, filter: FilterConfig) {
-        // Proxy traffic is filtered in the UI TrafficFilter model; keep this value for future agent-side filtering.
         self.filter = filter;
     }
 
@@ -221,8 +248,10 @@ impl NetAgent for ProxyService {
     }
 
     fn respond_breakpoint(&self) {
-        if let Some(ref rt) = self.proxy_runtime {
-            rt.respond_breakpoint();
+        if let Ok(guard) = self.proxy_runtime.lock() {
+            if let Some(ref rt) = *guard {
+                rt.respond_breakpoint();
+            }
         }
     }
 }
