@@ -9,7 +9,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use proxy::{
-    ProxyConfig, ProxyOptions, ProxyRuntime, TrafficRecord, ensure_crypto_provider, start_proxy,
+    BodyContent, ProxyConfig, ProxyOptions, ProxyRuntime, TrafficRecord, ensure_crypto_provider,
+    start_proxy,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -308,10 +309,13 @@ async fn test_connect_passthrough_relays_bytes() {
     let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
     wait_for_listener(proxy_addr).await;
 
-    let echoed = timeout(Duration::from_secs(5), send_connect_echo(proxy_addr, origin_addr))
-        .await
-        .expect("CONNECT tunnel should not time out")
-        .expect("CONNECT tunnel should relay bytes");
+    let echoed = timeout(
+        Duration::from_secs(5),
+        send_connect_echo(proxy_addr, origin_addr),
+    )
+    .await
+    .expect("CONNECT tunnel should not time out")
+    .expect("CONNECT tunnel should relay bytes");
 
     assert_eq!(echoed, "ping-through-connect");
 
@@ -373,6 +377,14 @@ async fn test_traffic_record_captures_request_and_response() {
         .expect("traffic record should contain a response");
     assert_eq!(response.status_code, 200);
     assert_eq!(response.content_type.as_deref().unwrap_or(""), "text/plain",);
+    let response_body = response
+        .body
+        .as_ref()
+        .expect("traffic record should contain response body");
+    match &response_body.content {
+        BodyContent::Text(text) => assert_eq!(text, origin_body),
+        other => panic!("response body should be text, got {:?}", other),
+    }
 
     // -- Timing assertions --
     assert!(record.timing.start_time > 0, "start_time should be set",);

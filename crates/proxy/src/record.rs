@@ -101,7 +101,11 @@ impl TrafficRecord {
         host: &str,
     ) -> Self {
         use crate::record::RequestRecord;
-        let direction = if frame.from_client { "sent" } else { "received" };
+        let direction = if frame.from_client {
+            "sent"
+        } else {
+            "received"
+        };
         let uri = format!("ws://{}/", host);
         let request_record = RequestRecord {
             method: "WS-FRAME".to_string(),
@@ -207,25 +211,23 @@ pub struct ResponseRecord {
 
 impl ResponseRecord {
     pub fn from_response<T>(res: &http::Response<T>) -> Self {
-        let headers = extract_headers(res.headers());
-        let content_type = res
-            .headers()
+        Self::from_parts(res.status(), res.headers())
+    }
+
+    pub fn from_parts(status: http::StatusCode, header_map: &http::HeaderMap) -> Self {
+        let headers = extract_headers(header_map);
+        let content_type = header_map
             .get(http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(String::from);
-        let content_length = res
-            .headers()
+        let content_length = header_map
             .get(http::header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse().ok());
 
         Self {
-            status_code: res.status().as_u16(),
-            status_text: res
-                .status()
-                .canonical_reason()
-                .unwrap_or("Unknown")
-                .to_string(),
+            status_code: status.as_u16(),
+            status_text: status.canonical_reason().unwrap_or("Unknown").to_string(),
             headers,
             body: None,
             content_type,

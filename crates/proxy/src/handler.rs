@@ -9,7 +9,7 @@ use crate::forwarder::{ForwardRequest, HttpsForwarder};
 use crate::map::MapEngine;
 use crate::no_cache::apply_no_caching;
 use crate::record::{
-    current_timestamp_millis, BodyRecord, RequestRecord, ResponseRecord, TrafficRecord,
+    BodyRecord, RequestRecord, ResponseRecord, TrafficRecord, current_timestamp_millis,
 };
 use crate::rewrite::RewriteEngine;
 use crate::throttle::ThrottleEngine;
@@ -129,8 +129,10 @@ impl HttpMessageHandler {
                     .and_then(|v| v.to_str().ok())
                     .and_then(|s| s.parse::<u64>().ok())
                     .unwrap_or(0);
-                let response_record = ResponseRecord::from_response(response);
-                traffic_record.set_response(response_record);
+                if traffic_record.response.is_none() {
+                    let response_record = ResponseRecord::from_response(response);
+                    traffic_record.set_response(response_record);
+                }
 
                 let upload = traffic_record.request.content_length.unwrap_or(0);
                 crate::metrics::add_upload(upload);
@@ -302,10 +304,7 @@ impl HttpMessageHandler {
             let map_engine = self.map_engine.lock().unwrap();
             if let Some(local_rule) = map_engine.find_local(&target_uri_str) {
                 traffic_record.add_tag(format!("map-local:{}", local_rule.name));
-                debug!(
-                    "Map Local: {} -> {}",
-                    target_uri_str, local_rule.local_path
-                );
+                debug!("Map Local: {} -> {}", target_uri_str, local_rule.local_path);
                 match std::fs::read_to_string(&local_rule.local_path) {
                     Ok(content) => {
                         let content_type = guess_content_type(&local_rule.local_path);
@@ -320,10 +319,7 @@ impl HttpMessageHandler {
                         return Ok(resp);
                     }
                     Err(e) => {
-                        warn!(
-                            "Map Local: failed to read {}: {}",
-                            local_rule.local_path, e
-                        );
+                        warn!("Map Local: failed to read {}: {}", local_rule.local_path, e);
                         let resp = Response::builder()
                             .status(StatusCode::NOT_FOUND)
                             .header(http::header::SERVER, RESPONSE_HEADER_SERVER)
@@ -380,10 +376,7 @@ impl HttpMessageHandler {
             }
         }
 
-        debug!(
-            "Forwarding request: {} {} -> {}",
-            method, uri, target_uri
-        );
+        debug!("Forwarding request: {} {} -> {}", method, uri, target_uri);
 
         let (mut body_data, request_body) = if self.config.capture_body {
             self.capture_request_body(req.into_body()).await?
@@ -393,11 +386,8 @@ impl HttpMessageHandler {
 
         if let Some(ref body_data) = body_data {
             let content_type = traffic_record.request.content_type.as_deref();
-            let body_record = BodyRecord::from_bytes(
-                body_data,
-                self.config.max_body_capture_size,
-                content_type,
-            );
+            let body_record =
+                BodyRecord::from_bytes(body_data, self.config.max_body_capture_size, content_type);
             traffic_record.request.set_body(body_record);
         }
 
@@ -509,9 +499,7 @@ impl HttpMessageHandler {
                 }
                 response = resp_builder
                     .body(ResponseBody::from_bytes(Bytes::from(body_bytes)))
-                    .map_err(|e| {
-                        ProxyError::FailedToGenerateUpstreamRequest(e.to_string())
-                    })?;
+                    .map_err(|e| ProxyError::FailedToGenerateUpstreamRequest(e.to_string()))?;
             }
         }
 
@@ -660,14 +648,14 @@ impl HttpMessageHandler {
             ResponseBody::Empty => Vec::new(),
         };
 
-        if let Some(ref mut response_record) = traffic_record.response {
-            let body_record = BodyRecord::from_bytes(
-                &body_bytes,
-                self.config.max_body_capture_size,
-                content_type.as_deref(),
-            );
-            response_record.set_body(body_record);
-        }
+        let mut response_record = ResponseRecord::from_parts(parts.status, &parts.headers);
+        let body_record = BodyRecord::from_bytes(
+            &body_bytes,
+            self.config.max_body_capture_size,
+            content_type.as_deref(),
+        );
+        response_record.set_body(body_record);
+        traffic_record.set_response(response_record);
 
         let new_body = ResponseBody::from_bytes(Bytes::from(body_bytes));
         Ok(Response::from_parts(parts, new_body))
