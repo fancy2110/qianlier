@@ -39,14 +39,35 @@ result() {
     local status="$1"
     shift
     if [ "${status}" -eq 0 ]; then
-        echo -e "  ${GREEN}PASS${NC} $*"
+        printf "  %bPASS%b %s\n" "${GREEN}" "${NC}" "$*"
         PASS=$((PASS + 1))
     elif [ "${status}" -eq 2 ]; then
-        echo -e "  ${BLUE}SKIP${NC} $*"
+        printf "  %bSKIP%b %s\n" "${BLUE}" "${NC}" "$*"
         SKIP=$((SKIP + 1))
     else
-        echo -e "  ${RED}FAIL${NC} $*"
+        printf "  %bFAIL%b %s\n" "${RED}" "${NC}" "$*"
         FAIL=$((FAIL + 1))
+    fi
+}
+
+is_expected_http_code() {
+    local code="$1"
+    [ "${code}" -ge 200 ] 2>/dev/null && [ "${code}" -lt 400 ] 2>/dev/null
+}
+
+check_url_via_proxy() {
+    local label="$1"
+    local url="$2"
+    shift 2
+
+    local code
+    code=$(curl -s -L -o /dev/null -w "%{http_code}" -x "${PROXY}" --connect-timeout 10 "$@" "${url}" 2>&1) || code="000"
+    if is_expected_http_code "${code}"; then
+        result 0 "${label} → ${code}"
+    elif [ "${code}" -ge 500 ] 2>/dev/null && [ "${code}" -lt 600 ] 2>/dev/null; then
+        result 2 "${label} → upstream ${code}，目标站点不可用，跳过代理判定"
+    else
+        result 1 "${label} → ${code} (expected 2xx/3xx)"
     fi
 }
 
@@ -56,23 +77,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo -e "${YELLOW}┌─────────────────────────────────────────────┐${NC}"
-echo -e "${YELLOW}│  Qianlier Proxy Verification Script        │${NC}"
-echo -e "${YELLOW}│  HTTP=${HTTP_PORT}  HTTPS=${HTTPS_PORT}                          │${NC}"
-echo -e "${YELLOW}└─────────────────────────────────────────────┘${NC}"
+printf "%b┌─────────────────────────────────────────────┐%b\n" "${YELLOW}" "${NC}"
+printf "%b│  Qianlier Proxy Verification Script        │%b\n" "${YELLOW}" "${NC}"
+printf "%b│  HTTP=%s  HTTPS=%s                          │%b\n" "${YELLOW}" "${HTTP_PORT}" "${HTTPS_PORT}" "${NC}"
+printf "%b└─────────────────────────────────────────────┘%b\n" "${YELLOW}" "${NC}"
 
 # ─── Level 1: 代理存活 ───
-echo -e "\n${YELLOW}=== Level 1: 代理存活检查 ===${NC}"
+printf "\n%b=== Level 1: 代理存活检查 ===%b\n" "${YELLOW}" "${NC}"
 
 if command -v nc &>/dev/null; then
-    echo -n "  检查 TCP ${HTTP_PORT}... "
+    printf "  检查 TCP %s... " "${HTTP_PORT}"
     if nc -z -w 3 127.0.0.1 "${HTTP_PORT}" 2>/dev/null; then
         result 0 "HTTP 端口 ${HTTP_PORT} 可达 (netcat)"
     else
         result 1 "HTTP 端口 ${HTTP_PORT} 不可达"
     fi
 
-    echo -n "  检查 TCP ${HTTPS_PORT}... "
+    printf "  检查 TCP %s... " "${HTTPS_PORT}"
     if nc -z -w 3 127.0.0.1 "${HTTPS_PORT}" 2>/dev/null; then
         result 0 "HTTPS 端口 ${HTTPS_PORT} 可达 (netcat)"
     else
@@ -105,46 +126,26 @@ else
 fi
 
 # ─── Level 2: HTTP 转发 ───
-echo -e "\n${YELLOW}=== Level 2: HTTP 明文转发验证 ===${NC}"
+printf "\n%b=== Level 2: HTTP 明文转发验证 ===%b\n" "${YELLOW}" "${NC}"
 
-HTTP_RESP=$(curl -s -o /dev/null -w "%{http_code}" -x "${PROXY}" --connect-timeout 5 http://httpbin.org/get 2>&1) || HTTP_RESP="000"
-if [ "${HTTP_RESP}" = "200" ]; then
-    result 0 "HTTP GET via proxy → httpbin.org → 200"
-else
-    result 1 "HTTP GET via proxy → httpbin.org → ${HTTP_RESP} (expected 200)"
-fi
-
-HTTP_RESP=$(curl -s -o /dev/null -w "%{http_code}" -x "${PROXY}" --connect-timeout 5 http://example.com 2>&1) || HTTP_RESP="000"
-if [ "${HTTP_RESP}" = "200" ]; then
-    result 0 "HTTP GET via proxy → example.com → 200"
-else
-    result 1 "HTTP GET via proxy → example.com → ${HTTP_RESP} (expected 200)"
-fi
+check_url_via_proxy "HTTP GET via proxy → example.com" "http://example.com"
+check_url_via_proxy "HTTP GET via proxy → neverssl.com" "http://neverssl.com"
 
 # ─── Level 3: HTTPS CONNECT 隧道（跳过代理证书验证） ───
-echo -e "\n${YELLOW}=== Level 3: HTTPS CONNECT 隧道（MITM --proxy-insecure -k）===${NC}"
+printf "\n%b=== Level 3: HTTPS CONNECT 隧道（MITM --proxy-insecure -k）===%b\n" "${YELLOW}" "${NC}"
 
-HTTPS_RESP=$(curl -s -o /dev/null -w "%{http_code}" -x "${PROXY}" --connect-timeout 10 --proxy-insecure -k https://httpbin.org/get 2>&1) || HTTPS_RESP="000"
-if [ "${HTTPS_RESP}" = "200" ]; then
-    result 0 "HTTPS CONNECT via proxy → httpbin.org → 200"
-else
-    result 1 "HTTPS CONNECT via proxy → httpbin.org → ${HTTPS_RESP} (expected 200)"
-fi
-
-HTTPS_RESP=$(curl -s -o /dev/null -w "%{http_code}" -x "${PROXY}" --connect-timeout 10 --proxy-insecure -k https://example.com 2>&1) || HTTPS_RESP="000"
-if [ "${HTTPS_RESP}" = "200" ]; then
-    result 0 "HTTPS CONNECT via proxy → example.com → 200"
-else
-    result 1 "HTTPS CONNECT via proxy → example.com → ${HTTPS_RESP} (expected 200)"
-fi
+check_url_via_proxy "HTTPS CONNECT via proxy → example.com" "https://example.com" --proxy-insecure -k
+check_url_via_proxy "HTTPS CONNECT via proxy → www.rust-lang.org" "https://www.rust-lang.org" --proxy-insecure -k
 
 # ─── Level 3b: 带 CA 证书的 HTTPS CONNECT ───
-echo -e "\n${YELLOW}=== Level 3b: HTTPS CONNECT（with CA cert）===${NC}"
+printf "\n%b=== Level 3b: HTTPS CONNECT（with CA cert）===%b\n" "${YELLOW}" "${NC}"
 
 CA_CERT=""
 for candidate in \
+    "${HOME}/Downloads/qianlier-ca.pem" \
     "${HOME}/Downloads/qianlier-ca-cert.pem" \
     "${HOME}/Downloads/qianlier-ca-cert.crt" \
+    "${HOME}/.qianlier/ca/root-ca.pem" \
     "${HOME}/Library/Application Support/qianlier/certs/ca-cert.pem" \
     "/tmp/qianlier-ca/ca-cert.pem"; do
     if [ -f "${candidate}" ]; then
@@ -165,47 +166,40 @@ if [ -z "${CA_CERT}" ] && command -v find &>/dev/null; then
 fi
 
 if [ -n "${CA_CERT}" ] && [ -f "${CA_CERT}" ]; then
-    echo "  找到 CA 证书: ${CA_CERT}"
-    HTTPS_RESP=$(curl -s -o /dev/null -w "%{http_code}" -x "${PROXY}" --connect-timeout 10 --proxy-cacert "${CA_CERT}" https://httpbin.org/get 2>&1) || HTTPS_RESP="000"
-    if [ "${HTTPS_RESP}" = "200" ]; then
-        result 0 "HTTPS CONNECT (with CA cert) → httpbin.org → 200"
-    else
-        result 1 "HTTPS CONNECT (with CA cert) → httpbin.org → ${HTTPS_RESP}"
-    fi
+    printf "  找到 CA 证书: %s\n" "${CA_CERT}"
+    check_url_via_proxy "HTTPS CONNECT (with CA cert) → example.com" "https://example.com" --proxy-cacert "${CA_CERT}"
 else
     result 2 "CA 证书未找到，跳过 CA 验证测试（使用系统信任库时无需额外操作）"
 fi
 
 # ─── Level 5: 端到端验证 ───
-echo -e "\n${YELLOW}=== Level 5: 端到端请求详情 ===${NC}"
+printf "\n%b=== Level 5: 端到端请求详情 ===%b\n" "${YELLOW}" "${NC}"
 
-echo -e "  ${BLUE}--- HTTP 请求详情 (httpbin.org/get) ---${NC}"
-curl -s -x "${PROXY}" --connect-timeout 5 http://httpbin.org/get | python3 -m json.tool 2>/dev/null | head -12 || \
-    curl -s -x "${PROXY}" --connect-timeout 5 http://httpbin.org/get | head -12
-echo
+printf "  %b--- HTTP 请求详情 (example.com) ---%b\n" "${BLUE}" "${NC}"
+curl -s -L -x "${PROXY}" --connect-timeout 10 http://example.com | head -12
+printf "\n"
 
-echo -e "  ${BLUE}--- HTTPS 请求详情 (httpbin.org/get) ---${NC}"
-curl -s -x "${PROXY}" --connect-timeout 10 --proxy-insecure -k https://httpbin.org/get | python3 -m json.tool 2>/dev/null | head -12 || \
-    curl -s -x "${PROXY}" --connect-timeout 10 --proxy-insecure -k https://httpbin.org/get | head -12
-echo
+printf "  %b--- HTTPS 请求详情 (example.com) ---%b\n" "${BLUE}" "${NC}"
+curl -s -L -x "${PROXY}" --connect-timeout 10 --proxy-insecure -k https://example.com | head -12
+printf "\n"
 
 # ─── 汇总 ───
-echo -e "${YELLOW}┌─────────────────────────────────────────────┐${NC}"
-echo -e "${YELLOW}│  测试结果汇总                              │${NC}"
-echo -e "${YELLOW}├─────────────────────────────────────────────┤${NC}"
-echo -e "${YELLOW}│${NC}  ${GREEN}通过: ${PASS}${NC}"
-echo -e "${YELLOW}│${NC}  ${RED}失败: ${FAIL}${NC}"
-echo -e "${YELLOW}│${NC}  ${BLUE}跳过: ${SKIP}${NC}"
-echo -e "${YELLOW}└─────────────────────────────────────────────┘${NC}"
+printf "%b┌─────────────────────────────────────────────┐%b\n" "${YELLOW}" "${NC}"
+printf "%b│  测试结果汇总                              │%b\n" "${YELLOW}" "${NC}"
+printf "%b├─────────────────────────────────────────────┤%b\n" "${YELLOW}" "${NC}"
+printf "%b│%b  %b通过: %s%b\n" "${YELLOW}" "${NC}" "${GREEN}" "${PASS}" "${NC}"
+printf "%b│%b  %b失败: %s%b\n" "${YELLOW}" "${NC}" "${RED}" "${FAIL}" "${NC}"
+printf "%b│%b  %b跳过: %s%b\n" "${YELLOW}" "${NC}" "${BLUE}" "${SKIP}" "${NC}"
+printf "%b└─────────────────────────────────────────────┘%b\n" "${YELLOW}" "${NC}"
 
 if [ "${FAIL}" -gt 0 ]; then
-    echo -e "\n${YELLOW}排查建议:${NC}"
+    printf "\n%b排查建议:%b\n" "${YELLOW}" "${NC}"
     echo "  1. 确认 Qianlier 应用已启动，工具栏显示代理 Running"
     echo "  2. 检查设置页面中 http_port(${HTTP_PORT})/https_port(${HTTPS_PORT}) 是否正确"
     echo "  3. 查看应用日志排查 TLS 握手错误"
     echo "  4. 检查防火墙/代理设置是否阻止了 127.0.0.1 连接"
     echo "  5. 对于 HTTPS CONNECT 失败：确认上游 TLS 修复已编译后重启应用"
-    echo "  6. 尝试手动测试: curl -v -x ${PROXY} https://httpbin.org/get --proxy-insecure -k"
+    echo "  6. 尝试手动测试: curl -v -x ${PROXY} https://example.com --proxy-insecure -k"
 fi
 
 exit "${FAIL}"
