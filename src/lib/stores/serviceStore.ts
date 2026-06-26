@@ -1,7 +1,7 @@
 import { createStore } from 'zustand/vanilla';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { TrafficRecord, TrafficFilter, ViewMode, NetworkMode, ServiceStatus } from '$lib/types/traffic';
+import type { NetworkMode, ServiceStatus } from '$lib/types/traffic';
 
 interface ServiceStore {
   isRunning: boolean;
@@ -15,6 +15,37 @@ interface ServiceStore {
   stop: () => Promise<void>;
   setMode: (mode: NetworkMode) => Promise<void>;
   startListening: () => Promise<void>;
+}
+
+function applyStatusPayload(payload: unknown): Partial<ServiceStore> {
+  if (typeof payload === 'string') {
+    return {
+      status: payload as ServiceStatus,
+      isRunning: payload === 'Running',
+      lastError: payload === 'Failed' ? 'Service failed' : null,
+    };
+  }
+
+  if (payload && typeof payload === 'object') {
+    if ('status' in payload) {
+      const status = String((payload as { status: unknown }).status) as ServiceStatus;
+      return {
+        status,
+        isRunning: status === 'Running',
+        lastError: status === 'Failed' ? 'Service failed' : null,
+      };
+    }
+
+    if ('Failed' in payload) {
+      return {
+        status: 'Failed',
+        isRunning: false,
+        lastError: String((payload as { Failed: unknown }).Failed),
+      };
+    }
+  }
+
+  return {};
 }
 
 export const serviceStore = createStore<ServiceStore>((set, get) => ({
@@ -31,6 +62,7 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
       const cmd = mode === 'proxy' ? 'start_proxy' : mode === 'pcap' ? 'start_capture' : 'start_vpn';
       set({ status: 'Starting', lastError: null });
       await invoke(cmd);
+      set({ status: 'Running', isRunning: true, lastError: null });
     } catch (e) {
       const msg = typeof e === 'string' ? e : String(e);
       set({ status: 'Failed', lastError: msg, isRunning: false });
@@ -43,6 +75,7 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
       const cmd = mode === 'proxy' ? 'stop_proxy' : mode === 'pcap' ? 'stop_capture' : 'stop_vpn';
       set({ status: 'Stopping' });
       await invoke(cmd);
+      set({ status: 'Idle', isRunning: false });
     } catch (e) {
       const msg = typeof e === 'string' ? e : String(e);
       set({ lastError: msg });
@@ -63,14 +96,8 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
     const { unlisten: prev } = get();
     if (prev) prev();
 
-    const ul = await listen<ServiceStatus>('service-status-changed', (event) => {
-      const payload = event.payload;
-      if (typeof payload === 'string') {
-        set({ status: payload as ServiceStatus });
-      } else if (payload && typeof payload === 'object' && 'status' in (payload as any)) {
-        const s = (payload as any).status;
-        set({ status: s, isRunning: s === 'Running' });
-      }
+    const ul = await listen<unknown>('service-status-changed', (event) => {
+      set(applyStatusPayload(event.payload));
     });
 
     set({ unlisten: ul });
