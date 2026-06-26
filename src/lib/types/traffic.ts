@@ -65,8 +65,18 @@ export type ServiceStatus = 'Idle' | 'Starting' | 'Running' | 'Stopping' | 'Fail
 
 export interface BodyRecord {
   size: number;
-  content_type: string | null;
-  content: string; // text or base64
+  content:
+    | string
+    | {
+        type?: 'Text' | 'Base64' | 'Binary' | 'Empty';
+        data?: string | number[] | null;
+        Text?: string;
+        Base64?: string;
+        Binary?: number[];
+        Empty?: unknown;
+      };
+  truncated: boolean;
+  encoding: string | null;
 }
 
 export interface RequestRecord {

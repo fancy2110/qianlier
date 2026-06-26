@@ -3,6 +3,7 @@
   import { trafficStore } from '$lib/stores/trafficStore';
   import { invoke } from '@tauri-apps/api/core';
   import type { TrafficDetail, ProxyTrafficDetail } from '$lib/types/traffic';
+  import { bodyForMode, bodyRecordText } from '$lib/utils/bodyContent';
 
   let selectedId = $state(trafficStore.getState().selectedId);
   let records = $state(trafficStore.getState().records);
@@ -39,6 +40,7 @@
   let statusText = $derived(response?.status_text ?? '');
   let headers = $derived(response?.headers ?? {});
   let body = $derived(response?.body ?? null);
+  let hasBody = $derived(!!body && (body.size > 0 || !!bodyRecordText(body)));
   let httpVersion = $derived((detail as ProxyTrafficDetail | null)?.metadata?.http_version ?? 'HTTP/1.1');
 
   function statusClass(code: number): string {
@@ -49,19 +51,6 @@
     return 'status-server-err';
   }
 
-  function bodyContent(content: string, mode: string): string {
-    if (mode === 'hex') {
-      return Array.from(new TextEncoder().encode(content))
-        .map(b => b.toString(16).padStart(2, '0'))
-        .join(' ');
-    }
-    if (mode === 'raw') return content;
-    try {
-      return JSON.stringify(JSON.parse(content), null, 2);
-    } catch {
-      return content;
-    }
-  }
 </script>
 
 {#if !record || record.type !== 'Proxy'}
@@ -99,14 +88,14 @@
     </section>
 
     <section class="card">
-      <h3 class="card-title">Body {#if body}<span class="text-dim">({body.size} bytes)</span>{/if}</h3>
-      {#if body}
+      <h3 class="card-title">Body {#if hasBody}<span class="text-dim">({body?.size ?? 0} bytes)</span>{/if}</h3>
+      {#if hasBody && body}
         <div class="view-toggles">
           {#each ['pretty', 'raw', 'hex'] as mode}
             <button class="view-toggle" class:active={viewMode === (mode as typeof viewMode)} onclick={() => viewMode = mode as typeof viewMode}>{mode}</button>
           {/each}
         </div>
-        <pre class="body-content"><code>{bodyContent(body.content, viewMode)}</code></pre>
+        <pre class="body-content"><code>{bodyForMode(body.content, viewMode)}</code></pre>
       {:else}
         <div class="empty text-sm">No response body</div>
       {/if}

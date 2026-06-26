@@ -2,6 +2,7 @@ import { createStore } from 'zustand/vanilla';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { TrafficRecord, TrafficFilter, ViewMode, TreeHostGroup } from '$lib/types/traffic';
+import { bodyRecordText } from '$lib/utils/bodyContent';
 
 // ─── GraphQL detection helpers ───
 
@@ -15,14 +16,7 @@ function isGraphQLRequest(raw: any): boolean {
   const body = raw.request?.body;
   if (!body) return false;
 
-  let content = '';
-  if (body.content?.Text) {
-    content = body.content.Text;
-  } else if (typeof body.content === 'string') {
-    // body.content may be a tagged enum string or directly a string
-    content = body.content;
-  }
-
+  const content = bodyRecordText(body);
   if (!content) return false;
 
   // Quick check: does it look like a JSON body with query/operationName?
@@ -40,12 +34,7 @@ function extractGraphQLOperation(raw: any): string | undefined {
   const body = raw.request?.body;
   if (!body) return undefined;
 
-  let content = '';
-  if (body.content?.Text) {
-    content = body.content.Text;
-  } else if (typeof body.content === 'string') {
-    content = body.content;
-  }
+  const content = bodyRecordText(body);
   if (!content) return undefined;
 
   let parsed: any;

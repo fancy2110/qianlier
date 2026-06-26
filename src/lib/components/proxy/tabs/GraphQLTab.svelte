@@ -3,6 +3,7 @@
   import { trafficStore } from '$lib/stores/trafficStore';
   import { invoke } from '@tauri-apps/api/core';
   import type { TrafficDetail, ProxyTrafficDetail } from '$lib/types/traffic';
+  import { bodyRecordText, parseBodyJson } from '$lib/utils/bodyContent';
 
   let selectedId = $state(trafficStore.getState().selectedId);
   let records = $state(trafficStore.getState().records);
@@ -70,45 +71,41 @@
   let responseBody = $derived.by(() => (detail as ProxyTrafficDetail | null)?.response?.body ?? null);
 
   let responseData = $derived.by(() => {
-    if (!responseBody?.content) return '';
-    try {
-      const parsed = JSON.parse(responseBody.content);
-      if (parsed.data !== undefined || parsed.errors !== undefined) {
+    const parsed = parseBodyJson(responseBody);
+    if (parsed && typeof parsed === 'object') {
+      const parsedObject = parsed as Record<string, unknown>;
+      if (parsedObject.data !== undefined || parsedObject.errors !== undefined) {
         const parts: string[] = [];
-        if (parsed.data) {
-          parts.push('/* data */\n' + JSON.stringify(parsed.data, null, 2));
+        if (parsedObject.data) {
+          parts.push('/* data */\n' + JSON.stringify(parsedObject.data, null, 2));
         }
-        if (parsed.errors) {
-          parts.push('/* errors */\n' + JSON.stringify(parsed.errors, null, 2));
+        if (parsedObject.errors) {
+          parts.push('/* errors */\n' + JSON.stringify(parsedObject.errors, null, 2));
         }
         return parts.join('\n\n');
       }
-      return JSON.stringify(parsed, null, 2);
-    } catch {
-      return responseBody.content;
+      return JSON.stringify(parsedObject, null, 2);
     }
+    return bodyRecordText(responseBody);
   });
 
   let hasResponseErrors = $derived.by(() => {
-    if (!responseBody?.content) return false;
-    try {
-      const parsed = JSON.parse(responseBody.content);
-      return Array.isArray(parsed.errors) && parsed.errors.length > 0;
-    } catch {
-      return false;
+    const parsed = parseBodyJson(responseBody);
+    if (parsed && typeof parsed === 'object' && 'errors' in parsed) {
+      const parsedObject = parsed as Record<string, unknown>;
+      return Array.isArray(parsedObject.errors) && parsedObject.errors.length > 0;
     }
+    return false;
   });
 
   // ─── Helpers ───
 
   function extractFromBody(d: ProxyTrafficDetail | null, key: string): any | undefined {
-    if (!d?.request?.body?.content) return undefined;
-    try {
-      const parsed = JSON.parse(d.request.body.content);
-      return parsed[key];
-    } catch {
-      return undefined;
+    const parsed = parseBodyJson(d?.request?.body);
+    if (parsed && typeof parsed === 'object' && key in parsed) {
+      return (parsed as Record<string, unknown>)[key];
     }
+    return undefined;
   }
 
   function statusClass(code: number): string {

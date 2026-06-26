@@ -3,6 +3,7 @@
   import { trafficStore } from '$lib/stores/trafficStore';
   import { invoke } from '@tauri-apps/api/core';
   import type { TrafficDetail, ProxyTrafficDetail } from '$lib/types/traffic';
+  import { bodyRecordText, prettyBody } from '$lib/utils/bodyContent';
 
   let diffIds = $state(trafficStore.getState().diffIds);
   let records = $state(trafficStore.getState().records);
@@ -109,26 +110,22 @@
     });
   }
 
-  function formatBody(content: string): string {
-    try { return JSON.stringify(JSON.parse(content), null, 2); } catch { return content; }
-  }
-
   let reqHdrDiff = $derived(() => proxyA && proxyB ? objectDiff(proxyA.request.headers, proxyB.request.headers) : []);
   let reqBodyDiff = $derived(() => {
     if (!proxyA || !proxyB) return [];
-    const bodyA = proxyA.request.body?.content ? formatBody(proxyA.request.body.content) : '';
-    const bodyB = proxyB.request.body?.content ? formatBody(proxyB.request.body.content) : '';
+    const bodyA = proxyA.request.body ? prettyBody(proxyA.request.body.content) : '';
+    const bodyB = proxyB.request.body ? prettyBody(proxyB.request.body.content) : '';
     return lineDiff(bodyA, bodyB);
   });
-  let hasReqBody = $derived(() => !!(proxyA?.request.body?.content || proxyB?.request.body?.content));
+  let hasReqBody = $derived(() => !!(bodyRecordText(proxyA?.request.body) || bodyRecordText(proxyB?.request.body)));
   let resHdrDiff = $derived(() => proxyA && proxyB ? objectDiff(proxyA.response?.headers ?? {}, proxyB.response?.headers ?? {}) : []);
   let resBodyDiff = $derived(() => {
     if (!proxyA || !proxyB) return [];
-    const bodyA = proxyA.response?.body?.content ? formatBody(proxyA.response.body.content) : '';
-    const bodyB = proxyB.response?.body?.content ? formatBody(proxyB.response.body.content) : '';
+    const bodyA = proxyA.response?.body ? prettyBody(proxyA.response.body.content) : '';
+    const bodyB = proxyB.response?.body ? prettyBody(proxyB.response.body.content) : '';
     return lineDiff(bodyA, bodyB);
   });
-  let hasResBody = $derived(() => !!(proxyA?.response?.body?.content || proxyB?.response?.body?.content));
+  let hasResBody = $derived(() => !!(bodyRecordText(proxyA?.response?.body) || bodyRecordText(proxyB?.response?.body)));
 
   function prefixIcon(kind: string): string {
     if (kind === 'add') return '+';
