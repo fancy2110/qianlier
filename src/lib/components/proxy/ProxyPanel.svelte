@@ -27,8 +27,9 @@
   onDestroy(unsubscribe);
 
   onMount(() => {
-    const savedWidth = Number(localStorage.getItem(SIDEBAR_STORAGE_KEY));
-    if (Number.isFinite(savedWidth)) {
+    const storedWidth = localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    const savedWidth = storedWidth === null ? Number.NaN : Number(storedWidth);
+    if (Number.isFinite(savedWidth) && savedWidth > 0) {
       sidebarWidth = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, savedWidth));
     }
   });

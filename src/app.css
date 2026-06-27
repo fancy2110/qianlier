@@ -483,12 +483,6 @@ button {
   opacity: 0.4;
 }
 
-@container (max-width: 288px) {
-  .view-label {
-    display: none;
-  }
-}
-
 .records {
   min-height: 0;
   overflow: auto;

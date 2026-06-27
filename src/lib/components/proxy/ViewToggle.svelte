@@ -20,16 +20,20 @@
   <button
     class="segment"
     class:active={activeMode === 'tree'}
+    aria-label="Tree view"
+    title="Tree view"
     onclick={() => switchMode('tree')}
   >
-    <span aria-hidden="true">⌘</span><span class="view-label">Tree</span>
+    Tree
   </button>
   <button
     class="segment"
     class:active={activeMode === 'list'}
+    aria-label="List view"
+    title="List view"
     onclick={() => switchMode('list')}
   >
-    <span aria-hidden="true">☷</span><span class="view-label">List</span>
+    List
   </button>
   </div>
 </div>
