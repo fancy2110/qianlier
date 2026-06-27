@@ -779,16 +779,52 @@ button {
 }
 
 .tab {
-  height: 36px;
+  height: var(--control-large);
   display: inline-flex;
   align-items: center;
   border: 0;
   border-bottom: 2px solid transparent;
-  padding: 0 12px;
+  padding: 0 10px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
   white-space: nowrap;
+}
+
+.tab-more {
+  position: relative;
+  display: none;
+}
+
+.tab-menu {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 132px;
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-raised);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.tab-menu button {
+  width: 100%;
+  height: var(--control-default);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.tab-menu button:hover,
+.tab-menu button.active {
+  background: var(--panel-soft);
+  color: var(--text);
 }
 
 .tab:hover {
@@ -804,7 +840,7 @@ button {
 .tab-content {
   min-height: 0;
   overflow: auto;
-  padding: 14px;
+  padding: var(--space-3);
 }
 
 .overview-grid {
@@ -1429,6 +1465,15 @@ button {
 
   .toolbar {
     overflow-x: auto;
+  }
+
+  .tabs .secondary-tab:not(.primary-tab) {
+    display: none;
+  }
+
+  .tabs .tab-more {
+    display: block;
+    margin-left: auto;
   }
 
   .overview-grid,

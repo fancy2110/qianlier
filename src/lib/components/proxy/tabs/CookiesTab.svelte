@@ -242,7 +242,6 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     overflow: auto;
-    max-height: calc(100vh - 220px);
   }
   .cookies-table {
     width: 100%;

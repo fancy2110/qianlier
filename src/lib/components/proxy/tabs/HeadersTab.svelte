@@ -102,7 +102,7 @@
   .filter-input { flex: 1; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-soft); color: var(--text); font-size: 12px; outline: none; }
   .filter-input:focus { border-color: var(--blue); }
   .filter-input::placeholder { color: var(--text-dim); }
-  .headers-table-wrapper { border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; max-height: calc(100vh - 220px); }
+  .headers-table-wrapper { border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; }
   .headers-table { width: 100%; border-collapse: collapse; font-size: 12px; }
   .headers-table thead { position: sticky; top: 0; z-index: 1; }
   .headers-table th { padding: 8px 10px; text-align: left; background: var(--panel); border-bottom: 1px solid var(--border); color: var(--text-dim); font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }

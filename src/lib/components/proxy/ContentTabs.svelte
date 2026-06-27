@@ -29,10 +29,13 @@
   let isGraphQL = $derived(!!record?.graphqlOperation);
 
   const httpTabs = ['Overview', 'Request', 'Response', 'Headers', 'Cookies', 'SSL', 'Timing', 'Notes'];
+  const overflowStart = 4;
   let active = $state(0);
+  let moreOpen = $state(false);
 
   function setTab(i: number) {
     active = i;
+    moreOpen = false;
   }
 </script>
 
@@ -56,13 +59,31 @@
   <div class="tabs">
     {#each httpTabs as tab, i}
       <button
-        class="tab"
+        class="tab secondary-tab"
+        class:primary-tab={i < overflowStart}
         class:active={active === i}
         onclick={() => setTab(i)}
       >
         {tab}
       </button>
     {/each}
+    <div class="tab-more">
+      <button
+        class="tab more-tab"
+        class:active={active >= overflowStart}
+        aria-expanded={moreOpen}
+        onclick={() => moreOpen = !moreOpen}
+      >
+        More <span aria-hidden="true">▾</span>
+      </button>
+      {#if moreOpen}
+        <div class="tab-menu">
+          {#each httpTabs.slice(overflowStart) as tab, i}
+            <button class:active={active === i + overflowStart} onclick={() => setTab(i + overflowStart)}>{tab}</button>
+          {/each}
+        </div>
+      {/if}
+    </div>
   </div>
 
   <div class="tab-content">
