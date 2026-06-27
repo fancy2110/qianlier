@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const css = readFileSync(resolve(root, 'src/app.css'), 'utf8');
+const tauriConfig = JSON.parse(readFileSync(resolve(root, 'src-tauri/tauri.conf.json'), 'utf8'));
 const proxyPanel = readFileSync(resolve(root, 'src/lib/components/proxy/ProxyPanel.svelte'), 'utf8');
 const pcapPanel = readFileSync(resolve(root, 'src/lib/components/pcap/PcapPanel.svelte'), 'utf8');
 const settingsPage = readFileSync(resolve(root, 'src/lib/components/SettingsPage.svelte'), 'utf8');
@@ -19,6 +20,10 @@ function rejectMatch(name, source, pattern) {
 }
 
 requireMatch('title bar height token is 38px', css, /--titlebar-height:\s*38px/);
+const mainWindow = tauriConfig.app.windows.find((window) => (window.label ?? 'main') === 'main');
+if (mainWindow?.trafficLightPosition?.y !== 24) {
+  failures.push('macOS traffic lights are vertically centered in the 38px title bar');
+}
 requireMatch('toolbar height token is 40px', css, /--toolbar-height:\s*40px/);
 requireMatch('status bar height token is 24px', css, /--statusbar-height:\s*24px/);
 requireMatch('default control token is 28px', css, /--control-default:\s*28px/);
@@ -43,5 +48,5 @@ if (failures.length > 0) {
   for (const failure of failures) console.error(`- ${failure}`);
   process.exitCode = 1;
 } else {
-  console.log('UI layout contract passed (15 checks).');
+  console.log('UI layout contract passed (16 checks).');
 }
