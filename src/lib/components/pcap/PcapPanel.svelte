@@ -21,6 +21,10 @@
   let selectedDevice = $state('');
   let bpfFilter = $state('');
   let selectedNo = $state<number | null>(null);
+  let workspaceElement: HTMLDivElement;
+  let detailHeight = $state(220);
+  let hexWidth = $state(380);
+  let resizing = $state<'detail' | 'hex' | null>(null);
 
   let selectedPkt = $derived(pcapRecords.find(r => {
     if (selectedNo === null) return false;
@@ -51,6 +55,17 @@
     } else {
       await invoke('start_capture', { device: selectedDevice, filter: bpfFilter || null });
     }
+  }
+
+  function resizePane(event: MouseEvent) {
+    if (!resizing || !workspaceElement) return;
+    const bounds = workspaceElement.getBoundingClientRect();
+    if (resizing === 'detail') {
+      detailHeight = Math.max(160, Math.min(420, bounds.bottom - event.clientY));
+      return;
+    }
+    const maxHexWidth = Math.max(280, Math.min(520, bounds.width - 280));
+    hexWidth = Math.max(280, Math.min(maxHexWidth, bounds.right - event.clientX));
   }
 
   // ── Protocol colors ──
@@ -90,27 +105,40 @@
 </script>
 
 <div class="mode-panel">
-  <div class="mode-panel-toolbar">
+  <div class="mode-panel-toolbar pcap-toolbar">
     <span class="eyebrow">Packet Filter</span>
     {#if devices.length > 0}
-      <select class="field" bind:value={selectedDevice}>
+      <select class="field device-field" bind:value={selectedDevice}>
         {#each devices as d}
           <option value={d.name}>{d.name} — {d.description}</option>
         {/each}
       </select>
     {:else}
-      <input class="field mono" placeholder="No devices found" disabled />
+      <input class="field mono device-field" placeholder="No devices found" disabled />
     {/if}
-    <input class="field mono" placeholder="e.g. tcp port 443" bind:value={bpfFilter} />
+    <input class="field mono bpf-field" placeholder="e.g. tcp port 443" bind:value={bpfFilter} />
     <span class="count">{pcapRecords.length} packets</span>
     <button class="btn" class:primary={!running} onclick={toggleCapture}>
       {running ? '● Stop' : '▶ Capture'}
     </button>
   </div>
 
-  <div class="pcap-workspace">
+  <div
+    class="pcap-workspace"
+    bind:this={workspaceElement}
+    style="--detail-height:{detailHeight}px; --hex-width:{hexWidth}px"
+  >
     <div class="pcap-table-wrap">
       <table class="packet-table">
+        <colgroup>
+          <col class="packet-col-number" />
+          <col class="packet-col-time" />
+          <col class="packet-col-address" />
+          <col class="packet-col-address" />
+          <col class="packet-col-protocol" />
+          <col class="packet-col-length" />
+          <col />
+        </colgroup>
         <thead>
           <tr>
             <th>No.</th>
@@ -145,6 +173,12 @@
       </table>
     </div>
 
+    <button
+      class="pane-resize pane-resize-row"
+      aria-label="Resize packet details"
+      onmousedown={(event) => { resizing = 'detail'; event.preventDefault(); }}
+    ></button>
+
     <div class="pcap-detail-pane">
       <div class="packet-tree">
         {#if selectedPkt && selectedPkt.raw}
@@ -178,6 +212,11 @@
           <div class="packet-node text-[var(--color-text-dim)]">No packets captured yet</div>
         {/if}
       </div>
+      <button
+        class="pane-resize pane-resize-column"
+        aria-label="Resize hex pane"
+        onmousedown={(event) => { resizing = 'hex'; event.preventDefault(); }}
+      ></button>
       <div class="hex-pane">
         {#if selectedPkt}
           <pre class="font-mono text-[11px] text-[var(--color-green)] leading-relaxed whitespace-pre">{hexDump(selectedPkt.path)}</pre>
@@ -188,3 +227,5 @@
     </div>
   </div>
 </div>
+
+<svelte:window onmousemove={resizePane} onmouseup={() => resizing = null} />

@@ -964,6 +964,15 @@ button {
   border-bottom: 1px solid var(--border);
 }
 
+.pcap-toolbar {
+  display: grid;
+  grid-template-columns: auto minmax(180px, 240px) minmax(200px, 1fr) auto auto;
+}
+
+.pcap-toolbar .device-field {
+  width: 100%;
+}
+
 .field {
   height: 30px;
   min-width: 0;
@@ -981,9 +990,10 @@ button {
 }
 
 .pcap-workspace {
+  flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-rows: minmax(0, 1fr) 220px;
+  grid-template-rows: minmax(0, 1fr) 8px var(--detail-height, 220px);
 }
 
 .pcap-table-wrap {
@@ -998,11 +1008,18 @@ button {
   font-size: 11px;
 }
 
+.packet-col-number { width: 56px; }
+.packet-col-time { width: 112px; }
+.packet-col-address { width: 19%; }
+.packet-col-protocol { width: 84px; }
+.packet-col-length { width: 72px; }
+
 .packet-table th {
   position: sticky;
   top: 0;
   z-index: 2;
-  padding: 6px 10px;
+  height: 28px;
+  padding: 0 var(--space-2);
   background: var(--panel-raised);
   border-bottom: 1px solid var(--border);
   color: var(--text-muted);
@@ -1012,7 +1029,8 @@ button {
 }
 
 .packet-table td {
-  padding: 4px 10px;
+  height: 28px;
+  padding: 0 var(--space-2);
   border-bottom: 1px solid var(--border-soft);
   white-space: nowrap;
 }
@@ -1038,7 +1056,7 @@ button {
 
 .pcap-detail-pane {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 380px;
+  grid-template-columns: minmax(0, 1fr) 8px minmax(280px, var(--hex-width, 380px));
   min-height: 0;
   border-top: 1px solid var(--border);
 }
@@ -1053,7 +1071,40 @@ button {
 }
 
 .hex-pane {
-  border-left: 1px solid var(--border);
+  border-left: 0;
+}
+
+.pane-resize {
+  position: relative;
+  border: 0;
+  background: transparent;
+}
+
+.pane-resize::after {
+  position: absolute;
+  content: '';
+  background: var(--border);
+}
+
+.pane-resize:hover::after,
+.pane-resize:focus-visible::after {
+  background: var(--blue);
+}
+
+.pane-resize-row {
+  cursor: row-resize;
+}
+
+.pane-resize-row::after {
+  inset: 3px 0;
+}
+
+.pane-resize-column {
+  cursor: col-resize;
+}
+
+.pane-resize-column::after {
+  inset: 0 3px;
 }
 
 .packet-node {
@@ -1484,6 +1535,27 @@ button {
 
   .pcap-detail-pane {
     grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .pcap-toolbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "device count"
+      "filter action";
+  }
+
+  .pcap-toolbar .eyebrow {
+    display: none;
+  }
+
+  .pcap-toolbar .device-field { grid-area: device; }
+  .pcap-toolbar .bpf-field { grid-area: filter; }
+  .pcap-toolbar .count { grid-area: count; }
+  .pcap-toolbar .btn { grid-area: action; }
+
+  .pcap-detail-pane .pane-resize-column {
+    display: none;
   }
 }
 
