@@ -1153,22 +1153,27 @@ button {
 .metric-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  padding: 12px;
+  gap: var(--space-2);
+  padding: var(--space-3);
 }
 
 .metric-card {
+  min-height: 76px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
-  padding: 14px;
+  padding: var(--space-3);
   text-align: center;
 }
 
 .metric-value {
   font-family: var(--mono);
-  font-size: 28px;
-  font-weight: 800;
+  font-size: 24px;
+  font-weight: 700;
   line-height: 1;
 }
 
@@ -1194,12 +1199,21 @@ button {
 .dns-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 8px;
-  padding: 0 12px;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
 }
 
 .section-label {
-  padding: 12px 12px 7px;
+  padding: var(--space-3) var(--space-3) var(--space-2);
+}
+
+.tunnel-title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .inline-meta {
@@ -1251,21 +1265,46 @@ button {
 
 .connection-list {
   display: grid;
-  gap: 5px;
-  padding: 0 12px;
+  gap: var(--space-1);
+  padding: 0 var(--space-3);
 }
 
 .connection-row {
   display: grid;
-  grid-template-columns: 140px 160px 1fr 80px 90px;
+  grid-template-columns: minmax(120px, 1fr) minmax(140px, 1.2fr) 56px 80px minmax(90px, 0.8fr);
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
+  gap: var(--space-2);
+  padding: var(--space-2);
   border: 1px solid var(--border-soft);
   border-radius: 4px;
   background: var(--panel);
   font-family: var(--mono);
   font-size: 11px;
+}
+
+.connection-source,
+.connection-destination,
+.connection-transfer,
+.connection-tunnel {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connection-transfer,
+.connection-tunnel {
+  text-align: right;
+}
+
+.connection-transfer {
+  color: var(--text-dim);
+}
+
+.connection-tunnel {
+  color: var(--green);
+  font-size: 10px;
 }
 
 .connection-row:hover {
@@ -1528,8 +1567,7 @@ button {
   }
 
   .overview-grid,
-  .split,
-  .metric-grid {
+  .split {
     grid-template-columns: 1fr;
   }
 
@@ -1556,6 +1594,51 @@ button {
 
   .pcap-detail-pane .pane-resize-column {
     display: none;
+  }
+}
+
+@media (max-width: 1100px) {
+  .metric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .connection-row {
+    grid-template-columns: minmax(120px, 1fr) minmax(140px, 1.2fr) 56px 72px;
+  }
+
+  .connection-tunnel {
+    grid-column: 1 / -1;
+    text-align: left;
+    white-space: normal;
+  }
+}
+
+@media (max-width: 620px) {
+  .metric-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .connection-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .connection-source,
+  .connection-destination,
+  .connection-tunnel {
+    grid-column: 1 / -1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .connection-transfer {
+    grid-column: 1;
+    grid-row: 3;
+    text-align: left;
+  }
+
+  .connection-protocol {
+    grid-column: 2;
+    grid-row: 3;
   }
 }
 

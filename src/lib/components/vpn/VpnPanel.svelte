@@ -55,7 +55,7 @@
         {#each status.interfaces as iface}
           <div class="card">
             <div class="flex justify-between items-center mb-2">
-              <span class="font-semibold text-xs">🔒 {iface.protocol} — {iface.name}</span>
+              <span class="tunnel-title">{iface.protocol} · {iface.name}</span>
               <span class="pill" class:success={iface.status === 'Active'} class:muted={iface.status !== 'Active'}>
                 {iface.status}
               </span>
@@ -80,11 +80,11 @@
       <div class="connection-list">
         {#each status.connections as conn}
           <div class="connection-row" class:warning={!!conn.tunnel.includes('⚠')}>
-            <span class="font-mono">{conn.source}</span>
-            <span class="font-mono">{conn.destination}</span>
-            <span class="pill {conn.protocol === 'TCP' ? 'success' : ''}">{conn.protocol}</span>
-            <span class="font-mono text-right text-[var(--color-text-dim)]">{conn.transferred}</span>
-            <span class="text-right text-[10px] text-[var(--color-green)]">{conn.tunnel}</span>
+            <span class="connection-source">{conn.source}</span>
+            <span class="connection-destination">{conn.destination}</span>
+            <span class="pill connection-protocol" class:success={conn.protocol === 'TCP'}>{conn.protocol}</span>
+            <span class="connection-transfer">{conn.transferred}</span>
+            <span class="connection-tunnel">{conn.tunnel.replace('⚠', '').trim()}</span>
           </div>
         {/each}
       </div>
@@ -102,7 +102,7 @@
         {#each status.dns as entry}
           <div class="dns-card" class:danger={entry.leaked}>
             <div class="font-mono">{entry.domain} → {entry.resolved}</div>
-            <span>{entry.leaked ? '⚠ Leaked via ' + entry.via : '✓ via ' + entry.via}</span>
+            <span>{entry.leaked ? 'Leaked via ' + entry.via : 'via ' + entry.via}</span>
           </div>
         {/each}
       </div>
