@@ -77,14 +77,13 @@
   <div class="statusbar-left">
     <span class="live-dot" style="background:{dotColor}"></span>
     <span class="font-medium" style="color:{dotColor}">{statusText}</span>
-    <span>|</span>
+    <span class="statusbar-separator" aria-hidden="true"></span>
     <span>{countStr}</span>
-    <span>|</span>
-    <span>↑ {upStr} ↓ {downStr}</span>
   </div>
   <div class="statusbar-right">
     {#if dropped > 0}
       <span class="status warn">⚠ {dropped} dropped</span>
     {/if}
+    <span class="statusbar-transfer">↑ {upStr} ↓ {downStr}</span>
   </div>
 </div>

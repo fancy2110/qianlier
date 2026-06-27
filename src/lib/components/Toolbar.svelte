@@ -13,11 +13,21 @@
 
   let currentMode = $state<NetworkMode>(serviceStore.getState().currentMode);
   let isRunning = $state(serviceStore.getState().isRunning);
+  let status = $state(serviceStore.getState().status);
   let endpoint = $derived(modes.find((mode) => mode.key === currentMode)?.endpoint || '');
+  let isTransitioning = $derived(status === 'Starting' || status === 'Stopping');
+  let actionLabel = $derived.by(() => {
+    if (status === 'Starting') return 'Starting';
+    if (status === 'Stopping') return 'Stopping';
+    if (status === 'Failed') return 'Retry';
+    if (isRunning) return 'Stop';
+    return currentMode === 'pcap' ? 'PCAP Panel' : 'Start';
+  });
 
   onMount(() => serviceStore.subscribe((state) => {
     currentMode = state.currentMode;
     isRunning = state.isRunning;
+    status = state.status;
   }));
 
   function selectMode(mode: NetworkMode) {
@@ -26,6 +36,7 @@
   }
 
   function toggleRunning() {
+    if (isTransitioning) return;
     if (isRunning) {
       serviceStore.getState().stop();
     } else if (currentMode === 'pcap') {
@@ -52,19 +63,25 @@
 
   <div class="status-pill">
     <span class="live-dot" class:idle={!isRunning}></span>
-    <span>{endpoint}</span>
+    <span class="status-endpoint">{endpoint}</span>
   </div>
   <div class="toolbar-spacer"></div>
   <div class="toolbar-actions">
     <button
       class="btn"
       class:primary={!isRunning}
-      class:disabled={currentMode === 'pcap' && !isRunning}
+      disabled={isTransitioning || (currentMode === 'pcap' && !isRunning)}
       onclick={toggleRunning}
       title={currentMode === 'pcap' && !isRunning ? 'Select device in PCAP panel first' : ''}
     >
-      {isRunning ? '● Running' : currentMode === 'pcap' ? '▶ PCAP Panel' : '▶ Start'}
+      {#if status === 'Starting' || status === 'Stopping'}
+        <span aria-hidden="true">…</span>
+      {:else if isRunning}
+        <span aria-hidden="true">■</span>
+      {:else}
+        <span aria-hidden="true">▶</span>
+      {/if}
+      {actionLabel}
     </button>
-    <button class="btn" onclick={() => serviceStore.getState().stop()}>Ⅱ Pause</button>
   </div>
 </div>

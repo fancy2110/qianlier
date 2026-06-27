@@ -26,6 +26,18 @@
 
 :root {
   color-scheme: dark;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --control-compact: 24px;
+  --control-default: 28px;
+  --control-large: 32px;
+  --titlebar-height: 38px;
+  --toolbar-height: 40px;
+  --statusbar-height: 24px;
   --window-bg: #17191d;
   --panel: #202329;
   --panel-raised: #262a31;
@@ -121,8 +133,9 @@ button {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  height: 38px;
-  padding: 0 12px;
+  height: var(--titlebar-height);
+  flex: 0 0 var(--titlebar-height);
+  padding: 0 var(--space-3);
   padding-left: 80px;
   border-bottom: 1px solid var(--border);
   user-select: none;
@@ -131,7 +144,7 @@ button {
 
 .title-actions {
   display: flex;
-  gap: 6px;
+  gap: var(--space-1);
 }
 
 .icon-button,
@@ -145,14 +158,14 @@ button {
 }
 
 .icon-button {
-  width: 28px;
-  height: 26px;
-  font-size: 15px;
+  width: var(--control-default);
+  height: var(--control-default);
+  font-size: 14px;
 }
 
 .small-icon-button {
-  width: 24px;
-  height: 22px;
+  width: var(--control-compact);
+  height: var(--control-compact);
   font-size: 13px;
 }
 
@@ -165,15 +178,17 @@ button {
 .toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 12px;
+  height: var(--toolbar-height);
+  flex: 0 0 var(--toolbar-height);
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
   border-bottom: 1px solid var(--border);
   min-width: 0;
 }
 
 .toolbar-actions {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .toolbar-spacer {
@@ -182,15 +197,22 @@ button {
 }
 
 .status-pill {
-  height: 28px;
+  height: var(--control-default);
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 10px;
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
   border: 1px solid var(--border-soft);
   border-radius: var(--radius);
   background: var(--panel-raised);
   white-space: nowrap;
+}
+
+.status-endpoint {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .live-dot {
@@ -208,7 +230,7 @@ button {
 }
 
 .segmented {
-  height: 30px;
+  height: var(--control-default);
   display: inline-flex;
   align-items: center;
   padding: 2px;
@@ -218,9 +240,9 @@ button {
 }
 
 .segment {
-  height: 24px;
-  min-width: 56px;
-  padding: 0 10px;
+  height: calc(var(--control-default) - 4px);
+  min-width: 52px;
+  padding: 0 var(--space-2);
   border: 0;
   border-radius: 4px;
   background: transparent;
@@ -239,12 +261,12 @@ button {
 }
 
 .btn {
-  height: 28px;
+  height: var(--control-default);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 0 10px;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-raised);
@@ -255,6 +277,12 @@ button {
 
 .btn:hover {
   background: var(--panel-soft);
+}
+
+.btn:disabled,
+.btn.disabled {
+  cursor: default;
+  opacity: 0.55;
 }
 
 .btn.primary {
@@ -275,9 +303,9 @@ button {
 }
 
 .btn-sm {
-  height: 22px;
+  height: var(--control-compact);
   font-size: 11px;
-  padding: 0 7px;
+  padding: 0 var(--space-2);
 }
 
 .workspace {
@@ -1234,11 +1262,13 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 0 10px;
+  height: var(--statusbar-height);
+  flex: 0 0 var(--statusbar-height);
+  gap: var(--space-3);
+  padding: 0 var(--space-2);
   border-top: 1px solid var(--border);
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11px;
   white-space: nowrap;
 }
 
@@ -1246,7 +1276,23 @@ button {
 .statusbar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
+}
+
+.statusbar-separator {
+  width: 1px;
+  height: 12px;
+  background: var(--border);
+}
+
+@media (max-width: 760px) {
+  .status-endpoint {
+    max-width: 120px;
+  }
+
+  .statusbar-transfer {
+    display: none;
+  }
 }
 
 @media (max-width: 920px) {
