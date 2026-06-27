@@ -1,0 +1,47 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const css = readFileSync(resolve(root, 'src/app.css'), 'utf8');
+const proxyPanel = readFileSync(resolve(root, 'src/lib/components/proxy/ProxyPanel.svelte'), 'utf8');
+const pcapPanel = readFileSync(resolve(root, 'src/lib/components/pcap/PcapPanel.svelte'), 'utf8');
+const settingsPage = readFileSync(resolve(root, 'src/lib/components/SettingsPage.svelte'), 'utf8');
+
+const failures = [];
+
+function requireMatch(name, source, pattern) {
+  if (!pattern.test(source)) failures.push(name);
+}
+
+function rejectMatch(name, source, pattern) {
+  if (pattern.test(source)) failures.push(name);
+}
+
+requireMatch('title bar height token is 38px', css, /--titlebar-height:\s*38px/);
+requireMatch('toolbar height token is 40px', css, /--toolbar-height:\s*40px/);
+requireMatch('status bar height token is 24px', css, /--statusbar-height:\s*24px/);
+requireMatch('default control token is 28px', css, /--control-default:\s*28px/);
+requireMatch('compact control token is 24px', css, /--control-compact:\s*24px/);
+
+requireMatch('Proxy has a 719px single-pane breakpoint', css, /@media\s*\(max-width:\s*719px\)/);
+requireMatch('Proxy narrow mode hides the inactive sidebar', css, /\.workspace\.detail-open\s+\.sidebar\s*{[^}]*display:\s*none/s);
+requireMatch('Proxy splitter uses an 8px grid track', css, /grid-template-columns:\s*auto\s+8px\s+minmax\(0,\s*1fr\)/);
+requireMatch('Proxy persists the sidebar width', proxyPanel, /qianlier-sidebar-width/);
+
+requireMatch('PCAP workspace grows inside its panel', css, /\.pcap-workspace\s*{[^}]*flex:\s*1/s);
+requireMatch('PCAP workspace reserves an adjustable detail row', css, /grid-template-rows:\s*minmax\(0,\s*1fr\)\s+8px\s+var\(--detail-height/);
+requireMatch('PCAP exposes both resize handles', pcapPanel, /pane-resize-row[\s\S]*pane-resize-column/);
+
+requireMatch('Settings has a compact navigation control', settingsPage, /settings-section-select/);
+requireMatch('Settings switches to one column at 640px', css, /@media\s*\(max-width:\s*640px\)[\s\S]*\.settings-body\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+
+rejectMatch('detail components must not use viewport-derived 220px heights', `${css}\n${settingsPage}`, /calc\(100vh\s*-\s*220px\)/);
+
+if (failures.length > 0) {
+  console.error('UI layout contract failed:');
+  for (const failure of failures) console.error(`- ${failure}`);
+  process.exitCode = 1;
+} else {
+  console.log('UI layout contract passed (15 checks).');
+}
