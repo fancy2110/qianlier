@@ -29,6 +29,11 @@ PROXY="http://127.0.0.1:${HTTP_PORT}"
 PASS=0
 FAIL=0
 SKIP=0
+JSON_BODY_PASS=0
+XML_BODY_PASS=0
+IMAGE_BODY_PASS=0
+TEXT_BODY_PASS=0
+BINARY_BODY_PASS=0
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/qianlier-proxy.XXXXXX")
 
 RED='\033[31m'
@@ -78,6 +83,8 @@ check_body_sample() {
     local url="$2"
     local expected_type="$3"
     local key="$4"
+    local format="$5"
+    local validator="${6:-nonempty}"
     local headers="${TMP_DIR}/${key}.headers"
     local body="${TMP_DIR}/${key}.body"
     local code
@@ -94,12 +101,45 @@ check_body_sample() {
         body_size=$(wc -c < "${body}" | tr -d ' ')
     fi
 
-    if is_expected_http_code "${code}" && [[ "${content_type}" == "${expected_type}"* ]] && [ "${body_size}" -gt 0 ]; then
+    local body_valid=1
+    case "${validator}" in
+        json) LC_ALL=C grep -aEq '^[[:space:]]*[\{\[]' "${body}" 2>/dev/null || body_valid=0 ;;
+        xml) LC_ALL=C grep -aEq '^[[:space:]]*<([?]xml|[[:alpha:]_])' "${body}" 2>/dev/null || body_valid=0 ;;
+        png) [ "$(od -An -tx1 -N8 "${body}" 2>/dev/null | tr -d ' \n')" = "89504e470d0a1a0a" ] || body_valid=0 ;;
+        svg) LC_ALL=C grep -aEq '<svg([[:space:]>])' "${body}" 2>/dev/null || body_valid=0 ;;
+        pdf) [ "$(LC_ALL=C head -c 5 "${body}" 2>/dev/null)" = "%PDF-" ] || body_valid=0 ;;
+    esac
+
+    if is_expected_http_code "${code}" && [[ "${content_type}" == "${expected_type}"* ]] && [ "${body_size}" -gt 0 ] && [ "${body_valid}" -eq 1 ]; then
         result 0 "${label} → ${code}, ${content_type}, ${body_size} bytes"
-    elif [ "${code}" -ge 500 ] 2>/dev/null && [ "${code}" -lt 600 ] 2>/dev/null; then
-        result 2 "${label} → upstream ${code}，目标站点不可用"
+        case "${format}" in
+            json) JSON_BODY_PASS=$((JSON_BODY_PASS + 1)) ;;
+            xml) XML_BODY_PASS=$((XML_BODY_PASS + 1)) ;;
+            image) IMAGE_BODY_PASS=$((IMAGE_BODY_PASS + 1)) ;;
+            text) TEXT_BODY_PASS=$((TEXT_BODY_PASS + 1)) ;;
+            binary) BINARY_BODY_PASS=$((BINARY_BODY_PASS + 1)) ;;
+        esac
     else
-        result 1 "${label} → code=${code}, type=${content_type:-missing}, body=${body_size} bytes"
+        local direct_result direct_code direct_type
+        direct_result=$(curl -sS -L --noproxy '*' -o /dev/null -w "%{http_code}|%{content_type}" \
+            --connect-timeout 5 --max-time 15 "${url}") || direct_result="000|"
+        direct_code="${direct_result%%|*}"
+        direct_type="${direct_result#*|}"
+        if ! is_expected_http_code "${direct_code}" || [[ "${direct_type}" != "${expected_type}"* ]]; then
+            result 2 "${label} → upstream direct=${direct_code}, type=${direct_type:-missing}，目标站点不可用"
+        else
+            result 1 "${label} → code=${code}, type=${content_type:-missing}, body=${body_size} bytes, format=${body_valid}"
+        fi
+    fi
+}
+
+require_body_coverage() {
+    local format="$1"
+    local count="$2"
+    if [ "${count}" -gt 0 ]; then
+        result 0 "${format} 格式覆盖 → ${count} 个站点验证通过"
+    else
+        result 1 "${format} 格式覆盖不足 → 没有可用样本通过代理验证"
     fi
 }
 
@@ -208,11 +248,37 @@ fi
 # ─── Level 4: 多格式响应体 ───
 printf "\n%b=== Level 4: 多格式响应体与 MIME 验证 ===%b\n" "${YELLOW}" "${NC}"
 
-check_body_sample "JSON body" "https://httpbingo.org/json" "application/json" "json"
-check_body_sample "XML body" "https://httpbingo.org/xml" "application/xml" "xml"
-check_body_sample "Image body" "https://httpbingo.org/image/png" "image/png" "image"
-check_body_sample "Text body" "https://httpbingo.org/robots.txt" "text/plain" "text"
-check_body_sample "Binary body" "https://httpbingo.org/bytes/64?seed=42" "application/octet-stream" "binary"
+printf "  %bJSON samples%b\n" "${BLUE}" "${NC}"
+check_body_sample "HTTPBingo JSON" "https://httpbingo.org/json" "application/json" "json-httpbingo" "json" "json"
+check_body_sample "Postman Echo JSON" "https://postman-echo.com/get?source=qianlier" "application/json" "json-postman" "json" "json"
+check_body_sample "JSONPlaceholder JSON" "https://jsonplaceholder.typicode.com/todos/1" "application/json" "json-placeholder" "json" "json"
+
+printf "  %bXML samples%b\n" "${BLUE}" "${NC}"
+check_body_sample "HTTPBingo XML" "https://httpbingo.org/xml" "application/xml" "xml-httpbingo" "xml" "xml"
+check_body_sample "W3C XML Schema" "https://www.w3.org/2001/XMLSchema.xsd" "application/xml" "xml-w3c" "xml" "xml"
+check_body_sample "W3Schools XML" "https://www.w3schools.com/xml/note.xml" "text/xml" "xml-w3schools" "xml" "xml"
+
+printf "  %bImage samples%b\n" "${BLUE}" "${NC}"
+check_body_sample "HTTPBingo PNG" "https://httpbingo.org/image/png" "image/png" "image-httpbingo" "image" "png"
+check_body_sample "DummyImage PNG" "https://dummyimage.com/96x64/4f8cff/ffffff.png&text=Qianlier" "image/png" "image-dummy" "image" "png"
+check_body_sample "Rust logo SVG" "https://rust-lang.org/static/images/rust-logo-blk.svg" "image/svg+xml" "image-rust" "image" "svg"
+
+printf "  %bText samples%b\n" "${BLUE}" "${NC}"
+check_body_sample "HTTPBingo text" "https://httpbingo.org/robots.txt" "text/plain" "text-httpbingo" "text"
+check_body_sample "Rust README text" "https://raw.githubusercontent.com/rust-lang/rust/master/README.md" "text/plain" "text-github" "text"
+check_body_sample "IETF robots text" "https://www.ietf.org/robots.txt" "text/plain" "text-ietf" "text"
+
+printf "  %bBinary samples%b\n" "${BLUE}" "${NC}"
+check_body_sample "HTTPBingo octet-stream" "https://httpbingo.org/bytes/64?seed=42" "application/octet-stream" "binary-httpbingo" "binary"
+check_body_sample "Cloudflare octet-stream" "https://speed.cloudflare.com/__down?bytes=256" "application/octet-stream" "binary-cloudflare" "binary"
+check_body_sample "W3C PDF binary" "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf" "application/pdf" "binary-pdf" "binary" "pdf"
+
+printf "  %bRequired format coverage%b\n" "${BLUE}" "${NC}"
+require_body_coverage "JSON" "${JSON_BODY_PASS}"
+require_body_coverage "XML" "${XML_BODY_PASS}"
+require_body_coverage "Image" "${IMAGE_BODY_PASS}"
+require_body_coverage "Text" "${TEXT_BODY_PASS}"
+require_body_coverage "Binary" "${BINARY_BODY_PASS}"
 
 # ─── Level 5: 端到端验证 ───
 printf "\n%b=== Level 5: 端到端请求详情 ===%b\n" "${YELLOW}" "${NC}"
