@@ -496,18 +496,27 @@ button {
 
 .record-row {
   width: 100%;
-  min-height: 48px;
+  height: 52px;
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr) 78px;
+  grid-template-columns: 40px minmax(0, 1fr) 56px;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
+  gap: var(--space-2);
+  padding: 4px var(--space-2);
   border: 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.035);
   background: transparent;
   color: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.record-row.compact {
+  height: 44px;
+}
+
+.record-row:focus-visible {
+  outline: 1px solid var(--blue);
+  outline-offset: -1px;
 }
 
 .record-row:hover {
@@ -527,7 +536,7 @@ button {
 .method,
 .protocol,
 .appmark {
-  height: 22px;
+  height: 20px;
   display: inline-grid;
   place-items: center;
   border-radius: 4px;
@@ -571,7 +580,16 @@ button {
   gap: 2px;
 }
 
+.record-primary {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+}
+
 .host {
+  min-width: 0;
+  max-width: 52%;
   overflow: hidden;
   color: var(--text);
   font-weight: 650;
@@ -580,6 +598,8 @@ button {
 }
 
 .path {
+  min-width: 0;
+  flex: 1;
   overflow: hidden;
   color: var(--text-muted);
   font-family: var(--mono);
@@ -589,6 +609,7 @@ button {
 }
 
 .record-extra {
+  align-items: center;
   display: flex;
   gap: 5px;
   min-width: 0;
@@ -636,6 +657,7 @@ button {
   font-family: var(--mono);
   font-size: 10px;
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .tree-group {
@@ -690,7 +712,7 @@ button {
 
 .tree-children .record-row {
   padding-left: 22px;
-  min-height: 42px;
+  height: 44px;
 }
 
 .detail {
@@ -705,8 +727,9 @@ button {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
+  height: 40px;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
@@ -727,8 +750,22 @@ button {
   white-space: nowrap;
 }
 
+.request-summary,
+.request-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 0 0 auto;
+}
+
+.request-summary {
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--border);
+}
+
 .lock {
-  font-size: 12px;
+  color: var(--green);
+  font-size: 8px;
   line-height: 1;
 }
 

@@ -72,17 +72,21 @@
     <button class="small-icon-button mobile-back" aria-label="Back to sessions" title="Back to sessions" onclick={onback}>‹</button>
     <span class="method {method.toLowerCase()}">{method}</span>
     <span class="url">{title}{path}</span>
-    {#if sc}
-      <span class="status s{Math.floor(sc / 100)}">{sc} OK</span>
-    {/if}
-    {#if tls}
-      <span class="lock">🔒</span>
-    {/if}
-    {#if duration}
-      <span class="duration">{duration}ms</span>
-    {/if}
-    <button class="btn" onclick={handleCopyCurl}>⌘ cURL</button>
-    <button class="btn" onclick={handleReplay}>↺ Replay</button>
+    <span class="request-summary">
+      {#if sc}
+        <span class="status s{Math.floor(sc / 100)}">{sc}</span>
+      {/if}
+      {#if tls}
+        <span class="lock" aria-label="TLS secured" title="TLS secured">●</span>
+      {/if}
+      {#if duration}
+        <span class="duration">{duration}ms</span>
+      {/if}
+    </span>
+    <span class="request-actions">
+      <button class="small-icon-button" aria-label="Copy as cURL" title="Copy as cURL" onclick={handleCopyCurl}>⧉</button>
+      <button class="small-icon-button" aria-label="Replay request" title="Replay request" onclick={handleReplay}>↻</button>
+    </span>
   </div>
 {/if}
 

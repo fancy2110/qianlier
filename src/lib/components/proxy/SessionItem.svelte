@@ -33,6 +33,7 @@
 
 <button
   class="record-row"
+  class:compact={hideHost}
   class:selected={selected}
   class:diff-selected={diffSelected}
   onclick={(e) => onclick?.(e)}
@@ -40,14 +41,16 @@
 >
   <span class="method {method.toLowerCase()}">{method === 'DELETE' ? 'DEL' : method}</span>
   <span class="record-main">
-    {#if !hideHost}
-      <span class="host">{record.host}</span>
-    {/if}
-    <span class="path">{path}</span>
-    {#if record.graphqlOperation}
-      <span class="gql-badge">GQL</span>
-    {/if}
+    <span class="record-primary">
+      {#if !hideHost}
+        <span class="host">{record.host}</span>
+      {/if}
+      <span class="path">{path}</span>
+    </span>
     <span class="record-extra">
+      {#if record.graphqlOperation}
+        <span class="gql-badge">GQL</span>
+      {/if}
       <span>{record.tlsEnabled ? 'TLS' : 'Plain'}</span>
       <span>{record.protocol}</span>
       <span>{size ? formatSize(size) : '0 B'}</span>
