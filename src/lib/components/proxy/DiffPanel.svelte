@@ -90,13 +90,13 @@
     return result;
   }
 
-  function objectDiff(a: Record<string, string>, b: Record<string, string>): DiffLine[] {
+  function objectDiff(a: Record<string, string[]>, b: Record<string, string[]>): DiffLine[] {
     const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
     const sorted = Array.from(keys).sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase()));
     const lines: string[] = [];
     for (const k of sorted) {
-      const va = a[k];
-      const vb = b[k];
+      const va = a[k]?.join('\n');
+      const vb = b[k]?.join('\n');
       if (va !== undefined && vb !== undefined) {
         if (va === vb) { lines.push(`${k}: ${va}`); }
         else { lines.push(`-${k}: ${va}`); lines.push(`+${k}: ${vb}`); }

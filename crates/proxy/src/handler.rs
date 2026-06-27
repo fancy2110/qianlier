@@ -112,6 +112,27 @@ impl HttpMessageHandler {
         if req.method() == http::Method::CONNECT {
             return self.handle_connect(req, client_addr, server_addr).await;
         }
+        self.handle_http_request(req, client_addr, server_addr, tls_enabled)
+            .await
+    }
+
+    pub(crate) async fn handle_decrypted_request(
+        &self,
+        req: Request<Incoming>,
+        client_addr: SocketAddr,
+        server_addr: SocketAddr,
+    ) -> ProxyResult<Response<ResponseBody>> {
+        self.handle_http_request(req, client_addr, server_addr, true)
+            .await
+    }
+
+    async fn handle_http_request(
+        &self,
+        req: Request<Incoming>,
+        client_addr: SocketAddr,
+        server_addr: SocketAddr,
+        tls_enabled: bool,
+    ) -> ProxyResult<Response<ResponseBody>> {
         let request_record = RequestRecord::from_request(&req);
         let mut traffic_record = TrafficRecord::new(request_record, client_addr, server_addr);
         traffic_record.set_tls_info(tls_enabled, None);
@@ -182,6 +203,7 @@ impl HttpMessageHandler {
                 server_addr,
                 cert_cache.clone(),
                 self.traffic_sender.clone(),
+                Arc::new(self.clone_handler()),
             )
             .await;
 
@@ -424,6 +446,13 @@ impl HttpMessageHandler {
             apply_no_caching(&method_str, &mut headers);
         }
 
+        if self.config.capture_body {
+            headers.insert(
+                http::header::ACCEPT_ENCODING,
+                http::HeaderValue::from_static("identity"),
+            );
+        }
+
         for (name, value) in headers.iter() {
             if !is_hop_by_hop_header(name.as_str()) {
                 forward_req = forward_req.header(name, value);
@@ -556,36 +585,10 @@ impl HttpMessageHandler {
     fn build_target_uri(
         &self,
         original_uri: &Uri,
-        _tls_enabled: bool,
+        tls_enabled: bool,
         host_header: Option<&str>,
     ) -> ProxyResult<Uri> {
-        let uri_str = original_uri.to_string();
-
-        if uri_str.starts_with("http://") || uri_str.starts_with("https://") {
-            return Ok(original_uri.clone());
-        }
-
-        let host = original_uri
-            .host()
-            .or_else(|| host_header.and_then(|h| h.split(':').next()))
-            .ok_or_else(|| ProxyError::InvalidUri("Missing host in URI".to_string()))?;
-
-        let scheme = original_uri.scheme_str().unwrap_or("http");
-        let port = original_uri.port_u16();
-        let path_and_query = original_uri
-            .path_and_query()
-            .map(|pq| pq.as_str())
-            .unwrap_or("/");
-
-        let uri_string = if let Some(port) = port {
-            format!("{}://{}:{}{}", scheme, host, port, path_and_query)
-        } else {
-            format!("{}://{}{}", scheme, host, path_and_query)
-        };
-
-        uri_string
-            .parse::<Uri>()
-            .map_err(|e| ProxyError::InvalidUri(e.to_string()))
+        resolve_target_uri(original_uri, tls_enabled, host_header)
     }
 
     async fn capture_request_body(
@@ -686,6 +689,35 @@ impl HttpMessageHandler {
                     .expect("building error response should not fail")
             })
     }
+}
+
+fn resolve_target_uri(
+    original_uri: &Uri,
+    tls_enabled: bool,
+    host_header: Option<&str>,
+) -> ProxyResult<Uri> {
+    let uri_str = original_uri.to_string();
+
+    if uri_str.starts_with("http://") || uri_str.starts_with("https://") {
+        return Ok(original_uri.clone());
+    }
+
+    let authority = original_uri
+        .authority()
+        .map(|value| value.as_str())
+        .or(host_header)
+        .ok_or_else(|| ProxyError::InvalidUri("Missing host in URI".to_string()))?;
+    let scheme = original_uri
+        .scheme_str()
+        .unwrap_or(if tls_enabled { "https" } else { "http" });
+    let path_and_query = original_uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/");
+
+    format!("{}://{}{}", scheme, authority, path_and_query)
+        .parse::<Uri>()
+        .map_err(|e| ProxyError::InvalidUri(e.to_string()))
 }
 
 fn is_hop_by_hop_header(name: &str) -> bool {
@@ -818,5 +850,15 @@ mod tests {
         assert!(is_hop_by_hop_header("Transfer-Encoding"));
         assert!(!is_hop_by_hop_header("Content-Type"));
         assert!(!is_hop_by_hop_header("Host"));
+    }
+
+    #[test]
+    fn test_resolve_target_uri_uses_tls_and_preserves_port() {
+        let uri: Uri = "/api/items?q=1".parse().expect("origin-form URI");
+
+        let target =
+            resolve_target_uri(&uri, true, Some("127.0.0.1:9443")).expect("resolve HTTPS target");
+
+        assert_eq!(target, "https://127.0.0.1:9443/api/items?q=1");
     }
 }

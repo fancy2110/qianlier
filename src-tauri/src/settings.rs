@@ -132,7 +132,7 @@ impl Default for DaoSettings {
             static_file_root: ".".to_string(),
             default_internet_proxy_enabled: false,
             network_mode: NetworkMode::Pcap,
-            ssl_proxying_enabled: false,
+            ssl_proxying_enabled: true,
             ssl_proxying_hosts: Vec::new(),
             breakpoints_enabled: false,
             throttle_enabled: false,

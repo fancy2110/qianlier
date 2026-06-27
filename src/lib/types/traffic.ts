@@ -86,7 +86,7 @@ export interface RequestRecord {
   host: string | null;
   path: string;
   query: string | null;
-  headers: Record<string, string>;
+  headers: Record<string, string[]>;
   body: BodyRecord | null;
   content_type: string | null;
   content_length: number | null;
@@ -95,7 +95,7 @@ export interface RequestRecord {
 export interface ResponseRecord {
   status_code: number;
   status_text: string;
-  headers: Record<string, string>;
+  headers: Record<string, string[]>;
   body: BodyRecord | null;
   content_type: string | null;
   content_length: number | null;

@@ -121,11 +121,11 @@
   let reqHeaders = $derived((detail as ProxyTrafficDetail | null)?.request?.headers ?? {});
   let resHeaders = $derived((detail as ProxyTrafficDetail | null)?.response?.headers ?? {});
 
-  let reqCookie = $derived(reqHeaders['cookie'] ?? reqHeaders['Cookie'] ?? '');
-  let setCookie = $derived(resHeaders['set-cookie'] ?? resHeaders['Set-Cookie'] ?? '');
+  let reqCookie = $derived((reqHeaders['cookie'] ?? reqHeaders['Cookie'] ?? []).join('; '));
+  let setCookie = $derived(resHeaders['set-cookie'] ?? resHeaders['Set-Cookie'] ?? []);
 
   let reqCookies = $derived(parseCookieHeader(reqCookie, 'request'));
-  let resCookies = $derived(parseCookieHeader(setCookie, 'response'));
+  let resCookies = $derived(setCookie.flatMap(value => parseCookieHeader(value, 'response')));
 
   let allCookies = $derived([...reqCookies, ...resCookies]);
 

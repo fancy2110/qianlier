@@ -49,12 +49,12 @@
   let filteredKeys = $derived(() => {
     if (!filterRe) return allKeys();
     return allKeys().filter(k => filterRe.test(k)
-      || filterRe.test(reqHeaders[k] ?? '')
-      || filterRe.test(resHeaders[k] ?? ''));
+      || filterRe.test(headerVal(reqHeaders, k))
+      || filterRe.test(headerVal(resHeaders, k)));
   });
 
-  function headerVal(headers: Record<string, string>, key: string): string {
-    return headers[key] ?? '—';
+  function headerVal(headers: Record<string, string[]>, key: string): string {
+    return headers[key]?.join('\n') ?? '—';
   }
 </script>
 

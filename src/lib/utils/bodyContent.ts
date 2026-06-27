@@ -6,21 +6,64 @@ export type BodyContent =
   | null
   | undefined;
 
+function base64Bytes(value: string): Uint8Array {
+  try {
+    const binary = atob(value);
+    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  } catch {
+    return new TextEncoder().encode(value);
+  }
+}
+
+export function bodyContentBytes(content: BodyContent): Uint8Array {
+  if (typeof content === 'string') return new TextEncoder().encode(content);
+  if (!content || typeof content !== 'object') return new Uint8Array();
+
+  if (content.type === 'Text' && typeof content.data === 'string') {
+    return new TextEncoder().encode(content.data);
+  }
+  if (content.type === 'Base64' && typeof content.data === 'string') {
+    return base64Bytes(content.data);
+  }
+  if (content.type === 'Binary' && Array.isArray(content.data)) {
+    return Uint8Array.from(content.data);
+  }
+  if (typeof content.Text === 'string') return new TextEncoder().encode(content.Text);
+  if (typeof content.Base64 === 'string') return base64Bytes(content.Base64);
+  if (Array.isArray(content.Binary)) return Uint8Array.from(content.Binary);
+
+  return new Uint8Array();
+}
+
+function decodedBodyText(bytes: Uint8Array): string {
+  if (bytes.length === 0) return '';
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  const controlCount = Array.from(text).filter((char) => {
+    const code = char.charCodeAt(0);
+    return code < 32 && char !== '\n' && char !== '\r' && char !== '\t';
+  }).length;
+  return controlCount / Math.max(text.length, 1) < 0.05
+    ? text
+    : `[binary body, ${bytes.length} bytes]`;
+}
+
 export function bodyContentText(content: BodyContent): string {
   if (typeof content === 'string') return content;
   if (!content || typeof content !== 'object') return '';
 
   if (content.type === 'Text' && typeof content.data === 'string') return content.data;
-  if (content.type === 'Base64' && typeof content.data === 'string') return content.data;
+  if (content.type === 'Base64' && typeof content.data === 'string') {
+    return decodedBodyText(base64Bytes(content.data));
+  }
   if (content.type === 'Binary' && Array.isArray(content.data)) {
-    return `[binary body, ${content.data.length} bytes]`;
+    return decodedBodyText(Uint8Array.from(content.data));
   }
   if (content.type === 'Empty') return '';
 
   if (typeof content.Text === 'string') return content.Text;
-  if (typeof content.Base64 === 'string') return content.Base64;
+  if (typeof content.Base64 === 'string') return decodedBodyText(base64Bytes(content.Base64));
   if (Array.isArray(content.Binary)) {
-    return `[binary body, ${content.Binary.length} bytes]`;
+    return decodedBodyText(Uint8Array.from(content.Binary));
   }
   if ('Empty' in content) return '';
 
@@ -46,7 +89,7 @@ export function bodyForMode(content: BodyContent, mode: 'pretty' | 'raw' | 'hex'
   const text = mode === 'pretty' ? prettyBody(content) : bodyContentText(content);
   if (mode !== 'hex') return text;
 
-  return Array.from(new TextEncoder().encode(text))
+  return Array.from(bodyContentBytes(content))
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join(' ');
 }

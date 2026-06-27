@@ -1,14 +1,16 @@
 use crate::ca::{CertCache, GeneratedCert};
+use crate::handler::HttpMessageHandler;
 use crate::record::TrafficRecord;
 use crate::websocket::WsFrame;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use hyper::body::Incoming;
+use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use rustls::ServerConfig;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
@@ -20,6 +22,7 @@ pub async fn handle_connect_tunnel(
     server_addr: SocketAddr,
     cert_cache: Arc<CertCache>,
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    handler: Arc<HttpMessageHandler>,
 ) -> Result<Response<http_body_util::Full<Bytes>>, hyper::Error> {
     use http_body_util::Full;
 
@@ -70,6 +73,7 @@ pub async fn handle_connect_tunnel(
                     client_addr,
                     server_addr,
                     traffic_sender,
+                    handler,
                 )
                 .await;
             }
@@ -180,8 +184,8 @@ async fn passthrough_relay<I>(
     }
 }
 
-/// MITM relay: decrypt client TLS, connect to upstream via TLS, relay bytes bidirectionally.
-/// Records the CONNECT event as a TrafficRecord for UI visibility.
+/// MITM relay: decrypt client TLS and serve HTTP over the decrypted stream.
+/// Requests then use the normal handler, including response body capture.
 async fn mitm_relay<I>(
     client_io: I,
     acceptor: TlsAcceptor,
@@ -190,6 +194,7 @@ async fn mitm_relay<I>(
     client_addr: SocketAddr,
     server_addr: SocketAddr,
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    handler: Arc<HttpMessageHandler>,
 ) where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -216,126 +221,30 @@ async fn mitm_relay<I>(
         hostname, client_addr, alpn
     );
 
-    // ── Step 2: Connect to real upstream ──
-    let upstream_addr = format!("{}:{}", hostname, upstream_port);
-    let upstream_tcp = match TcpStream::connect(&upstream_addr).await {
-        Ok(s) => s,
-        Err(e) => {
-            error!("Failed to connect to upstream {}: {}", hostname, e);
-            return;
-        }
-    };
-
-    // Create upstream TLS connector using platform verifier (OS trust store).
-    // The MITM trust boundary is client ↔ proxy; proxy ↔ upstream uses standard TLS.
-    let upstream_tls_config = {
-        let Some(provider) = rustls::crypto::CryptoProvider::get_default().cloned() else {
-            error!("No crypto provider available");
-            return;
-        };
-        let builder = match rustls::ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
-        {
-            Ok(builder) => builder,
-            Err(err) => {
-                error!("Failed to configure upstream TLS versions: {}", err);
-                return;
-            }
-        };
-
-        let mut config = builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(
-                rustls_platform_verifier::Verifier::new(),
-            ))
-            .with_no_client_auth();
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        config
-    };
-
-    let upstream_connector = tokio_rustls::TlsConnector::from(Arc::new(upstream_tls_config));
-    let server_name = match rustls::pki_types::ServerName::try_from(hostname.clone()) {
-        Ok(n) => n,
-        Err(_) => {
-            error!("Invalid hostname for upstream TLS: {}", hostname);
-            return;
-        }
-    };
-
-    let upstream_tls = match upstream_connector.connect(server_name, upstream_tcp).await {
-        Ok(s) => s,
-        Err(e) => {
-            error!("Upstream TLS handshake failed for {}: {}", hostname, e);
-            return;
-        }
-    };
-
-    // ── Step 3: Record CONNECT event ──
+    // Record the CONNECT handshake, then parse decrypted HTTP messages so the
+    // normal handler can capture headers and bodies before forwarding upstream.
     send_connect_record(&hostname, client_addr, server_addr, true, &traffic_sender);
 
-    // ── Step 4: Bidirectional byte relay with WebSocket frame detection ──
-    let (mut client_read, mut client_write) = tokio::io::split(client_tls);
-    let (mut upstream_read, mut upstream_write) = tokio::io::split(upstream_tls);
-
-    let hostname_clone = hostname.clone();
-    let traffic_sender_for_client = traffic_sender.clone();
-    let client_to_upstream = tokio::spawn(async move {
-        let mut buf = vec![0u8; 65536];
-        let mut frame_seq: u64 = 0;
-        loop {
-            match client_read.read(&mut buf).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    // Side-channel: try to parse WebSocket frames from client data
-                    sniff_ws_frames(
-                        &buf[..n],
-                        true, // from_client
-                        &mut frame_seq,
-                        &hostname_clone,
-                        client_addr,
-                        server_addr,
-                        &traffic_sender_for_client,
-                    );
-                    if upstream_write.write_all(&buf[..n]).await.is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
+    let service = service_fn(move |request: Request<Incoming>| {
+        let handler = handler.clone();
+        async move {
+            handler
+                .handle_decrypted_request(request, client_addr, server_addr)
+                .await
         }
     });
 
-    let hostname_clone2 = hostname.clone();
-    let traffic_sender_for_upstream = traffic_sender;
-    let upstream_to_client = tokio::spawn(async move {
-        let mut buf = vec![0u8; 65536];
-        let mut frame_seq: u64 = 0;
-        loop {
-            match upstream_read.read(&mut buf).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    // Side-channel: try to parse WebSocket frames from upstream data
-                    sniff_ws_frames(
-                        &buf[..n],
-                        false, // from_client
-                        &mut frame_seq,
-                        &hostname_clone2,
-                        client_addr,
-                        server_addr,
-                        &traffic_sender_for_upstream,
-                    );
-                    if client_write.write_all(&buf[..n]).await.is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-    });
+    let connection = hyper::server::conn::http1::Builder::new()
+        .keep_alive(true)
+        .serve_connection(TokioIo::new(client_tls), service)
+        .with_upgrades();
 
-    let _ = tokio::join!(client_to_upstream, upstream_to_client);
-
-    info!("MITM tunnel closed for {}", hostname);
+    if let Err(err) = connection.await {
+        debug!(
+            "MITM HTTP connection closed for {}:{}: {}",
+            hostname, upstream_port, err
+        );
+    }
 }
 
 fn send_connect_record(
@@ -346,6 +255,9 @@ fn send_connect_record(
     traffic_sender: &mpsc::UnboundedSender<TrafficRecord>,
 ) {
     use crate::record::{RequestRecord, ResponseRecord};
+    let mut request_headers = std::collections::HashMap::new();
+    request_headers.insert("Host".to_string(), vec![hostname.to_string()]);
+
     let request_record = RequestRecord {
         method: "CONNECT".to_string(),
         uri: format!("https://{}", hostname),
@@ -353,15 +265,21 @@ fn send_connect_record(
         host: Some(hostname.to_string()),
         path: "/".to_string(),
         query: None,
-        headers: std::collections::HashMap::new(),
+        headers: request_headers,
         body: None,
         content_length: None,
         content_type: None,
     };
+    let mut response_headers = std::collections::HashMap::new();
+    response_headers.insert(
+        "X-Qianlier-Tunnel".to_string(),
+        vec!["TLS decrypted; HTTP messages inspected by Qianlier".to_string()],
+    );
+
     let response_record = ResponseRecord {
         status_code: 200,
         status_text: "Connection Established".to_string(),
-        headers: std::collections::HashMap::new(),
+        headers: response_headers,
         body: None,
         content_type: None,
         content_length: None,

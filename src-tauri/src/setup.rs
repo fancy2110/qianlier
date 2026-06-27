@@ -27,6 +27,7 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
     // 5. 创建 AppState
     let app_state = AppState::new(traffic_store, service, dao_settings, traffic_tx.clone());
+    let traffic_store = app_state.traffic_store.clone();
 
     // 6. 注册全局状态
     app.manage(app_state);
@@ -38,6 +39,10 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         loop {
             match traffic_rx.recv().await {
                 Ok(record) => {
+                    traffic_store
+                        .lock()
+                        .await
+                        .add_traffic_record(record.clone());
                     if let Err(e) = app_handle.emit("traffic-record", record) {
                         tracing::debug!("Emit traffic-record failed (no listeners): {}", e);
                     }
@@ -57,7 +62,7 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         loop {
             match status_rx.recv().await {
                 Ok(status) => {
-                    let _ = app_handle2.emit("service-status-changed", status);
+                    app_handle2.emit("service-status-changed", status).ok();
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => break,

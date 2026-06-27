@@ -20,9 +20,11 @@
   let loading = $state(false);
   let viewMode = $state<'pretty' | 'raw' | 'hex'>('pretty');
   let error = $state('');
+  let requestVersion = 0;
 
   $effect(() => {
     const id = selectedId;
+    const version = ++requestVersion;
     if (!id || record?.type !== 'Proxy') {
       detail = null;
       loading = false;
@@ -31,8 +33,16 @@
     loading = true;
     error = '';
     invoke<TrafficDetail>('get_traffic_detail', { id })
-      .then(d => { detail = d; loading = false; })
-      .catch(e => { error = String(e); loading = false; });
+      .then((data) => {
+        if (version !== requestVersion) return;
+        detail = data;
+        loading = false;
+      })
+      .catch((cause) => {
+        if (version !== requestVersion) return;
+        error = String(cause);
+        loading = false;
+      });
   });
 
   let response = $derived((detail as ProxyTrafficDetail | null)?.response ?? null);
@@ -96,6 +106,9 @@
           {/each}
         </div>
         <pre class="body-content"><code>{bodyForMode(body.content, viewMode)}</code></pre>
+        {#if body.truncated}
+          <div class="body-notice">Body truncated at the configured capture limit.</div>
+        {/if}
       {:else}
         <div class="empty text-sm">No response body</div>
       {/if}
@@ -120,6 +133,7 @@
   .view-toggle.active { border-color: var(--blue); color: var(--blue); font-weight: 700; }
   .body-content { background: var(--panel-soft); border-radius: var(--radius-sm); padding: 10px; max-height: 400px; overflow: auto; font-family: var(--mono); font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; color: var(--text); margin: 0; }
   .body-content code { font-family: inherit; white-space: inherit; }
+  .body-notice { margin-top: 6px; color: var(--amber); font-size: 11px; }
   .text-sm { font-size: 11px; }
   .text-red { color: var(--red); }
   .text-dim { color: var(--text-dim); font-weight: 400; text-transform: none; }
