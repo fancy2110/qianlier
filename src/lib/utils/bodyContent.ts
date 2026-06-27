@@ -70,6 +70,17 @@ export function bodyContentText(content: BodyContent): string {
   return JSON.stringify(content);
 }
 
+export function bodyContentDataUrl(content: BodyContent, mimeType: string): string {
+  const bytes = bodyContentBytes(content);
+  if (bytes.length === 0) return '';
+
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+  }
+  return `data:${mimeType};base64,${btoa(binary)}`;
+}
+
 export function bodyRecordText(body: BodyRecord | null | undefined): string {
   return bodyContentText(body?.content);
 }

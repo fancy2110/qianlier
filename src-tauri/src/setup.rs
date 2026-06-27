@@ -14,8 +14,12 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     info!("Loaded DaoSettings: {:?}", dao_settings.network_mode);
 
     // 2. 初始化 TrafficStore
-    let traffic_store =
+    let mut traffic_store =
         crate::model::traffic::TrafficStore::new_with_persistence(dao_settings.full_persistence);
+    #[cfg(debug_assertions)]
+    if traffic_store.len() == 0 {
+        traffic_store.load_mock_data();
+    }
 
     // 3. 创建通道
     let (traffic_tx, _traffic_rx) = broadcast::channel::<crate::model::traffic::TrafficRecord>(1024);

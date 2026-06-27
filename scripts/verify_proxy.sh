@@ -16,6 +16,7 @@
 #   Level 2: HTTP 明文转发验证
 #   Level 3: HTTPS CONNECT 隧道（MITM 不验证证书）
 #   Level 3b: HTTPS CONNECT 隧道（使用代理 CA 证书验证）
+#   Level 4: JSON/XML/Image/Text/Binary 响应体与 MIME 验证
 #   Level 5: 端到端请求详情
 # =============================================================================
 
@@ -28,6 +29,7 @@ PROXY="http://127.0.0.1:${HTTP_PORT}"
 PASS=0
 FAIL=0
 SKIP=0
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/qianlier-proxy.XXXXXX")
 
 RED='\033[31m'
 GREEN='\033[32m'
@@ -71,9 +73,40 @@ check_url_via_proxy() {
     fi
 }
 
+check_body_sample() {
+    local label="$1"
+    local url="$2"
+    local expected_type="$3"
+    local key="$4"
+    local headers="${TMP_DIR}/${key}.headers"
+    local body="${TMP_DIR}/${key}.body"
+    local code
+
+    code=$(curl -sS -L -x "${PROXY}" --connect-timeout 10 --max-time 30 \
+        --proxy-insecure -k -D "${headers}" -o "${body}" -w "%{http_code}" "${url}") || code="000"
+
+    local content_type=""
+    if [ -f "${headers}" ]; then
+        content_type=$(awk 'tolower($1) == "content-type:" { value=$2 } END { gsub(/\r/, "", value); print value }' "${headers}")
+    fi
+    local body_size=0
+    if [ -f "${body}" ]; then
+        body_size=$(wc -c < "${body}" | tr -d ' ')
+    fi
+
+    if is_expected_http_code "${code}" && [[ "${content_type}" == "${expected_type}"* ]] && [ "${body_size}" -gt 0 ]; then
+        result 0 "${label} → ${code}, ${content_type}, ${body_size} bytes"
+    elif [ "${code}" -ge 500 ] 2>/dev/null && [ "${code}" -lt 600 ] 2>/dev/null; then
+        result 2 "${label} → upstream ${code}，目标站点不可用"
+    else
+        result 1 "${label} → code=${code}, type=${content_type:-missing}, body=${body_size} bytes"
+    fi
+}
+
 cleanup() {
     # 确保后台 curl 进程被清理
     wait 2>/dev/null || true
+    rm -rf "${TMP_DIR}"
 }
 trap cleanup EXIT
 
@@ -171,6 +204,15 @@ if [ -n "${CA_CERT}" ] && [ -f "${CA_CERT}" ]; then
 else
     result 2 "CA 证书未找到，跳过 CA 验证测试（使用系统信任库时无需额外操作）"
 fi
+
+# ─── Level 4: 多格式响应体 ───
+printf "\n%b=== Level 4: 多格式响应体与 MIME 验证 ===%b\n" "${YELLOW}" "${NC}"
+
+check_body_sample "JSON body" "https://httpbingo.org/json" "application/json" "json"
+check_body_sample "XML body" "https://httpbingo.org/xml" "application/xml" "xml"
+check_body_sample "Image body" "https://httpbingo.org/image/png" "image/png" "image"
+check_body_sample "Text body" "https://httpbingo.org/robots.txt" "text/plain" "text"
+check_body_sample "Binary body" "https://httpbingo.org/bytes/64?seed=42" "application/octet-stream" "binary"
 
 # ─── Level 5: 端到端验证 ───
 printf "\n%b=== Level 5: 端到端请求详情 ===%b\n" "${YELLOW}" "${NC}"

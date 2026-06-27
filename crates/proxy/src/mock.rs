@@ -4,8 +4,8 @@ use std::net::SocketAddr;
 use crate::record::{BodyRecord, RequestRecord, ResponseRecord, TrafficRecord};
 
 pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
-    let client: SocketAddr = "192.168.1.100:54321".parse().unwrap();
-    let server: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+    let client = SocketAddr::from(([192, 168, 1, 100], 54321));
+    let server = SocketAddr::from(([127, 0, 0, 1], 8080));
     let mut records = Vec::new();
 
     // -- example.com (4 records) --
@@ -340,8 +340,80 @@ pub fn create_mock_traffic_records() -> Vec<TrafficRecord> {
         client, server,
     ));
 
+    // -- body format fixtures backed by equivalent public httpbingo endpoints --
+    records.push(make_record(
+        "GET",
+        "https://httpbingo.org/json",
+        200,
+        "application/json; charset=utf-8",
+        r#"{"slideshow":{"author":"Qianlier","title":"Body format fixture","slides":[{"type":"all","title":"JSON sample"}]}}"#,
+        "HTTP/2.0",
+        true,
+        Some(54),
+        &["test-fixture", "sample-json"],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "GET",
+        "https://httpbingo.org/xml",
+        200,
+        "application/xml",
+        r#"<?xml version="1.0" encoding="UTF-8"?><slideshow><title>XML sample</title><slide type="all"><item>Qianlier</item></slide></slideshow>"#,
+        "HTTP/2.0",
+        true,
+        Some(61),
+        &["test-fixture", "sample-xml"],
+        client,
+        server,
+    ));
+    records.push(make_binary_record(
+        "https://httpbingo.org/image/png",
+        "image/png",
+        &PNG_1X1,
+        Some(72),
+        &["test-fixture", "sample-image"],
+        client,
+        server,
+    ));
+    records.push(make_record(
+        "GET",
+        "https://httpbingo.org/robots.txt",
+        200,
+        "text/plain; charset=utf-8",
+        "User-agent: *\nDisallow: /deny\n",
+        "HTTP/2.0",
+        true,
+        Some(39),
+        &["test-fixture", "sample-text"],
+        client,
+        server,
+    ));
+    records.push(make_binary_record(
+        "https://httpbingo.org/bytes/64?seed=42",
+        "application/octet-stream",
+        &BINARY_SAMPLE,
+        Some(68),
+        &["test-fixture", "sample-binary"],
+        client,
+        server,
+    ));
+
     records
 }
+
+const PNG_1X1: [u8; 68] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x04, 0x00, 0x00, 0x00, 0xb5, 0x1c, 0x0c,
+    0x02, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64, 0xf8, 0x0f, 0x00,
+    0x01, 0x05, 0x01, 0x01, 0x27, 0x18, 0xe3, 0x66, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+    0xae, 0x42, 0x60, 0x82,
+];
+
+const BINARY_SAMPLE: [u8; 32] = [
+    0x00, 0xff, 0x10, 0x80, 0x51, 0x4c, 0x52, 0x00, 0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04,
+    0x7f, 0x81, 0xfe, 0x20, 0x00, 0x99, 0xaa, 0x55, 0x13, 0x37, 0xc0, 0xde, 0xfa, 0xce, 0xb0, 0x0c,
+];
 
 fn make_record(
     method: &str,
@@ -372,6 +444,35 @@ fn make_record(
         None,
         None,
     )
+}
+
+fn make_binary_record(
+    uri: &str,
+    content_type: &str,
+    body: &[u8],
+    duration_ms: Option<u64>,
+    tags: &[&str],
+    client: SocketAddr,
+    server: SocketAddr,
+) -> TrafficRecord {
+    let mut record = make_record(
+        "GET",
+        uri,
+        200,
+        content_type,
+        "",
+        "HTTP/2.0",
+        true,
+        duration_ms,
+        tags,
+        client,
+        server,
+    );
+    if let Some(response) = record.response.as_mut() {
+        response.body = Some(BodyRecord::new_base64(body, false));
+        response.content_length = Some(body.len() as u64);
+    }
+    record
 }
 
 fn make_record_with_phases(
@@ -561,5 +662,26 @@ mod tests {
         assert!(hosts.contains("api.example.com"));
         assert!(hosts.contains("cdn.example.com"));
         assert!(hosts.contains("shop.example.com"));
+    }
+
+    #[test]
+    fn test_body_format_fixtures_have_non_empty_payloads() {
+        let records = create_mock_traffic_records();
+        for tag in [
+            "sample-json",
+            "sample-xml",
+            "sample-image",
+            "sample-text",
+            "sample-binary",
+        ] {
+            let record = records
+                .iter()
+                .find(|record| record.metadata.tags.iter().any(|value| value == tag));
+            let Some(response) = record.and_then(|record| record.response.as_ref()) else {
+                panic!("missing response fixture for {tag}");
+            };
+            assert!(response.body.as_ref().is_some_and(|body| body.size > 0));
+            assert!(response.content_length.is_some_and(|size| size > 0));
+        }
     }
 }

@@ -3,7 +3,7 @@
   import { trafficStore } from '$lib/stores/trafficStore';
   import { invoke } from '@tauri-apps/api/core';
   import type { TrafficDetail, ProxyTrafficDetail } from '$lib/types/traffic';
-  import { bodyForMode, bodyRecordText } from '$lib/utils/bodyContent';
+  import { bodyContentDataUrl, bodyForMode, bodyRecordText } from '$lib/utils/bodyContent';
 
   let selectedId = $state(trafficStore.getState().selectedId);
   let records = $state(trafficStore.getState().records);
@@ -51,6 +51,12 @@
   let headers = $derived(response?.headers ?? {});
   let body = $derived(response?.body ?? null);
   let hasBody = $derived(!!body && (body.size > 0 || !!bodyRecordText(body)));
+  let imageMimeType = $derived(response?.content_type?.split(';')[0].trim() ?? '');
+  let imageUrl = $derived(
+    body && imageMimeType.startsWith('image/')
+      ? bodyContentDataUrl(body.content, imageMimeType)
+      : '',
+  );
   let httpVersion = $derived((detail as ProxyTrafficDetail | null)?.metadata?.http_version ?? 'HTTP/1.1');
 
   function statusClass(code: number): string {
@@ -100,6 +106,11 @@
     <section class="card">
       <h3 class="card-title">Body {#if hasBody}<span class="text-dim">({body?.size ?? 0} bytes)</span>{/if}</h3>
       {#if hasBody && body}
+        {#if imageUrl}
+          <div class="image-preview">
+            <img src={imageUrl} alt="Captured response body" />
+          </div>
+        {/if}
         <div class="view-toggles">
           {#each ['pretty', 'raw', 'hex'] as mode}
             <button class="view-toggle" class:active={viewMode === (mode as typeof viewMode)} onclick={() => viewMode = mode as typeof viewMode}>{mode}</button>
@@ -133,6 +144,8 @@
   .view-toggle.active { border-color: var(--blue); color: var(--blue); font-weight: 700; }
   .body-content { background: var(--panel-soft); border-radius: var(--radius-sm); padding: 10px; max-height: 400px; overflow: auto; font-family: var(--mono); font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; color: var(--text); margin: 0; }
   .body-content code { font-family: inherit; white-space: inherit; }
+  .image-preview { display: grid; place-items: center; min-height: 120px; margin-bottom: 8px; padding: 12px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-soft); }
+  .image-preview img { display: block; min-width: 64px; min-height: 64px; max-width: 100%; max-height: 320px; object-fit: contain; image-rendering: auto; }
   .body-notice { margin-top: 6px; color: var(--amber); font-size: 11px; }
   .text-sm { font-size: 11px; }
   .text-red { color: var(--red); }

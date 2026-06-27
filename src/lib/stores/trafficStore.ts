@@ -133,11 +133,11 @@ function buildTree(records: TrafficRecord[]): TreeHostGroup[] {
 // ─── Mock data for dev fallback ───
 function createMockRecords(): TrafficRecord[] {
   return [
-    { id: '1', type: 'Proxy', method: 'GET', path: '/api/v2/users', host: 'api.example.com', statusCode: 200, tlsEnabled: true, durationMs: 42, responseSize: 4300, title: 'api.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
-    { id: '2', type: 'Proxy', method: 'POST', path: '/v2/auth/login', host: 'api.example.com', statusCode: 200, tlsEnabled: true, durationMs: 85, responseSize: 1200, title: 'api.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
-    { id: '3', type: 'Proxy', method: 'GET', path: '/styles/main.css', host: 'cdn.example.com', statusCode: 200, tlsEnabled: true, durationMs: 12, responseSize: 8600, title: 'cdn.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
-    { id: '4', type: 'Proxy', method: 'GET', path: '/scripts/app.js', host: 'cdn.example.com', statusCode: 200, tlsEnabled: true, durationMs: 23, responseSize: 131072, title: 'cdn.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
-    { id: '5', type: 'Proxy', method: 'POST', path: '/v2/orders', host: 'api.example.com', statusCode: 201, tlsEnabled: true, durationMs: 156, responseSize: 2400, title: 'api.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
+    { id: '1', type: 'Proxy', method: 'GET', path: '/json', host: 'httpbingo.org', statusCode: 200, tlsEnabled: true, durationMs: 54, responseSize: 118, title: 'httpbingo.org', protocol: 'HTTPS', sourceType: 'proxy' },
+    { id: '2', type: 'Proxy', method: 'GET', path: '/xml', host: 'httpbingo.org', statusCode: 200, tlsEnabled: true, durationMs: 61, responseSize: 134, title: 'httpbingo.org', protocol: 'HTTPS', sourceType: 'proxy' },
+    { id: '3', type: 'Proxy', method: 'GET', path: '/image/png', host: 'httpbingo.org', statusCode: 200, tlsEnabled: true, durationMs: 72, responseSize: 68, title: 'httpbingo.org', protocol: 'HTTPS', sourceType: 'proxy' },
+    { id: '4', type: 'Proxy', method: 'GET', path: '/robots.txt', host: 'httpbingo.org', statusCode: 200, tlsEnabled: true, durationMs: 39, responseSize: 31, title: 'httpbingo.org', protocol: 'HTTPS', sourceType: 'proxy' },
+    { id: '5', type: 'Proxy', method: 'GET', path: '/bytes/64?seed=42', host: 'httpbingo.org', statusCode: 200, tlsEnabled: true, durationMs: 68, responseSize: 64, title: 'httpbingo.org', protocol: 'HTTPS', sourceType: 'proxy' },
     { id: '6', type: 'Proxy', method: 'GET', path: '/images/hero.jpg', host: 'cdn.example.com', statusCode: 200, tlsEnabled: true, durationMs: 320, responseSize: 189440, title: 'cdn.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
     { id: '7', type: 'Proxy', method: 'GET', path: '/v2/admin/users', host: 'api.example.com', statusCode: 401, tlsEnabled: true, durationMs: 8, responseSize: 600, title: 'api.example.com', protocol: 'HTTPS', sourceType: 'proxy' },
     { id: '8', type: 'Proxy', method: 'GET', path: '/v2/health', host: 'api.example.com', statusCode: 500, tlsEnabled: false, durationMs: 5000, responseSize: 500, title: 'api.example.com', protocol: 'HTTP', sourceType: 'proxy' },
@@ -195,7 +195,13 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
     try {
       const raws: any[] = await invoke('get_traffic_records');
       const records = mapRecords(raws);
-      set({ records, treeData: buildTree(records) });
+      set((state) => ({
+        records,
+        treeData: buildTree(records),
+        selectedId: records.some((record) => record.id === state.selectedId)
+          ? state.selectedId
+          : records[0]?.id ?? null,
+      }));
     } catch (e) {
       console.warn('Failed to load records from backend, using mock data:', e);
       const records = createMockRecords();
