@@ -320,10 +320,11 @@ button {
   width: 320px;
   min-width: 240px;
   max-width: 480px;
+  container-type: inline-size;
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: auto auto auto auto minmax(0, 1fr);
+  grid-template-rows: 36px 36px 36px minmax(0, 1fr);
   background: var(--panel);
   border-right: 1px solid var(--border);
 }
@@ -331,8 +332,8 @@ button {
 .sidebar-header {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 12px;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
   border-bottom: 1px solid var(--border);
 }
 
@@ -341,9 +342,9 @@ button {
 .settings-heading {
   color: var(--text-dim);
   text-transform: uppercase;
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0;
 }
 
 .count {
@@ -376,21 +377,21 @@ button {
 }
 
 .sidebar-search {
-  padding: 6px 8px;
+  padding: var(--space-1) var(--space-2);
   border-bottom: 1px solid var(--border);
 }
 
 .search {
   width: 100%;
-  height: 30px;
+  height: var(--control-default);
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 10px;
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--panel-raised);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .search > span {
@@ -411,19 +412,33 @@ button {
   color: var(--text-dim);
 }
 
-.filter-row {
+.sidebar-controls {
   display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
-  padding: 6px 8px;
+  align-items: center;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
   border-bottom: 1px solid var(--border);
+}
+
+.filter-row {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.filter-row::-webkit-scrollbar {
+  display: none;
 }
 
 .chip {
   height: 24px;
+  flex: 0 0 auto;
   border: 0;
   border-radius: 4px;
-  padding: 0 8px;
+  padding: 0 6px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -443,19 +458,35 @@ button {
 .view-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+  padding-left: var(--space-1);
+  border-left: 1px solid var(--border);
 }
 
 .view-row .segmented {
-  height: 28px;
-  width: 100%;
+  width: auto;
+  height: var(--control-default);
 }
 
 .view-row .segment {
-  flex: 1;
-  min-width: 0;
+  min-width: var(--control-compact);
+  padding: 0 6px;
+  gap: 3px;
+}
+
+.small-icon-button.danger {
+  color: var(--red);
+}
+
+.small-icon-button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+@container (max-width: 288px) {
+  .view-label {
+    display: none;
+  }
 }
 
 .records {

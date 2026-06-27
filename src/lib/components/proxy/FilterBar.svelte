@@ -1,6 +1,7 @@
 <script lang="ts">
   import { trafficStore } from '$lib/stores/trafficStore';
   import type { TrafficFilter } from '$lib/types/traffic';
+  import ViewToggle from './ViewToggle.svelte';
 
   const chips = [
     { label: 'All', filter: {} },
@@ -8,7 +9,7 @@
     { label: '3xx', filter: { statusFilter: 300 } },
     { label: '4xx', filter: { statusFilter: 400 } },
     { label: '5xx', filter: { statusFilter: 500 } },
-    { label: '🔒 HTTPS', filter: { tlsFilter: true } },
+    { label: 'HTTPS', filter: { tlsFilter: true } },
   ];
 
   let activeLabel = $state('All');
@@ -19,14 +20,17 @@
   }
 </script>
 
-<div class="filter-row">
-  {#each chips as chip}
-    <button
-      class="chip"
-      class:active={activeLabel === chip.label}
-      onclick={() => applyChip(chip)}
-    >
-      {chip.label}
-    </button>
-  {/each}
+<div class="sidebar-controls">
+  <div class="filter-row" aria-label="Session filters">
+    {#each chips as chip}
+      <button
+        class="chip"
+        class:active={activeLabel === chip.label}
+        onclick={() => applyChip(chip)}
+      >
+        {chip.label}
+      </button>
+    {/each}
+  </div>
+  <ViewToggle />
 </div>

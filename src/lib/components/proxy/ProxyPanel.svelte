@@ -51,8 +51,14 @@
       <span class="eyebrow">HTTP Sessions</span>
       <span class="count">{recordCount}</span>
       <div class="toolbar-spacer"></div>
-      <button class="btn danger btn-sm" onclick={() => trafficStore.getState().clearAll()}>
-        × Clear
+      <button
+        class="small-icon-button danger"
+        aria-label="Clear sessions"
+        title="Clear sessions"
+        disabled={recordCount === 0}
+        onclick={() => trafficStore.getState().clearAll()}
+      >
+        ⌫
       </button>
     </div>
 

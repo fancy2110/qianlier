@@ -3,7 +3,6 @@
   import { trafficStore } from '$lib/stores/trafficStore';
   import type { TrafficRecord, TreeHostGroup } from '$lib/types/traffic';
   import SessionItem from './SessionItem.svelte';
-  import ViewToggle from './ViewToggle.svelte';
   import ContextMenu from './ContextMenu.svelte';
 
   let records = $state(trafficStore.getState().records);
@@ -84,18 +83,17 @@
   }
 </script>
 
-<ViewToggle />
+<div class="session-list">
+  {#if diffIds}
+    <div class="diff-bar">
+      <span class="diff-label">Comparing 2 records</span>
+      <button class="btn btn-sm" onclick={() => trafficStore.setState({ diffIds: null })}>
+        ✕ Clear
+      </button>
+    </div>
+  {/if}
 
-{#if diffIds}
-  <div class="diff-bar">
-    <span class="diff-label">Comparing 2 records</span>
-    <button class="btn btn-sm" onclick={() => trafficStore.setState({ diffIds: null })}>
-      ✕ Clear
-    </button>
-  </div>
-{/if}
-
-<div class="records">
+  <div class="records">
   {#if viewMode === 'tree'}
     {#each treeData as group (group.host)}
       {@const totalCount = group.opGroups.reduce((s, og) => s + og.records.length, 0) + group.records.length}
@@ -151,13 +149,22 @@
       />
     {/each}
   {/if}
+  </div>
+
+  {#if showContext && contextRecord}
+    <ContextMenu record={contextRecord} x={contextX} y={contextY} onclose={closeContext} />
+  {/if}
 </div>
 
-{#if showContext && contextRecord}
-  <ContextMenu record={contextRecord} x={contextX} y={contextY} onclose={closeContext} />
-{/if}
-
 <style>
+  .session-list {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .session-list :global(.records) {
+    flex: 1;
+  }
   .diff-bar {
     display: flex;
     align-items: center;
