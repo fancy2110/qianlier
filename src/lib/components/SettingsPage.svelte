@@ -83,7 +83,7 @@
   <section class="settings-dialog">
     <header class="settings-title">
       <span>Settings</span>
-      <button class="small-icon-button" onclick={onclose}>×</button>
+      <button class="small-icon-button" aria-label="Close settings" title="Close settings" onclick={onclose}>×</button>
     </header>
 
     <div class="settings-body">
@@ -97,6 +97,12 @@
           </button>
         {/each}
       </nav>
+
+      <select class="field settings-section-select" aria-label="Settings section" bind:value={activeSection}>
+        {#each sections as s}
+          <option value={s}>{s.charAt(0).toUpperCase() + s.slice(1)}</option>
+        {/each}
+      </select>
 
       <div class="settings-panel">
         {#if activeSection === 'proxy'}
@@ -194,50 +200,50 @@
           <label class="setting-row"><strong>Full body persistence</strong><input type="checkbox" checked={settings.full_persistence} onchange={(e) => update('full_persistence', (e.target as HTMLInputElement).checked)} /></label>
         {:else if activeSection === 'rewrite'}
           <h3 class="settings-heading">Rewrite Rules</h3>
-          <p class="text-muted" style="font-size:11px; margin-bottom: 12px;">Modify request/response on the fly by URL pattern matching.</p>
+          <p class="settings-description">Modify request/response on the fly by URL pattern matching.</p>
           {#each rewriteRules as rule, i}
             <div class="settings-rule-row">
-              <span class="text-muted" style="font-family: var(--mono); font-size: 11px; flex: 1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{rule.pattern}</span>
-              <span class="chip" style="font-size:10px;">{rule.method}</span>
-              <span class="chip" style="font-size:10px;">{rule.action}</span>
-              <button class="btn btn-sm danger" onclick={() => removeRewriteRule(i)}>×</button>
+              <span class="rule-pattern">{rule.pattern}</span>
+              <span class="rule-badge">{rule.method}</span>
+              <span class="rule-badge">{rule.action}</span>
+              <button class="small-icon-button danger" aria-label="Remove rewrite rule" title="Remove rule" onclick={() => removeRewriteRule(i)}>×</button>
             </div>
           {/each}
           {#if rewriteRules.length === 0}
-            <div class="text-muted" style="padding: 12px 0; font-size: 11px;">No rewrite rules configured.</div>
+            <div class="settings-empty">No rewrite rules configured.</div>
           {/if}
-          <button class="btn btn-sm" style="margin-top: 8px;" onclick={addRewriteRule}>+ Add Rule</button>
+          <button class="btn btn-sm add-rule" onclick={addRewriteRule}>+ Add Rule</button>
           <!-- TODO: Backend integration — save rewrite rules to DaoSettings and implement actual rewrite engine -->
         {:else if activeSection === 'breakpoint'}
           <h3 class="settings-heading">Breakpoint Rules</h3>
-          <p class="text-muted" style="font-size:11px; margin-bottom: 12px;">Pause matching requests or responses for inspection before forwarding.</p>
+          <p class="settings-description">Pause matching requests or responses for inspection before forwarding.</p>
           {#each breakpointRules as rule, i}
-            <div class="settings-rule-row">
-              <span class="text-muted" style="font-family: var(--mono); font-size: 11px; flex: 1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{rule.pattern}</span>
-              <span class="chip" style="font-size:10px;">Phase: {rule.phase}</span>
-              <button class="btn btn-sm danger" onclick={() => removeBreakpointRule(i)}>×</button>
+            <div class="settings-rule-row breakpoint-rule">
+              <span class="rule-pattern">{rule.pattern}</span>
+              <span class="rule-badge">{rule.phase}</span>
+              <button class="small-icon-button danger" aria-label="Remove breakpoint rule" title="Remove rule" onclick={() => removeBreakpointRule(i)}>×</button>
             </div>
           {/each}
           {#if breakpointRules.length === 0}
-            <div class="text-muted" style="padding: 12px 0; font-size: 11px;">No breakpoint rules configured.</div>
+            <div class="settings-empty">No breakpoint rules configured.</div>
           {/if}
-          <button class="btn btn-sm" style="margin-top: 8px;" onclick={addBreakpointRule}>+ Add Rule</button>
+          <button class="btn btn-sm add-rule" onclick={addBreakpointRule}>+ Add Rule</button>
           <!-- TODO: Backend integration — save breakpoint rules to DaoSettings and implement breakpoint engine -->
         {:else if activeSection === 'map'}
           <h3 class="settings-heading">Map Local / Remote</h3>
-          <p class="text-muted" style="font-size:11px; margin-bottom: 12px;">Redirect matching requests to local files or remote servers.</p>
+          <p class="settings-description">Redirect matching requests to local files or remote servers.</p>
           {#each mapRules as rule, i}
-            <div class="settings-rule-row">
-              <span class="text-muted" style="font-family: var(--mono); font-size: 11px; flex: 1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{rule.pattern}</span>
-              <span class="chip" style="font-size:10px;">{rule.type}</span>
-              <span class="text-muted" style="font-family: var(--mono); font-size: 10px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width: 120px;">→ {rule.target}</span>
-              <button class="btn btn-sm danger" onclick={() => removeMapRule(i)}>×</button>
+            <div class="settings-rule-row map-rule">
+              <span class="rule-pattern">{rule.pattern}</span>
+              <span class="rule-badge">{rule.type}</span>
+              <span class="rule-target">{rule.target}</span>
+              <button class="small-icon-button danger" aria-label="Remove map rule" title="Remove rule" onclick={() => removeMapRule(i)}>×</button>
             </div>
           {/each}
           {#if mapRules.length === 0}
-            <div class="text-muted" style="padding: 12px 0; font-size: 11px;">No map rules configured.</div>
+            <div class="settings-empty">No map rules configured.</div>
           {/if}
-          <button class="btn btn-sm" style="margin-top: 8px;" onclick={addMapRule}>+ Add Rule</button>
+          <button class="btn btn-sm add-rule" onclick={addMapRule}>+ Add Rule</button>
           <!-- TODO: Backend integration — implement Map Local/Remote engine -->
         {:else if activeSection === 'about'}
           <h3 class="settings-heading">About</h3>
