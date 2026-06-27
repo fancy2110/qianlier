@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import SessionList from './SessionList.svelte';
   import SearchBar from './SearchBar.svelte';
   import FilterBar from './FilterBar.svelte';
@@ -7,18 +7,46 @@
   import RecordHeader from './RecordHeader.svelte';
   import { trafficStore } from '$lib/stores/trafficStore';
 
-  let sidebarWidth = $state(292);
+  const SIDEBAR_MIN = 240;
+  const SIDEBAR_MAX = 480;
+  const SIDEBAR_STORAGE_KEY = 'qianlier-sidebar-width';
+
+  let sidebarWidth = $state(320);
   let isDragging = $state(false);
+  let mobileDetailOpen = $state(false);
   let recordCount = $state(trafficStore.getState().records.length);
+  let selectedId = $state(trafficStore.getState().selectedId);
 
   const unsubscribe = trafficStore.subscribe((state) => {
     recordCount = state.records.length;
+    if (state.selectedId !== selectedId && state.selectedId !== null) {
+      mobileDetailOpen = true;
+    }
+    selectedId = state.selectedId;
   });
   onDestroy(unsubscribe);
+
+  onMount(() => {
+    const savedWidth = Number(localStorage.getItem(SIDEBAR_STORAGE_KEY));
+    if (Number.isFinite(savedWidth)) {
+      sidebarWidth = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, savedWidth));
+    }
+  });
+
+  function updateSidebarWidth(clientX: number) {
+    const availableMax = Math.max(SIDEBAR_MIN, window.innerWidth - 360);
+    sidebarWidth = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, availableMax, clientX));
+  }
+
+  function stopDragging() {
+    if (!isDragging) return;
+    isDragging = false;
+    localStorage.setItem(SIDEBAR_STORAGE_KEY, String(sidebarWidth));
+  }
 </script>
 
-<div class="workspace">
-  <aside class="sidebar" style="width:{sidebarWidth}px; min-width:280px; max-width:380px;">
+<div class="workspace" class:detail-open={mobileDetailOpen}>
+  <aside class="sidebar" style="width:{sidebarWidth}px;">
     <div class="sidebar-header">
       <span class="eyebrow">HTTP Sessions</span>
       <span class="count">{recordCount}</span>
@@ -40,12 +68,12 @@
   ></button>
 
   <section class="detail">
-    <RecordHeader />
+    <RecordHeader onback={() => mobileDetailOpen = false} />
     <ContentTabs />
   </section>
 </div>
 
 <svelte:window
-  onmousemove={(e) => { if (isDragging) sidebarWidth = Math.max(200, Math.min(380, e.clientX)); }}
-  onmouseup={() => { isDragging = false; }}
+  onmousemove={(e) => { if (isDragging) updateSidebarWidth(e.clientX); }}
+  onmouseup={stopDragging}
 />

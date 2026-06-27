@@ -4,6 +4,8 @@
   import { invoke } from '@tauri-apps/api/core';
   import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 
+  let { onback }: { onback?: () => void } = $props();
+
   let selectedId = $state(trafficStore.getState().selectedId);
   let records = $state(trafficStore.getState().records);
 
@@ -67,6 +69,7 @@
 
 {#if record}
   <div class="request-header">
+    <button class="small-icon-button mobile-back" aria-label="Back to sessions" title="Back to sessions" onclick={onback}>‹</button>
     <span class="method {method.toLowerCase()}">{method}</span>
     <span class="url">{title}{path}</span>
     {#if sc}

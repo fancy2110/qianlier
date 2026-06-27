@@ -312,11 +312,14 @@ button {
   min-height: 0;
   height: 100%;
   display: grid;
-  grid-template-columns: auto 3px minmax(0, 1fr);
+  grid-template-columns: auto 8px minmax(0, 1fr);
   overflow: hidden;
 }
 
 .sidebar {
+  width: 320px;
+  min-width: 240px;
+  max-width: 480px;
   min-width: 0;
   min-height: 0;
   display: grid;
@@ -353,11 +356,22 @@ button {
 }
 
 .resize-handle {
+  position: relative;
+  width: 8px;
+  border: 0;
   cursor: col-resize;
   background: transparent;
 }
 
-.resize-handle:hover {
+.resize-handle::after {
+  position: absolute;
+  inset: 0 3px;
+  content: '';
+  background: var(--border);
+}
+
+.resize-handle:hover::after,
+.resize-handle:focus-visible::after {
   background: var(--blue);
 }
 
@@ -664,6 +678,12 @@ button {
   padding: 9px 12px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
+}
+
+.mobile-back {
+  display: none;
+  flex: 0 0 var(--control-compact);
+  font-size: 20px;
 }
 
 .url {
@@ -1292,6 +1312,37 @@ button {
 
   .statusbar-transfer {
     display: none;
+  }
+}
+
+@media (max-width: 719px) {
+  .workspace,
+  .workspace.detail-open {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workspace .sidebar {
+    display: grid;
+    width: 100% !important;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .workspace .resize-handle,
+  .workspace .detail {
+    display: none;
+  }
+
+  .workspace.detail-open .sidebar {
+    display: none;
+  }
+
+  .workspace.detail-open .detail {
+    display: grid;
+  }
+
+  .mobile-back {
+    display: inline-grid;
   }
 }
 
