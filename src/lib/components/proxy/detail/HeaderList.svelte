@@ -15,16 +15,19 @@
 {#if entries.length === 0}
   <div class="detail-empty">{emptyText}</div>
 {:else}
-  <div class="detail-rows">
-    {#each entries as [name, values]}
-      <div class="detail-row header-detail-row">
-        <strong>{name}</strong>
-        <span class="header-values">
-          {#each values as value}
-            <code>{value}</code>
-          {/each}
-        </span>
-      </div>
-    {/each}
-  </div>
+  <table class="header-table">
+    <thead>
+      <tr><th>Name</th><th>Value</th></tr>
+    </thead>
+    <tbody>
+      {#each entries as [name, values]}
+        {#each values as value, index}
+          <tr>
+            <th>{index === 0 ? name : ''}</th>
+            <td><code>{value}</code></td>
+          </tr>
+        {/each}
+      {/each}
+    </tbody>
+  </table>
 {/if}

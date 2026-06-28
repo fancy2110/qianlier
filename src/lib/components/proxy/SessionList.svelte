@@ -93,6 +93,14 @@
     </div>
   {/if}
 
+  <div class="session-columns" aria-hidden="true">
+    <span>Method</span>
+    <span>Resource</span>
+    <span>Status</span>
+    <span>Size</span>
+    <span>Time</span>
+  </div>
+
   <div class="records">
   {#if viewMode === 'tree'}
     {#each treeData as group (group.host)}
@@ -158,11 +166,15 @@
 
 <style>
   .session-list {
+    width: 100%;
     min-height: 0;
+    min-width: 0;
     display: flex;
     flex-direction: column;
+    overflow: hidden;
   }
   .session-list :global(.records) {
+    min-width: 0;
     flex: 1;
   }
   .diff-bar {

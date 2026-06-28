@@ -42,7 +42,12 @@ fn test_config(http_port: u16) -> ProxyConfig {
 async fn start_test_proxy(
     http_port: u16,
 ) -> (ProxyRuntime, mpsc::UnboundedReceiver<TrafficRecord>) {
-    let config = test_config(http_port);
+    start_test_proxy_with_config(test_config(http_port)).await
+}
+
+async fn start_test_proxy_with_config(
+    config: ProxyConfig,
+) -> (ProxyRuntime, mpsc::UnboundedReceiver<TrafficRecord>) {
     let options = ProxyOptions::new(config).with_storage(false);
     let runtime = ProxyRuntime::new(options, None)
         .await
@@ -399,6 +404,41 @@ async fn test_traffic_record_captures_request_and_response() {
 
     // -- Metadata assertions --
     assert!(!record.metadata.tls_enabled, "plain HTTP should not be TLS");
+
+    runtime.shutdown();
+}
+
+#[tokio::test]
+async fn test_response_metadata_is_recorded_when_body_capture_is_disabled() {
+    ensure_crypto_provider();
+
+    let origin_addr = spawn_origin_server("metadata-only-body").await;
+    let proxy_port = ephemeral_port().await;
+    let config = ProxyConfig::builder()
+        .http_port(proxy_port)
+        .disable_https_port()
+        .capture_body(false)
+        .max_clients(32)
+        .build();
+    let (runtime, mut receiver) = start_test_proxy_with_config(config).await;
+
+    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
+    wait_for_listener(proxy_addr).await;
+    let target_url = format!("http://{}/metadata-only", origin_addr);
+    send_via_proxy(proxy_addr, &target_url)
+        .await
+        .expect("request should succeed");
+
+    let record = timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .expect("traffic record should arrive")
+        .expect("traffic receiver should stay open");
+    let response = record
+        .response
+        .expect("response metadata should be recorded");
+    assert_eq!(response.status_code, 200);
+    assert_eq!(response.content_type.as_deref(), Some("text/plain"));
+    assert!(response.body.is_none());
 
     runtime.shutdown();
 }

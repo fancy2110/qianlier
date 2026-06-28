@@ -93,7 +93,7 @@
           </section>
         </div>
       {:else if active === 'body'}
-        <div class="bm-pane">
+        <div class="bm-pane bm-pane-fill">
           <header class="bm-pane-header">
             <div><h3>Request Body</h3><span>{request?.content_type ?? 'No content type'}</span></div>
           </header>

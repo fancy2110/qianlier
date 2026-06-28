@@ -56,6 +56,10 @@
   <div class="empty">Loading…</div>
 {:else if error}
   <div class="empty" style="color:var(--red)">{error}</div>
+{:else if !response}
+  <div class="detail-empty response-missing">
+    Response details are unavailable. The session may still be in progress or was restored without full persistence.
+  </div>
 {:else}
   <div class="bm-layout">
     <nav class="bm-nav" aria-label="Response sections">
@@ -106,7 +110,7 @@
           </section>
         </div>
       {:else if active === 'body'}
-        <div class="bm-pane">
+        <div class="bm-pane bm-pane-fill">
           <header class="bm-pane-header">
             <div><h3>Response Body</h3><span>{response?.content_type ?? 'No content type'}</span></div>
           </header>

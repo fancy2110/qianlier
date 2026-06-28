@@ -307,33 +307,8 @@ struct PersistedRecord {
     status_code: Option<u16>,
     tls_enabled: bool,
     start_time: u64,
-}
-
-/// Body data persisted when full_persistence is enabled in DaoSettings.
-#[derive(Serialize, Deserialize)]
-struct PersistedBody {
-    id: String,
-    request_body: Option<String>,
-    response_body: Option<String>,
-}
-
-/// Extracts a summary string from a BodyRecord, capped at 128KB.
-fn body_summary(body: &proxy::BodyRecord) -> String {
-    use proxy::BodyContent;
-    match &body.content {
-        BodyContent::Text(t) => {
-            let limit = 131_072;
-            if t.len() > limit {
-                let safe_boundary = t.floor_char_boundary(limit);
-                format!("{}{}", &t[..safe_boundary], "… [truncated]")
-            } else {
-                t.clone()
-            }
-        }
-        BodyContent::Base64(_) => "[base64 body]".to_string(),
-        BodyContent::Binary(b) => format!("[binary body, {} bytes]", b.len()),
-        BodyContent::Empty => "[empty]".to_string(),
-    }
+    #[serde(default)]
+    detail: Option<proxy::TrafficRecord>,
 }
 
 const STORE_FILE: &str = "session_store.json";
@@ -365,7 +340,13 @@ impl TrafficStore {
 
     pub fn new_with_persistence(full_persistence: bool) -> Self {
         let path = Self::settings_path();
-        let records = Self::load_persisted(&path);
+        // Summary-only sessions cannot provide headers or bodies in the detail
+        // inspector. Only restore sessions when full persistence is requested.
+        let records = if full_persistence {
+            Self::load_persisted(&path)
+        } else {
+            Vec::new()
+        };
 
         let store = Self {
             records,
@@ -401,68 +382,17 @@ impl TrafficStore {
         match std::fs::read_to_string(path) {
             Ok(json) => match serde_json::from_str::<Vec<PersistedRecord>>(&json) {
                 Ok(items) => {
-                    let count = items.len();
-                    info!(
-                        "Loaded {} persisted record summaries from {:?}",
-                        count, path
-                    );
-                    items
+                    let records: Vec<_> = items
                         .into_iter()
-                        .map(|p| {
-                            let request = proxy::RequestRecord {
-                                method: p.method,
-                                uri: p.path.clone(),
-                                scheme: None,
-                                host: p.host,
-                                path: p.path,
-                                query: None,
-                                headers: std::collections::HashMap::new(),
-                                body: None,
-                                content_type: None,
-                                content_length: None,
-                            };
-                            let response = match p.status_code {
-                                Some(code) => Some(proxy::ResponseRecord {
-                                    status_code: code,
-                                    status_text: String::new(),
-                                    headers: std::collections::HashMap::new(),
-                                    body: None,
-                                    content_type: None,
-                                    content_length: None,
-                                }),
-                                None => None,
-                            };
-                            let timing = proxy::TimingRecord {
-                                start_time: p.start_time,
-                                dns_end: None,
-                                connect_end: None,
-                                tls_end: None,
-                                request_time: None,
-                                ttfb: None,
-                                response_time: None,
-                                end_time: None,
-                                total_duration_ms: None,
-                            };
-                            let metadata = proxy::MetadataRecord {
-                                client_addr: String::new(),
-                                server_addr: String::new(),
-                                tls_enabled: p.tls_enabled,
-                                tls_version: None,
-                                cipher_suite: None,
-                                http_version: String::new(),
-                                tags: Vec::new(),
-                                notes: None,
-                            };
-                            Arc::new(TrafficRecord::Proxy(proxy::TrafficRecord {
-                                id: p.id,
-                                request,
-                                response,
-                                timing,
-                                metadata,
-                                ws_frame: None,
-                            }))
-                        })
-                        .collect()
+                        .filter_map(|persisted| persisted.detail)
+                        .map(|detail| Arc::new(TrafficRecord::Proxy(detail)))
+                        .collect();
+                    info!(
+                        "Loaded {} complete traffic records from {:?}",
+                        records.len(),
+                        path
+                    );
+                    records
                 }
                 Err(e) => {
                     warn!("Failed to parse store {:?}: {}", path, e);
@@ -489,6 +419,7 @@ impl TrafficStore {
                     status_code: record.response.as_ref().map(|res| res.status_code),
                     tls_enabled: record.metadata.tls_enabled,
                     start_time: record.timing.start_time,
+                    detail: self.full_persistence.then(|| record.clone()),
                 }),
                 _ => None,
             })
@@ -509,47 +440,6 @@ impl TrafficStore {
             }
             Err(e) => {
                 warn!("Failed to serialize records: {}", e);
-            }
-        }
-
-        if !self.full_persistence {
-            return;
-        }
-
-        let bodies_dir = self.persist_path.parent().map(|p| p.join("bodies"));
-        if let Some(ref dir) = bodies_dir {
-            if let Err(e) = std::fs::create_dir_all(dir) {
-                warn!("Failed to create bodies directory {:?}: {}", dir, e);
-                return;
-            }
-        }
-
-        for record in self.records.iter().filter_map(|r| r.as_proxy()) {
-            let body_data = PersistedBody {
-                id: record.id.clone(),
-                request_body: record.request.body.as_ref().map(|b| body_summary(b)),
-                response_body: record
-                    .response
-                    .as_ref()
-                    .and_then(|r| r.body.as_ref())
-                    .map(|b| body_summary(b)),
-            };
-
-            if let Some(ref dir) = bodies_dir {
-                let path = dir.join(format!("{}.json", record.id));
-                match serde_json::to_string(&body_data) {
-                    Ok(json) => {
-                        if json.len() > 262_144 {
-                            continue;
-                        }
-                        if let Err(e) = std::fs::write(&path, &json) {
-                            warn!("Failed to persist body data for {}: {}", record.id, e);
-                        }
-                    }
-                    Err(e) => {
-                        warn!("Failed to serialize body data for {}: {}", record.id, e);
-                    }
-                }
             }
         }
     }
@@ -814,10 +704,47 @@ mod tests {
 
     #[test]
     fn traffic_store_uses_configured_persistence_mode() {
+        let ephemeral_store = TrafficStore::new_with_persistence(false);
+        assert_eq!(ephemeral_store.len(), 0);
+
         let mut store = TrafficStore::new_with_persistence(true);
         assert!(store.full_persistence());
 
         store.set_full_persistence(false);
         assert!(!store.full_persistence());
+    }
+
+    #[test]
+    fn traffic_detail_preserves_serialized_response_body() {
+        let mut record = match proxy_record("GET", "api.example.test", "/payload", 200, true)
+            .as_ref()
+            .clone()
+        {
+            TrafficRecord::Proxy(record) => record,
+            _ => panic!("proxy_record should create a proxy detail"),
+        };
+        let response = record
+            .response
+            .as_mut()
+            .expect("proxy detail should contain a response");
+        response.content_type = Some("application/json".to_string());
+        response.body = Some(proxy::BodyRecord::new_text(
+            r#"{"captured":true}"#.to_string(),
+            false,
+        ));
+        let id = record.id.clone();
+
+        let mut store = TrafficStore::new_with_persistence(false);
+        store.add_traffic_record(TrafficRecord::Proxy(record));
+        let detail = store
+            .get_by_id(&id)
+            .expect("detail should be addressable by id");
+        let serialized = serde_json::to_value(detail.as_ref()).expect("detail should serialize");
+
+        assert_eq!(serialized["response"]["body"]["content"]["type"], "Text");
+        assert_eq!(
+            serialized["response"]["body"]["content"]["data"],
+            r#"{"captured":true}"#,
+        );
     }
 }

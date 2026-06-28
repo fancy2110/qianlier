@@ -10,6 +10,7 @@ const sessionItem = readFileSync(resolve(root, 'src/lib/components/proxy/Session
 const contentTabs = readFileSync(resolve(root, 'src/lib/components/proxy/ContentTabs.svelte'), 'utf8');
 const requestTab = readFileSync(resolve(root, 'src/lib/components/proxy/tabs/RequestTab.svelte'), 'utf8');
 const responseTab = readFileSync(resolve(root, 'src/lib/components/proxy/tabs/ResponseTab.svelte'), 'utf8');
+const headerList = readFileSync(resolve(root, 'src/lib/components/proxy/detail/HeaderList.svelte'), 'utf8');
 const bodyViewer = readFileSync(resolve(root, 'src/lib/components/proxy/detail/BodyViewer.svelte'), 'utf8');
 const pcapPanel = readFileSync(resolve(root, 'src/lib/components/pcap/PcapPanel.svelte'), 'utf8');
 const settingsPage = readFileSync(resolve(root, 'src/lib/components/SettingsPage.svelte'), 'utf8');
@@ -36,15 +37,19 @@ requireMatch('compact control token is 24px', css, /--control-compact:\s*24px/);
 
 requireMatch('Proxy has a 719px single-pane breakpoint', css, /@media\s*\(max-width:\s*719px\)/);
 requireMatch('Proxy narrow mode hides the inactive sidebar', css, /\.workspace\.detail-open\s+\.sidebar\s*{[^}]*display:\s*none/s);
-requireMatch('Proxy splitter uses an 8px grid track', css, /grid-template-columns:\s*auto\s+8px\s+minmax\(0,\s*1fr\)/);
+requireMatch('Proxy sidebar uses a bounded persisted track', css, /grid-template-columns:\s*clamp\(240px,\s*var\(--sidebar-width[^)]*\),\s*480px\)\s+6px\s+minmax\(0,\s*1fr\)/);
 requireMatch('Proxy persists the sidebar width', proxyPanel, /qianlier-sidebar-width/);
-requireMatch('session rows use compact target and status content', sessionItem, /record-target[\s\S]*status/);
-requireMatch('session rows use a flexible single-line layout', css, /\.record-row\s*{[^}]*display:\s*flex/s);
-requireMatch('session rows use compact single-line geometry', css, /\.record-row\s*{[^}]*height:\s*38px/s);
+requireMatch('session rows expose method target status size and time', sessionItem, /session-method[\s\S]*record-target[\s\S]*status[\s\S]*session-size[\s\S]*session-time/);
+requireMatch('session rows use five efficient columns', css, /grid-template-columns:\s*48px\s+minmax\(72px,\s*1fr\)\s+34px\s+48px\s+48px/);
+requireMatch('session rows use compact single-line geometry', css, /\.record-row\s*{[^}]*height:\s*32px/s);
+requireMatch('session columns degrade at narrow panel widths', css, /@container\s*\(max-width:\s*340px\)/);
 requireMatch('content navigation has five stable views', contentTabs, /\['Overview', 'Request', 'Response', 'Timing', 'Notes'\]/);
 rejectMatch('content navigation removes duplicated legacy inspectors', contentTabs, /HeadersTab|CookiesTab|SslTab/);
+requireMatch('content inspector removes outer padding', css, /\.tab-content\s*{[^}]*padding:\s*0/s);
+requireMatch('active tabs merge into the content surface', css, /\.tab\.active\s*{[^}]*background:\s*var\(--window-bg\)/s);
 requireMatch('Request groups headers and body under the request', requestTab, /HeaderList[\s\S]*BodyViewer/);
 requireMatch('Response groups headers and body under the response', responseTab, /HeaderList[\s\S]*BodyViewer/);
+requireMatch('headers use a dense semantic table', headerList, /<table class="header-table">[\s\S]*<thead>[\s\S]*<tbody>/);
 requireMatch('Request uses General Headers Body bookmarks', requestTab, /general[^\n]*General[\s\S]*headers[^\n]*Headers[\s\S]*body[^\n]*Body/);
 requireMatch('Response uses General Headers Body bookmarks', responseTab, /general[^\n]*General[\s\S]*headers[^\n]*Headers[\s\S]*body[^\n]*Body/);
 requireMatch('bookmark navigation exposes section metadata', `${requestTab}\n${responseTab}`, /Object\.keys\(headers\)\.length[\s\S]*body\?\.size/);
@@ -66,5 +71,5 @@ if (failures.length > 0) {
   for (const failure of failures) console.error(`- ${failure}`);
   process.exitCode = 1;
 } else {
-  console.log('UI layout contract passed (29 checks).');
+  console.log('UI layout contract passed (33 checks).');
 }

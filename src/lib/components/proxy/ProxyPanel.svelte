@@ -46,8 +46,8 @@
   }
 </script>
 
-<div class="workspace" class:detail-open={mobileDetailOpen}>
-  <aside class="sidebar" style="width:{sidebarWidth}px;">
+<div class="workspace" class:detail-open={mobileDetailOpen} style={`--sidebar-width:${sidebarWidth}px`}>
+  <aside class="sidebar">
     <div class="sidebar-header">
       <span class="eyebrow">HTTP Sessions</span>
       <span class="count">{recordCount}</span>

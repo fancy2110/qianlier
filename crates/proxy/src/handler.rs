@@ -496,7 +496,7 @@ impl HttpMessageHandler {
             tokio::time::sleep(download_delay).await;
         }
 
-        let mut response = self.process_response(response, traffic_record).await?;
+        let mut response = response;
 
         // === REWRITE RESPONSE ===
         {
@@ -531,6 +531,10 @@ impl HttpMessageHandler {
                     .map_err(|e| ProxyError::FailedToGenerateUpstreamRequest(e.to_string()))?;
             }
         }
+
+        // Capture the final response after rewrite processing so the inspector
+        // shows exactly what was sent back to the client.
+        let mut response = self.process_response(response, traffic_record).await?;
 
         // === BREAKPOINT RESPONSE ===
         {
@@ -619,16 +623,13 @@ impl HttpMessageHandler {
         response: Response<ResponseBody>,
         traffic_record: &mut TrafficRecord,
     ) -> ProxyResult<Response<ResponseBody>> {
-        if !self.config.capture_body {
-            return Ok(response);
-        }
-
         let (parts, body) = response.into_parts();
-        let content_type = parts
-            .headers
-            .get(http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(String::from);
+        let mut response_record = ResponseRecord::from_parts(parts.status, &parts.headers);
+
+        if !self.config.capture_body {
+            traffic_record.set_response(response_record);
+            return Ok(Response::from_parts(parts, body));
+        }
 
         let body_bytes = match body {
             ResponseBody::Incoming(incoming) => {
@@ -645,18 +646,24 @@ impl HttpMessageHandler {
                     .map_err(|e| ProxyError::HyperBodyManipulationError(e.to_string()))?;
                 collected.to_bytes().to_vec()
             }
-            ResponseBody::Streamed(_) => {
-                return Ok(Response::from_parts(parts, ResponseBody::Empty));
+            ResponseBody::Streamed(streamed) => {
+                traffic_record.set_response(response_record);
+                return Ok(Response::from_parts(
+                    parts,
+                    ResponseBody::Streamed(streamed),
+                ));
             }
             ResponseBody::Empty => Vec::new(),
         };
 
-        let mut response_record = ResponseRecord::from_parts(parts.status, &parts.headers);
         let body_record = BodyRecord::from_bytes(
             &body_bytes,
             self.config.max_body_capture_size,
-            content_type.as_deref(),
+            response_record.content_type.as_deref(),
         );
+        if response_record.content_length.is_none() {
+            response_record.content_length = Some(body_bytes.len() as u64);
+        }
         response_record.set_body(body_record);
         traffic_record.set_response(response_record);
 
