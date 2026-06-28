@@ -490,12 +490,12 @@ button {
 
 .record-row {
   width: 100%;
-  height: 52px;
+  height: 38px;
   display: grid;
-  grid-template-columns: 56px minmax(0, 1fr) 56px;
+  grid-template-columns: 56px minmax(0, 1fr) 34px 48px;
   align-items: center;
-  gap: var(--space-2);
-  padding: 4px var(--space-2);
+  gap: 6px;
+  padding: 0 var(--space-2);
   border: 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.035);
   background: transparent;
@@ -505,7 +505,7 @@ button {
 }
 
 .record-row.compact {
-  height: 44px;
+  height: 34px;
 }
 
 .record-row:focus-visible {
@@ -530,7 +530,7 @@ button {
 .method,
 .protocol,
 .appmark {
-  height: 20px;
+  height: 18px;
   display: inline-grid;
   place-items: center;
   border-radius: 4px;
@@ -577,22 +577,18 @@ button {
   background: rgba(167, 139, 250, 0.14);
 }
 
-.record-main {
-  min-width: 0;
-  display: grid;
-  gap: 2px;
-}
-
-.record-primary {
+.record-target {
   min-width: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-1);
+  overflow: hidden;
 }
 
 .host {
   min-width: 0;
-  max-width: 52%;
+  max-width: 46%;
+  flex: 0 1 auto;
   overflow: hidden;
   color: var(--text);
   font-weight: 650;
@@ -611,26 +607,8 @@ button {
   white-space: nowrap;
 }
 
-.record-extra {
-  align-items: center;
-  display: flex;
-  gap: 5px;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-dim);
-  font-family: var(--mono);
-  font-size: 10px;
-  white-space: nowrap;
-}
-
-.record-meta {
-  min-width: 0;
-  display: grid;
-  justify-items: end;
-  gap: 2px;
-}
-
 .status {
+  justify-self: end;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
@@ -661,6 +639,11 @@ button {
   font-size: 10px;
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+.record-row > .duration {
+  justify-self: end;
+  white-space: nowrap;
 }
 
 .tree-group {
@@ -715,7 +698,7 @@ button {
 
 .tree-children .record-row {
   padding-left: 22px;
-  height: 44px;
+  height: 34px;
 }
 
 .detail {
