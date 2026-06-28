@@ -3,7 +3,8 @@
   import { trafficStore } from '$lib/stores/trafficStore';
   import { loadTrafficDetail } from '$lib/services/trafficDetail';
   import type { TrafficDetail, ProxyTrafficDetail } from '$lib/types/traffic';
-  import { bodyForMode, bodyRecordText } from '$lib/utils/bodyContent';
+  import HeaderList from '../detail/HeaderList.svelte';
+  import BodyViewer from '../detail/BodyViewer.svelte';
 
   let selectedId = $state(trafficStore.getState().selectedId);
   let records = $state(trafficStore.getState().records);
@@ -18,11 +19,12 @@
 
   let detail = $state<TrafficDetail | null>(null);
   let loading = $state(false);
-  let viewMode = $state<'pretty' | 'raw' | 'hex'>('pretty');
   let error = $state('');
+  let requestVersion = 0;
 
   $effect(() => {
     const id = selectedId;
+    const version = ++requestVersion;
     if (!id || record?.type !== 'Proxy') {
       detail = null;
       loading = false;
@@ -31,22 +33,23 @@
     loading = true;
     error = '';
     loadTrafficDetail(id)
-      .then(d => { detail = d; loading = false; })
-      .catch(e => { error = String(e); loading = false; });
+      .then((data) => {
+        if (version !== requestVersion) return;
+        detail = data;
+        loading = false;
+      })
+      .catch((cause) => {
+        if (version !== requestVersion) return;
+        error = String(cause);
+        loading = false;
+      });
   });
 
-  let method = $derived((detail as ProxyTrafficDetail | null)?.request?.method ?? record?.method ?? '');
-  let url = $derived(() => {
-    const d = detail as ProxyTrafficDetail | null;
-    if (d) return d.request.uri;
-    const h = record?.host ?? '';
-    const p = record?.path ?? '';
-    return h + p;
-  });
-  let httpVersion = $derived((detail as ProxyTrafficDetail | null)?.metadata?.http_version ?? 'HTTP/1.1');
-  let headers = $derived((detail as ProxyTrafficDetail | null)?.request?.headers ?? {});
-  let body = $derived((detail as ProxyTrafficDetail | null)?.request?.body ?? null);
-  let hasBody = $derived(!!body && (body.size > 0 || !!bodyRecordText(body)));
+  let proxyDetail = $derived(detail as ProxyTrafficDetail | null);
+  let request = $derived(proxyDetail?.request ?? null);
+  let headers = $derived(request?.headers ?? {});
+  let body = $derived(request?.body ?? null);
+  let httpVersion = $derived(proxyDetail?.metadata?.http_version ?? 'HTTP/1.1');
 
 </script>
 
@@ -57,59 +60,38 @@
 {:else if error}
   <div class="empty text-red">Error: {error}</div>
 {:else}
-  <!-- Request tab content unchanged -->
-  <div class="request-tab">
-    <section class="card">
-      <h3 class="card-title">Request Line</h3>
-      <div class="request-line">
-        <span class="method-badge">{method}</span>
-        <span class="request-url">{url()}</span>
-        <span class="http-version">{httpVersion}</span>
+  <div class="detail-stack request-tab">
+    <section class="detail-section">
+      <header class="detail-section-heading"><h3>General</h3></header>
+      <div class="detail-rows">
+        <div class="detail-row"><strong>Request URL</strong><code>{request?.uri ?? '—'}</code></div>
+        <div class="detail-row"><strong>Method</strong><span>{request?.method ?? record.method ?? '—'}</span></div>
+        <div class="detail-row"><strong>HTTP Version</strong><span>{httpVersion}</span></div>
+        <div class="detail-row"><strong>Scheme</strong><span>{request?.scheme ?? '—'}</span></div>
+        <div class="detail-row"><strong>Host</strong><span>{request?.host ?? '—'}</span></div>
+        <div class="detail-row"><strong>Path</strong><code>{request?.path ?? '—'}</code></div>
+        {#if request?.query}
+          <div class="detail-row"><strong>Query</strong><code>{request.query}</code></div>
+        {/if}
+        <div class="detail-row"><strong>Content Type</strong><span>{request?.content_type ?? '—'}</span></div>
+        <div class="detail-row"><strong>Content Length</strong><span>{request?.content_length ?? body?.size ?? 0} bytes</span></div>
       </div>
     </section>
 
-    <section class="card">
-      <h3 class="card-title">Headers ({Object.keys(headers).length})</h3>
-      {#each Object.entries(headers) as [key, val]}
-        <div class="kv-row">
-          <span class="kv-key">{key}</span>
-          <span class="kv-val">{val}</span>
-        </div>
-      {/each}
-      {#if Object.keys(headers).length === 0}
-        <div class="empty text-sm">No headers</div>
-      {/if}
+    <section class="detail-section">
+      <header class="detail-section-heading">
+        <h3>Headers</h3><span>{Object.keys(headers).length}</span>
+      </header>
+      <HeaderList {headers} emptyText="No request headers" />
     </section>
 
-    <section class="card">
-      <h3 class="card-title">Body {#if hasBody}<span class="text-dim">({body?.size ?? 0} bytes)</span>{/if}</h3>
-      {#if hasBody && body}
-        <div class="view-toggles">
-          {#each ['pretty', 'raw', 'hex'] as mode}
-            <button class="view-toggle" class:active={viewMode === (mode as typeof viewMode)} onclick={() => viewMode = mode as typeof viewMode}>{mode}</button>
-          {/each}
-        </div>
-        <pre class="body-content"><code>{bodyForMode(body.content, viewMode)}</code></pre>
-      {:else}
-        <div class="empty text-sm">No request body</div>
-      {/if}
+    <section class="detail-section">
+      <header class="detail-section-heading"><h3>Body</h3></header>
+      <BodyViewer {body} contentType={request?.content_type ?? null} emptyText="No request body" />
     </section>
   </div>
 {/if}
 
 <style>
-  .request-tab { display: flex; flex-direction: column; gap: 12px; }
-  .request-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-family: var(--mono); }
-  .method-badge { display: inline-block; padding: 2px 8px; border-radius: var(--radius-sm); background: var(--blue); color: #fff; font-weight: 700; font-size: 11px; text-transform: uppercase; }
-  .request-url { color: var(--text); word-break: break-all; }
-  .http-version { color: var(--text-muted); font-size: 11px; }
-  .view-toggles { display: flex; gap: 4px; margin-bottom: 8px; }
-  .view-toggle { padding: 2px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-raised); color: var(--text-muted); font-size: 11px; cursor: pointer; }
-  .view-toggle:hover { color: var(--text); }
-  .view-toggle.active { border-color: var(--blue); color: var(--blue); font-weight: 700; }
-  .body-content { background: var(--panel-soft); border-radius: var(--radius-sm); padding: 10px; max-height: 400px; overflow: auto; font-family: var(--mono); font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; color: var(--text); margin: 0; }
-  .body-content code { font-family: inherit; white-space: inherit; }
-  .text-sm { font-size: 11px; }
   .text-red { color: var(--red); }
-  .text-dim { color: var(--text-dim); font-weight: 400; text-transform: none; }
 </style>

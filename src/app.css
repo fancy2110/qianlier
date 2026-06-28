@@ -796,42 +796,6 @@ button {
   white-space: nowrap;
 }
 
-.tab-more {
-  position: relative;
-  display: none;
-}
-
-.tab-menu {
-  position: absolute;
-  z-index: 20;
-  top: calc(100% + 4px);
-  right: 0;
-  min-width: 132px;
-  padding: var(--space-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--panel-raised);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
-}
-
-.tab-menu button {
-  width: 100%;
-  height: var(--control-default);
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-muted);
-  text-align: left;
-  cursor: pointer;
-}
-
-.tab-menu button:hover,
-.tab-menu button.active {
-  background: var(--panel-soft);
-  color: var(--text);
-}
-
 .tab:hover {
   color: var(--text);
 }
@@ -846,6 +810,195 @@ button {
   min-height: 0;
   overflow: auto;
   padding: var(--space-3);
+}
+
+.detail-stack {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.detail-section {
+  min-width: 0;
+}
+
+.detail-section-heading {
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.detail-section-heading h3 {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.detail-section-heading > span {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--panel-raised);
+  color: var(--text-dim);
+  font-size: 10px;
+  text-align: center;
+}
+
+.detail-rows {
+  min-width: 0;
+}
+
+.detail-row {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(120px, 160px) minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+  min-height: 38px;
+  padding: 9px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.detail-row > strong {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.detail-row > span,
+.detail-row > code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.detail-row > code,
+.header-values code {
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.header-values {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+
+.header-values code {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.detail-empty {
+  min-height: 56px;
+  display: grid;
+  place-items: center;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.body-viewer {
+  min-width: 0;
+  padding-top: var(--space-2);
+}
+
+.body-toolbar {
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.body-toolbar > span + span::before {
+  content: "·";
+  margin-right: var(--space-2);
+}
+
+.body-modes {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.body-modes button {
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-transform: capitalize;
+}
+
+.body-modes button:hover {
+  color: var(--text);
+}
+
+.body-modes button.active {
+  background: var(--panel-raised);
+  color: var(--blue);
+}
+
+.body-content {
+  width: 100%;
+  min-height: 120px;
+  margin: 0;
+  padding: var(--space-3);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-soft);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.body-content code {
+  font: inherit;
+  white-space: inherit;
+}
+
+.image-preview {
+  min-height: 180px;
+  display: grid;
+  place-items: center;
+  padding: var(--space-3);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-soft);
+}
+
+.image-preview img {
+  display: block;
+  min-width: 64px;
+  min-height: 64px;
+  max-width: 100%;
+  max-height: 480px;
+  object-fit: contain;
+}
+
+.body-notice {
+  margin-top: var(--space-2);
+  color: var(--amber);
+  font-size: 11px;
 }
 
 .overview-grid {

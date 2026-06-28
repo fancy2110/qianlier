@@ -85,19 +85,68 @@ export function bodyRecordText(body: BodyRecord | null | undefined): string {
   return bodyContentText(body?.content);
 }
 
-export function prettyBody(content: BodyContent): string {
+function formatXml(text: string): string {
+  if (typeof DOMParser === 'undefined') return text;
+  const documentNode = new DOMParser().parseFromString(text, 'application/xml');
+  if (documentNode.querySelector('parsererror')) return text;
+
+  const lines: string[] = [];
+  const escape = (value: string) => value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+
+  const visit = (node: Node, depth: number) => {
+    const indent = '  '.repeat(depth);
+    if (node.nodeType === Node.PROCESSING_INSTRUCTION_NODE) {
+      lines.push(`${indent}<?${node.nodeName}${node.nodeValue ? ` ${node.nodeValue}` : ''}?>`);
+      return;
+    }
+    if (node.nodeType === Node.COMMENT_NODE) {
+      lines.push(`${indent}<!--${node.nodeValue ?? ''}-->`);
+      return;
+    }
+    if (!(node instanceof Element)) return;
+
+    const attributes = Array.from(node.attributes)
+      .map((attribute) => ` ${attribute.name}="${escape(attribute.value)}"`)
+      .join('');
+    const children = Array.from(node.childNodes).filter((child) =>
+      child.nodeType !== Node.TEXT_NODE || !!child.nodeValue?.trim()
+    );
+
+    if (children.length === 0) {
+      lines.push(`${indent}<${node.tagName}${attributes}/>`);
+      return;
+    }
+    if (children.length === 1 && children[0].nodeType === Node.TEXT_NODE) {
+      lines.push(`${indent}<${node.tagName}${attributes}>${escape(children[0].nodeValue?.trim() ?? '')}</${node.tagName}>`);
+      return;
+    }
+
+    lines.push(`${indent}<${node.tagName}${attributes}>`);
+    for (const child of children) visit(child, depth + 1);
+    lines.push(`${indent}</${node.tagName}>`);
+  };
+
+  for (const child of Array.from(documentNode.childNodes)) visit(child, 0);
+  return lines.join('\n');
+}
+
+export function prettyBody(content: BodyContent, contentType?: string | null): string {
   const text = bodyContentText(content);
   if (!text) return '';
 
   try {
     return JSON.stringify(JSON.parse(text), null, 2);
   } catch {
-    return text;
+    return contentType?.toLowerCase().includes('xml') ? formatXml(text) : text;
   }
 }
 
-export function bodyForMode(content: BodyContent, mode: 'pretty' | 'raw' | 'hex'): string {
-  const text = mode === 'pretty' ? prettyBody(content) : bodyContentText(content);
+export function bodyForMode(content: BodyContent, mode: 'pretty' | 'raw' | 'hex', contentType?: string | null): string {
+  const text = mode === 'pretty' ? prettyBody(content, contentType) : bodyContentText(content);
   if (mode !== 'hex') return text;
 
   return Array.from(bodyContentBytes(content))

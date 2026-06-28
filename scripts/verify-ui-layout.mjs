@@ -7,6 +7,10 @@ const css = readFileSync(resolve(root, 'src/app.css'), 'utf8');
 const tauriConfig = JSON.parse(readFileSync(resolve(root, 'src-tauri/tauri.conf.json'), 'utf8'));
 const proxyPanel = readFileSync(resolve(root, 'src/lib/components/proxy/ProxyPanel.svelte'), 'utf8');
 const sessionItem = readFileSync(resolve(root, 'src/lib/components/proxy/SessionItem.svelte'), 'utf8');
+const contentTabs = readFileSync(resolve(root, 'src/lib/components/proxy/ContentTabs.svelte'), 'utf8');
+const requestTab = readFileSync(resolve(root, 'src/lib/components/proxy/tabs/RequestTab.svelte'), 'utf8');
+const responseTab = readFileSync(resolve(root, 'src/lib/components/proxy/tabs/ResponseTab.svelte'), 'utf8');
+const bodyViewer = readFileSync(resolve(root, 'src/lib/components/proxy/detail/BodyViewer.svelte'), 'utf8');
 const pcapPanel = readFileSync(resolve(root, 'src/lib/components/pcap/PcapPanel.svelte'), 'utf8');
 const settingsPage = readFileSync(resolve(root, 'src/lib/components/SettingsPage.svelte'), 'utf8');
 
@@ -37,6 +41,11 @@ requireMatch('Proxy persists the sidebar width', proxyPanel, /qianlier-sidebar-w
 requireMatch('session method track fits CONNECT', css, /grid-template-columns:\s*56px\s+minmax\(0,\s*1fr\)\s+34px\s+48px/);
 requireMatch('session item preserves CONNECT method text', sessionItem, /method === 'DELETE' \? 'DEL' : method/);
 requireMatch('session rows use compact single-line geometry', css, /\.record-row\s*{[^}]*height:\s*38px/s);
+requireMatch('content navigation has five stable views', contentTabs, /\['Overview', 'Request', 'Response', 'Timing', 'Notes'\]/);
+rejectMatch('content navigation removes duplicated legacy inspectors', contentTabs, /HeadersTab|CookiesTab|SslTab/);
+requireMatch('Request groups headers and body under the request', requestTab, /HeaderList[\s\S]*BodyViewer/);
+requireMatch('Response groups headers and body under the response', responseTab, /HeaderList[\s\S]*BodyViewer/);
+rejectMatch('body viewer must expose full captured content', `${bodyViewer}\n${css}`, /\.body-content\s*{[^}]*max-height:/s);
 
 requireMatch('PCAP workspace grows inside its panel', css, /\.pcap-workspace\s*{[^}]*flex:\s*1/s);
 requireMatch('PCAP workspace reserves an adjustable detail row', css, /grid-template-rows:\s*minmax\(0,\s*1fr\)\s+8px\s+var\(--detail-height/);
@@ -52,5 +61,5 @@ if (failures.length > 0) {
   for (const failure of failures) console.error(`- ${failure}`);
   process.exitCode = 1;
 } else {
-  console.log('UI layout contract passed (19 checks).');
+  console.log('UI layout contract passed (24 checks).');
 }

@@ -1,48 +1,102 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { trafficStore } from '$lib/stores/trafficStore';
+  import { loadTrafficDetail } from '$lib/services/trafficDetail';
+  import type { ProxyTrafficDetail, TrafficDetail } from '$lib/types/traffic';
 
   let selectedId = $state(trafficStore.getState().selectedId);
   let records = $state(trafficStore.getState().records);
-
-  const unsubscribe = trafficStore.subscribe((s) => {
-    selectedId = s.selectedId;
-    records = s.records;
+  const unsubscribe = trafficStore.subscribe((state) => {
+    selectedId = state.selectedId;
+    records = state.records;
   });
   onDestroy(unsubscribe);
 
-  let record = $derived(records.find(r => r.id === selectedId));
-  let method = $derived(record?.method || '');
-  let host = $derived(record?.host || '');
-  let path = $derived(record?.path || '');
-  let sc = $derived(record?.statusCode);
-  let protocol = $derived(record?.protocol || '');
-  let durationMs = $derived(record?.durationMs);
+  let record = $derived(records.find((candidate) => candidate.id === selectedId));
+  let detail = $state<TrafficDetail | null>(null);
+  let loading = $state(false);
+  let error = $state('');
+  let requestVersion = 0;
+
+  $effect(() => {
+    const id = selectedId;
+    const version = ++requestVersion;
+    if (!id || record?.type !== 'Proxy') {
+      detail = null;
+      loading = false;
+      return;
+    }
+    loading = true;
+    error = '';
+    loadTrafficDetail(id)
+      .then((data) => {
+        if (version !== requestVersion) return;
+        detail = data;
+        loading = false;
+      })
+      .catch((cause) => {
+        if (version !== requestVersion) return;
+        error = String(cause);
+        loading = false;
+      });
+  });
+
+  let proxyDetail = $derived(detail as ProxyTrafficDetail | null);
+  let response = $derived(proxyDetail?.response ?? null);
+  let metadata = $derived(proxyDetail?.metadata ?? null);
+  let timing = $derived(proxyDetail?.timing ?? null);
+
+  function formatSize(size: number | null | undefined): string {
+    if (size === null || size === undefined) return '—';
+    if (size < 1024) return `${size} B`;
+    if (size < 1048576) return `${(size / 1024).toFixed(1)} KB`;
+    return `${(size / 1048576).toFixed(1)} MB`;
+  }
 </script>
 
-{#if record}
-  <div class="overview-grid">
-    <section class="card">
-      <h3 class="card-title">General</h3>
-      <div class="kv-row"><span class="kv-key">Request URL</span><span class="kv-val">https://{host}{path}</span></div>
-      <div class="kv-row"><span class="kv-key">Method</span><span class="kv-val">{method}</span></div>
-      {#if sc}
-        <div class="kv-row"><span class="kv-key">Status</span><span class="kv-val">{sc} OK</span></div>
-      {/if}
-      <div class="kv-row"><span class="kv-key">Server</span><span class="kv-val">nginx/1.25.0</span></div>
-      <div class="kv-row"><span class="kv-key">Protocol</span><span class="kv-val">{protocol}</span></div>
-    </section>
-    <section class="card">
-      <h3 class="card-title">Timing</h3>
-      <div class="timing-row"><span class="timing-label">DNS</span><span class="bar-shell"><span class="bar dns" style="width:22%"></span></span><span class="duration">12ms</span></div>
-      <div class="timing-row"><span class="timing-label">Connect</span><span class="bar-shell"><span class="bar tcp" style="width:16%"></span></span><span class="duration">8ms</span></div>
-      <div class="timing-row"><span class="timing-label">TLS</span><span class="bar-shell"><span class="bar tls" style="width:28%"></span></span><span class="duration">15ms</span></div>
-      <div class="timing-row"><span class="timing-label">TTFB</span><span class="bar-shell"><span class="bar ttfb" style="width:76%"></span></span><span class="duration">{durationMs}ms</span></div>
-      <div class="timing-row"><span class="timing-label">Total</span><span class="bar-shell"><span class="bar download" style="width:100%"></span></span><span class="duration">55ms</span></div>
-    </section>
-  </div>
+{#if !record || record.type !== 'Proxy'}
+  <div class="empty">Select a Proxy record to view details</div>
+{:else if loading}
+  <div class="empty">Loading overview…</div>
+{:else if error}
+  <div class="empty text-red">Error: {error}</div>
 {:else}
-  <div class="empty">
-    Select a record to view details
+  <div class="detail-stack overview-tab">
+    <section class="detail-section">
+      <header class="detail-section-heading"><h3>General</h3></header>
+      <div class="detail-rows">
+        <div class="detail-row"><strong>Request URL</strong><code>{proxyDetail?.request.uri ?? '—'}</code></div>
+        <div class="detail-row"><strong>Method</strong><span>{proxyDetail?.request.method ?? record.method ?? '—'}</span></div>
+        <div class="detail-row"><strong>Status</strong><span>{response ? `${response.status_code} ${response.status_text}` : 'Pending'}</span></div>
+        <div class="detail-row"><strong>HTTP Version</strong><span>{metadata?.http_version ?? '—'}</span></div>
+        <div class="detail-row"><strong>Total Duration</strong><span>{timing?.total_duration_ms ?? record.durationMs ?? 0}ms</span></div>
+        <div class="detail-row"><strong>Response Size</strong><span>{formatSize(response?.content_length ?? response?.body?.size)}</span></div>
+      </div>
+    </section>
+
+    <section class="detail-section">
+      <header class="detail-section-heading"><h3>Connection</h3></header>
+      <div class="detail-rows">
+        <div class="detail-row"><strong>Client</strong><code>{metadata?.client_addr ?? '—'}</code></div>
+        <div class="detail-row"><strong>Server</strong><code>{metadata?.server_addr ?? '—'}</code></div>
+        <div class="detail-row"><strong>TLS</strong><span>{metadata?.tls_enabled ? 'Enabled' : 'Disabled'}</span></div>
+        <div class="detail-row"><strong>TLS Version</strong><span>{metadata?.tls_version ?? '—'}</span></div>
+        <div class="detail-row"><strong>Cipher Suite</strong><code>{metadata?.cipher_suite ?? '—'}</code></div>
+      </div>
+    </section>
+
+    <section class="detail-section">
+      <header class="detail-section-heading"><h3>Capture</h3></header>
+      <div class="detail-rows">
+        <div class="detail-row"><strong>Request Body</strong><span>{formatSize(proxyDetail?.request.body?.size)}</span></div>
+        <div class="detail-row"><strong>Response Body</strong><span>{formatSize(response?.body?.size)}</span></div>
+        <div class="detail-row"><strong>Tags</strong><span>{metadata?.tags.length ? metadata.tags.join(', ') : '—'}</span></div>
+        <div class="detail-row"><strong>Notes</strong><span>{metadata?.notes || '—'}</span></div>
+      </div>
+    </section>
   </div>
 {/if}
+
+<style>
+  .text-red { color: var(--red); }
+</style>
