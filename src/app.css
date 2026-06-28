@@ -726,14 +726,33 @@ button {
   font-size: 20px;
 }
 
-.url {
+.request-header > .method {
+  width: 56px;
+  flex: 0 0 56px;
+}
+
+.request-target {
   min-width: 0;
   flex: 1;
+  display: flex;
+  gap: var(--space-1);
+  overflow: hidden;
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+.request-target strong {
+  flex: 0 1 auto;
   overflow: hidden;
   color: var(--text);
-  font-family: var(--mono);
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.request-target span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
 }
 
 .request-summary,
@@ -751,8 +770,8 @@ button {
 
 .lock {
   color: var(--green);
-  font-size: 8px;
-  line-height: 1;
+  font-size: 9px;
+  font-weight: 800;
 }
 
 .tabs {
@@ -1609,15 +1628,6 @@ button {
 
   .toolbar {
     overflow-x: auto;
-  }
-
-  .tabs .secondary-tab:not(.primary-tab) {
-    display: none;
-  }
-
-  .tabs .tab-more {
-    display: block;
-    margin-left: auto;
   }
 
   .overview-grid,

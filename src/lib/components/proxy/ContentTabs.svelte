@@ -4,9 +4,6 @@
   import OverviewTab from './tabs/OverviewTab.svelte';
   import RequestTab from './tabs/RequestTab.svelte';
   import ResponseTab from './tabs/ResponseTab.svelte';
-  import HeadersTab from './tabs/HeadersTab.svelte';
-  import CookiesTab from './tabs/CookiesTab.svelte';
-  import SslTab from './tabs/SslTab.svelte';
   import TimingTab from './tabs/TimingTab.svelte';
   import NotesTab from './tabs/NotesTab.svelte';
   import WsTab from './tabs/WsTab.svelte';
@@ -28,14 +25,11 @@
   let isWsFrame = $derived(!!record?.ws_frame);
   let isGraphQL = $derived(!!record?.graphqlOperation);
 
-  const httpTabs = ['Overview', 'Request', 'Response', 'Headers', 'Cookies', 'SSL', 'Timing', 'Notes'];
-  const overflowStart = 4;
+  const httpTabs = ['Overview', 'Request', 'Response', 'Timing', 'Notes'];
   let active = $state(0);
-  let moreOpen = $state(false);
 
   function setTab(i: number) {
     active = i;
-    moreOpen = false;
   }
 </script>
 
@@ -59,31 +53,13 @@
   <div class="tabs">
     {#each httpTabs as tab, i}
       <button
-        class="tab secondary-tab"
-        class:primary-tab={i < overflowStart}
+        class="tab"
         class:active={active === i}
         onclick={() => setTab(i)}
       >
         {tab}
       </button>
     {/each}
-    <div class="tab-more">
-      <button
-        class="tab more-tab"
-        class:active={active >= overflowStart}
-        aria-expanded={moreOpen}
-        onclick={() => moreOpen = !moreOpen}
-      >
-        More <span aria-hidden="true">▾</span>
-      </button>
-      {#if moreOpen}
-        <div class="tab-menu">
-          {#each httpTabs.slice(overflowStart) as tab, i}
-            <button class:active={active === i + overflowStart} onclick={() => setTab(i + overflowStart)}>{tab}</button>
-          {/each}
-        </div>
-      {/if}
-    </div>
   </div>
 
   <div class="tab-content">
@@ -94,14 +70,8 @@
     {:else if active === 2}
       <ResponseTab />
     {:else if active === 3}
-      <HeadersTab />
-    {:else if active === 4}
-      <CookiesTab />
-    {:else if active === 5}
-      <SslTab />
-    {:else if active === 6}
       <TimingTab />
-    {:else if active === 7}
+    {:else if active === 4}
       <NotesTab />
     {/if}
   </div>

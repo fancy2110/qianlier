@@ -22,6 +22,8 @@
   let sc = $derived(record?.statusCode);
   let tls = $derived(record?.tlsEnabled);
   let duration = $derived(record?.durationMs);
+  let protocol = $derived(record?.protocol || '');
+  let responseSize = $derived(record?.responseSize);
 
   let toastMessage = $state('');
   let toastVisible = $state(false);
@@ -42,6 +44,13 @@
     const url = `${scheme}://${host}${rec.path || '/'}`;
     const method = rec.method || 'GET';
     return `curl -X ${method} '${url}'`;
+  }
+
+  function formatSize(size: number | undefined): string {
+    if (size === undefined) return '—';
+    if (size < 1024) return `${size} B`;
+    if (size < 1048576) return `${(size / 1024).toFixed(1)} KB`;
+    return `${(size / 1048576).toFixed(1)} MB`;
   }
 
   async function handleCopyCurl() {
@@ -71,14 +80,18 @@
   <div class="request-header">
     <button class="small-icon-button mobile-back" aria-label="Back to sessions" title="Back to sessions" onclick={onback}>‹</button>
     <span class="method {method.toLowerCase()}">{method}</span>
-    <span class="url">{title}{path}</span>
+    <span class="request-target" title={`${title}${path}`}>
+      <strong>{title}</strong><span>{path}</span>
+    </span>
     <span class="request-summary">
       {#if sc}
         <span class="status s{Math.floor(sc / 100)}">{sc}</span>
       {/if}
       {#if tls}
-        <span class="lock" aria-label="TLS secured" title="TLS secured">●</span>
+        <span class="lock" aria-label="TLS secured" title="TLS secured">TLS</span>
       {/if}
+      <span>{protocol}</span>
+      <span>{formatSize(responseSize)}</span>
       {#if duration}
         <span class="duration">{duration}ms</span>
       {/if}
