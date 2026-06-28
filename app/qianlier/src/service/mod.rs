@@ -205,7 +205,6 @@ impl Service {
         service.current_mode = mode;
         service.last_error = None;
         service.status = ServiceStatus::Starting;
-        cx.notify(); // Show "Starting" immediately before blocking work
         info!("Connecting with network mode: {}", mode);
 
         match service.connect_inner(&dao) {
@@ -222,7 +221,6 @@ impl Service {
                 error!("Service connection failed: {}", err);
             }
         }
-        cx.notify(); // Re-render with final status
     }
 
     fn connect_inner(&mut self, dao: &DaoSettings) -> anyhow::Result<()> {
@@ -331,11 +329,9 @@ impl Service {
 
         let service = Service::global_mut(cx);
         service.status = ServiceStatus::Stopping;
-        cx.notify();
         service.disconnect_inner();
         service.is_active = false;
         service.status = ServiceStatus::Idle;
-        cx.notify();
     }
 
     fn disconnect_inner(&mut self) {
