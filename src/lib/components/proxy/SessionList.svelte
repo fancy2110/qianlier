@@ -94,11 +94,8 @@
   {/if}
 
   <div class="session-columns" aria-hidden="true">
-    <span>Method</span>
     <span>Resource</span>
     <span>Status</span>
-    <span>Size</span>
-    <span>Time</span>
   </div>
 
   <div class="records">

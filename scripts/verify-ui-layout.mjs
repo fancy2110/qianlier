@@ -39,10 +39,10 @@ requireMatch('Proxy has a 719px single-pane breakpoint', css, /@media\s*\(max-wi
 requireMatch('Proxy narrow mode hides the inactive sidebar', css, /\.workspace\.detail-open\s+\.sidebar\s*{[^}]*display:\s*none/s);
 requireMatch('Proxy sidebar uses a bounded persisted track', css, /grid-template-columns:\s*clamp\(240px,\s*var\(--sidebar-width[^)]*\),\s*480px\)\s+6px\s+minmax\(0,\s*1fr\)/);
 requireMatch('Proxy persists the sidebar width', proxyPanel, /qianlier-sidebar-width/);
-requireMatch('session rows expose method target status size and time', sessionItem, /session-method[\s\S]*record-target[\s\S]*status[\s\S]*session-size[\s\S]*session-time/);
-requireMatch('session rows use five efficient columns', css, /grid-template-columns:\s*48px\s+minmax\(72px,\s*1fr\)\s+34px\s+48px\s+48px/);
+requireMatch('session rows expose only target and status', sessionItem, /record-target[\s\S]*status/);
+rejectMatch('session rows omit method size and time', sessionItem, /session-method|session-size|session-time/);
+requireMatch('session rows use two efficient columns', css, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+34px/);
 requireMatch('session rows use compact single-line geometry', css, /\.record-row\s*{[^}]*height:\s*32px/s);
-requireMatch('session columns degrade at narrow panel widths', css, /@container\s*\(max-width:\s*340px\)/);
 requireMatch('content navigation has five stable views', contentTabs, /\['Overview', 'Request', 'Response', 'Timing', 'Notes'\]/);
 rejectMatch('content navigation removes duplicated legacy inspectors', contentTabs, /HeadersTab|CookiesTab|SslTab/);
 requireMatch('content inspector removes outer padding', css, /\.tab-content\s*{[^}]*padding:\s*0/s);

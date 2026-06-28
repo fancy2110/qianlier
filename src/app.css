@@ -491,8 +491,8 @@ button {
 .session-columns,
 .record-row {
   display: grid;
-  grid-template-columns: 48px minmax(72px, 1fr) 34px 48px 48px;
-  column-gap: 6px;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  column-gap: 8px;
 }
 
 .session-columns {
@@ -508,7 +508,7 @@ button {
   text-transform: uppercase;
 }
 
-.session-columns > :nth-child(n + 3) {
+.session-columns > :last-child {
   text-align: right;
 }
 
@@ -567,17 +567,6 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.session-method {
-  width: 48px;
-  max-width: 48px;
-  justify-self: start;
-  padding: 0 4px;
-  font-size: 9px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  overflow: hidden;
 }
 
 .method.get,
@@ -676,14 +665,6 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-.session-size,
-.session-time {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .tree-group {
   border-bottom: 1px solid rgba(255, 255, 255, 0.04);
 }
@@ -737,30 +718,6 @@ button {
 .tree-children .record-row {
   padding-left: 12px;
   height: 30px;
-}
-
-@container (max-width: 340px) {
-  .session-columns,
-  .record-row {
-    grid-template-columns: 48px minmax(64px, 1fr) 34px 48px;
-  }
-
-  .session-columns > :nth-child(4),
-  .session-size {
-    display: none;
-  }
-}
-
-@container (max-width: 285px) {
-  .session-columns,
-  .record-row {
-    grid-template-columns: 48px minmax(56px, 1fr) 34px;
-  }
-
-  .session-columns > :nth-child(5),
-  .session-time {
-    display: none;
-  }
 }
 
 .detail {
