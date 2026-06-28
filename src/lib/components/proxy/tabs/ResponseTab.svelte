@@ -8,15 +8,10 @@
 
   let selectedId = $state(trafficStore.getState().selectedId);
   let records = $state(trafficStore.getState().records);
-
-  const unsubscribe = trafficStore.subscribe((s) => {
-    selectedId = s.selectedId;
-    records = s.records;
-  });
+  const unsubscribe = trafficStore.subscribe((s) => { selectedId = s.selectedId; records = s.records; });
   onDestroy(unsubscribe);
 
   let record = $derived(records.find(r => r.id === selectedId));
-
   let detail = $state<TrafficDetail | null>(null);
   let loading = $state(false);
   let error = $state('');
@@ -25,24 +20,11 @@
   $effect(() => {
     const id = selectedId;
     const version = ++requestVersion;
-    if (!id || record?.type !== 'Proxy') {
-      detail = null;
-      loading = false;
-      return;
-    }
-    loading = true;
-    error = '';
+    if (!id || record?.type !== 'Proxy') { detail = null; loading = false; return; }
+    loading = true; error = '';
     loadTrafficDetail(id)
-      .then((data) => {
-        if (version !== requestVersion) return;
-        detail = data;
-        loading = false;
-      })
-      .catch((cause) => {
-        if (version !== requestVersion) return;
-        error = String(cause);
-        loading = false;
-      });
+      .then((data) => { if (version === requestVersion) { detail = data; loading = false; } })
+      .catch((cause) => { if (version === requestVersion) { error = String(cause); loading = false; } });
   });
 
   let response = $derived((detail as ProxyTrafficDetail | null)?.response ?? null);
@@ -60,48 +42,80 @@
     return 'status-server-err';
   }
 
+  const bookmarks = [
+    { id: 'general', label: 'General' },
+    { id: 'headers', label: 'Headers' },
+    { id: 'body',    label: 'Body' },
+  ];
+  let active = $state('general');
 </script>
 
 {#if !record || record.type !== 'Proxy'}
   <div class="empty">Select a Proxy record to view response details</div>
 {:else if loading}
-  <div class="empty">Loading response details…</div>
+  <div class="empty">Loading…</div>
 {:else if error}
-  <div class="empty text-red">Error: {error}</div>
+  <div class="empty" style="color:var(--red)">{error}</div>
 {:else}
-  <div class="detail-stack response-tab">
-    <section class="detail-section">
-      <header class="detail-section-heading"><h3>General</h3></header>
-      <div class="detail-rows">
-        <div class="detail-row">
-          <strong>Status</strong>
-          {#if statusCode}
-            <span class="status-line">
-              <span class="status-code {statusClass(statusCode)}">{statusCode}</span>
-              <span>{statusText}</span>
-            </span>
-          {:else}
-            <span>Waiting for response…</span>
-          {/if}
+  <div class="bm-layout">
+    <nav class="bm-nav" aria-label="Response sections">
+      {#each bookmarks as bm}
+        <button
+          class="bm-item"
+          class:active={active === bm.id}
+          onclick={() => active = bm.id}
+        >
+          <span>{bm.label}</span>
+          {#if bm.id === 'headers'}<small>{Object.keys(headers).length}</small>{/if}
+          {#if bm.id === 'body'}<small>{body?.size ?? 0} B</small>{/if}
+        </button>
+      {/each}
+    </nav>
+
+    <div class="bm-content">
+      {#if active === 'general'}
+        <div class="bm-pane">
+          <header class="bm-pane-header">
+            <div><h3>Response General</h3><span>{httpVersion}</span></div>
+          </header>
+          <section class="message-summary">
+            <div class="summary-field summary-status">
+              <span>Status</span>
+              {#if statusCode}
+                <strong class="status-line">
+                  <span class="status-code {statusClass(statusCode)}">{statusCode}</span>
+                  <span>{statusText}</span>
+                </strong>
+              {:else}
+                <strong>—</strong>
+              {/if}
+            </div>
+            <div class="summary-field"><span>HTTP Version</span><strong>{httpVersion}</strong></div>
+            <div class="summary-field summary-wide"><span>Content Type</span><code>{response?.content_type ?? '—'}</code></div>
+            <div class="summary-field"><span>Content Length</span><span>{response?.content_length ?? body?.size ?? 0} bytes</span></div>
+            <div class="summary-field"><span>Encoding</span><span>{body?.encoding ?? '—'}</span></div>
+          </section>
         </div>
-        <div class="detail-row"><strong>HTTP Version</strong><span>{httpVersion}</span></div>
-        <div class="detail-row"><strong>Content Type</strong><span>{response?.content_type ?? '—'}</span></div>
-        <div class="detail-row"><strong>Content Length</strong><span>{response?.content_length ?? body?.size ?? 0} bytes</span></div>
-        <div class="detail-row"><strong>Body Encoding</strong><span>{body?.encoding ?? '—'}</span></div>
-      </div>
-    </section>
-
-    <section class="detail-section">
-      <header class="detail-section-heading">
-        <h3>Headers</h3><span>{Object.keys(headers).length}</span>
-      </header>
-      <HeaderList {headers} emptyText="No response headers" />
-    </section>
-
-    <section class="detail-section">
-      <header class="detail-section-heading"><h3>Body</h3></header>
-      <BodyViewer {body} contentType={response?.content_type ?? null} emptyText="No response body" />
-    </section>
+      {:else if active === 'headers'}
+        <div class="bm-pane">
+          <header class="bm-pane-header">
+            <div><h3>Response Headers</h3><span>{Object.keys(headers).length} fields</span></div>
+          </header>
+          <section class="bm-section-content">
+            <HeaderList {headers} emptyText="No response headers" />
+          </section>
+        </div>
+      {:else if active === 'body'}
+        <div class="bm-pane">
+          <header class="bm-pane-header">
+            <div><h3>Response Body</h3><span>{response?.content_type ?? 'No content type'}</span></div>
+          </header>
+          <section class="bm-section-content">
+            <BodyViewer {body} contentType={response?.content_type ?? null} emptyText="No response body" />
+          </section>
+        </div>
+      {/if}
+    </div>
   </div>
 {/if}
 
@@ -113,5 +127,4 @@
   .status-client-err { color: var(--amber); }
   .status-server-err { color: var(--red); }
   .status-info { color: var(--cyan); }
-  .text-red { color: var(--red); }
 </style>

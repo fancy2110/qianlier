@@ -152,6 +152,8 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+    overflow-y: auto;
+    min-height: 0;
   }
   .waterfall {
     display: flex;

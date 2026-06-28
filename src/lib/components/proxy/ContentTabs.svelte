@@ -34,45 +34,53 @@
 </script>
 
 {#if diffIds}
-  <DiffPanel />
-{:else if isWsFrame}
-  <div class="tabs">
-    <button class="tab active">WebSocket</button>
+  <div class="content-wrap">
+    <DiffPanel />
   </div>
-  <div class="tab-content">
-    <WsTab ws_frame={record!.ws_frame!} />
+{:else if isWsFrame}
+  <div class="content-wrap">
+    <div class="tabs">
+      <button class="tab active">WebSocket</button>
+    </div>
+    <div class="tab-content">
+      <WsTab ws_frame={record!.ws_frame!} />
+    </div>
   </div>
 {:else if isGraphQL}
-  <div class="tabs">
-    <button class="tab active">GraphQL</button>
-  </div>
-  <div class="tab-content">
-    <GraphQLTab />
+  <div class="content-wrap">
+    <div class="tabs">
+      <button class="tab active">GraphQL</button>
+    </div>
+    <div class="tab-content">
+      <GraphQLTab />
+    </div>
   </div>
 {:else}
-  <div class="tabs">
-    {#each httpTabs as tab, i}
-      <button
-        class="tab"
-        class:active={active === i}
-        onclick={() => setTab(i)}
-      >
-        {tab}
-      </button>
-    {/each}
-  </div>
+  <div class="content-wrap">
+    <div class="tabs">
+      {#each httpTabs as tab, i}
+        <button
+          class="tab"
+          class:active={active === i}
+          onclick={() => setTab(i)}
+        >
+          {tab}
+        </button>
+      {/each}
+    </div>
 
-  <div class="tab-content">
-    {#if active === 0}
-      <OverviewTab />
-    {:else if active === 1}
-      <RequestTab />
-    {:else if active === 2}
-      <ResponseTab />
-    {:else if active === 3}
-      <TimingTab />
-    {:else if active === 4}
-      <NotesTab />
-    {/if}
+    <div class="tab-content">
+      {#if active === 0}
+        <OverviewTab />
+      {:else if active === 1}
+        <RequestTab />
+      {:else if active === 2}
+        <ResponseTab />
+      {:else if active === 3}
+        <TimingTab />
+      {:else if active === 4}
+        <NotesTab />
+      {/if}
+    </div>
   </div>
 {/if}

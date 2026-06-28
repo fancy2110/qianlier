@@ -10,7 +10,7 @@
     oncontextmenu?: (e: MouseEvent) => void;
   } = $props();
 
-  let method = $derived(record.method || '');
+  let host = $derived(record.host || '');
   let path = $derived(record.path || '');
   let sc = $derived(record.statusCode);
 
@@ -21,7 +21,6 @@
     if (c >= 500) return 's5';
     return '';
   }
-
 </script>
 
 <button
@@ -31,15 +30,12 @@
   class:diff-selected={diffSelected}
   onclick={(e) => onclick?.(e)}
   oncontextmenu={(e) => { e.preventDefault(); oncontextmenu?.(e); }}
-  title={`${method} ${record.host ?? ''}${path}`}
+  title={`${host}${path}`}
 >
-  <span class="method {method.toLowerCase()}">{method === 'DELETE' ? 'DEL' : method}</span>
   <span class="record-target">
     {#if !hideHost}
-      <span class="host">{record.host}</span>
-    {/if}
-    <span class="path">{path}</span>
+      <span class="host">{host}</span><!--
+   -->{/if}<span class="path">{path}</span>
   </span>
-  <span class="status {sc ? statusClass(sc) : ''}">{sc ? sc : '...'}</span>
-  <span class="duration">{record.durationMs ?? 0}ms</span>
+  <span class="status {sc ? statusClass(sc) : ''}">{sc ?? '—'}</span>
 </button>
