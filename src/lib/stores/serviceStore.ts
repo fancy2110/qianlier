@@ -1,5 +1,5 @@
 import { createStore } from 'zustand/vanilla';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { NetworkMode, ServiceStatus } from '$lib/types/traffic';
 
@@ -92,6 +92,7 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   },
 
   startListening: async () => {
+    if (!isTauri()) return;
     // Clean up any existing listener
     const { unlisten: prev } = get();
     if (prev) prev();

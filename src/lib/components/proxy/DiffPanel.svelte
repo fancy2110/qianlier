@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { trafficStore } from '$lib/stores/trafficStore';
-  import { invoke } from '@tauri-apps/api/core';
+  import { loadTrafficDetail } from '$lib/services/trafficDetail';
   import type { TrafficDetail, ProxyTrafficDetail } from '$lib/types/traffic';
   import { bodyRecordText, prettyBody } from '$lib/utils/bodyContent';
 
@@ -32,8 +32,8 @@
     loading = true;
     error = '';
     Promise.all([
-      invoke<TrafficDetail>('get_traffic_detail', { id: ids[0] }),
-      invoke<TrafficDetail>('get_traffic_detail', { id: ids[1] }),
+      loadTrafficDetail(ids[0]),
+      loadTrafficDetail(ids[1]),
     ])
       .then(([a, b]) => { detailA = a; detailB = b; loading = false; })
       .catch(e => { error = String(e); loading = false; });

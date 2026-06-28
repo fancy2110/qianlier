@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { trafficStore } from '$lib/stores/trafficStore';
-  import { invoke } from '@tauri-apps/api/core';
+  import { loadTrafficDetail } from '$lib/services/trafficDetail';
   import type { TrafficDetail, ProxyTrafficDetail, TimingRecord } from '$lib/types/traffic';
 
   interface TimingPhase {
@@ -32,7 +32,7 @@
     }
     loading = true;
     error = '';
-    invoke<TrafficDetail>('get_traffic_detail', { id })
+    loadTrafficDetail(id)
       .then(d => { detail = d; loading = false; })
       .catch(e => { error = String(e); loading = false; });
   });

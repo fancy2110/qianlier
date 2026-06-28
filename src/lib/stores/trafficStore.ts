@@ -1,5 +1,5 @@
 import { createStore } from 'zustand/vanilla';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { TrafficRecord, TrafficFilter, ViewMode, TreeHostGroup } from '$lib/types/traffic';
 import { bodyRecordText } from '$lib/utils/bodyContent';
@@ -192,6 +192,10 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
   notes: {},
 
   loadRecords: async () => {
+    if (!isTauri()) {
+      get().loadMockData();
+      return;
+    }
     try {
       const raws: any[] = await invoke('get_traffic_records');
       const records = mapRecords(raws);
@@ -290,6 +294,10 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
   },
 
   startListening: async () => {
+    if (!isTauri()) {
+      get().loadMockData();
+      return;
+    }
     // Clean up existing listener
     const { unlisten: prev } = get();
     if (prev) prev();
