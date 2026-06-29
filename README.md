@@ -79,10 +79,8 @@ docs/                        # 架构、IPC、持久化与验证文档
 项目级 AI 入口遵循 Codex 当前约定：
 
 - `AGENTS.md`：仓库通用规则；`src/`、`src-tauri/` 和 `crates/proxy/` 使用就近规则补充。
-- `.agents/skills/`：按开发流程、Tauri/Rust、Svelte/UI 和代理调试分组的可触发 Skills。
+- `.agents/skills/`：按开发流程 (`qianlier-dev-flow`)、Tauri/Rust (`qianlier-tauri-rust`)、Svelte/UI (`qianlier-svelte-ui`) 和代理调试 (`qianlier-proxy-debug`) 分组的可触发 Skills。
 - `docs/README.md`：文档状态、归属和更新触发条件。
-- `zustand.md` — Zustand vanilla API 与 Svelte 集成
-- `network.md` — 代理/网络架构参考
 
 架构与协议入口:
 - [docs/architecture.md](docs/architecture.md)
