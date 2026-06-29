@@ -23,16 +23,6 @@ impl fmt::Display for NetworkMode {
     }
 }
 
-impl NetworkMode {
-    pub fn label(&self) -> &'static str {
-        match self {
-            NetworkMode::Pcap => "Pcap",
-            NetworkMode::Proxy => "Proxy",
-            NetworkMode::Vpn => "Vpn",
-        }
-    }
-}
-
 /// 通用原始流量记录（Pcap/VPN 共用）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawTraffic {
@@ -54,63 +44,6 @@ pub enum TrafficRecord {
 }
 
 impl TrafficRecord {
-    pub fn new_pcap() -> Self {
-        TrafficRecord::Pcap(RawTraffic {
-            timestamp: chrono::Utc::now().timestamp_millis(),
-            source: String::new(),
-            destination: String::new(),
-            protocol: String::new(),
-            size: 0,
-            metadata: HashMap::new(),
-        })
-    }
-
-    pub fn new_vpn() -> Self {
-        TrafficRecord::Vpn(RawTraffic {
-            timestamp: chrono::Utc::now().timestamp_millis(),
-            source: String::new(),
-            destination: String::new(),
-            protocol: String::new(),
-            size: 0,
-            metadata: HashMap::new(),
-        })
-    }
-
-    fn raw(&self) -> Option<&RawTraffic> {
-        match self {
-            TrafficRecord::Pcap(r) | TrafficRecord::Vpn(r) => Some(r),
-            _ => None,
-        }
-    }
-
-    pub fn title(&self) -> &str {
-        match self {
-            TrafficRecord::Pcap(r) if !r.destination.is_empty() => r.destination.as_str(),
-            TrafficRecord::Pcap(r) => r.protocol.as_str(),
-            TrafficRecord::Proxy(record) => record
-                .request
-                .host
-                .as_deref()
-                .unwrap_or(&record.request.path),
-            TrafficRecord::Vpn(r) if !r.destination.is_empty() => r.destination.as_str(),
-            TrafficRecord::Vpn(r) => r.protocol.as_str(),
-        }
-    }
-
-    pub fn protocol_name(&self) -> &str {
-        match self {
-            TrafficRecord::Pcap(r) => r.protocol.as_str(),
-            TrafficRecord::Proxy(record) => {
-                if record.metadata.tls_enabled {
-                    "HTTPS"
-                } else {
-                    "HTTP"
-                }
-            }
-            TrafficRecord::Vpn(r) => r.protocol.as_str(),
-        }
-    }
-
     pub fn status_code(&self) -> Option<u16> {
         match self {
             TrafficRecord::Proxy(record) => record.response.as_ref().map(|r| r.status_code),
@@ -132,21 +65,6 @@ impl TrafficRecord {
         }
     }
 
-    pub fn duration_ms(&self) -> Option<u64> {
-        match self {
-            TrafficRecord::Proxy(record) => record.timing.total_duration_ms,
-            _ => None,
-        }
-    }
-
-    pub fn source_type(&self) -> &str {
-        match self {
-            TrafficRecord::Pcap { .. } => "pcap",
-            TrafficRecord::Proxy(_) => "proxy",
-            TrafficRecord::Vpn { .. } => "vpn",
-        }
-    }
-
     pub fn as_proxy(&self) -> Option<&proxy::TrafficRecord> {
         match self {
             TrafficRecord::Proxy(record) => Some(record),
@@ -161,23 +79,6 @@ impl TrafficRecord {
         }
     }
 
-    pub fn response_size(&self) -> Option<u64> {
-        match self {
-            TrafficRecord::Proxy(record) => {
-                let resp = record.response.as_ref()?;
-                resp.content_length
-                    .or_else(|| resp.body.as_ref().map(|b| b.size as u64))
-            }
-            _ => None,
-        }
-    }
-
-    pub fn has_tag(&self, tag: &str) -> bool {
-        match self {
-            TrafficRecord::Proxy(record) => record.metadata.tags.iter().any(|t| t == tag),
-            _ => false,
-        }
-    }
 }
 
 impl fmt::Display for TrafficRecord {
@@ -268,36 +169,6 @@ impl TrafficFilter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub enum ViewMode {
-    Tree,
-    List,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ContextMenuState {
-    pub record_id: String,
-    pub x: f32,
-    pub y: f32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TreeHost {
-    pub host: String,
-    pub records: Vec<Arc<TrafficRecord>>,
-}
-
-/// 为 TrafficRecord 生成稳定的标识字符串，用于树节点 ID
-pub fn record_stable_id(record: &TrafficRecord) -> String {
-    match record.as_proxy() {
-        Some(proxy) => proxy.id.clone(),
-        None => {
-            let ts = record.raw().map(|r| r.timestamp).unwrap_or(0);
-            format!("{}_{}", record.source_type(), ts)
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedRecord {
     id: String,
@@ -318,24 +189,11 @@ pub struct TrafficStore {
     records: Vec<Arc<TrafficRecord>>,
     persist_path: std::path::PathBuf,
     full_persistence: bool,
-    dirty: bool,
-    pub focus_host: Option<String>,
-    pub selected_id: Option<String>,
-    pub filter: TrafficFilter,
-    pub view_mode: ViewMode,
-    pub mode: NetworkMode,
-    pub running: bool,
-    pub active_tab: usize,
-    pub context_menu: Option<ContextMenuState>,
 }
 
 impl TrafficStore {
     fn settings_path() -> std::path::PathBuf {
         paths::config_dir().join(STORE_FILE)
-    }
-
-    pub fn new() -> Self {
-        Self::new_with_persistence(false)
     }
 
     pub fn new_with_persistence(full_persistence: bool) -> Self {
@@ -352,15 +210,6 @@ impl TrafficStore {
             records,
             persist_path: path,
             full_persistence,
-            dirty: false,
-            focus_host: None,
-            selected_id: None,
-            filter: TrafficFilter::default(),
-            view_mode: ViewMode::Tree,
-            mode: NetworkMode::Proxy,
-            running: false,
-            active_tab: 0,
-            context_menu: None,
         };
 
         info!(
@@ -372,10 +221,6 @@ impl TrafficStore {
 
     pub fn set_full_persistence(&mut self, full_persistence: bool) {
         self.full_persistence = full_persistence;
-    }
-
-    pub fn full_persistence(&self) -> bool {
-        self.full_persistence
     }
 
     fn load_persisted(path: &std::path::Path) -> Vec<Arc<TrafficRecord>> {
@@ -451,7 +296,9 @@ impl TrafficStore {
             self.records.truncate(MAX_RECORDS);
         }
 
-        self.dirty = true;
+        if self.full_persistence {
+            self.persist();
+        }
 
         debug!(
             "TrafficStore: {} records (added new record)",
@@ -467,10 +314,6 @@ impl TrafficStore {
         self.records.len()
     }
 
-    pub fn get(&self, index: usize) -> Option<&Arc<TrafficRecord>> {
-        self.records.get(index)
-    }
-
     pub fn get_by_id(&self, id: &str) -> Option<&Arc<TrafficRecord>> {
         self.records.iter().find(|r| match r.as_ref() {
             TrafficRecord::Proxy(p) => p.id == id,
@@ -480,9 +323,9 @@ impl TrafficStore {
 
     pub fn clear(&mut self) {
         self.records.clear();
-        self.selected_id = None;
-        self.filter = TrafficFilter::default();
-        self.dirty = true;
+        if self.full_persistence {
+            self.persist();
+        }
     }
 
     pub fn load_mock_data(&mut self) {
@@ -495,80 +338,6 @@ impl TrafficStore {
         for record in records {
             self.records.push(Arc::new(TrafficRecord::Proxy(record)));
         }
-        self.selected_id = None;
-        self.dirty = true;
-    }
-
-    pub fn selected_record(&self) -> Option<Arc<TrafficRecord>> {
-        self.selected_id
-            .as_ref()
-            .and_then(|id| {
-                self.records.iter().find(|r| match r.as_ref() {
-                    TrafficRecord::Proxy(p) => &p.id == id,
-                    _ => false,
-                })
-            })
-            .cloned()
-    }
-
-    pub fn filtered_records(&self) -> Vec<Arc<TrafficRecord>> {
-        self.filter.apply_to_records(&self.records)
-    }
-
-    pub fn build_tree_data(&self, records: &[Arc<TrafficRecord>]) -> Vec<TreeHost> {
-        let mut host_map: std::collections::BTreeMap<String, Vec<Arc<TrafficRecord>>> =
-            std::collections::BTreeMap::new();
-        for record in records {
-            let host = record.host().unwrap_or("unknown").to_string();
-            host_map.entry(host).or_default().push(record.clone());
-        }
-        host_map
-            .into_iter()
-            .map(|(host, records)| TreeHost { host, records })
-            .collect()
-    }
-
-    pub fn select(&mut self, id: Option<String>) {
-        self.selected_id = id;
-    }
-
-    pub fn set_filter_status(&mut self, code: Option<u16>) {
-        self.filter.status_filter = code;
-    }
-
-    pub fn set_filter_tls(&mut self, tls: Option<bool>) {
-        self.filter.tls_filter = tls;
-    }
-
-    pub fn set_filter_search(&mut self, query: Option<String>) {
-        self.filter.search = query;
-    }
-
-    pub fn set_view(&mut self, mode: ViewMode) {
-        self.view_mode = mode;
-    }
-
-    pub fn set_mode(&mut self, mode: NetworkMode) {
-        self.mode = mode;
-    }
-
-    pub fn toggle_running(&mut self) {
-        self.running = !self.running;
-    }
-
-    pub fn stop(&mut self) {
-        self.running = false;
-    }
-
-    pub fn set_active_tab(&mut self, idx: usize) {
-        self.active_tab = idx;
-    }
-
-    pub fn clear_all(&mut self) {
-        self.records.clear();
-        self.selected_id = None;
-        self.filter = TrafficFilter::default();
-        self.dirty = true;
     }
 }
 
@@ -708,10 +477,10 @@ mod tests {
         assert_eq!(ephemeral_store.len(), 0);
 
         let mut store = TrafficStore::new_with_persistence(true);
-        assert!(store.full_persistence());
+        assert!(store.full_persistence);
 
         store.set_full_persistence(false);
-        assert!(!store.full_persistence());
+        assert!(!store.full_persistence);
     }
 
     #[test]

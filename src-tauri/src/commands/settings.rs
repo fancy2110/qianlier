@@ -32,6 +32,14 @@ pub async fn set_network_mode(
     state: State<'_, AppState>,
     mode: NetworkMode,
 ) -> Result<(), String> {
+    let service_mode = crate::service::network_mode_from_settings(&mode);
+    state
+        .service
+        .lock()
+        .await
+        .set_mode(service_mode)
+        .map_err(|e| e.to_string())?;
+
     let mut settings = state.settings.lock().await;
     settings.network_mode = mode;
     settings.save_to_file();

@@ -6,19 +6,16 @@ use tokio::task::JoinHandle;
 use tracing::{debug, error, info};
 
 use crate::model::traffic::NetworkMode;
+use crate::model::traffic::TrafficRecord;
 use crate::service::agent::NetAgent;
 use crate::service::device::DeviceInfo;
-use crate::service::filter::FilterConfig;
-use crate::model::traffic::TrafficRecord;
 
 pub mod agent;
 pub mod capture_context;
 pub mod capture_source;
 pub(crate) mod device;
-mod filter;
 pub(crate) mod pcap;
 pub(crate) mod proxy;
-mod vpn;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ServiceStatus {
@@ -45,7 +42,6 @@ pub struct Service {
     current_mode: NetworkMode,
     traffic_tx: broadcast::Sender<TrafficRecord>,
     status_tx: broadcast::Sender<ServiceStatus>,
-    filter_config: FilterConfig,
     dropped_events: Arc<AtomicU64>,
     agent: Option<Box<dyn NetAgent>>,
     relay_handle: Option<JoinHandle<()>>,
@@ -64,7 +60,6 @@ impl Service {
             current_mode: network_mode,
             traffic_tx,
             status_tx,
-            filter_config: FilterConfig::default(),
             dropped_events: Arc::new(AtomicU64::new(0)),
             agent: None,
             relay_handle: None,
@@ -81,37 +76,18 @@ impl Service {
         }
     }
 
-    pub fn current_mode(&self) -> NetworkMode {
-        self.current_mode
-    }
-
-    pub fn dropped_events_count(&self) -> u64 {
-        self.dropped_events.load(Ordering::SeqCst)
-    }
-
-    pub fn subscribe(&self) -> broadcast::Receiver<TrafficRecord> {
-        self.traffic_tx.subscribe()
-    }
-
-    pub fn all_devices(&self) -> Vec<DeviceInfo> {
-        self.agent.as_ref().map(|a| a.all_devices()).unwrap_or_default()
-    }
-
-    pub fn set_filter(&mut self, config: FilterConfig) {
-        if let Some(ref mut agent) = self.agent {
-            agent.set_filter(config.clone());
+    pub fn set_mode(&mut self, mode: NetworkMode) -> anyhow::Result<()> {
+        if self.is_active {
+            anyhow::bail!("Stop the active service before changing network mode");
         }
-        self.filter_config = config;
+        self.current_mode = mode;
+        Ok(())
     }
 
     pub fn set_target_device(&mut self, device: Option<DeviceInfo>) {
         if let Some(ref mut agent) = self.agent {
             agent.set_target_device(device);
         }
-    }
-
-    pub fn is_running(&self) -> bool {
-        matches!(self.status, ServiceStatus::Running)
     }
 
     /// Resume the currently paused breakpoint.

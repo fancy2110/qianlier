@@ -29,6 +29,6 @@ pub async fn filter_traffic(
     filter: crate::model::traffic::TrafficFilter,
 ) -> Result<Vec<crate::model::traffic::TrafficRecord>, String> {
     let store = state.traffic_store.lock().await;
-    let filtered = store.filtered_records();
+    let filtered = filter.apply_to_records(store.records());
     Ok(filtered.into_iter().map(|r| r.as_ref().clone()).collect())
 }

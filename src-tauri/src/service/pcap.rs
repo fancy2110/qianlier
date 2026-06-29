@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -8,45 +7,34 @@ use std::{
 };
 
 use anyhow::Error;
-use pcap::Device;
 use tokio::sync::broadcast;
 use tracing::{debug, error, info, warn};
 
-use crate::model::traffic::NetworkMode;
 use crate::model::traffic::{RawTraffic, TrafficRecord};
 use crate::service::{
     agent::NetAgent,
     capture_context::CaptureContext,
     capture_source::CaptureSource,
-    device::{DeviceEvent, DeviceInfo, PcapDevice},
-    filter::FilterConfig,
+    device::DeviceInfo,
 };
 
 pub(crate) struct PcapService {
-    device_cache: Mutex<HashMap<String, DeviceInfo>>,
-    device_tx: broadcast::Sender<DeviceEvent>,
     target_device: Mutex<CaptureSource>,
     capture_running: Arc<AtomicBool>,
     capture_cancel: Mutex<Option<Arc<AtomicBool>>>,
     capture_handle: Mutex<Option<thread::JoinHandle<()>>>,
     traffic_tx: broadcast::Sender<TrafficRecord>,
-    filter: Mutex<FilterConfig>,
 }
 
 impl PcapService {
     pub fn new() -> Self {
         let (traffic_tx, _) = broadcast::channel(1024);
-        let (device_tx, _) = broadcast::channel(64);
-
         PcapService {
-            device_cache: Mutex::new(HashMap::new()),
-            device_tx,
             target_device: Mutex::new(CaptureSource::None),
             capture_running: Arc::new(AtomicBool::new(false)),
             capture_cancel: Mutex::new(None),
             capture_handle: Mutex::new(None),
             traffic_tx,
-            filter: Mutex::new(FilterConfig::default()),
         }
     }
 
@@ -136,39 +124,9 @@ impl PcapService {
                     }
                 }
             }
-            CaptureSource::Proxy(proxy) => {
-                info!(
-                    "Proxy source selected, traffic capture handled by ProxyService at {}",
-                    proxy.addr
-                );
-            }
             CaptureSource::None => {
                 info!("No capture source selected, nothing to connect");
             }
-        }
-
-        Ok(())
-    }
-
-    fn fetch_devices(&self) -> Result<(), Error> {
-        let os_devices = Device::list()?;
-
-        let mut cache = self.device_cache.lock().map_err(|err| {
-            let msg = format!("Failed to lock device cache: {}", err);
-            error!("{}", msg);
-            anyhow::anyhow!(msg)
-        })?;
-
-        cache.clear();
-
-        for dev in os_devices {
-            let my_dev = DeviceInfo::Pcap(PcapDevice::from_pcap_device(dev));
-            let key = pcap_key(&my_dev);
-            info!("Found device: {}", my_dev);
-            if let Err(err) = self.device_tx.send(DeviceEvent::Added(my_dev.clone())) {
-                debug!("No pcap device observers available for add event: {}", err);
-            }
-            cache.insert(key, my_dev);
         }
 
         Ok(())
@@ -179,10 +137,6 @@ impl NetAgent for PcapService {
     fn start(&mut self) -> Result<(), anyhow::Error> {
         if self.capture_running.load(Ordering::SeqCst) {
             return Ok(());
-        }
-
-        if let Err(e) = self.fetch_devices() {
-            error!("Failed to fetch devices: {}", e);
         }
 
         self.connect_inner()?;
@@ -219,33 +173,12 @@ impl NetAgent for PcapService {
         self.capture_running.store(false, Ordering::SeqCst);
     }
 
-    fn is_running(&self) -> bool {
-        self.capture_running.load(Ordering::SeqCst)
-    }
-
     fn subscribe(&self) -> broadcast::Receiver<TrafficRecord> {
         self.traffic_tx.subscribe()
     }
 
-    fn set_filter(&mut self, filter: FilterConfig) {
-        if let Ok(mut f) = self.filter.lock() {
-            *f = filter;
-        }
-    }
-
-    fn network_mode(&self) -> NetworkMode {
-        NetworkMode::Pcap
-    }
-
     fn name(&self) -> &'static str {
         "Pcap"
-    }
-
-    fn all_devices(&self) -> Vec<DeviceInfo> {
-        let Ok(cache) = self.device_cache.lock() else {
-            return Vec::new();
-        };
-        cache.values().cloned().collect()
     }
 
     fn set_target_device(&mut self, device: Option<DeviceInfo>) {
@@ -270,20 +203,10 @@ impl NetAgent for PcapService {
         }
     }
 
-    fn observe_devices(&self) -> broadcast::Receiver<DeviceEvent> {
-        self.device_tx.subscribe()
-    }
 }
 
 pub fn factory_pcap() -> Box<dyn NetAgent> {
     Box::new(PcapService::new())
-}
-
-fn pcap_key(dev: &DeviceInfo) -> String {
-    match dev {
-        DeviceInfo::Pcap(d) => d.name.to_string(),
-        _ => String::new(),
-    }
 }
 
 fn capture_loop_live(

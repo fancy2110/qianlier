@@ -11,13 +11,11 @@ pub struct TcpStreamWrapper {
 #[async_trait]
 impl UpstreamStream for TcpStreamWrapper {
     async fn read(&mut self, buf: &mut [u8]) -> ProxyResult<usize> {
-        use tokio::io::AsyncReadExt;
         self.inner.readable().await.map_err(|e| ProxyError::Io(e))?;
         self.inner.try_read(buf).map_err(|e| ProxyError::Io(e))
     }
 
     async fn write(&mut self, buf: &[u8]) -> ProxyResult<usize> {
-        use tokio::io::AsyncWriteExt;
         self.inner.writable().await.map_err(|e| ProxyError::Io(e))?;
         self.inner.try_write(buf).map_err(|e| ProxyError::Io(e))
     }

@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     sync::mpsc,
     sync::{Arc, Mutex},
     thread,
@@ -11,13 +10,8 @@ use proxy::{ProxyConfig, ProxyOptions, ProxyRuntime};
 use tokio::sync::{broadcast, oneshot};
 use tracing::{debug, error, info};
 
-use crate::model::traffic::NetworkMode;
 use crate::model::traffic::TrafficRecord;
-use crate::service::{
-    agent::NetAgent,
-    device::{DeviceEvent, DeviceInfo, ProxyDevice},
-    filter::FilterConfig,
-};
+use crate::service::agent::NetAgent;
 
 pub(crate) struct ProxyService {
     proxy_runtime: Arc<Mutex<Option<ProxyRuntime>>>,
@@ -27,17 +21,11 @@ pub(crate) struct ProxyService {
     ssl_proxying_enabled: bool,
     running: bool,
     traffic_tx: broadcast::Sender<TrafficRecord>,
-    filter: FilterConfig,
-    device_cache: Mutex<HashMap<String, DeviceInfo>>,
-    device_tx: broadcast::Sender<DeviceEvent>,
-    target_device: Mutex<Option<DeviceInfo>>,
 }
 
 impl ProxyService {
     pub fn new(config: ProxyConfig, ssl_proxying_enabled: bool) -> Self {
         let (traffic_tx, _) = broadcast::channel(1024);
-        let (device_tx, _) = broadcast::channel(64);
-
         Self {
             proxy_runtime: Arc::new(Mutex::new(None)),
             relay_thread: None,
@@ -46,42 +34,11 @@ impl ProxyService {
             ssl_proxying_enabled,
             running: false,
             traffic_tx,
-            filter: FilterConfig::default(),
-            device_cache: Mutex::new(HashMap::new()),
-            device_tx,
-            target_device: Mutex::new(None),
         }
-    }
-
-    pub fn update_config(&mut self, config: ProxyConfig) {
-        self.config = config;
-    }
-
-    fn build_device_list(config: &ProxyConfig) -> Vec<DeviceInfo> {
-        let http_addr = format!("127.0.0.1:{}", config.http_port.unwrap_or(8080));
-        let https_addr = format!("127.0.0.1:{}", config.https_port.unwrap_or(8443));
-
-        vec![
-            DeviceInfo::Proxy(ProxyDevice {
-                listen_addr: http_addr,
-                server_info: "HTTP Proxy".into(),
-            }),
-            DeviceInfo::Proxy(ProxyDevice {
-                listen_addr: https_addr,
-                server_info: "HTTPS Proxy".into(),
-            }),
-        ]
     }
 
     fn convert_record(record: proxy::TrafficRecord) -> TrafficRecord {
         TrafficRecord::Proxy(record)
-    }
-}
-
-fn proxy_key(dev: &DeviceInfo) -> String {
-    match dev {
-        DeviceInfo::Proxy(d) => d.listen_addr.clone(),
-        _ => String::new(),
     }
 }
 
@@ -228,27 +185,6 @@ impl NetAgent for ProxyService {
             }
         }
 
-        let devices = Self::build_device_list(&self.config);
-        if let Ok(mut cache) = self.device_cache.lock() {
-            cache.clear();
-            for dev in &devices {
-                let key = proxy_key(dev);
-                info!("Proxy device: {}", key);
-                cache.insert(key, dev.clone());
-                if let Err(err) = self.device_tx.send(DeviceEvent::Added(dev.clone())) {
-                    debug!("Proxy device event has no receivers: {}", err);
-                }
-            }
-        } else {
-            if relay_stop_tx.send(()).is_err() {
-                debug!("Proxy relay already stopped after device cache failure");
-            }
-            if handle.join().is_err() {
-                error!("Proxy runtime thread panicked after device cache failure");
-            }
-            return Err(anyhow!("Failed to lock proxy device cache"));
-        }
-
         self.relay_thread = Some(handle);
         self.relay_stop = Some(relay_stop_tx);
         self.running = true;
@@ -263,15 +199,6 @@ impl NetAgent for ProxyService {
         }
 
         info!("Stopping proxy service...");
-
-        if let Ok(mut cache) = self.device_cache.lock() {
-            for dev in cache.values() {
-                if let Err(err) = self.device_tx.send(DeviceEvent::Removed(dev.clone())) {
-                    debug!("Proxy device event has no receivers: {}", err);
-                }
-            }
-            cache.clear();
-        }
 
         if let Some(stop) = self.relay_stop.take() {
             if stop.send(()).is_err() {
@@ -296,41 +223,12 @@ impl NetAgent for ProxyService {
         info!("Proxy service stopped");
     }
 
-    fn is_running(&self) -> bool {
-        self.running
-    }
-
     fn subscribe(&self) -> broadcast::Receiver<TrafficRecord> {
         self.traffic_tx.subscribe()
     }
 
-    fn set_filter(&mut self, filter: FilterConfig) {
-        self.filter = filter;
-    }
-
-    fn network_mode(&self) -> NetworkMode {
-        NetworkMode::Proxy
-    }
-
     fn name(&self) -> &'static str {
         "Proxy"
-    }
-
-    fn all_devices(&self) -> Vec<DeviceInfo> {
-        let Ok(cache) = self.device_cache.lock() else {
-            return Vec::new();
-        };
-        cache.values().cloned().collect()
-    }
-
-    fn set_target_device(&mut self, device: Option<DeviceInfo>) {
-        if let Ok(mut target) = self.target_device.lock() {
-            *target = device;
-        }
-    }
-
-    fn observe_devices(&self) -> broadcast::Receiver<DeviceEvent> {
-        self.device_tx.subscribe()
     }
 
     fn respond_breakpoint(&self) {
@@ -372,9 +270,9 @@ mod tests {
         let mut service = ProxyService::new(config, false);
 
         service.start().expect("proxy should start");
-        assert!(service.is_running());
+        assert!(service.running);
 
         service.stop();
-        assert!(!service.is_running());
+        assert!(!service.running);
     }
 }

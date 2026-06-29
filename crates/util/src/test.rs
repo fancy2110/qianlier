@@ -1,6 +1,7 @@
 mod assertions;
 mod marked_text;
 
+#[cfg(feature = "test-support")]
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;

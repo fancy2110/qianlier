@@ -410,7 +410,6 @@ fn guess_content_type(path: &std::path::Path) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ProxyConfig;
 
     #[test]
     fn test_is_hop_by_hop_header() {

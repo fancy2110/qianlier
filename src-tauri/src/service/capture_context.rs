@@ -1,11 +1,10 @@
 use anyhow::{Context, Error};
-use pcap::{Active, Capture, Savefile};
+use pcap::{Active, Capture};
 
 use crate::service::capture_source::CaptureSource;
 
 pub struct Live {
     pub cap: Capture<Active>,
-    pub save_file: Option<Savefile>,
 }
 
 pub struct Offline {
@@ -43,21 +42,12 @@ impl CaptureContext {
                     .immediate_mode(false)
                     .timeout(150)
                     .open()?;
-                Ok(CaptureContext::Live(Live {
-                    cap,
-                    save_file: None,
-                }))
+                Ok(CaptureContext::Live(Live { cap }))
             }
             CaptureSource::File(file_source) => {
                 let cap = Capture::from_file(&file_source.path)
                     .with_context(|| format!("Failed to open pcap file: {}", file_source.path))?;
                 Ok(CaptureContext::Offline(Offline { cap }))
-            }
-            CaptureSource::Proxy(_proxy) => {
-                anyhow::bail!(
-                    "Proxy source data comes from the proxy traffic channel, \
-                     not from pcap capture. Use ProxyService for proxy-based capture."
-                )
             }
             CaptureSource::None => {
                 anyhow::bail!("No capture source specified")
