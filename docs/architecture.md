@@ -1,6 +1,6 @@
 # Qianlier Architecture
 
-Qianlier is a Tauri 2 desktop application with a Svelte 5 webview frontend and a Rust backend. The active application lives in `src/` and `src-tauri/`; `app/qianlier/` is retained temporarily as a migration reference.
+Qianlier is a Tauri 2 desktop application with a Svelte 5 webview frontend and a Rust backend. The active application lives in `src/` and `src-tauri/`. `app/qianlier/` is temporarily retained only because it contains an uncommitted migration reference; it is not part of the workspace.
 
 ## Runtime Shape
 
@@ -35,9 +35,13 @@ Svelte components
 - `src-tauri/src/service/` owns runtime orchestration:
   - `Service` tracks active mode, status, active agent, relay task, traffic sender, and dropped event count.
   - `NetAgent` is the backend capture abstraction.
-  - `pcap`, `proxy`, and `vpn` implement or stub agent behavior.
-- `src-tauri/src/model/traffic.rs` owns traffic data, filtering, stable IDs, summaries, and persistence.
+  - `pcap` and `proxy` implement capture agents; VPN status inspection is exposed through dedicated commands.
+- `src-tauri/src/model/traffic.rs` owns traffic DTOs, filtering, bounded session storage, and optional full-detail persistence.
 - `src-tauri/src/settings.rs` owns `DaoSettings` load/save.
+
+## Workspace Boundary
+
+The Rust workspace contains only the active desktop app and its dependency closure: `qianlier`, `proxy`, `paths`, `util`, `collections`, `util_macros`, and `perf`. New crates must represent a real ownership boundary and be referenced by an active workspace member.
 
 ## Security Boundary
 
@@ -64,7 +68,6 @@ Production CSP is configured in `src-tauri/tauri.conf.json`. If future UI work n
 
 ## Known Gaps
 
-- Several backend types are still unused while the Tauri migration is being wired together.
-- `Service` owns relay/status plumbing, but command-level event emission and frontend dropped-event display need further completion.
-- Some frontend command names exist before backend implementation (`copy_curl`, `export_har`, `update_traffic_notes`) and need explicit command contracts or UI gating.
-- Legacy GPUI and Vue artifacts should remain archived references rather than active implementation targets.
+- Frontend dropped-event display is not yet wired to the Rust counter.
+- Some frontend actions (`copy_curl`, `export_har`, `update_traffic_notes`) still need registered command contracts or UI gating.
+- VPN mode reports native interface state but does not provide a packet-producing `NetAgent`.

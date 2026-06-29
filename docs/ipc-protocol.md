@@ -23,9 +23,10 @@ This document defines the frontend/backend boundary for the active Tauri applica
 | `get_traffic_records` | none | `TrafficRecord[]` | `commands/traffic.rs` | Reads persisted/in-memory traffic summaries. |
 | `get_traffic_detail` | `{ id: string }` | `TrafficRecord | null` | `commands/traffic.rs` | Currently proxy-id oriented. |
 | `clear_traffic` | none | `()` | `commands/traffic.rs` | Clears records and selection. |
-| `filter_traffic` | `TrafficFilter` | `TrafficRecord[]` | `commands/traffic.rs` | Uses current store filter; request payload is not yet applied. |
+| `filter_traffic` | `TrafficFilter` | `TrafficRecord[]` | `commands/traffic.rs` | Applies the request filter to the current in-memory records. |
 | `get_settings` | none | `DaoSettings` | `commands/settings.rs` | Loads current in-memory settings. |
 | `update_settings` | `{ newSettings: DaoSettings }` | `()` | `commands/settings.rs` | Saves settings and syncs runtime persistence mode. |
+| `set_network_mode` | `{ mode: NetworkMode }` | `()` | `commands/settings.rs` | Rejects mode changes while a service is active, then updates runtime and persisted settings. |
 | `start_capture` | `{ device: string, filter?: string }` | `()` | `commands/pcap.rs` | Selects PCAP device then starts service. |
 | `stop_capture` | none | `()` | `commands/pcap.rs` | Disconnects current service. |
 | `list_devices` | none | `{ name, description, addresses }[]` | `commands/pcap.rs` | Lists OS PCAP devices. |
@@ -67,6 +68,5 @@ Until this is implemented, command callers must still display or store the retur
 ## Known Protocol Gaps
 
 - `copy_curl`, `export_har`, and `update_traffic_notes` are called by some frontend components but are not registered Tauri commands yet.
-- `filter_traffic` accepts a filter payload but currently returns `store.filtered_records()` without applying that payload.
 - `get_proxy_status` should return typed `ServiceStatus` instead of a formatted debug string.
 - Dropped event counts exist in Rust service state but need a stable frontend event or command query.

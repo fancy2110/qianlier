@@ -136,7 +136,7 @@ Official Tauri APIs reviewed:
   - Target: document each Tauri plugin permission in `src-tauri/capabilities/main.json`.
   - Verify: every plugin permission has a user-facing feature owner.
 
-- [ ] Archive or label legacy GPUI/Vue docs.
+- [x] Remove legacy GPUI/Vue implementation docs and generated review reports.
   - Target: avoid old docs competing with `docs/architecture.md` and `docs/ipc-protocol.md`.
   - Verify: README points to current architecture only.
 

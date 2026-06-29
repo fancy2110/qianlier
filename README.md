@@ -61,7 +61,9 @@ src-tauri/src/               # Tauri 2 Rust 后端
 ├── model/                   # 流量数据模型 + 持久化
 └── settings.rs              # 应用配置 (~/.qianlier/)
 
-crates/proxy/                # 独立 MITM 代理引擎 (38 文件)
+crates/proxy/                # 独立 MITM 代理引擎
+docs/                        # 架构、IPC、持久化与验证文档
+.agents/skills/              # 项目级 Codex Skills
 ```
 
 ## 功能模式
@@ -74,10 +76,11 @@ crates/proxy/                # 独立 MITM 代理引擎 (38 文件)
 
 ## AI 开发辅助
 
-项目包含 `.trae/skills/` 目录下的 AI Skills:
-- `qianlier-architecture.md` — 当前 Tauri/Svelte 架构、IPC、验证与文档规则
-- `tauri.md` — Tauri 2 命令/IPC/窗口 API
-- `svelte5.md` — Svelte 5 Runes 与组件模式
+项目级 AI 入口遵循 Codex 当前约定：
+
+- `AGENTS.md`：仓库通用规则；`src/`、`src-tauri/` 和 `crates/proxy/` 使用就近规则补充。
+- `.agents/skills/`：按开发流程、Tauri/Rust、Svelte/UI 和代理调试分组的可触发 Skills。
+- `docs/README.md`：文档状态、归属和更新触发条件。
 - `zustand.md` — Zustand vanilla API 与 Svelte 集成
 - `network.md` — 代理/网络架构参考
 

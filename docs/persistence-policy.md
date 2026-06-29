@@ -1,29 +1,33 @@
-# Qianlier Persistence Policy
+# Persistence Policy
 
-Qianlier persists traffic summaries by default and keeps full request or response bodies out of the main session store unless the user explicitly enables full body persistence.
+Traffic details can contain credentials, personal data, and binary payloads. Qianlier therefore keeps sessions in memory by default and persists complete proxy records only after the user enables full persistence.
 
-## Default Summary Store
+## Default
 
-- File: `qianlier/session_store.json` under the platform config directory.
-- Scope: proxy record id, method, host, path, status code, TLS flag, and start time.
-- Excluded by default: request bodies, response bodies, binary payloads, and PCAP/VPN raw packet payloads.
-- Purpose: restore the previous session list without retaining sensitive payload data.
+- `DaoSettings.full_persistence` defaults to `false`.
+- Sessions, request bodies, response bodies, and PCAP/VPN payloads are not restored on the next launch.
+- Runtime session count is bounded by `TrafficStore::MAX_RECORDS`.
 
-## Full Body Persistence
+## Full Persistence
 
-The `DaoSettings.full_persistence` flag controls body persistence.
+When `full_persistence` is enabled:
 
-- Default: `false`.
-- When enabled, proxy request and response body summaries are written as one JSON file per record under `qianlier/bodies/`.
-- Each persisted body JSON is skipped when it exceeds 256 KB.
-- Text bodies are capped at 128 KB before serialization.
-- Binary and base64 bodies are represented as summaries rather than raw payload bytes.
+- Proxy records are written to `session_store.json` under the platform Qianlier config directory.
+- Each record retains its complete serialized request, response, timing, and metadata detail.
+- Writes occur when a record is added or the store is cleared.
+- Startup restores only records with complete detail, preventing summary-only sessions from opening an empty inspector.
 
-## Runtime Sync
+PCAP and VPN records are not persisted by this store.
 
-At startup, `TrafficStore` is initialized from `DaoSettings.full_persistence`. When settings are updated through the Tauri command layer, the same flag is immediately applied to the live `TrafficStore`, so subsequent persist operations follow the current user setting.
+## Contract
+
+- Changing the setting updates both `DaoSettings` and the live `TrafficStore`.
+- Disabling persistence stops subsequent writes; it does not implicitly delete an existing file.
+- `clear_traffic` clears the persisted file when full persistence is active.
+- Changes to the record schema require a compatibility or migration decision and a test.
 
 ## Verification
 
-- With `full_persistence = false`, capture proxy traffic and persist the store. The session summary file should exist, and no new body files should be required for restoring the session list.
-- With `full_persistence = true`, capture proxy traffic with text bodies and persist the store. Body summary files should appear under `bodies/` and remain bounded by the configured limits.
+1. With persistence disabled, capture traffic, restart, and verify no prior detail is restored.
+2. Enable full persistence, capture a text response, restart, and verify headers and body remain visible.
+3. Clear traffic while persistence is enabled, restart, and verify the session stays empty.
