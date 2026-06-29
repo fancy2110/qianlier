@@ -205,7 +205,8 @@ impl RewriteEngine {
     }
 
     pub fn load() -> Self {
-        let rules: Vec<RewriteRule> = persistence::load_json(REWRITE_RULES_FILE).unwrap_or_default();
+        let rules: Vec<RewriteRule> =
+            persistence::load_json(REWRITE_RULES_FILE).unwrap_or_default();
         Self { rules }
     }
 
@@ -297,9 +298,14 @@ mod tests {
     #[test]
     fn test_rewrite_action_types() {
         let actions = vec![
-            RewriteAction::SetHeader { name: "X-Custom".to_string(), value: "1".to_string() },
+            RewriteAction::SetHeader {
+                name: "X-Custom".to_string(),
+                value: "1".to_string(),
+            },
             RewriteAction::SetStatus { code: 200 },
-            RewriteAction::SetBody { body: "ok".to_string() },
+            RewriteAction::SetBody {
+                body: "ok".to_string(),
+            },
         ];
         assert_eq!(actions[0].action_type(), "Set Header");
         assert_eq!(actions[1].action_type(), "Set Status");

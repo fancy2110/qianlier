@@ -19,7 +19,10 @@ pub fn parse_query_string(query: &str) -> Vec<QueryPair> {
                 let value = urlencoding(&p[eq + 1..]);
                 Some(QueryPair { name, value })
             } else {
-                Some(QueryPair { name: urlencoding(p), value: String::new() })
+                Some(QueryPair {
+                    name: urlencoding(p),
+                    value: String::new(),
+                })
             }
         })
         .collect()

@@ -121,10 +121,14 @@ mod tests {
     fn test_map_engine() {
         let mut engine = MapEngine::new();
         engine.local_rules.push(MapLocalRule::new(
-            "local".to_string(), "/mock/".to_string(), "/tmp/mock.json".to_string(),
+            "local".to_string(),
+            "/mock/".to_string(),
+            "/tmp/mock.json".to_string(),
         ));
         engine.remote_rules.push(MapRemoteRule::new(
-            "remote".to_string(), "old.com".to_string(), "https://new.com".to_string(),
+            "remote".to_string(),
+            "old.com".to_string(),
+            "https://new.com".to_string(),
         ));
         assert!(engine.find_local("/mock/data").is_some());
         assert!(engine.find_remote("https://old.com/api").is_some());

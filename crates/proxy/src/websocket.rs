@@ -86,7 +86,11 @@ impl WsFrame {
         }
 
         let mask_offset = header_offset;
-        let payload_offset = if is_masked { header_offset + 4 } else { header_offset };
+        let payload_offset = if is_masked {
+            header_offset + 4
+        } else {
+            header_offset
+        };
         let total_frame_len = payload_offset + payload_len as usize;
 
         if data.len() < total_frame_len {
@@ -109,7 +113,8 @@ impl WsFrame {
         };
 
         let payload_preview = match opcode {
-            1 => String::from_utf8(store_bytes.clone()).unwrap_or_else(|_| "[binary in text frame]".to_string()),
+            1 => String::from_utf8(store_bytes.clone())
+                .unwrap_or_else(|_| "[binary in text frame]".to_string()),
             2 => format!("[binary frame, {} bytes]", payload_len),
             8 => format!("[close frame, {} bytes]", payload_len),
             9 => format!("[ping frame, {} bytes]", payload_len),
@@ -118,7 +123,11 @@ impl WsFrame {
         };
 
         let opcode_label = match opcode {
-            1 => "Text", 2 => "Binary", 8 => "Close", 9 => "Ping", 10 => "Pong",
+            1 => "Text",
+            2 => "Binary",
+            8 => "Close",
+            9 => "Ping",
+            10 => "Pong",
             _ => "Unknown",
         };
 

@@ -1,6 +1,6 @@
-use tauri::State;
-use crate::state::AppState;
 use crate::service::device::{DeviceInfo, PcapDevice};
+use crate::state::AppState;
+use tauri::State;
 
 #[tauri::command]
 pub async fn start_capture(

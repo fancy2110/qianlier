@@ -1,10 +1,17 @@
-use tauri::State;
 use crate::state::AppState;
+use tauri::State;
 
 #[tauri::command]
-pub async fn get_traffic_records(state: State<'_, AppState>) -> Result<Vec<crate::model::traffic::TrafficRecord>, String> {
+pub async fn get_traffic_records(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::model::traffic::TrafficRecord>, String> {
     let store = state.traffic_store.lock().await;
-    Ok(store.records().to_vec().into_iter().map(|r| r.as_ref().clone()).collect())
+    Ok(store
+        .records()
+        .to_vec()
+        .into_iter()
+        .map(|r| r.as_ref().clone())
+        .collect())
 }
 
 #[tauri::command]

@@ -2,9 +2,9 @@ use tauri::{App, Emitter, Manager};
 use tokio::sync::broadcast;
 use tracing::info;
 
-use crate::state::AppState;
-use crate::settings::DaoSettings;
 use crate::service::ServiceStatus;
+use crate::settings::DaoSettings;
+use crate::state::AppState;
 
 pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     info!("Initializing Qianlier Tauri app...");
@@ -22,7 +22,8 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 3. 创建通道
-    let (traffic_tx, _traffic_rx) = broadcast::channel::<crate::model::traffic::TrafficRecord>(1024);
+    let (traffic_tx, _traffic_rx) =
+        broadcast::channel::<crate::model::traffic::TrafficRecord>(1024);
     let (status_tx, _status_rx) = broadcast::channel::<ServiceStatus>(64);
 
     // 4. 初始化 Service (with channels)

@@ -368,9 +368,11 @@ mod tests {
         let (ca, _dir) = generate_ca_in_temp(CaAlgorithm::EcdsaP256);
         let pem = ca.export_pem();
         assert!(!pem.is_empty());
-        assert!(std::str::from_utf8(&pem)
-            .unwrap()
-            .contains("BEGIN CERTIFICATE"));
+        assert!(
+            std::str::from_utf8(&pem)
+                .unwrap()
+                .contains("BEGIN CERTIFICATE")
+        );
     }
 
     #[test]

@@ -1,14 +1,14 @@
-use std::process::Command;
-use serde::Serialize;
-use tauri::State;
 use crate::state::AppState;
+use serde::Serialize;
+use std::process::Command;
+use tauri::State;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VpnMetrics {
-    pub upload_speed: f64,    // MB/s
-    pub download_speed: f64,  // MB/s
+    pub upload_speed: f64,   // MB/s
+    pub download_speed: f64, // MB/s
     pub active_connections: u32,
-    pub total_data: f64,      // GB
+    pub total_data: f64, // GB
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,7 +99,13 @@ pub async fn get_vpn_status(_state: State<'_, AppState>) -> Result<VpnStatus, St
         let list = String::from_utf8_lossy(&output.stdout);
         for line in list.lines() {
             if line.contains("(Connected)") {
-                let name = line.trim_start_matches('*').trim().split('(').next().unwrap_or("VPN").trim();
+                let name = line
+                    .trim_start_matches('*')
+                    .trim()
+                    .split('(')
+                    .next()
+                    .unwrap_or("VPN")
+                    .trim();
                 if !interfaces.iter().any(|i| i.name == name) {
                     interfaces.push(VpnInterface {
                         name: name.to_string(),

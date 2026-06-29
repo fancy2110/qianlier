@@ -5,11 +5,11 @@ use tokio::sync::mpsc;
 
 use crate::ca::CertCache;
 use crate::error::ProxyResult;
+use crate::pipeline::middleware::Pipeline;
 use crate::record::TrafficRecord;
+use crate::transport::connector::UpstreamConnector;
 use crate::types::request::ProxyRequest;
 use crate::types::response::ProxyResponse;
-use crate::pipeline::middleware::Pipeline;
-use crate::transport::connector::UpstreamConnector;
 
 use super::handler::ProtocolHandler;
 

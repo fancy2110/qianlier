@@ -1,7 +1,7 @@
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
 };
@@ -12,9 +12,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::model::traffic::{RawTraffic, TrafficRecord};
 use crate::service::{
-    agent::NetAgent,
-    capture_context::CaptureContext,
-    capture_source::CaptureSource,
+    agent::NetAgent, capture_context::CaptureContext, capture_source::CaptureSource,
     device::DeviceInfo,
 };
 
@@ -198,11 +196,13 @@ impl NetAgent for PcapService {
         if self.capture_running.load(Ordering::SeqCst) {
             self.stop();
             if let Err(err) = self.connect_inner() {
-                error!("Failed to reconnect pcap service after target change: {}", err);
+                error!(
+                    "Failed to reconnect pcap service after target change: {}",
+                    err
+                );
             }
         }
     }
-
 }
 
 pub fn factory_pcap() -> Box<dyn NetAgent> {
@@ -258,7 +258,10 @@ fn capture_loop_offline(
     let mut packet_count: u64 = 0;
     loop {
         if cancel.load(Ordering::SeqCst) {
-            info!("Offline capture cancelled, {} packets processed", packet_count);
+            info!(
+                "Offline capture cancelled, {} packets processed",
+                packet_count
+            );
             break;
         }
 
@@ -307,7 +310,12 @@ fn capture_loop_offline(
 /// Falls back gracefully on parse errors — returns empty strings for unparseable fields.
 fn parse_packet_info(data: &[u8]) -> (String, String, String, u64) {
     if data.len() < 14 {
-        return (String::new(), String::new(), "RAW".into(), data.len() as u64);
+        return (
+            String::new(),
+            String::new(),
+            "RAW".into(),
+            data.len() as u64,
+        );
     }
 
     let ethertype = u16::from_be_bytes([data[12], data[13]]);
@@ -316,7 +324,12 @@ fn parse_packet_info(data: &[u8]) -> (String, String, String, u64) {
     match ethertype {
         0x0800 => {
             if data.len() < ip_start + 20 {
-                return (String::new(), String::new(), "IPv4".into(), data.len() as u64);
+                return (
+                    String::new(),
+                    String::new(),
+                    "IPv4".into(),
+                    data.len() as u64,
+                );
             }
             let src = format!(
                 "{}.{}.{}.{}",
@@ -351,29 +364,50 @@ fn parse_packet_info(data: &[u8]) -> (String, String, String, u64) {
         }
         0x86DD => {
             if data.len() < ip_start + 40 {
-                return (String::new(), String::new(), "IPv6".into(), data.len() as u64);
+                return (
+                    String::new(),
+                    String::new(),
+                    "IPv6".into(),
+                    data.len() as u64,
+                );
             }
             let src = format!(
                 "{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}",
-                data[ip_start + 8], data[ip_start + 9],
-                data[ip_start + 10], data[ip_start + 11],
-                data[ip_start + 12], data[ip_start + 13],
-                data[ip_start + 14], data[ip_start + 15],
-                data[ip_start + 16], data[ip_start + 17],
-                data[ip_start + 18], data[ip_start + 19],
-                data[ip_start + 20], data[ip_start + 21],
-                data[ip_start + 22], data[ip_start + 23],
+                data[ip_start + 8],
+                data[ip_start + 9],
+                data[ip_start + 10],
+                data[ip_start + 11],
+                data[ip_start + 12],
+                data[ip_start + 13],
+                data[ip_start + 14],
+                data[ip_start + 15],
+                data[ip_start + 16],
+                data[ip_start + 17],
+                data[ip_start + 18],
+                data[ip_start + 19],
+                data[ip_start + 20],
+                data[ip_start + 21],
+                data[ip_start + 22],
+                data[ip_start + 23],
             );
             let dst = format!(
                 "{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}",
-                data[ip_start + 24], data[ip_start + 25],
-                data[ip_start + 26], data[ip_start + 27],
-                data[ip_start + 28], data[ip_start + 29],
-                data[ip_start + 30], data[ip_start + 31],
-                data[ip_start + 32], data[ip_start + 33],
-                data[ip_start + 34], data[ip_start + 35],
-                data[ip_start + 36], data[ip_start + 37],
-                data[ip_start + 38], data[ip_start + 39],
+                data[ip_start + 24],
+                data[ip_start + 25],
+                data[ip_start + 26],
+                data[ip_start + 27],
+                data[ip_start + 28],
+                data[ip_start + 29],
+                data[ip_start + 30],
+                data[ip_start + 31],
+                data[ip_start + 32],
+                data[ip_start + 33],
+                data[ip_start + 34],
+                data[ip_start + 35],
+                data[ip_start + 36],
+                data[ip_start + 37],
+                data[ip_start + 38],
+                data[ip_start + 39],
             );
             let next_header = data[ip_start + 6];
             let proto_name = match next_header {
@@ -384,9 +418,12 @@ fn parse_packet_info(data: &[u8]) -> (String, String, String, u64) {
             };
             (src, dst, proto_name.into(), data.len() as u64)
         }
-        0x0806 => {
-            (String::new(), String::new(), "ARP".into(), data.len() as u64)
-        }
+        0x0806 => (
+            String::new(),
+            String::new(),
+            "ARP".into(),
+            data.len() as u64,
+        ),
         _ => (String::new(), String::new(), "L2".into(), data.len() as u64),
     }
 }

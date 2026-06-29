@@ -45,11 +45,8 @@ impl RequestContext {
 /// Marker trait for the "rest of the pipeline"
 #[async_trait]
 pub trait NextMiddleware: Send + Sync {
-    async fn call(
-        &self,
-        req: ProxyRequest,
-        ctx: &mut RequestContext,
-    ) -> ProxyResult<ProxyResponse>;
+    async fn call(&self, req: ProxyRequest, ctx: &mut RequestContext)
+    -> ProxyResult<ProxyResponse>;
 }
 
 /// Core middleware trait — each middleware processes a request and can delegate to the next

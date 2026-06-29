@@ -85,7 +85,6 @@ impl Body for RequestBody {
     }
 }
 
-
 impl From<Incoming> for RequestBody {
     fn from(body: Incoming) -> Self {
         Self::Incoming(body)
@@ -203,7 +202,6 @@ impl Body for ResponseBody {
         }
     }
 }
-
 
 impl From<Incoming> for ResponseBody {
     fn from(body: Incoming) -> Self {

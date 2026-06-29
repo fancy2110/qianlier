@@ -1,7 +1,7 @@
-use tauri::State;
-use crate::state::AppState;
 use crate::settings::DaoSettings;
 use crate::settings::NetworkMode;
+use crate::state::AppState;
+use tauri::State;
 
 #[tauri::command]
 pub async fn get_settings(state: State<'_, AppState>) -> Result<DaoSettings, String> {
@@ -28,10 +28,7 @@ pub async fn update_settings(
 }
 
 #[tauri::command]
-pub async fn set_network_mode(
-    state: State<'_, AppState>,
-    mode: NetworkMode,
-) -> Result<(), String> {
+pub async fn set_network_mode(state: State<'_, AppState>, mode: NetworkMode) -> Result<(), String> {
     let service_mode = crate::service::network_mode_from_settings(&mode);
     state
         .service

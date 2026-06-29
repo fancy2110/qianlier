@@ -1,7 +1,7 @@
+use super::connector::{TargetAddr, UpstreamConnector, UpstreamStream};
+use crate::error::{ProxyError, ProxyResult};
 use async_trait::async_trait;
 use tokio::net::TcpStream;
-use crate::error::{ProxyError, ProxyResult};
-use super::connector::{TargetAddr, UpstreamConnector, UpstreamStream};
 
 /// TCP connection wrapper implementing UpstreamStream
 pub struct TcpStreamWrapper {
@@ -23,7 +23,10 @@ impl UpstreamStream for TcpStreamWrapper {
     async fn shutdown(&mut self) -> ProxyResult<()> {
         use tokio::io::AsyncWriteExt;
         self.inner.shutdown().await.map_err(|_| {
-            ProxyError::Io(std::io::Error::new(std::io::ErrorKind::Other, "shutdown failed"))
+            ProxyError::Io(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "shutdown failed",
+            ))
         })
     }
 }
@@ -33,19 +36,18 @@ impl UpstreamStream for TcpStreamWrapper {
 pub struct TcpConnector;
 
 impl TcpConnector {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 }
 
 #[async_trait]
 impl UpstreamConnector for TcpConnector {
-    async fn connect(
-        &self,
-        target: &TargetAddr,
-    ) -> ProxyResult<Box<dyn UpstreamStream>> {
+    async fn connect(&self, target: &TargetAddr) -> ProxyResult<Box<dyn UpstreamStream>> {
         let addr = format!("{}:{}", target.host, target.port);
-        let stream = TcpStream::connect(&addr).await.map_err(|e| {
-            ProxyError::Io(e)
-        })?;
+        let stream = TcpStream::connect(&addr)
+            .await
+            .map_err(|e| ProxyError::Io(e))?;
         Ok(Box::new(TcpStreamWrapper { inner: stream }))
     }
 

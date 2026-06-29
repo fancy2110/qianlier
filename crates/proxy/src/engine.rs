@@ -10,8 +10,8 @@ use crate::forwarder::HttpsForwarder;
 use crate::pipeline::builtin::logging::LoggingMiddleware;
 use crate::pipeline::builtin::metrics::MetricsMiddleware;
 use crate::pipeline::middleware::Pipeline;
-use crate::protocol::http1::Http1Handler;
 use crate::protocol::handler::ProtocolRegistry;
+use crate::protocol::http1::Http1Handler;
 use crate::record::TrafficRecord;
 use crate::storage::TrafficStorage;
 
@@ -130,20 +130,15 @@ impl ProxyEngineBuilder {
             None => Arc::new(crate::forwarder::create_forwarder(&config_arc).await?),
         };
 
-        let registry = self
-            .registry
-            .unwrap_or_else(|| {
-                ProtocolRegistry::new()
-                    .register(Http1Handler::new(forwarder.clone()))
-            });
+        let registry = self.registry.unwrap_or_else(|| {
+            ProtocolRegistry::new().register(Http1Handler::new(forwarder.clone()))
+        });
 
-        let pipeline = self
-            .pipeline
-            .unwrap_or_else(|| {
-                Pipeline::new()
-                    .add(LoggingMiddleware::new())
-                    .add(MetricsMiddleware::new())
-            });
+        let pipeline = self.pipeline.unwrap_or_else(|| {
+            Pipeline::new()
+                .add(LoggingMiddleware::new())
+                .add(MetricsMiddleware::new())
+        });
 
         Ok(ProxyEngine {
             config,
@@ -156,5 +151,3 @@ impl ProxyEngineBuilder {
         })
     }
 }
-
-

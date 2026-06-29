@@ -1,15 +1,13 @@
 use regex::Regex;
 use tracing::debug;
 
-#[derive(Debug, Clone)]
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ProxyFilter {
     pub url_allowlist: Vec<String>,
     pub url_blocklist: Vec<String>,
     pub host_allowlist: Vec<String>,
     pub host_blocklist: Vec<String>,
 }
-
 
 impl ProxyFilter {
     pub fn is_empty(&self) -> bool {

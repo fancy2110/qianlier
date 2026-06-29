@@ -30,8 +30,15 @@ pub fn redact_header(key: &str, value: &str) -> String {
 fn is_sensitive_header(key: &str) -> bool {
     matches!(
         key.to_ascii_lowercase().as_str(),
-        "authorization" | "cookie" | "set-cookie" | "password" | "token" | "secret"
-            | "x-api-key" | "api-key" | "proxy-authorization"
+        "authorization"
+            | "cookie"
+            | "set-cookie"
+            | "password"
+            | "token"
+            | "secret"
+            | "x-api-key"
+            | "api-key"
+            | "proxy-authorization"
     )
 }
 
@@ -41,7 +48,10 @@ mod tests {
 
     #[test]
     fn test_redact_sensitive_header() {
-        let result = redact_header("Authorization", "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9");
+        let result = redact_header(
+            "Authorization",
+            "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+        );
         assert_eq!(result, "Bear...");
     }
 

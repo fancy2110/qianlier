@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -124,9 +124,7 @@ impl Service {
                     .build();
                 crate::service::proxy::factory_proxy(config, settings.ssl_proxying_enabled)
             }
-            NetworkMode::Pcap => {
-                crate::service::pcap::factory_pcap()
-            }
+            NetworkMode::Pcap => crate::service::pcap::factory_pcap(),
             NetworkMode::Vpn => {
                 // Vpn agent not yet implemented — use stub
                 self.status = ServiceStatus::Running;
@@ -174,7 +172,10 @@ impl Service {
                     }
                 }
             }
-            info!("{} traffic relay stopped ({} records relayed)", agent_name, count);
+            info!(
+                "{} traffic relay stopped ({} records relayed)",
+                agent_name, count
+            );
             if let Err(err) = status_tx.send(ServiceStatus::Idle) {
                 debug!("No service status subscribers available: {}", err);
             }

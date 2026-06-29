@@ -1,17 +1,17 @@
-use std::sync::Arc;
 use async_trait::async_trait;
 use http::{Request, Response as HttpResponse};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::body::{RequestBody, ResponseBody};
 use crate::error::ProxyResult;
 use crate::forwarder::{ForwardRequest, HttpsForwarder};
+use crate::pipeline::middleware::Pipeline;
+use crate::transport::connector::UpstreamConnector;
 use crate::types::body::ProxyBody;
 use crate::types::request::ProxyRequest;
 use crate::types::response::ProxyResponse;
 use crate::types::version::ProtocolVersion;
-use crate::pipeline::middleware::Pipeline;
-use crate::transport::connector::UpstreamConnector;
 
 use super::handler::ProtocolHandler;
 

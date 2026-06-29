@@ -35,7 +35,10 @@ pub async fn handle_connect_tunnel(
 
     let hostname = authority.host().to_string();
     let upstream_port = authority.port_u16().unwrap_or(443);
-    debug!("CONNECT tunnel requested for: {}:{}", hostname, upstream_port);
+    debug!(
+        "CONNECT tunnel requested for: {}:{}",
+        hostname, upstream_port
+    );
 
     let generated_cert = match cert_cache.get_or_sign(&hostname) {
         Ok(c) => c,
@@ -137,9 +140,11 @@ pub async fn handle_connect_passthrough(
 }
 
 fn build_tls_config(cert: &GeneratedCert) -> Result<ServerConfig, rustls::Error> {
-    let cert_chain = vec![rustls_pemfile::certs(&mut cert.cert_pem.as_bytes())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| rustls::Error::General("bad cert".to_string()))?];
+    let cert_chain = vec![
+        rustls_pemfile::certs(&mut cert.cert_pem.as_bytes())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| rustls::Error::General("bad cert".to_string()))?,
+    ];
 
     let key = rustls_pemfile::private_key(&mut cert.key_pem.as_bytes())
         .map_err(|_| rustls::Error::General("bad key".to_string()))?
@@ -172,7 +177,10 @@ async fn passthrough_relay<I>(
     let mut upstream_tcp = match TcpStream::connect(&upstream_addr).await {
         Ok(stream) => stream,
         Err(err) => {
-            error!("Failed to connect passthrough upstream {}: {}", upstream_addr, err);
+            error!(
+                "Failed to connect passthrough upstream {}: {}",
+                upstream_addr, err
+            );
             return;
         }
     };
@@ -326,12 +334,7 @@ fn sniff_ws_frames(
 
         if let Some(frame) = WsFrame::parse(&data[offset..], from_client, *sequence) {
             *sequence += 1;
-            let record = TrafficRecord::from_ws_frame(
-                frame,
-                client_addr,
-                server_addr,
-                hostname,
-            );
+            let record = TrafficRecord::from_ws_frame(frame, client_addr, server_addr, hostname);
             if traffic_sender.send(record).is_err() {
                 debug!("WS frame traffic sender closed for {}", hostname);
             }
@@ -355,7 +358,15 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut seq: u64 = 0;
 
-        sniff_ws_frames(frame, true, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        sniff_ws_frames(
+            frame,
+            true,
+            &mut seq,
+            "example.com",
+            test_addr(),
+            test_addr(),
+            &tx,
+        );
 
         let record = rx.try_recv().unwrap();
         assert!(record.ws_frame.is_some());
@@ -378,7 +389,15 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut seq: u64 = 5;
 
-        sniff_ws_frames(frame, false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        sniff_ws_frames(
+            frame,
+            false,
+            &mut seq,
+            "example.com",
+            test_addr(),
+            test_addr(),
+            &tx,
+        );
 
         let record = rx.try_recv().unwrap();
         let ws = record.ws_frame.as_ref().unwrap();
@@ -398,15 +417,39 @@ mod tests {
         let mut seq: u64 = 0;
 
         // Ping
-        sniff_ws_frames(b"\x89\x00", false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        sniff_ws_frames(
+            b"\x89\x00",
+            false,
+            &mut seq,
+            "example.com",
+            test_addr(),
+            test_addr(),
+            &tx,
+        );
         assert_eq!(rx.len(), 1);
 
         // Pong
-        sniff_ws_frames(b"\x8A\x00", false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        sniff_ws_frames(
+            b"\x8A\x00",
+            false,
+            &mut seq,
+            "example.com",
+            test_addr(),
+            test_addr(),
+            &tx,
+        );
         assert_eq!(rx.len(), 2);
 
         // Close
-        sniff_ws_frames(b"\x88\x00", false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        sniff_ws_frames(
+            b"\x88\x00",
+            false,
+            &mut seq,
+            "example.com",
+            test_addr(),
+            test_addr(),
+            &tx,
+        );
         assert_eq!(rx.len(), 3);
     }
 
@@ -417,7 +460,15 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut seq: u64 = 0;
 
-        sniff_ws_frames(http_data, false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        sniff_ws_frames(
+            http_data,
+            false,
+            &mut seq,
+            "example.com",
+            test_addr(),
+            test_addr(),
+            &tx,
+        );
         // 'H' (0x48) has opcode nibble 0x08 but FIN bit is not set (0x48 & 0x80 == 0)
         assert!(rx.is_empty());
     }
@@ -427,10 +478,26 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut seq: u64 = 0;
 
-        sniff_ws_frames(&[], false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        sniff_ws_frames(
+            &[],
+            false,
+            &mut seq,
+            "example.com",
+            test_addr(),
+            test_addr(),
+            &tx,
+        );
         assert!(rx.is_empty());
 
-        sniff_ws_frames(&[0x81], false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        sniff_ws_frames(
+            &[0x81],
+            false,
+            &mut seq,
+            "example.com",
+            test_addr(),
+            test_addr(),
+            &tx,
+        );
         assert!(rx.is_empty());
     }
 
@@ -443,7 +510,15 @@ mod tests {
         let mut seq: u64 = 0;
 
         // sniff_ws_frames checks offsets 0..=3, so it should find the frame at offset 1
-        sniff_ws_frames(&data, false, &mut seq, "example.com", test_addr(), test_addr(), &tx);
+        sniff_ws_frames(
+            &data,
+            false,
+            &mut seq,
+            "example.com",
+            test_addr(),
+            test_addr(),
+            &tx,
+        );
         assert_eq!(rx.len(), 1);
         let record = rx.try_recv().unwrap();
         assert_eq!(record.ws_frame.as_ref().unwrap().payload_bytes, b"Hello");
@@ -452,12 +527,8 @@ mod tests {
     #[test]
     fn test_traffic_record_from_ws_frame() {
         let frame = WsFrame::parse(b"\x81\x05Hello", false, 3).unwrap();
-        let record = TrafficRecord::from_ws_frame(
-            frame,
-            test_addr(),
-            test_addr(),
-            "ws.example.com",
-        );
+        let record =
+            TrafficRecord::from_ws_frame(frame, test_addr(), test_addr(), "ws.example.com");
 
         assert_eq!(record.request.method, "WS-FRAME");
         assert_eq!(record.request.uri, "ws://ws.example.com/");

@@ -17,7 +17,11 @@ impl PcapDevice {
         PcapDevice {
             name: device.name,
             desc: device.desc,
-            addresses: device.addresses.iter().map(|a| format!("{:?}", a)).collect(),
+            addresses: device
+                .addresses
+                .iter()
+                .map(|a| format!("{:?}", a))
+                .collect(),
             link_type: 0,
             version: String::new(),
         }

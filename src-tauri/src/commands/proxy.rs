@@ -153,7 +153,10 @@ pub async fn replay_request(
     store.add_traffic_record(traffic_record.clone());
 
     if let Err(err) = state.traffic_tx.send(traffic_record.clone()) {
-        debug!("No traffic subscribers available for replay record: {}", err);
+        debug!(
+            "No traffic subscribers available for replay record: {}",
+            err
+        );
     }
 
     Ok(traffic_record)

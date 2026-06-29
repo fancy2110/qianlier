@@ -14,47 +14,49 @@ pub struct CookieEntry {
 }
 
 pub fn parse_set_cookie(header_value: &str) -> Vec<CookieEntry> {
-    header_value.split(';').fold(Vec::new(), |mut cookies, part| {
-        let trimmed = part.trim();
-        if let Some(eq_pos) = trimmed.find('=') {
-            let key = trimmed[..eq_pos].trim();
-            let val = trimmed[eq_pos + 1..].trim();
-            let key_lower = key.to_lowercase();
-            if cookies.is_empty() {
-                cookies.push(CookieEntry {
-                    name: key.to_string(),
-                    value: val.to_string(),
-                    domain: None,
-                    path: None,
-                    expires: None,
-                    max_age: None,
-                    http_only: false,
-                    secure: false,
-                    same_site: None,
-                });
-            } else if key_lower == "domain" {
-                cookies.last_mut().unwrap().domain = Some(val.to_string());
-            } else if key_lower == "path" {
-                cookies.last_mut().unwrap().path = Some(val.to_string());
-            } else if key_lower == "expires" {
-                cookies.last_mut().unwrap().expires = Some(val.to_string());
-            } else if key_lower == "max-age" {
-                cookies.last_mut().unwrap().max_age = val.parse().ok();
-            }
-        } else {
-            let attr_lower = trimmed.to_lowercase();
-            if let Some(last) = cookies.last_mut() {
-                if attr_lower == "httponly" {
-                    last.http_only = true;
-                } else if attr_lower == "secure" {
-                    last.secure = true;
-                } else if attr_lower.starts_with("samesite") {
-                    last.same_site = Some(trimmed.to_string());
+    header_value
+        .split(';')
+        .fold(Vec::new(), |mut cookies, part| {
+            let trimmed = part.trim();
+            if let Some(eq_pos) = trimmed.find('=') {
+                let key = trimmed[..eq_pos].trim();
+                let val = trimmed[eq_pos + 1..].trim();
+                let key_lower = key.to_lowercase();
+                if cookies.is_empty() {
+                    cookies.push(CookieEntry {
+                        name: key.to_string(),
+                        value: val.to_string(),
+                        domain: None,
+                        path: None,
+                        expires: None,
+                        max_age: None,
+                        http_only: false,
+                        secure: false,
+                        same_site: None,
+                    });
+                } else if key_lower == "domain" {
+                    cookies.last_mut().unwrap().domain = Some(val.to_string());
+                } else if key_lower == "path" {
+                    cookies.last_mut().unwrap().path = Some(val.to_string());
+                } else if key_lower == "expires" {
+                    cookies.last_mut().unwrap().expires = Some(val.to_string());
+                } else if key_lower == "max-age" {
+                    cookies.last_mut().unwrap().max_age = val.parse().ok();
+                }
+            } else {
+                let attr_lower = trimmed.to_lowercase();
+                if let Some(last) = cookies.last_mut() {
+                    if attr_lower == "httponly" {
+                        last.http_only = true;
+                    } else if attr_lower == "secure" {
+                        last.secure = true;
+                    } else if attr_lower.starts_with("samesite") {
+                        last.same_site = Some(trimmed.to_string());
+                    }
                 }
             }
-        }
-        cookies
-    })
+            cookies
+        })
 }
 
 pub fn parse_cookie_header(header_value: &str) -> Vec<(String, String)> {
@@ -62,9 +64,8 @@ pub fn parse_cookie_header(header_value: &str) -> Vec<(String, String)> {
         .split(';')
         .filter_map(|p| {
             let p = p.trim();
-            p.find('=').map(|eq| {
-                (p[..eq].trim().to_string(), p[eq + 1..].trim().to_string())
-            })
+            p.find('=')
+                .map(|eq| (p[..eq].trim().to_string(), p[eq + 1..].trim().to_string()))
         })
         .collect()
 }

@@ -14,23 +14,48 @@ pub fn build_waterfall(timing: &TimingRecord) -> Vec<WaterfallBar> {
     let mut cursor = start;
 
     if let Some(dns_end) = timing.dns_end {
-        bars.push(WaterfallBar { label: "DNS", start_ms: 0, duration_ms: dns_end - start, color: "#8B5CF6" });
+        bars.push(WaterfallBar {
+            label: "DNS",
+            start_ms: 0,
+            duration_ms: dns_end - start,
+            color: "#8B5CF6",
+        });
         cursor = dns_end;
     }
     if let Some(connect_end) = timing.connect_end {
-        bars.push(WaterfallBar { label: "TCP", start_ms: cursor - start, duration_ms: connect_end - cursor, color: "#F59E0B" });
+        bars.push(WaterfallBar {
+            label: "TCP",
+            start_ms: cursor - start,
+            duration_ms: connect_end - cursor,
+            color: "#F59E0B",
+        });
         cursor = connect_end;
     }
     if let Some(tls_end) = timing.tls_end {
-        bars.push(WaterfallBar { label: "TLS", start_ms: cursor - start, duration_ms: tls_end - cursor, color: "#EF4444" });
+        bars.push(WaterfallBar {
+            label: "TLS",
+            start_ms: cursor - start,
+            duration_ms: tls_end - cursor,
+            color: "#EF4444",
+        });
         cursor = tls_end;
     }
     if let Some(ttfb) = timing.ttfb {
         if let Some(req_time) = timing.request_time {
-            bars.push(WaterfallBar { label: "Wait", start_ms: cursor - start, duration_ms: ttfb - req_time, color: "#3B82F6" });
+            bars.push(WaterfallBar {
+                label: "Wait",
+                start_ms: cursor - start,
+                duration_ms: ttfb - req_time,
+                color: "#3B82F6",
+            });
         }
         if let Some(end_time) = timing.end_time {
-            bars.push(WaterfallBar { label: "Transfer", start_ms: ttfb - start, duration_ms: end_time - ttfb, color: "#10B981" });
+            bars.push(WaterfallBar {
+                label: "Transfer",
+                start_ms: ttfb - start,
+                duration_ms: end_time - ttfb,
+                color: "#10B981",
+            });
         }
     }
 

@@ -148,8 +148,7 @@ impl Default for DaoSettings {
 
 impl DaoSettings {
     fn settings_path() -> PathBuf {
-        let config_dir = dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."));
+        let config_dir = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
         config_dir.join("qianlier").join(DAO_SETTINGS_FILE)
     }
 
@@ -162,7 +161,10 @@ impl DaoSettings {
                     settings
                 }
                 Err(e) => {
-                    error!("Failed to parse DaoSettings from {:?}: {}, using defaults", path, e);
+                    error!(
+                        "Failed to parse DaoSettings from {:?}: {}, using defaults",
+                        path, e
+                    );
                     Self::default()
                 }
             },

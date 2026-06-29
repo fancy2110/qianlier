@@ -34,9 +34,7 @@ pub struct ProtocolRegistry {
 
 impl ProtocolRegistry {
     pub fn new() -> Self {
-        Self {
-            handlers: vec![],
-        }
+        Self { handlers: vec![] }
     }
 
     pub fn register<H: ProtocolHandler + 'static>(mut self, handler: H) -> Self {

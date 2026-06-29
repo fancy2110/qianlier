@@ -78,7 +78,6 @@ impl TrafficRecord {
             _ => None,
         }
     }
-
 }
 
 impl fmt::Display for TrafficRecord {

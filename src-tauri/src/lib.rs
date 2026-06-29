@@ -1,14 +1,14 @@
 mod commands;
-mod state;
 mod model;
 mod service;
-mod setup;
 pub mod settings;
+mod setup;
+mod state;
 
+use tauri::Emitter;
 use tauri::Manager;
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
-use tauri::tray::{TrayIconBuilder, MouseButton, MouseButtonState, TrayIconEvent};
-use tauri::Emitter;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 pub fn run() {
     tauri::Builder::default()
@@ -76,7 +76,8 @@ pub fn run() {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
-                    } = event {
+                    } = event
+                    {
                         if let Some(window) = tray.app_handle().get_webview_window("main") {
                             let _ = window.show();
                             let _ = window.set_focus();

@@ -3,15 +3,13 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use crate::constants::*;
 use crate::load_balance::LoadBalanceStrategy;
 
-#[derive(Debug, Clone)]
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub enum ProxyProtocol {
     Http1,
     Http2,
     #[default]
     Auto,
 }
-
 
 #[derive(Debug, Clone)]
 pub struct RoutingRule {
@@ -231,7 +229,6 @@ pub struct ProxyConfigBuilder {
     cache_config: Option<CacheConfig>,
 }
 
-
 impl ProxyConfigBuilder {
     pub fn listen_sockets(mut self, sockets: Vec<SocketAddr>) -> Self {
         self.listen_sockets = Some(sockets);
@@ -354,15 +351,13 @@ impl ProxyConfigBuilder {
     }
 }
 
-#[derive(Debug, Clone)]
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub struct StorageConfigBuilder {
     enabled: Option<bool>,
     storage_path: Option<PathBuf>,
     retention_days: Option<u32>,
     max_records: Option<usize>,
 }
-
 
 impl StorageConfigBuilder {
     pub fn enabled(mut self, enabled: bool) -> Self {

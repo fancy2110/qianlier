@@ -42,7 +42,7 @@ pub mod websocket;
 
 pub use body::{BoxBody, CapturedBody, RequestBody, ResponseBody};
 pub use cache::{
-    build_cache_key, extract_response_entry, is_cacheable, CacheConfig, CacheEntry, InMemoryCache,
+    CacheConfig, CacheEntry, InMemoryCache, build_cache_key, extract_response_entry, is_cacheable,
 };
 pub use config::{
     ProxyConfig, ProxyConfigBuilder, ProxyProtocol, ReverseProxyConfig, RoutingRule, StorageConfig,
@@ -53,7 +53,7 @@ pub use engine::{ProxyEngine, ProxyEngineBuilder};
 pub use error::{ProxyError, ProxyResult};
 pub use executor::{LocalExecutor, TokioTimer};
 pub use filter::ProxyFilter;
-pub use forwarder::{create_forwarder, ForwardRequest, HttpsForwarder};
+pub use forwarder::{ForwardRequest, HttpsForwarder, create_forwarder};
 pub use h3_server::{H3Server, H3ServerBuilder};
 pub use handler::{HttpMessageHandler, HttpMessageHandlerBuilder};
 pub use load_balance::{

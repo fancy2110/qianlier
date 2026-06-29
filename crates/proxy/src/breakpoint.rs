@@ -70,7 +70,12 @@ impl BreakpointEngine {
         self.rules.retain(|r| r.id != id);
     }
 
-    pub fn should_break(&self, method: &str, url: &str, phase: BreakpointPhase) -> Option<&BreakpointRule> {
+    pub fn should_break(
+        &self,
+        method: &str,
+        url: &str,
+        phase: BreakpointPhase,
+    ) -> Option<&BreakpointRule> {
         self.rules.iter().find(|r| r.matches(method, url, phase))
     }
 }
@@ -117,8 +122,20 @@ mod tests {
             "api".to_string(),
             BreakpointPhase::Request,
         ));
-        assert!(engine.should_break("GET", "/api/test", BreakpointPhase::Request).is_some());
-        assert!(engine.should_break("GET", "/api/test", BreakpointPhase::Response).is_none());
-        assert!(engine.should_break("GET", "/other", BreakpointPhase::Request).is_none());
+        assert!(
+            engine
+                .should_break("GET", "/api/test", BreakpointPhase::Request)
+                .is_some()
+        );
+        assert!(
+            engine
+                .should_break("GET", "/api/test", BreakpointPhase::Response)
+                .is_none()
+        );
+        assert!(
+            engine
+                .should_break("GET", "/other", BreakpointPhase::Request)
+                .is_none()
+        );
     }
 }

@@ -57,7 +57,10 @@ impl DnsSpoofEngine {
     }
 
     pub fn resolve(&self, host: &str) -> Option<&str> {
-        self.rules.iter().find(|r| r.matches(host)).map(|r| r.target_ip.as_str())
+        self.rules
+            .iter()
+            .find(|r| r.matches(host))
+            .map(|r| r.target_ip.as_str())
     }
 }
 
@@ -73,7 +76,11 @@ mod tests {
 
     #[test]
     fn test_dns_spoof_matching() {
-        let rule = DnsSpoofRule::new("test".to_string(), "example.com".to_string(), "127.0.0.1".to_string());
+        let rule = DnsSpoofRule::new(
+            "test".to_string(),
+            "example.com".to_string(),
+            "127.0.0.1".to_string(),
+        );
         assert!(rule.matches("example.com"));
         assert!(rule.matches("api.example.com"));
         assert!(!rule.matches("other.com"));
@@ -82,7 +89,11 @@ mod tests {
     #[test]
     fn test_dns_spoof_resolve() {
         let mut engine = DnsSpoofEngine::new();
-        engine.rules.push(DnsSpoofRule::new("r1".to_string(), "evil.com".to_string(), "0.0.0.0".to_string()));
+        engine.rules.push(DnsSpoofRule::new(
+            "r1".to_string(),
+            "evil.com".to_string(),
+            "0.0.0.0".to_string(),
+        ));
         assert_eq!(engine.resolve("evil.com"), Some("0.0.0.0"));
         assert_eq!(engine.resolve("good.com"), None);
     }
