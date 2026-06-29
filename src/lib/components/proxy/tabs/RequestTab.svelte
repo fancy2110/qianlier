@@ -69,7 +69,7 @@
       {#if active === 'general'}
         <div class="bm-pane">
           <header class="bm-pane-header">
-            <div><h3>Request General</h3><span>{request?.method ?? record.method ?? '—'} · {httpVersion}</span></div>
+            <div><h3>General</h3><span>{request?.method ?? record.method ?? '—'} · {httpVersion}</span></div>
           </header>
           <section class="message-summary">
             <div class="summary-field summary-wide"><span>Request URL</span><code>{request?.uri ?? '—'}</code></div>

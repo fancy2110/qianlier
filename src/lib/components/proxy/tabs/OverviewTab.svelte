@@ -65,7 +65,7 @@
     <section class="detail-section">
       <header class="detail-section-heading"><h3>General</h3></header>
       <div class="detail-rows">
-        <div class="detail-row"><strong>Request URL</strong><code>{proxyDetail?.request.uri ?? '—'}</code></div>
+        <div class="detail-row detail-row-wide"><strong>Request URL</strong><code>{proxyDetail?.request.uri ?? '—'}</code></div>
         <div class="detail-row"><strong>Method</strong><span>{proxyDetail?.request.method ?? record.method ?? '—'}</span></div>
         <div class="detail-row"><strong>Status</strong><span>{response ? `${response.status_code} ${response.status_text}` : 'Pending'}</span></div>
         <div class="detail-row"><strong>HTTP Version</strong><span>{metadata?.http_version ?? '—'}</span></div>

@@ -22,9 +22,11 @@
   let detail = $state<TrafficDetail | null>(null);
   let loading = $state(false);
   let error = $state('');
+  let requestVersion = 0;
 
   $effect(() => {
     const id = selectedId;
+    const version = ++requestVersion;
     if (!id || record?.type !== 'Proxy') {
       detail = null;
       loading = false;
@@ -33,8 +35,16 @@
     loading = true;
     error = '';
     loadTrafficDetail(id)
-      .then(d => { detail = d; loading = false; })
-      .catch(e => { error = String(e); loading = false; });
+      .then((data) => {
+        if (version !== requestVersion) return;
+        detail = data;
+        loading = false;
+      })
+      .catch((cause) => {
+        if (version !== requestVersion) return;
+        error = String(cause);
+        loading = false;
+      });
   });
 
   let timing = $derived((detail as ProxyTrafficDetail | null)?.timing ?? null);
@@ -107,24 +117,24 @@
   <div class="empty text-red">Error: {error}</div>
 {:else}
   <div class="timing-tab">
-    <!-- Summary -->
-    <section class="card">
-      <h3 class="card-title">Timing Summary</h3>
-      <div class="kv-row">
-        <span class="kv-key">Total</span>
-        <span class="kv-val">{totalMs > 0 ? totalMs + 'ms' : '—'}</span>
-      </div>
+    <section class="detail-section">
+      <header class="detail-section-heading"><h3>Timing Summary</h3></header>
+      <div class="timing-summary">
+        <div class="timing-metric timing-total">
+          <span>Total</span>
+          <strong>{totalMs > 0 ? totalMs + 'ms' : '—'}</strong>
+        </div>
       {#each phasesList as phase}
-        <div class="kv-row">
-          <span class="kv-key">{phase.label}</span>
-          <span class="kv-val">{fmtMs(phase.durationMs)}</span>
+        <div class="timing-metric">
+          <span>{phase.label}</span>
+          <strong>{fmtMs(phase.durationMs)}</strong>
         </div>
       {/each}
+      </div>
     </section>
 
-    <!-- Waterfall -->
-    <section class="card">
-      <h3 class="card-title">Waterfall</h3>
+    <section class="detail-section timing-waterfall-section">
+      <header class="detail-section-heading"><h3>Waterfall</h3></header>
       {#if phasesList.length === 0}
         <div class="empty text-sm">No timing data available</div>
       {:else}
@@ -151,8 +161,45 @@
   .timing-tab {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--space-4);
+    height: 100%;
+    padding: var(--space-3);
     overflow-y: auto;
+    min-height: 0;
+  }
+  .timing-tab :global(.detail-section) {
+    border: 0;
+    background: transparent;
+  }
+  .timing-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+    column-gap: var(--space-4);
+  }
+  .timing-metric {
+    min-width: 0;
+    min-height: 36px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-2) 0;
+    border: 0;
+  }
+  .timing-metric span {
+    color: var(--text-muted);
+    font-size: 11px;
+  }
+  .timing-metric strong {
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  .timing-total strong {
+    color: var(--blue);
+  }
+  .timing-waterfall-section {
     min-height: 0;
   }
   .waterfall {

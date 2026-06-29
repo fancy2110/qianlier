@@ -82,7 +82,7 @@
       {#if active === 'general'}
         <div class="bm-pane">
           <header class="bm-pane-header">
-            <div><h3>Response General</h3><span>{httpVersion}</span></div>
+            <div><h3>General</h3><span>{httpVersion}</span></div>
           </header>
           <section class="message-summary">
             <div class="summary-field summary-status">
