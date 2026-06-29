@@ -39,7 +39,7 @@ pub struct RawTraffic {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TrafficRecord {
     Pcap(RawTraffic),
-    Proxy(proxy::TrafficRecord),
+    Proxy(Box<proxy::TrafficRecord>),
     Vpn(RawTraffic),
 }
 
@@ -67,7 +67,7 @@ impl TrafficRecord {
 
     pub fn as_proxy(&self) -> Option<&proxy::TrafficRecord> {
         match self {
-            TrafficRecord::Proxy(record) => Some(record),
+            TrafficRecord::Proxy(record) => Some(record.as_ref()),
             _ => None,
         }
     }
@@ -230,7 +230,7 @@ impl TrafficStore {
                     let records: Vec<_> = items
                         .into_iter()
                         .filter_map(|persisted| persisted.detail)
-                        .map(|detail| Arc::new(TrafficRecord::Proxy(detail)))
+                        .map(|detail| Arc::new(TrafficRecord::Proxy(Box::new(detail))))
                         .collect();
                     info!(
                         "Loaded {} complete traffic records from {:?}",
@@ -264,7 +264,7 @@ impl TrafficStore {
                     status_code: record.response.as_ref().map(|res| res.status_code),
                     tls_enabled: record.metadata.tls_enabled,
                     start_time: record.timing.start_time,
-                    detail: self.full_persistence.then(|| record.clone()),
+                    detail: self.full_persistence.then(|| record.as_ref().clone()),
                 }),
                 _ => None,
             })
@@ -336,7 +336,8 @@ impl TrafficStore {
             records.len()
         );
         for record in records {
-            self.records.push(Arc::new(TrafficRecord::Proxy(record)));
+            self.records
+                .push(Arc::new(TrafficRecord::Proxy(Box::new(record))));
         }
     }
 }
@@ -352,7 +353,7 @@ mod tests {
         status_code: u16,
         tls_enabled: bool,
     ) -> Arc<TrafficRecord> {
-        Arc::new(TrafficRecord::Proxy(proxy::TrafficRecord {
+        Arc::new(TrafficRecord::Proxy(Box::new(proxy::TrafficRecord {
             id: format!("{}-{}-{}", method, host, status_code),
             request: proxy::RequestRecord {
                 method: method.to_string(),
@@ -396,7 +397,7 @@ mod tests {
                 notes: None,
             },
             ws_frame: None,
-        }))
+        })))
     }
 
     #[test]

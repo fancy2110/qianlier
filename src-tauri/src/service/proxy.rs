@@ -38,7 +38,7 @@ impl ProxyService {
     }
 
     fn convert_record(record: proxy::TrafficRecord) -> TrafficRecord {
-        TrafficRecord::Proxy(record)
+        TrafficRecord::Proxy(Box::new(record))
     }
 }
 

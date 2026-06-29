@@ -147,7 +147,7 @@ pub async fn replay_request(
         ws_frame: None,
     };
 
-    let traffic_record = crate::model::traffic::TrafficRecord::Proxy(new_record);
+    let traffic_record = crate::model::traffic::TrafficRecord::Proxy(Box::new(new_record));
 
     let mut store = state.traffic_store.lock().await;
     store.add_traffic_record(traffic_record.clone());

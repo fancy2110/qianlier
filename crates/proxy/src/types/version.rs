@@ -1,7 +1,8 @@
 /// Protocol version for proxy-agnostic representation
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ProtocolVersion {
     Http10,
+    #[default]
     Http11,
     Http2,
     Http3,
@@ -17,11 +18,5 @@ impl std::fmt::Display for ProtocolVersion {
             Self::Http3 => write!(f, "HTTP/3.0"),
             Self::Unknown(s) => write!(f, "{}", s),
         }
-    }
-}
-
-impl Default for ProtocolVersion {
-    fn default() -> Self {
-        Self::Http11
     }
 }
