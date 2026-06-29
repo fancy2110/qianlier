@@ -27,7 +27,7 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let (status_tx, _status_rx) = broadcast::channel::<ServiceStatus>(64);
 
     // 4. 初始化 Service (with channels)
-    let network_mode = crate::service::network_mode_from_settings(&dao_settings.network_mode);
+    let network_mode = dao_settings.network_mode;
     let service = crate::service::Service::new(network_mode, traffic_tx.clone(), status_tx.clone());
 
     // 5. 创建 AppState

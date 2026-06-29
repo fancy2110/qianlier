@@ -286,7 +286,10 @@ impl CertCache {
 
     pub fn get_or_sign(&self, hostname: &str) -> Result<GeneratedCert, anyhow::Error> {
         {
-            let mut cache = self.cache.lock().unwrap();
+            let mut cache = self
+                .cache
+                .lock()
+                .map_err(|e| anyhow::anyhow!("Cert cache lock poisoned: {}", e))?;
             if let Some(cert) = cache.get(hostname) {
                 return Ok(cert.clone());
             }
@@ -295,7 +298,10 @@ impl CertCache {
         let cert = self.ca.sign_host_cert(hostname)?;
 
         {
-            let mut cache = self.cache.lock().unwrap();
+            let mut cache = self
+                .cache
+                .lock()
+                .map_err(|e| anyhow::anyhow!("Cert cache lock poisoned: {}", e))?;
             cache.put(hostname.to_string(), cert.clone());
         }
 

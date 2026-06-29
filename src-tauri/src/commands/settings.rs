@@ -29,7 +29,7 @@ pub async fn update_settings(
 
 #[tauri::command]
 pub async fn set_network_mode(state: State<'_, AppState>, mode: NetworkMode) -> Result<(), String> {
-    let service_mode = crate::service::network_mode_from_settings(&mode);
+    let service_mode = mode;
     state
         .service
         .lock()

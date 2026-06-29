@@ -26,15 +26,6 @@ pub enum ServiceStatus {
     Failed(String),
 }
 
-/// Convert from settings NetworkMode to model NetworkMode
-pub fn network_mode_from_settings(mode: &crate::settings::NetworkMode) -> NetworkMode {
-    match mode {
-        crate::settings::NetworkMode::Pcap => NetworkMode::Pcap,
-        crate::settings::NetworkMode::Proxy => NetworkMode::Proxy,
-        crate::settings::NetworkMode::Vpn => NetworkMode::Vpn,
-    }
-}
-
 pub struct Service {
     pub is_active: bool,
     pub last_error: Option<String>,

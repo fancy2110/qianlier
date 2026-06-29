@@ -32,12 +32,16 @@ pub async fn breakpoint_respond(state: State<'_, AppState>) -> Result<(), String
 
 #[tauri::command]
 pub async fn copy_cert_to_downloads(_state: State<'_, AppState>) -> Result<String, String> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    let cert_path = format!("{}/.qianlier/ca/root-ca.pem", home);
-    let downloads = format!("{}/Downloads/qianlier-ca.pem", home);
+    let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+    let cert_path = home.join(".qianlier").join("ca").join("root-ca.pem");
+    let downloads = home.join("Downloads").join("qianlier-ca.pem");
     match std::fs::copy(&cert_path, &downloads) {
-        Ok(_) => Ok(format!("CA certificate copied to {}", downloads)),
-        Err(e) => Err(format!("Failed to copy cert: {}. Source: {}", e, cert_path)),
+        Ok(_) => Ok(format!("CA certificate copied to {}", downloads.display())),
+        Err(e) => Err(format!(
+            "Failed to copy cert: {}. Source: {}",
+            e,
+            cert_path.display()
+        )),
     }
 }
 

@@ -23,7 +23,9 @@ pub fn run() {
 
             // Set native window title
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_title("Qianlier — Traffic Inspector");
+                if let Err(e) = window.set_title("Qianlier — Traffic Inspector") {
+                    tracing::warn!("Failed to set window title: {}", e);
+                }
             }
 
             // ── System Tray ──
@@ -49,21 +51,29 @@ pub fn run() {
                     match id {
                         "show_hide" => {
                             if let Some(window) = app.get_webview_window("main") {
-                                let _ = if window.is_visible().unwrap_or(true) {
+                                if let Err(e) = if window.is_visible().unwrap_or(true) {
                                     window.hide()
                                 } else {
                                     window.show()
-                                };
+                                } {
+                                    tracing::warn!("Failed to toggle window visibility: {}", e);
+                                }
                             }
                         }
                         "tray_start" => {
-                            let _ = app.emit("tray-action", "start");
+                            if let Err(e) = app.emit("tray-action", "start") {
+                                tracing::debug!("Failed to emit tray-action: {}", e);
+                            }
                         }
                         "tray_stop" => {
-                            let _ = app.emit("tray-action", "stop");
+                            if let Err(e) = app.emit("tray-action", "stop") {
+                                tracing::debug!("Failed to emit tray-action: {}", e);
+                            }
                         }
                         "tray_settings" => {
-                            let _ = app.emit("tray-action", "settings");
+                            if let Err(e) = app.emit("tray-action", "settings") {
+                                tracing::debug!("Failed to emit tray-action: {}", e);
+                            }
                         }
                         "tray_quit" => {
                             app.exit(0);
@@ -79,8 +89,12 @@ pub fn run() {
                     } = event
                     {
                         if let Some(window) = tray.app_handle().get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
+                            if let Err(e) = window.show() {
+                                tracing::warn!("Failed to show window: {}", e);
+                            }
+                            if let Err(e) = window.set_focus() {
+                                tracing::warn!("Failed to focus window: {}", e);
+                            }
                         }
                     }
                 })
@@ -149,5 +163,8 @@ pub fn run() {
             commands::vpn::get_vpn_status,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .unwrap_or_else(|err| {
+            eprintln!("Fatal: failed to start Qianlier: {}", err);
+            std::process::exit(1);
+        });
 }

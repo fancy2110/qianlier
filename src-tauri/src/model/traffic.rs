@@ -23,6 +23,16 @@ impl fmt::Display for NetworkMode {
     }
 }
 
+impl NetworkMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            NetworkMode::Pcap => "Pcap",
+            NetworkMode::Proxy => "Proxy",
+            NetworkMode::Vpn => "Vpn",
+        }
+    }
+}
+
 /// 通用原始流量记录（Pcap/VPN 共用）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawTraffic {

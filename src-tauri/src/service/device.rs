@@ -28,15 +28,19 @@ impl PcapDevice {
     }
 }
 
-impl Into<Device> for PcapDevice {
-    fn into(self) -> Device {
-        for device in Device::list().unwrap_or_default() {
-            if device.name.eq(&self.name) {
-                return device;
+impl From<PcapDevice> for Device {
+    fn from(pcap_dev: PcapDevice) -> Device {
+        // Try to find the exact device by name
+        if let Ok(devices) = Device::list() {
+            for device in devices {
+                if device.name == pcap_dev.name {
+                    return device;
+                }
             }
         }
 
-        Device::lookup().unwrap_or(None).unwrap_or_else(|| Device {
+        // Fallback to default lookup device
+        Device::lookup().ok().flatten().unwrap_or_else(|| Device {
             name: String::new(),
             desc: None,
             addresses: vec![],
