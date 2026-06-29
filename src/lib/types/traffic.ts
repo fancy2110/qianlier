@@ -12,6 +12,7 @@ export interface TrafficRecord {
   type: 'Pcap' | 'Proxy' | 'Vpn';
   method?: string;
   path?: string;
+  url?: string;
   host?: string;
   statusCode?: number;
   tlsEnabled?: boolean;

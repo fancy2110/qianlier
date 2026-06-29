@@ -39,29 +39,31 @@
   </div>
 {:else if isWsFrame}
   <div class="content-wrap">
-    <div class="tabs">
-      <button class="tab active">WebSocket</button>
+    <div class="tabs" role="tablist" aria-label="Session details">
+      <button class="tab active" role="tab" aria-selected="true">WebSocket</button>
     </div>
-    <div class="tab-content">
+    <div class="tab-content" role="tabpanel">
       <WsTab ws_frame={record!.ws_frame!} />
     </div>
   </div>
 {:else if isGraphQL}
   <div class="content-wrap">
-    <div class="tabs">
-      <button class="tab active">GraphQL</button>
+    <div class="tabs" role="tablist" aria-label="Session details">
+      <button class="tab active" role="tab" aria-selected="true">GraphQL</button>
     </div>
-    <div class="tab-content">
+    <div class="tab-content" role="tabpanel">
       <GraphQLTab />
     </div>
   </div>
 {:else}
   <div class="content-wrap">
-    <div class="tabs">
+    <div class="tabs" role="tablist" aria-label="Session details">
       {#each httpTabs as tab, i}
         <button
           class="tab"
           class:active={active === i}
+          role="tab"
+          aria-selected={active === i}
           onclick={() => setTab(i)}
         >
           {tab}
@@ -69,7 +71,7 @@
       {/each}
     </div>
 
-    <div class="tab-content">
+    <div class="tab-content" role="tabpanel">
       {#if active === 0}
         <OverviewTab />
       {:else if active === 1}

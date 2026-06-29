@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { trafficStore } from '$lib/stores/trafficStore';
+  import { copyText } from '$lib/services/clipboard';
+  import { buildRecordCurl, buildRecordUrl } from '$lib/services/trafficRecordActions';
   import { invoke } from '@tauri-apps/api/core';
-  import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 
   let { onback }: { onback?: () => void } = $props();
 
@@ -38,14 +39,6 @@
     }, 2000);
   }
 
-  function buildCurl(rec: NonNullable<typeof record>): string {
-    const scheme = rec.tlsEnabled ? 'https' : 'http';
-    const host = rec.host || 'localhost';
-    const url = `${scheme}://${host}${rec.path || '/'}`;
-    const method = rec.method || 'GET';
-    return `curl -X ${method} '${url}'`;
-  }
-
   function formatSize(size: number | undefined): string {
     if (size === undefined) return '—';
     if (size < 1024) return `${size} B`;
@@ -53,15 +46,24 @@
     return `${(size / 1048576).toFixed(1)} MB`;
   }
 
+  async function handleCopyUrl() {
+    if (!record) return;
+    try {
+      await copyText(buildRecordUrl(record));
+      showToast('URL copied');
+    } catch (error) {
+      showToast(`Copy failed: ${String(error)}`);
+    }
+  }
+
   async function handleCopyCurl() {
     if (!record) return;
-    const curl = buildCurl(record);
     try {
-      await writeText(curl);
-    } catch {
-      // writeText unavailable — silent
+      await copyText(buildRecordCurl(record));
+      showToast('cURL command copied');
+    } catch (error) {
+      showToast(`Copy failed: ${String(error)}`);
     }
-    showToast('cURL command copied');
   }
 
   async function handleReplay() {
@@ -97,7 +99,8 @@
       {/if}
     </span>
     <span class="request-actions">
-      <button class="small-icon-button" aria-label="Copy as cURL" title="Copy as cURL" onclick={handleCopyCurl}>⧉</button>
+      <button class="small-icon-button" aria-label="Copy URL" title="Copy URL" onclick={handleCopyUrl}>⧉</button>
+      <button class="small-icon-button curl-copy" aria-label="Copy as cURL" title="Copy as cURL" onclick={handleCopyCurl}>&gt;_</button>
       <button class="small-icon-button" aria-label="Replay request" title="Replay request" onclick={handleReplay}>↻</button>
     </span>
   </div>

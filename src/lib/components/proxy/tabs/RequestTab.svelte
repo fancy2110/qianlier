@@ -49,11 +49,13 @@
   <div class="empty" style="color:var(--red)">{error}</div>
 {:else}
   <div class="bm-layout">
-    <nav class="bm-nav" aria-label="Request sections">
+    <div class="bm-nav" aria-label="Request sections" role="tablist">
       {#each bookmarks as bm}
         <button
           class="bm-item"
           class:active={active === bm.id}
+          role="tab"
+          aria-selected={active === bm.id}
           onclick={() => active = bm.id}
         >
           <span>{bm.label}</span>
@@ -61,9 +63,9 @@
           {#if bm.id === 'body'}<small>{body?.size ?? 0} B</small>{/if}
         </button>
       {/each}
-    </nav>
+    </div>
 
-    <div class="bm-content">
+    <div class="bm-content" role="tabpanel">
       {#if active === 'general'}
         <div class="bm-pane">
           <header class="bm-pane-header">

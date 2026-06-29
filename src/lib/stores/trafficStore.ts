@@ -159,6 +159,7 @@ function mapRecords(raws: any[]): TrafficRecord[] {
                 type: 'Proxy' as const,
                 method: r.request?.method || '',
                 path: r.request?.path || '',
+                url: r.request?.uri || '',
                 host: r.request?.host || r.metadata?.host || '',
                 statusCode: r.response?.status_code,
                 tlsEnabled: r.metadata?.tls_enabled || false,

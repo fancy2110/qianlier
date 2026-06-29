@@ -45,7 +45,7 @@ The Rust workspace contains only the active desktop app and its dependency closu
 
 ## Security Boundary
 
-The webview is not trusted with direct system access. Tauri commands are the only frontend-to-backend API. The app uses `src-tauri/capabilities/main.json` to bind the main window to explicit core permissions. Shell plugin permissions are not granted because the active frontend does not call shell APIs.
+The webview is not trusted with unrestricted system access. Tauri commands are the primary frontend-to-backend API, while narrowly scoped plugins provide explicit native capabilities. The app uses `src-tauri/capabilities/main.json` to bind the main window to core window permissions and clipboard text writes used by session copy actions. Shell plugin permissions are not granted because the active frontend does not call shell APIs.
 
 Production CSP is configured in `src-tauri/tauri.conf.json`. If future UI work needs external assets or WebSocket dev endpoints, update CSP deliberately and document the reason.
 
