@@ -1,0 +1,4 @@
+interface:
+  display_name: "Qianlier Tauri Rust"
+  short_description: "Build and review Qianlier Tauri IPC and Rust services."
+  default_prompt: "Use $qianlier-tauri-rust to implement or review this Qianlier Tauri and Rust backend change."

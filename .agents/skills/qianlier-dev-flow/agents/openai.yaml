@@ -1,0 +1,4 @@
+interface:
+  display_name: "Qianlier Development Flow"
+  short_description: "Plan, implement, verify, and commit focused Qianlier tasks."
+  default_prompt: "Use $qianlier-dev-flow to execute this Qianlier change through scoped implementation, verification, documentation, and commit."

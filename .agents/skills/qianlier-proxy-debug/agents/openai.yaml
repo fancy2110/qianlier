@@ -1,0 +1,4 @@
+interface:
+  display_name: "Qianlier Proxy Debug"
+  short_description: "Diagnose Qianlier HTTP, HTTPS, TLS, and body capture."
+  default_prompt: "Use $qianlier-proxy-debug to diagnose and verify this Qianlier proxy issue end to end."
