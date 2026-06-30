@@ -1,36 +1,67 @@
 <script lang="ts">
   import { trafficStore } from '$lib/stores/trafficStore';
   import type { TrafficFilter } from '$lib/types/traffic';
-  import ViewToggle from './ViewToggle.svelte';
 
-  const chips = [
-    { label: 'All', filter: {} },
-    { label: '2xx', filter: { statusFilter: 200 } },
-    { label: '3xx', filter: { statusFilter: 300 } },
-    { label: '4xx', filter: { statusFilter: 400 } },
-    { label: '5xx', filter: { statusFilter: 500 } },
-    { label: 'HTTPS', filter: { tlsFilter: true } },
+  const options: { value: string; label: string; filter: Partial<TrafficFilter> }[] = [
+    { value: 'all', label: 'All', filter: {} },
+    { value: '2xx', label: '2xx', filter: { statusFilter: 200 } },
+    { value: '3xx', label: '3xx', filter: { statusFilter: 300 } },
+    { value: '4xx', label: '4xx', filter: { statusFilter: 400 } },
+    { value: '5xx', label: '5xx', filter: { statusFilter: 500 } },
+    { value: 'https', label: 'HTTPS', filter: { tlsFilter: true } },
   ];
 
-  let activeLabel = $state('All');
+  const initialFilter = trafficStore.getState().filter;
+  let search = $state(initialFilter.search ?? '');
+  let selectedFilter = $state(
+    initialFilter.tlsFilter
+      ? 'https'
+      : initialFilter.statusFilter
+        ? `${Math.floor(initialFilter.statusFilter / 100)}xx`
+        : 'all',
+  );
 
-  function applyChip(chip: { label: string; filter: Partial<TrafficFilter> }) {
-    activeLabel = chip.label;
-    trafficStore.getState().setFilter(chip.filter as TrafficFilter);
+  function updateSearch(event: Event) {
+    search = (event.currentTarget as HTMLInputElement).value;
+    trafficStore.getState().setSearch(search || undefined);
+  }
+
+  function clearSearch() {
+    search = '';
+    trafficStore.getState().setSearch(undefined);
+  }
+
+  function updateStatus(event: Event) {
+    selectedFilter = (event.currentTarget as HTMLSelectElement).value;
+    const option = options.find((candidate) => candidate.value === selectedFilter) ?? options[0];
+    const currentSearch = trafficStore.getState().filter.search;
+    trafficStore.getState().setFilter({
+      ...option.filter,
+      ...(currentSearch ? { search: currentSearch } : {}),
+    } as TrafficFilter);
   }
 </script>
 
-<div class="sidebar-controls">
-  <div class="filter-row" aria-label="Session filters">
-    {#each chips as chip}
-      <button
-        class="chip"
-        class:active={activeLabel === chip.label}
-        onclick={() => applyChip(chip)}
-      >
-        {chip.label}
-      </button>
-    {/each}
+<div class="session-filterbar">
+  <div class="filter-combo">
+    <span class="filter-search-icon" aria-hidden="true">⌕</span>
+    <input
+      class="filter-search-input"
+      type="text"
+      placeholder="Filter host or path..."
+      value={search}
+      oninput={updateSearch}
+    />
+    {#if search}
+      <button class="filter-clear" aria-label="Clear filter" title="Clear filter" onclick={clearSearch}>×</button>
+    {/if}
+    <span class="filter-divider" aria-hidden="true"></span>
+    <label class="status-filter-menu">
+      <select aria-label="Status filter" value={selectedFilter} onchange={updateStatus}>
+        {#each options as option}
+          <option value={option.value}>{option.label}</option>
+        {/each}
+      </select>
+    </label>
   </div>
-  <ViewToggle />
 </div>

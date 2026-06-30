@@ -6,6 +6,7 @@
     import ContextMenu from "./ContextMenu.svelte";
 
     let records = $state(trafficStore.getState().records);
+    let filteredRecords = $state(trafficStore.getState().filteredRecords);
     let selectedId = $state(trafficStore.getState().selectedId);
     let diffIds = $state(trafficStore.getState().diffIds);
     let treeData = $state(trafficStore.getState().treeData);
@@ -25,6 +26,7 @@
     // Subscribe to zustand store changes
     const unsub = trafficStore.subscribe((s) => {
         records = s.records;
+        filteredRecords = s.filteredRecords;
         selectedId = s.selectedId;
         diffIds = s.diffIds;
         viewMode = s.viewMode;
@@ -104,10 +106,10 @@
     {/if}
 
     <div class="records">
-        {#if records.length === 0}
+        {#if filteredRecords.length === 0}
             <div class="session-empty">
-                <strong>No sessions</strong>
-                <span>Captured requests will appear here.</span>
+                <strong>{records.length === 0 ? 'No sessions' : 'No matches'}</strong>
+                <span>{records.length === 0 ? 'Captured requests will appear here.' : 'Adjust the host or status filter.'}</span>
             </div>
         {:else if viewMode === "tree"}
             {#each treeData as group (group.host)}
@@ -173,7 +175,7 @@
                 </section>
             {/each}
         {:else}
-            {#each records as record (record.id)}
+            {#each filteredRecords as record (record.id)}
                 <SessionItem
                     {record}
                     selected={record.id === selectedId}

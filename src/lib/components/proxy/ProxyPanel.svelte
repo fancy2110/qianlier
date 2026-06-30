@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import SessionList from './SessionList.svelte';
-  import SearchBar from './SearchBar.svelte';
   import FilterBar from './FilterBar.svelte';
+  import ViewToggle from './ViewToggle.svelte';
   import ContentTabs from './ContentTabs.svelte';
   import RecordHeader from './RecordHeader.svelte';
   import { trafficStore } from '$lib/stores/trafficStore';
@@ -49,9 +49,12 @@
 <div class="workspace" class:detail-open={mobileDetailOpen} style={`--sidebar-width:${sidebarWidth}px`}>
   <aside class="sidebar">
     <div class="sidebar-header">
-      <span class="eyebrow">HTTP Sessions</span>
-      <span class="count" aria-label={`${recordCount} sessions`}>{recordCount}</span>
+      <ViewToggle />
       <div class="toolbar-spacer"></div>
+      <span class="session-total" aria-label={`${recordCount} sessions`}>
+        <strong>{recordCount}</strong>
+        <span>sessions</span>
+      </span>
       <button
         class="small-icon-button danger"
         aria-label="Clear sessions"
@@ -63,9 +66,8 @@
       </button>
     </div>
 
-    <FilterBar />
     <SessionList />
-    <SearchBar />
+    <FilterBar />
   </aside>
 
   <button

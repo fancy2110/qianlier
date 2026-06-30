@@ -142,13 +142,13 @@ Section labels should use normal letter spacing. Uppercase is acceptable for ver
 
 **Sidebar header, search, filters and view mode**
 
-- Use a compact `24px` sidebar header matching the former Resource/Status table-heading treatment.
-- Merge the record count and clear action into the sidebar header; do not reserve a second row for Resource/Status labels.
+- Use a `36px` sidebar utility row combining Tree/List mode, record count and clear action.
+- Do not reserve a separate row for Resource/Status labels.
 - Replace the `x Clear` text treatment with a trash icon button and tooltip; enable only when records exist.
-- Keep the Filter Host search field at `28px` with `8px` outer padding, docked below the scrolling session list.
-- Keep status filters and List/Tree selection above the session list. Use horizontal scrolling for status families when space is constrained.
+- Combine the Filter Host input and status/TLS selector into one compound control docked below the scrolling session list.
+- Keep Tree/List mode selection in the top utility row with count and clear.
 - Show HTTPS as a lock icon plus text in the filter menu, not an emoji inside a chip.
-- Keep pre-list chrome to `60px` for the compact heading and filter toolbar; the `36px` Filter Host field is docked below the list.
+- Keep the top utility row and bottom compound filter at `36px` each so the session list owns all remaining height.
 
 **Session rows**
 
