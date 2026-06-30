@@ -329,7 +329,7 @@ button {
   container-type: inline-size;
   min-height: 0;
   display: grid;
-  grid-template-rows: 36px 36px 36px minmax(0, 1fr);
+  grid-template-rows: 36px 36px minmax(0, 1fr) 36px;
   overflow: hidden;
   background: var(--panel);
   border-right: 1px solid var(--border);
@@ -423,7 +423,8 @@ button {
   align-items: center;
   min-width: 0;
   padding: var(--space-1) var(--space-2);
-  border-bottom: 1px solid var(--border);
+  border-top: 1px solid var(--border);
+  background: var(--panel);
 }
 
 .filter-row {
@@ -494,28 +495,10 @@ button {
   overflow: auto;
 }
 
-.session-columns,
 .record-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 34px;
   column-gap: 8px;
-}
-
-.session-columns {
-  height: 24px;
-  flex: 0 0 24px;
-  align-items: center;
-  padding: 0 8px;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel-soft);
-  color: var(--text-dim);
-  font-size: 9px;
-  font-weight: 650;
-  text-transform: uppercase;
-}
-
-.session-columns > :last-child {
-  text-align: right;
 }
 
 .record-row {

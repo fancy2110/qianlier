@@ -103,13 +103,13 @@
         </div>
     {/if}
 
-    <div class="session-columns" aria-hidden="true">
-        <span>Resource</span>
-        <span>Status</span>
-    </div>
-
     <div class="records">
-        {#if viewMode === "tree"}
+        {#if records.length === 0}
+            <div class="session-empty">
+                <strong>No sessions</strong>
+                <span>Captured requests will appear here.</span>
+            </div>
+        {:else if viewMode === "tree"}
             {#each treeData as group (group.host)}
                 {@const totalCount =
                     group.opGroups.reduce((s, og) => s + og.records.length, 0) +
@@ -207,6 +207,24 @@
     .session-list :global(.records) {
         min-width: 0;
         flex: 1;
+    }
+    .session-empty {
+        height: 100%;
+        min-height: 120px;
+        display: grid;
+        place-content: center;
+        gap: 4px;
+        padding: 12px;
+        color: var(--text-dim);
+        text-align: center;
+    }
+    .session-empty strong {
+        color: var(--text-muted);
+        font-size: 11px;
+        font-weight: 650;
+    }
+    .session-empty span {
+        font-size: 10px;
     }
     .diff-bar {
         display: flex;

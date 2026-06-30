@@ -50,7 +50,7 @@
   <aside class="sidebar">
     <div class="sidebar-header">
       <span class="eyebrow">HTTP Sessions</span>
-      <span class="count">{recordCount}</span>
+      <span class="count" aria-label={`${recordCount} sessions`}>{recordCount}</span>
       <div class="toolbar-spacer"></div>
       <button
         class="small-icon-button danger"
@@ -64,8 +64,8 @@
     </div>
 
     <SearchBar />
-    <FilterBar />
     <SessionList />
+    <FilterBar />
   </aside>
 
   <button
