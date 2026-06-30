@@ -329,7 +329,7 @@ button {
   container-type: inline-size;
   min-height: 0;
   display: grid;
-  grid-template-rows: 36px 36px minmax(0, 1fr) 36px;
+  grid-template-rows: 24px 36px minmax(0, 1fr) 36px;
   overflow: hidden;
   background: var(--panel);
   border-right: 1px solid var(--border);
@@ -338,9 +338,21 @@ button {
 .sidebar-header {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-3);
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
   border-bottom: 1px solid var(--border);
+  background: var(--panel-soft);
+}
+
+.sidebar-header .eyebrow {
+  font-size: 9px;
+}
+
+.sidebar-header .count {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 9px;
 }
 
 .eyebrow,
@@ -384,7 +396,8 @@ button {
 
 .sidebar-search {
   padding: var(--space-1) var(--space-2);
-  border-bottom: 1px solid var(--border);
+  border-top: 1px solid var(--border);
+  background: var(--panel);
 }
 
 .search {
@@ -423,7 +436,7 @@ button {
   align-items: center;
   min-width: 0;
   padding: var(--space-1) var(--space-2);
-  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
 

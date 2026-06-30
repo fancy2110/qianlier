@@ -63,9 +63,9 @@
       </button>
     </div>
 
-    <SearchBar />
-    <SessionList />
     <FilterBar />
+    <SessionList />
+    <SearchBar />
   </aside>
 
   <button
