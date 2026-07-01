@@ -2117,6 +2117,72 @@ button.packet-node {
   font-family: var(--mono);
 }
 
+.replay-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 115;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  background: rgba(0, 0, 0, 0.48);
+}
+
+.replay-dialog {
+  position: static;
+  width: min(760px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.replay-dialog > header,
+.replay-dialog > footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.replay-dialog > footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--border);
+  border-bottom: 0;
+}
+
+.replay-fields {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+.replay-fields > label {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-1);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.replay-fields textarea {
+  min-height: 130px;
+  resize: vertical;
+  font-family: var(--mono);
+}
+
+.replay-fields .replay-sensitive {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+}
+
 .breakpoint-fields .body {
   min-height: 180px;
 }

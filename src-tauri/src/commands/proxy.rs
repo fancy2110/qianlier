@@ -2,6 +2,149 @@ use tauri::State;
 use tracing::debug;
 
 use crate::state::AppState;
+use base64::Engine;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ReplayRequestInput {
+    pub source_id: String,
+    pub method: Option<String>,
+    pub url: Option<String>,
+    pub headers: Option<std::collections::HashMap<String, Vec<String>>>,
+    pub body: Option<ReplayBodyInput>,
+    #[serde(default)]
+    pub include_sensitive_headers: bool,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(tag = "encoding", rename_all = "snake_case")]
+pub enum ReplayBodyInput {
+    Text { data: String },
+    Base64 { data: String },
+}
+
+struct PreparedReplay {
+    source_id: String,
+    method: reqwest::Method,
+    url: reqwest::Url,
+    headers: reqwest::header::HeaderMap,
+    body: Vec<u8>,
+    request: proxy::RequestRecord,
+}
+
+fn prepare_replay(
+    source: &proxy::TrafficRecord,
+    input: ReplayRequestInput,
+    max_body_size: usize,
+) -> anyhow::Result<PreparedReplay> {
+    let original = &source.request;
+    let default_url = if original.uri.starts_with("http://") || original.uri.starts_with("https://")
+    {
+        original.uri.clone()
+    } else {
+        let scheme = original
+            .scheme
+            .as_deref()
+            .unwrap_or(if source.metadata.tls_enabled {
+                "https"
+            } else {
+                "http"
+            });
+        format!(
+            "{scheme}://{}{}",
+            original.host.as_deref().unwrap_or("localhost"),
+            original.path
+        )
+    };
+    let url = reqwest::Url::parse(input.url.as_deref().unwrap_or(&default_url))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        anyhow::bail!("Replay URL must use http or https");
+    }
+    let method = input
+        .method
+        .as_deref()
+        .unwrap_or(&original.method)
+        .parse::<reqwest::Method>()?;
+    let source_headers = input.headers.as_ref().unwrap_or(&original.headers);
+    let mut headers = reqwest::header::HeaderMap::new();
+    for (name, values) in source_headers {
+        let normalized = name.to_ascii_lowercase();
+        if matches!(
+            normalized.as_str(),
+            "content-length" | "transfer-encoding" | "host"
+        ) {
+            continue;
+        }
+        if !input.include_sensitive_headers
+            && matches!(
+                normalized.as_str(),
+                "authorization" | "proxy-authorization" | "cookie" | "set-cookie"
+            )
+        {
+            continue;
+        }
+        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())?;
+        for value in values {
+            headers.append(name.clone(), reqwest::header::HeaderValue::from_str(value)?);
+        }
+    }
+    let body = match input.body {
+        Some(ReplayBodyInput::Text { data }) => data.into_bytes(),
+        Some(ReplayBodyInput::Base64 { data }) => {
+            base64::engine::general_purpose::STANDARD.decode(data)?
+        }
+        None => match original.body.as_ref().map(|body| &body.content) {
+            Some(proxy::BodyContent::Text(value)) => value.as_bytes().to_vec(),
+            Some(proxy::BodyContent::Binary(value)) => value.clone(),
+            Some(proxy::BodyContent::Base64(value)) => {
+                base64::engine::general_purpose::STANDARD.decode(value)?
+            }
+            _ => Vec::new(),
+        },
+    };
+    if body.len() > max_body_size {
+        anyhow::bail!(
+            "Replay body exceeds the configured {} byte limit",
+            max_body_size
+        );
+    }
+    let header_values = headers.iter().fold(
+        std::collections::HashMap::<String, Vec<String>>::new(),
+        |mut values, (name, value)| {
+            if let Ok(value) = value.to_str() {
+                values
+                    .entry(name.as_str().to_string())
+                    .or_default()
+                    .push(value.to_string());
+            }
+            values
+        },
+    );
+    let content_type = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let request = proxy::RequestRecord {
+        method: method.to_string(),
+        uri: url.to_string(),
+        scheme: Some(url.scheme().to_string()),
+        host: url.host_str().map(str::to_string),
+        path: url.path().to_string(),
+        query: url.query().map(str::to_string),
+        headers: header_values,
+        body: (!body.is_empty())
+            .then(|| proxy::BodyRecord::from_bytes(&body, max_body_size, content_type.as_deref())),
+        content_type,
+        content_length: (!body.is_empty()).then_some(body.len() as u64),
+    };
+    Ok(PreparedReplay {
+        source_id: input.source_id,
+        method,
+        url,
+        headers,
+        body,
+        request,
+    })
+}
 
 #[tauri::command]
 pub async fn start_proxy(state: State<'_, AppState>) -> Result<(), String> {
@@ -57,60 +200,39 @@ pub async fn copy_cert_to_downloads(_state: State<'_, AppState>) -> Result<Strin
 #[tauri::command]
 pub async fn replay_request(
     state: State<'_, AppState>,
-    id: String,
+    input: ReplayRequestInput,
 ) -> Result<crate::model::traffic::TrafficRecord, String> {
     let store = state.traffic_store.lock().await;
     let record = store
-        .get_by_id(&id)
-        .ok_or_else(|| format!("Record not found: {}", id))?
+        .get_by_id(&input.source_id)
+        .ok_or_else(|| format!("Record not found: {}", input.source_id))?
         .clone();
 
     let proxy_record = record
         .as_proxy()
         .ok_or_else(|| "Record is not a proxy record".to_string())?
         .clone();
-
-    let req = proxy_record.request.clone();
-
-    let scheme = if req.scheme.as_deref() == Some("https") || proxy_record.metadata.tls_enabled {
-        "https"
-    } else {
-        "http"
-    };
-    let host = req.host.clone().unwrap_or_else(|| "localhost".to_string());
-    let url = format!("{}://{}{}", scheme, host, req.path);
-
     drop(store);
+    let max_body_size = state.settings.lock().await.max_body_capture_size;
+    let prepared =
+        prepare_replay(&proxy_record, input, max_body_size).map_err(|error| error.to_string())?;
 
     let client = reqwest::Client::new();
-    let mut request_builder = match req.method.to_uppercase().as_str() {
-        "GET" => client.get(&url),
-        "POST" => client.post(&url),
-        "PUT" => client.put(&url),
-        "DELETE" => client.delete(&url),
-        "PATCH" => client.patch(&url),
-        "HEAD" => client.head(&url),
-        "OPTIONS" => client.request(reqwest::Method::OPTIONS, &url),
-        _ => client.get(&url),
-    };
-
-    for (name, values) in &req.headers {
-        for value in values {
-            request_builder = request_builder.header(name.as_str(), value.as_str());
-        }
-    }
-
-    if let Some(body) = &req.body {
-        if let proxy::BodyContent::Text(text) = &body.content {
-            request_builder = request_builder.body(text.clone());
-        }
-    }
+    let request_builder = client
+        .request(prepared.method.clone(), prepared.url.clone())
+        .headers(prepared.headers.clone())
+        .body(prepared.body.clone());
 
     let start = std::time::Instant::now();
     let response = request_builder.send().await.map_err(|e| e.to_string())?;
     let duration_ms = start.elapsed().as_millis() as u64;
 
     let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let response_headers: std::collections::HashMap<String, Vec<String>> = response
         .headers()
         .iter()
@@ -121,19 +243,23 @@ pub async fn replay_request(
         })
         .collect();
 
-    let response_body_text = response.text().await.map_err(|e| e.to_string())?;
-    let content_length = response_body_text.len() as u64;
+    let response_body = response.bytes().await.map_err(|e| e.to_string())?;
+    let content_length = response_body.len() as u64;
     let now_ms = chrono::Utc::now().timestamp_millis() as u64;
 
     let new_record = proxy::TrafficRecord {
         id: uuid::Uuid::new_v4().to_string(),
-        request: req,
+        request: prepared.request,
         response: Some(proxy::ResponseRecord {
             status_code: status,
             status_text: String::new(),
             headers: response_headers,
-            body: Some(proxy::BodyRecord::new_text(response_body_text, false)),
-            content_type: None,
+            body: Some(proxy::BodyRecord::from_bytes(
+                &response_body,
+                max_body_size,
+                content_type.as_deref(),
+            )),
+            content_type,
             content_length: Some(content_length),
         }),
         timing: proxy::TimingRecord {
@@ -149,13 +275,16 @@ pub async fn replay_request(
         },
         metadata: proxy::MetadataRecord {
             client_addr: "replay".to_string(),
-            server_addr: host.to_string(),
-            tls_enabled: scheme == "https",
+            server_addr: prepared.url.host_str().unwrap_or_default().to_string(),
+            tls_enabled: prepared.url.scheme() == "https",
             tls_version: None,
             cipher_suite: None,
             http_version: "HTTP/1.1".to_string(),
-            tags: vec!["replay".to_string()],
-            notes: Some(format!("Replayed from record {}", id)),
+            tags: vec![
+                "replay".to_string(),
+                format!("replay-source:{}", prepared.source_id),
+            ],
+            notes: Some(format!("Replayed from record {}", prepared.source_id)),
         },
         ws_frame: None,
     };
@@ -173,4 +302,173 @@ pub async fn replay_request(
     }
 
     Ok(traffic_record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source_record() -> proxy::TrafficRecord {
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.request.headers.insert(
+            "authorization".to_string(),
+            vec!["Bearer secret".to_string()],
+        );
+        record
+            .request
+            .headers
+            .insert("content-length".to_string(), vec!["999".to_string()]);
+        record
+    }
+
+    #[test]
+    fn replay_defaults_strip_sensitive_and_transport_owned_headers() {
+        let source = source_record();
+        let prepared = prepare_replay(
+            &source,
+            ReplayRequestInput {
+                source_id: source.id.clone(),
+                method: None,
+                url: None,
+                headers: None,
+                body: None,
+                include_sensitive_headers: false,
+            },
+            1024 * 1024,
+        )
+        .expect("prepare replay");
+
+        assert!(
+            !prepared
+                .headers
+                .contains_key(reqwest::header::AUTHORIZATION)
+        );
+        assert!(
+            !prepared
+                .headers
+                .contains_key(reqwest::header::CONTENT_LENGTH)
+        );
+        assert_eq!(prepared.source_id, source.id);
+    }
+
+    #[test]
+    fn replay_overrides_method_url_headers_and_body() {
+        let source = source_record();
+        let prepared = prepare_replay(
+            &source,
+            ReplayRequestInput {
+                source_id: source.id.clone(),
+                method: Some("PATCH".to_string()),
+                url: Some("https://example.test/edited?q=1".to_string()),
+                headers: Some(std::collections::HashMap::from([(
+                    "x-test".to_string(),
+                    vec!["yes".to_string()],
+                )])),
+                body: Some(ReplayBodyInput::Text {
+                    data: "changed".to_string(),
+                }),
+                include_sensitive_headers: false,
+            },
+            1024,
+        )
+        .expect("prepare edited replay");
+
+        assert_eq!(prepared.method, reqwest::Method::PATCH);
+        assert_eq!(prepared.url.as_str(), "https://example.test/edited?q=1");
+        assert_eq!(prepared.body, b"changed");
+        assert_eq!(prepared.request.path, "/edited");
+        assert_eq!(
+            prepared
+                .headers
+                .get("x-test")
+                .and_then(|value| value.to_str().ok()),
+            Some("yes")
+        );
+    }
+
+    #[test]
+    fn replay_rejects_oversized_body() {
+        let source = source_record();
+        let result = prepare_replay(
+            &source,
+            ReplayRequestInput {
+                source_id: source.id.clone(),
+                method: None,
+                url: None,
+                headers: None,
+                body: Some(ReplayBodyInput::Text {
+                    data: "too large".to_string(),
+                }),
+                include_sensitive_headers: false,
+            },
+            4,
+        );
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn edited_replay_reaches_the_server_with_overrides() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut received = Vec::new();
+            loop {
+                let mut buffer = [0_u8; 1024];
+                let count = socket.read(&mut buffer).await.expect("read");
+                if count == 0 {
+                    break;
+                }
+                received.extend_from_slice(&buffer[..count]);
+                if received
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                    .is_some_and(|end| received.len() >= end + 4 + 7)
+                {
+                    break;
+                }
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .expect("write");
+            String::from_utf8_lossy(&received).into_owned()
+        });
+        let source = source_record();
+        let prepared = prepare_replay(
+            &source,
+            ReplayRequestInput {
+                source_id: source.id.clone(),
+                method: Some("PATCH".to_string()),
+                url: Some(format!("http://{address}/edited")),
+                headers: Some(std::collections::HashMap::from([(
+                    "x-replay".to_string(),
+                    vec!["yes".to_string()],
+                )])),
+                body: Some(ReplayBodyInput::Text {
+                    data: "changed".to_string(),
+                }),
+                include_sensitive_headers: false,
+            },
+            1024,
+        )
+        .expect("prepare");
+
+        let response = reqwest::Client::new()
+            .request(prepared.method, prepared.url)
+            .headers(prepared.headers)
+            .body(prepared.body)
+            .send()
+            .await
+            .expect("send");
+        let received = server.await.expect("server");
+
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert!(received.starts_with("PATCH /edited HTTP/1.1"));
+        assert!(received.to_ascii_lowercase().contains("x-replay: yes"));
+        assert!(received.ends_with("changed"));
+    }
 }

@@ -19,7 +19,7 @@ This document defines the frontend/backend boundary for the active Tauri applica
 | `get_proxy_status` | none | `String` | `commands/proxy.rs` | Temporary debug shape; should become typed status DTO. |
 | `breakpoint_respond` | `{ id: string, decision: BreakpointDecision }` | `()` | `commands/proxy.rs` | Resolves exactly one pending hit; rejects stale or duplicate IDs. Decisions are `forward`, `replace_and_forward`, or `abort`. |
 | `copy_cert_to_downloads` | none | `String` | `commands/proxy.rs` | Returns a user-facing message. |
-| `replay_request` | `{ id: string }` | `TrafficRecord` | `commands/proxy.rs` | Adds replay result to `TrafficStore` and traffic broadcast. |
+| `replay_request` | `{ input: ReplayRequestInput }` | `TrafficRecord` | `commands/proxy.rs` | Replays source defaults or validated method/URL/header/body overrides and records `replay-source:<id>`. Sensitive headers are excluded unless explicitly enabled; Host, Content-Length, and Transfer-Encoding are always regenerated. |
 | `get_traffic_records` | none | `TrafficRecord[]` | `commands/traffic.rs` | Reads persisted/in-memory traffic summaries. |
 | `get_traffic_detail` | `{ id: string }` | `TrafficRecord | null` | `commands/traffic.rs` | Currently proxy-id oriented. |
 | `clear_traffic` | none | `()` | `commands/traffic.rs` | Clears records and selection. |

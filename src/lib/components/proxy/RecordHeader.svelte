@@ -4,6 +4,9 @@
   import { copyText } from '$lib/services/clipboard';
   import { buildRecordCurl, buildRecordUrl } from '$lib/services/trafficRecordActions';
   import { invoke } from '@tauri-apps/api/core';
+  import { loadTrafficDetail } from '$lib/services/trafficDetail';
+  import { bodyContentText } from '$lib/utils/bodyContent';
+  import type { ProxyTrafficDetail } from '$lib/types/traffic';
 
   let { onback }: { onback?: () => void } = $props();
 
@@ -29,6 +32,13 @@
   let toastMessage = $state('');
   let toastVisible = $state(false);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let showReplay = $state(false);
+  let replayLoading = $state(false);
+  let replayMethod = $state('GET');
+  let replayUrl = $state('');
+  let replayHeaders = $state('{}');
+  let replayBody = $state('');
+  let includeSensitiveHeaders = $state(false);
 
   function showToast(msg: string) {
     toastMessage = msg;
@@ -68,10 +78,36 @@
 
   async function handleReplay() {
     if (!record) return;
+    replayLoading = true;
     try {
-      await invoke('replay_request', { id: record.id });
+      const detail = await loadTrafficDetail(record.id) as ProxyTrafficDetail;
+      replayMethod = detail.request.method;
+      replayUrl = buildRecordUrl(record);
+      replayHeaders = JSON.stringify(detail.request.headers, null, 2);
+      replayBody = bodyContentText(detail.request.body?.content);
+      includeSensitiveHeaders = false;
+      showReplay = true;
+    } catch (e) {
+      showToast(`Replay editor failed: ${e}`);
+    } finally {
+      replayLoading = false;
+    }
+  }
+
+  async function submitReplay(edited: boolean) {
+    if (!record) return;
+    try {
+      const input: Record<string, unknown> = { source_id: record.id, include_sensitive_headers: includeSensitiveHeaders };
+      if (edited) {
+        input.method = replayMethod;
+        input.url = replayUrl;
+        input.headers = JSON.parse(replayHeaders);
+        input.body = { encoding: 'text', data: replayBody };
+      }
+      await invoke('replay_request', { input });
       showToast('Request replayed');
-      trafficStore.getState().loadRecords();
+      showReplay = false;
+      await trafficStore.getState().loadRecords();
     } catch (e) {
       showToast(`Replay failed: ${e}`);
     }
@@ -101,8 +137,24 @@
     <span class="request-actions">
       <button class="small-icon-button" aria-label="Copy URL" title="Copy URL" onclick={handleCopyUrl}>⧉</button>
       <button class="small-icon-button curl-copy" aria-label="Copy as cURL" title="Copy as cURL" onclick={handleCopyCurl}>&gt;_</button>
-      <button class="small-icon-button" aria-label="Replay request" title="Replay request" onclick={handleReplay}>↻</button>
+      <button class="small-icon-button" aria-label="Replay request" title="Replay request" disabled={replayLoading} onclick={handleReplay}>↻</button>
     </span>
+  </div>
+{/if}
+
+{#if showReplay}
+  <div class="replay-backdrop">
+    <dialog class="replay-dialog" open aria-label="Replay request editor">
+      <header><strong>Replay Request</strong><button class="small-icon-button" aria-label="Close replay editor" onclick={() => showReplay = false}>×</button></header>
+      <div class="replay-fields">
+        <input class="field" aria-label="Replay method" bind:value={replayMethod} />
+        <input class="field" aria-label="Replay URL" bind:value={replayUrl} />
+        <label><span>Headers</span><textarea class="field" bind:value={replayHeaders}></textarea></label>
+        <label><span>Body</span><textarea class="field" bind:value={replayBody}></textarea></label>
+        <label class="replay-sensitive"><input type="checkbox" bind:checked={includeSensitiveHeaders} /> Include credentials and cookies</label>
+      </div>
+      <footer><button class="btn btn-sm" onclick={() => submitReplay(false)}>Replay Original</button><button class="btn btn-sm primary" onclick={() => submitReplay(true)}>Edit &amp; Replay</button></footer>
+    </dialog>
   </div>
 {/if}
 
