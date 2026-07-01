@@ -208,6 +208,13 @@ impl DaoSettings {
             || self.storage_max_records != other.storage_max_records
             || self.full_persistence != other.full_persistence
             || self.ssl_proxying_enabled != other.ssl_proxying_enabled
+            || self.breakpoints_enabled != other.breakpoints_enabled
+            || self.throttle_enabled != other.throttle_enabled
+            || self.throttle_profile != other.throttle_profile
+            || self.no_cache_enabled != other.no_cache_enabled
+            || self.rewrite_rules != other.rewrite_rules
+            || self.breakpoint_rules != other.breakpoint_rules
+            || self.map_rules != other.map_rules
     }
 
     fn migrate_legacy_rules(&mut self) {
@@ -340,11 +347,11 @@ mod tests {
     }
 
     #[test]
-    fn proxy_runtime_change_detection_ignores_policy_only_fields() {
+    fn proxy_runtime_change_detection_includes_policy_fields() {
         let current = DaoSettings::default();
-        let mut policy_only = current.clone();
-        policy_only.no_cache_enabled = true;
-        assert!(!current.proxy_runtime_fields_changed(&policy_only));
+        let mut policy_change = current.clone();
+        policy_change.no_cache_enabled = true;
+        assert!(current.proxy_runtime_fields_changed(&policy_change));
 
         let mut runtime_change = current.clone();
         runtime_change.proxy_idle_timeout_secs += 1;

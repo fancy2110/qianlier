@@ -12,13 +12,36 @@ use tracing::{debug, error, info};
 
 use crate::model::traffic::TrafficRecord;
 use crate::service::agent::NetAgent;
-use crate::settings::DaoSettings;
+use crate::settings::{BreakpointPhase, DaoSettings, MapType, RewriteAction};
 
 #[derive(Clone)]
 pub(crate) struct ProxyLaunchConfig {
     engine: ProxyConfig,
     ssl_proxying_enabled: bool,
     storage_enabled: bool,
+    policy: proxy::ProxyPolicyConfig,
+}
+
+fn convert_rewrite_action(action: &RewriteAction) -> proxy::RewriteAction {
+    match action {
+        RewriteAction::SetHeader { name, value } => proxy::RewriteAction::SetHeader {
+            name: name.clone(),
+            value: value.clone(),
+        },
+        RewriteAction::RemoveHeader { name } => {
+            proxy::RewriteAction::RemoveHeader { name: name.clone() }
+        }
+        RewriteAction::SetUrl { url } => proxy::RewriteAction::SetUrl { url: url.clone() },
+        RewriteAction::SetBody { body } => proxy::RewriteAction::SetBody { body: body.clone() },
+        RewriteAction::SetStatus { code } => proxy::RewriteAction::SetStatus { code: *code },
+        RewriteAction::SetQuery { key, value } => proxy::RewriteAction::SetQuery {
+            key: key.clone(),
+            value: value.clone(),
+        },
+        RewriteAction::RemoveQuery { key } => {
+            proxy::RewriteAction::RemoveQuery { key: key.clone() }
+        }
+    }
 }
 
 impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
@@ -72,10 +95,76 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
             .storage_config(storage_config)
             .build();
 
+        const THROTTLE_PROFILES: &[&str] =
+            &["56K Modem", "ISDN", "3G", "4G/LTE", "WiFi", "No Limit"];
+        if settings.throttle_enabled
+            && !THROTTLE_PROFILES.contains(&settings.throttle_profile.as_str())
+        {
+            anyhow::bail!("Unknown throttle profile: {}", settings.throttle_profile);
+        }
+
+        let policy = proxy::ProxyPolicyConfig {
+            rewrite_rules: settings
+                .rewrite_rules
+                .iter()
+                .map(|rule| proxy::RewriteRule {
+                    id: rule.id.clone(),
+                    name: rule.name.clone(),
+                    url_pattern: rule.url_pattern.clone(),
+                    method: rule.method.clone(),
+                    actions: rule.actions.iter().map(convert_rewrite_action).collect(),
+                    enabled: rule.enabled,
+                })
+                .collect(),
+            breakpoint_rules: settings
+                .breakpoint_rules
+                .iter()
+                .map(|rule| proxy::breakpoint::BreakpointRule {
+                    id: rule.id.clone(),
+                    name: rule.name.clone(),
+                    url_pattern: rule.url_pattern.clone(),
+                    method: rule.method.clone(),
+                    phase: match rule.phase {
+                        BreakpointPhase::Request => proxy::breakpoint::BreakpointPhase::Request,
+                        BreakpointPhase::Response => proxy::breakpoint::BreakpointPhase::Response,
+                    },
+                    enabled: settings.breakpoints_enabled && rule.enabled,
+                })
+                .collect(),
+            map_local_rules: settings
+                .map_rules
+                .iter()
+                .filter(|rule| rule.map_type == MapType::Local)
+                .map(|rule| proxy::MapLocalRule {
+                    id: rule.id.clone(),
+                    name: rule.name.clone(),
+                    url_pattern: rule.url_pattern.clone(),
+                    local_path: rule.target.clone(),
+                    enabled: rule.enabled,
+                })
+                .collect(),
+            map_remote_rules: settings
+                .map_rules
+                .iter()
+                .filter(|rule| rule.map_type == MapType::Remote)
+                .map(|rule| proxy::MapRemoteRule {
+                    id: rule.id.clone(),
+                    name: rule.name.clone(),
+                    url_pattern: rule.url_pattern.clone(),
+                    target_url: rule.target.clone(),
+                    enabled: rule.enabled,
+                })
+                .collect(),
+            throttle_enabled: settings.throttle_enabled,
+            throttle_profile: settings.throttle_profile.clone(),
+            no_cache_enabled: settings.no_cache_enabled,
+        };
+
         Ok(Self {
             engine,
             ssl_proxying_enabled: settings.ssl_proxying_enabled,
             storage_enabled,
+            policy,
         })
     }
 }
@@ -87,6 +176,7 @@ pub(crate) struct ProxyService {
     config: ProxyConfig,
     ssl_proxying_enabled: bool,
     storage_enabled: bool,
+    policy: proxy::ProxyPolicyConfig,
     running: bool,
     traffic_tx: broadcast::Sender<TrafficRecord>,
 }
@@ -101,6 +191,7 @@ impl ProxyService {
             config: config.engine,
             ssl_proxying_enabled: config.ssl_proxying_enabled,
             storage_enabled: config.storage_enabled,
+            policy: config.policy,
             running: false,
             traffic_tx,
         }
@@ -131,6 +222,7 @@ impl NetAgent for ProxyService {
 
         let config = self.config.clone();
         let storage_enabled = self.storage_enabled;
+        let policy = self.policy.clone();
         let traffic_tx = self.traffic_tx.clone();
         let proxy_rt_ref = self.proxy_runtime.clone();
         let (startup_tx, startup_rx) = mpsc::sync_channel(1);
@@ -156,7 +248,9 @@ impl NetAgent for ProxyService {
                 };
 
                 runtime.block_on(async move {
-                    let options = ProxyOptions::new(config.clone()).with_storage(storage_enabled);
+                    let options = ProxyOptions::new(config.clone())
+                        .with_storage(storage_enabled)
+                        .with_policy(policy);
 
                     let proxy_rt = match ProxyRuntime::new(options, cert_cache).await {
                         Ok(rt) => rt,

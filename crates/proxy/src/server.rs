@@ -1,3 +1,4 @@
+use crate::ProxyPolicyConfig;
 use crate::config::ProxyConfig;
 use crate::error::ProxyResult;
 use crate::executor::{LocalExecutor, TokioTimer};
@@ -29,6 +30,7 @@ pub struct ProxyServer {
     /// Shared oneshot sender for breakpoint resume. Created in start(), stored
     /// here so ProxyRuntime can call respond_breakpoint().
     breakpoint_respond_tx: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    policy: ProxyPolicyConfig,
 }
 
 impl ProxyServer {
@@ -40,6 +42,7 @@ impl ProxyServer {
             request_count: Arc::new(AtomicUsize::new(0)),
             runtime_handle: tokio::runtime::Handle::current(),
             breakpoint_respond_tx: Arc::new(std::sync::Mutex::new(None)),
+            policy: ProxyPolicyConfig::default(),
         }
     }
 
@@ -71,7 +74,8 @@ impl ProxyServer {
         let mut handler_builder = HttpMessageHandlerBuilder::new()
             .config(self.config.clone())
             .forwarder(forwarder)
-            .traffic_sender(traffic_sender);
+            .traffic_sender(traffic_sender)
+            .policy(self.policy.clone());
 
         if let Some(ref cert_cache) = self.cert_cache {
             handler_builder = handler_builder.cert_cache(cert_cache.clone());
@@ -338,6 +342,7 @@ pub struct ProxyServerBuilder {
     storage: Option<Arc<TrafficStorage>>,
     cert_cache: Option<Arc<crate::ca::CertCache>>,
     runtime_handle: Option<tokio::runtime::Handle>,
+    policy: ProxyPolicyConfig,
 }
 
 impl ProxyServerBuilder {
@@ -347,6 +352,7 @@ impl ProxyServerBuilder {
             storage: None,
             cert_cache: None,
             runtime_handle: None,
+            policy: ProxyPolicyConfig::default(),
         }
     }
 
@@ -370,8 +376,14 @@ impl ProxyServerBuilder {
         self
     }
 
+    pub fn policy(mut self, policy: ProxyPolicyConfig) -> Self {
+        self.policy = policy;
+        self
+    }
+
     pub fn build(self) -> ProxyServer {
         let mut server = ProxyServer::new(self.config);
+        server.policy = self.policy;
 
         if let Some(storage) = self.storage {
             server = server.with_storage(storage);

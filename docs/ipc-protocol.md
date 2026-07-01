@@ -55,6 +55,8 @@ Event names should stay kebab-case and domain-prefixed when the domain is not ob
 
 `DaoSettings` owns the canonical IPC and persistence shape for Rewrite, Breakpoint, and Map rules. Every rule has a stable `id`, editable `name`, `url_pattern`, optional HTTP `method`, and `enabled` state. Rewrite actions use an internally tagged `{ type: "snake_case", ...fields }` union; breakpoint phases are `request | response`; map types are `local | remote`. Proxy engine rule types remain internal and are populated through an explicit conversion layer.
 
+Policy edits are restart-required while a proxy is active. On startup, the backend converts all enabled rules plus Throttle and No-Cache settings into a single proxy-engine policy snapshot.
+
 ## Error Shape
 
 Current commands return `String` errors. The target contract is:

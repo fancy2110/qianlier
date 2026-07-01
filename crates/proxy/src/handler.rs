@@ -1,3 +1,4 @@
+use crate::ProxyPolicyConfig;
 use crate::body::{RequestBody, ResponseBody};
 use crate::breakpoint::{BreakpointEngine, BreakpointPhase};
 use crate::ca::CertCache;
@@ -54,7 +55,7 @@ impl HttpMessageHandler {
             rewrite_engine: Arc::new(std::sync::Mutex::new(RewriteEngine::new())),
             throttle_engine: Arc::new(std::sync::Mutex::new(ThrottleEngine::new())),
             dns_engine: Arc::new(std::sync::Mutex::new(DnsSpoofEngine::load())),
-            map_engine: Arc::new(std::sync::Mutex::new(MapEngine::load())),
+            map_engine: Arc::new(std::sync::Mutex::new(MapEngine::new())),
             no_cache_enabled: false,
         }
     }
@@ -747,6 +748,43 @@ pub struct HttpMessageHandlerBuilder {
     traffic_sender: Option<mpsc::UnboundedSender<TrafficRecord>>,
     cert_cache: Option<Arc<CertCache>>,
     throttle_engine: Option<Arc<std::sync::Mutex<ThrottleEngine>>>,
+    policy: ProxyPolicyConfig,
+}
+
+struct PolicyRuntime {
+    breakpoint: BreakpointEngine,
+    rewrite: RewriteEngine,
+    map: MapEngine,
+    throttle: ThrottleEngine,
+    no_cache: bool,
+}
+
+impl From<ProxyPolicyConfig> for PolicyRuntime {
+    fn from(policy: ProxyPolicyConfig) -> Self {
+        let mut breakpoint = BreakpointEngine::new();
+        breakpoint.set_rules(policy.breakpoint_rules);
+        let mut rewrite = RewriteEngine::new();
+        rewrite.set_rules(policy.rewrite_rules);
+        let map = MapEngine {
+            local_rules: policy.map_local_rules,
+            remote_rules: policy.map_remote_rules,
+        };
+        let mut throttle = ThrottleEngine::new();
+        throttle.set_enabled(policy.throttle_enabled);
+        if let Some(profile) = crate::throttle::PRESET_PROFILES
+            .iter()
+            .find(|profile| profile.name == policy.throttle_profile)
+        {
+            throttle.set_preset(profile);
+        }
+        Self {
+            breakpoint,
+            rewrite,
+            map,
+            throttle,
+            no_cache: policy.no_cache_enabled,
+        }
+    }
 }
 
 impl Default for HttpMessageHandlerBuilder {
@@ -763,6 +801,7 @@ impl HttpMessageHandlerBuilder {
             traffic_sender: None,
             cert_cache: None,
             throttle_engine: None,
+            policy: ProxyPolicyConfig::default(),
         }
     }
 
@@ -791,6 +830,11 @@ impl HttpMessageHandlerBuilder {
         self
     }
 
+    pub fn policy(mut self, policy: ProxyPolicyConfig) -> Self {
+        self.policy = policy;
+        self
+    }
+
     pub fn build(self) -> ProxyResult<HttpMessageHandler> {
         let config = self
             .config
@@ -802,20 +846,29 @@ impl HttpMessageHandlerBuilder {
             .traffic_sender
             .ok_or_else(|| ProxyError::ConfigError("traffic_sender is required".to_string()))?;
 
+        let PolicyRuntime {
+            breakpoint,
+            rewrite,
+            map,
+            throttle,
+            no_cache,
+        } = PolicyRuntime::from(self.policy);
+        let throttle_engine = self
+            .throttle_engine
+            .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(throttle)));
+
         Ok(HttpMessageHandler {
             config,
             forwarder,
             traffic_sender,
             cert_cache: self.cert_cache,
-            breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
+            breakpoint_engine: Arc::new(std::sync::Mutex::new(breakpoint)),
             breakpoint_respond_tx: Arc::new(std::sync::Mutex::new(None)),
-            rewrite_engine: Arc::new(std::sync::Mutex::new(RewriteEngine::new())),
-            throttle_engine: self
-                .throttle_engine
-                .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(ThrottleEngine::new()))),
+            rewrite_engine: Arc::new(std::sync::Mutex::new(rewrite)),
+            throttle_engine,
             dns_engine: Arc::new(std::sync::Mutex::new(DnsSpoofEngine::load())),
-            map_engine: Arc::new(std::sync::Mutex::new(MapEngine::load())),
-            no_cache_enabled: false,
+            map_engine: Arc::new(std::sync::Mutex::new(map)),
+            no_cache_enabled: no_cache,
         })
     }
 }
@@ -867,5 +920,69 @@ mod tests {
             resolve_target_uri(&uri, true, Some("127.0.0.1:9443")).expect("resolve HTTPS target");
 
         assert_eq!(target, "https://127.0.0.1:9443/api/items?q=1");
+    }
+
+    #[test]
+    fn policy_runtime_applies_configured_engines() {
+        let policy = ProxyPolicyConfig {
+            rewrite_rules: vec![crate::RewriteRule {
+                id: "rewrite-1".to_string(),
+                name: "header".to_string(),
+                url_pattern: "/api".to_string(),
+                method: Some("GET".to_string()),
+                actions: vec![crate::RewriteAction::SetHeader {
+                    name: "x-policy".to_string(),
+                    value: "active".to_string(),
+                }],
+                enabled: true,
+            }],
+            breakpoint_rules: vec![crate::breakpoint::BreakpointRule {
+                id: "breakpoint-1".to_string(),
+                name: "request".to_string(),
+                url_pattern: "/api".to_string(),
+                method: Some("GET".to_string()),
+                phase: BreakpointPhase::Request,
+                enabled: true,
+            }],
+            map_remote_rules: vec![crate::MapRemoteRule {
+                id: "map-1".to_string(),
+                name: "remote".to_string(),
+                url_pattern: "/api".to_string(),
+                target_url: "https://example.com/mock".to_string(),
+                enabled: true,
+            }],
+            throttle_enabled: true,
+            throttle_profile: "56K Modem".to_string(),
+            no_cache_enabled: true,
+            ..ProxyPolicyConfig::default()
+        };
+        let mut runtime = PolicyRuntime::from(policy);
+        let mut headers = http::HeaderMap::new();
+        let mut uri: Uri = "https://service.test/api".parse().expect("valid URI");
+        let mut body = None;
+
+        runtime
+            .rewrite
+            .apply_request("GET", "/api", &mut headers, &mut uri, &mut body);
+
+        assert_eq!(
+            headers.get("x-policy").and_then(|v| v.to_str().ok()),
+            Some("active")
+        );
+        assert!(
+            runtime
+                .breakpoint
+                .should_break("GET", "/api", BreakpointPhase::Request)
+                .is_some()
+        );
+        assert_eq!(
+            runtime
+                .map
+                .find_remote("/api")
+                .map(|rule| rule.name.as_str()),
+            Some("remote")
+        );
+        assert!(runtime.throttle.delay_for_download(100).as_millis() >= 300);
+        assert!(runtime.no_cache);
     }
 }

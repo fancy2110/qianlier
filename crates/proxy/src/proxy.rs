@@ -59,11 +59,13 @@ pub use handler::{HttpMessageHandler, HttpMessageHandlerBuilder};
 pub use load_balance::{
     LoadBalance, LoadBalanceStrategy, RandomBalance, RoundRobin, Upstream, UpstreamConfig,
 };
+pub use map::{MapLocalRule, MapRemoteRule};
 pub use record::{
     BodyContent, BodyRecord, MetadataRecord, QueryOrderBy, QueryResult, RequestRecord,
     ResponseRecord, TimingRecord, TrafficQuery, TrafficQueryBuilder, TrafficRecord, TrafficSummary,
 };
 pub use reverse_proxy::{ReverseProxyHandler, StaticFileServer, UpstreamHealth};
+pub use rewrite::{RewriteAction, RewriteRule};
 pub use server::{ProxyServer, ProxyServerBuilder};
 pub use storage::TrafficStorage;
 
@@ -97,6 +99,18 @@ pub fn ensure_crypto_provider() {
 pub struct ProxyOptions {
     pub config: ProxyConfig,
     pub storage_enabled: bool,
+    pub policy: ProxyPolicyConfig,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProxyPolicyConfig {
+    pub rewrite_rules: Vec<RewriteRule>,
+    pub breakpoint_rules: Vec<breakpoint::BreakpointRule>,
+    pub map_local_rules: Vec<MapLocalRule>,
+    pub map_remote_rules: Vec<MapRemoteRule>,
+    pub throttle_enabled: bool,
+    pub throttle_profile: String,
+    pub no_cache_enabled: bool,
 }
 
 impl Default for ProxyOptions {
@@ -104,6 +118,7 @@ impl Default for ProxyOptions {
         Self {
             config: ProxyConfig::default(),
             storage_enabled: true,
+            policy: ProxyPolicyConfig::default(),
         }
     }
 }
@@ -113,11 +128,17 @@ impl ProxyOptions {
         Self {
             config,
             storage_enabled: true,
+            policy: ProxyPolicyConfig::default(),
         }
     }
 
     pub fn with_storage(mut self, enabled: bool) -> Self {
         self.storage_enabled = enabled;
+        self
+    }
+
+    pub fn with_policy(mut self, policy: ProxyPolicyConfig) -> Self {
+        self.policy = policy;
         self
     }
 }
@@ -143,7 +164,8 @@ impl ProxyRuntime {
 
         let mut builder = ProxyServerBuilder::new()
             .config(options.config)
-            .storage(storage.clone());
+            .storage(storage.clone())
+            .policy(options.policy);
         if let Some(cc) = cert_cache {
             builder = builder.cert_cache(cc);
         }
