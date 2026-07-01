@@ -27,7 +27,7 @@ This document defines the frontend/backend boundary for the active Tauri applica
 | `get_settings` | none | `DaoSettings` | `commands/settings.rs` | Loads current in-memory settings. |
 | `update_settings` | `{ newSettings: DaoSettings }` | `()` | `commands/settings.rs` | Saves settings and syncs runtime persistence mode. |
 | `set_network_mode` | `{ mode: NetworkMode }` | `()` | `commands/settings.rs` | Rejects mode changes while a service is active, then updates runtime and persisted settings. |
-| `start_capture` | `{ device: string, filter?: string }` | `()` | `commands/pcap.rs` | Selects PCAP device then starts service. |
+| `start_capture` | `{ device: string, filter?: string \| null }` | `()` | `commands/pcap.rs` | Validates the device, applies the optional BPF expression, and starts live capture with a 65535-byte snaplen. Invalid devices and filters are returned as visible errors. |
 | `stop_capture` | none | `()` | `commands/pcap.rs` | Disconnects current service. |
 | `list_devices` | none | `{ name, description, addresses }[]` | `commands/pcap.rs` | Lists OS PCAP devices. |
 | `start_vpn` | none | `()` | `commands/vpn.rs` | Starts service in current mode. |

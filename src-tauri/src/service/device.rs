@@ -1,6 +1,5 @@
 use std::fmt::Display;
 
-use pcap::{Device, DeviceFlags};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,27 +24,6 @@ impl PcapDevice {
             link_type: 0,
             version: String::new(),
         }
-    }
-}
-
-impl From<PcapDevice> for Device {
-    fn from(pcap_dev: PcapDevice) -> Device {
-        // Try to find the exact device by name
-        if let Ok(devices) = Device::list() {
-            for device in devices {
-                if device.name == pcap_dev.name {
-                    return device;
-                }
-            }
-        }
-
-        // Fallback to default lookup device
-        Device::lookup().ok().flatten().unwrap_or_else(|| Device {
-            name: String::new(),
-            desc: None,
-            addresses: vec![],
-            flags: DeviceFlags::empty(),
-        })
     }
 }
 

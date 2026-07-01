@@ -1,4 +1,7 @@
-use crate::service::device::{DeviceInfo, PcapDevice};
+use crate::service::{
+    device::{DeviceInfo, PcapDevice},
+    pcap::PcapStartOptions,
+};
 use crate::state::AppState;
 use tauri::State;
 
@@ -6,23 +9,25 @@ use tauri::State;
 pub async fn start_capture(
     state: State<'_, AppState>,
     device: String,
-    _filter: Option<String>,
+    filter: Option<String>,
 ) -> Result<(), String> {
-    let mut service = state.service.lock().await;
-    let settings = state.settings.lock().await;
-
-    // Set target device on the service
-    if !device.is_empty() {
-        if let Ok(pcap_devices) = pcap::Device::list() {
-            for d in pcap_devices {
-                if d.name == device {
-                    let dev_info = DeviceInfo::Pcap(PcapDevice::from_pcap_device(d));
-                    service.set_target_device(Some(dev_info));
-                    break;
-                }
-            }
-        }
+    if device.trim().is_empty() {
+        return Err("Select a PCAP device before starting capture".to_string());
     }
+
+    let selected = pcap::Device::list()
+        .map_err(|error| format!("Failed to list PCAP devices: {error}"))?
+        .into_iter()
+        .find(|candidate| candidate.name == device)
+        .ok_or_else(|| format!("PCAP device is unavailable: {device}"))?;
+
+    let options = PcapStartOptions::new(
+        DeviceInfo::Pcap(PcapDevice::from_pcap_device(selected)),
+        filter,
+    );
+    let settings = state.settings.lock().await.clone();
+    let mut service = state.service.lock().await;
+    service.configure_pcap(options).map_err(|e| e.to_string())?;
 
     service.connect(&settings).map_err(|e| e.to_string())
 }

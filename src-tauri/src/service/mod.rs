@@ -8,7 +8,7 @@ use tracing::{debug, error, info};
 use crate::model::traffic::NetworkMode;
 use crate::model::traffic::TrafficRecord;
 use crate::service::agent::NetAgent;
-use crate::service::device::DeviceInfo;
+use crate::service::pcap::PcapStartOptions;
 
 pub mod agent;
 pub mod capture_context;
@@ -36,6 +36,7 @@ pub struct Service {
     dropped_events: Arc<AtomicU64>,
     agent: Option<Box<dyn NetAgent>>,
     relay_handle: Option<JoinHandle<()>>,
+    pcap_options: Option<PcapStartOptions>,
 }
 
 impl Service {
@@ -54,6 +55,7 @@ impl Service {
             dropped_events: Arc::new(AtomicU64::new(0)),
             agent: None,
             relay_handle: None,
+            pcap_options: None,
         }
     }
 
@@ -72,13 +74,18 @@ impl Service {
             anyhow::bail!("Stop the active service before changing network mode");
         }
         self.current_mode = mode;
+        if mode != NetworkMode::Pcap {
+            self.pcap_options = None;
+        }
         Ok(())
     }
 
-    pub fn set_target_device(&mut self, device: Option<DeviceInfo>) {
-        if let Some(ref mut agent) = self.agent {
-            agent.set_target_device(device);
+    pub(crate) fn configure_pcap(&mut self, options: PcapStartOptions) -> anyhow::Result<()> {
+        if self.is_active {
+            anyhow::bail!("Stop the active service before configuring PCAP capture");
         }
+        self.pcap_options = Some(options);
+        Ok(())
     }
 
     /// Resume the currently paused breakpoint.
@@ -115,7 +122,13 @@ impl Service {
                     .build();
                 crate::service::proxy::factory_proxy(config, settings.ssl_proxying_enabled)
             }
-            NetworkMode::Pcap => crate::service::pcap::factory_pcap(),
+            NetworkMode::Pcap => {
+                let options = self
+                    .pcap_options
+                    .take()
+                    .ok_or_else(|| anyhow::anyhow!("PCAP capture requires a selected device"))?;
+                crate::service::pcap::factory_pcap(options)
+            }
             NetworkMode::Vpn => {
                 // Vpn agent not yet implemented — use stub
                 self.status = ServiceStatus::Running;

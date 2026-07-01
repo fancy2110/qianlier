@@ -16,8 +16,32 @@ use crate::service::{
     device::DeviceInfo,
 };
 
+pub(crate) const DEFAULT_LIVE_SNAPLEN: i32 = 65_535;
+
+#[derive(Clone)]
+pub(crate) struct PcapStartOptions {
+    source: CaptureSource,
+    bpf_filter: Option<String>,
+    snaplen: i32,
+}
+
+impl PcapStartOptions {
+    pub(crate) fn new(device: DeviceInfo, bpf_filter: Option<String>) -> Self {
+        Self {
+            source: CaptureSource::Device(device),
+            bpf_filter: bpf_filter.and_then(|filter| {
+                let trimmed = filter.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }),
+            snaplen: DEFAULT_LIVE_SNAPLEN,
+        }
+    }
+}
+
 pub(crate) struct PcapService {
     target_device: Mutex<CaptureSource>,
+    bpf_filter: Option<String>,
+    snaplen: i32,
     capture_running: Arc<AtomicBool>,
     capture_cancel: Mutex<Option<Arc<AtomicBool>>>,
     capture_handle: Mutex<Option<thread::JoinHandle<()>>>,
@@ -25,10 +49,12 @@ pub(crate) struct PcapService {
 }
 
 impl PcapService {
-    pub fn new() -> Self {
+    pub fn new(options: PcapStartOptions) -> Self {
         let (traffic_tx, _) = broadcast::channel(1024);
         PcapService {
-            target_device: Mutex::new(CaptureSource::None),
+            target_device: Mutex::new(options.source),
+            bpf_filter: options.bpf_filter,
+            snaplen: options.snaplen,
             capture_running: Arc::new(AtomicBool::new(false)),
             capture_cancel: Mutex::new(None),
             capture_handle: Mutex::new(None),
@@ -53,7 +79,8 @@ impl PcapService {
                     anyhow::bail!("Not a pcap device");
                 };
                 info!("Connecting to pcap device: {}", pcap_dev.name);
-                let context = CaptureContext::from_source(&target, None)?;
+                let context =
+                    CaptureContext::from_source(&target, self.snaplen, self.bpf_filter.as_deref())?;
 
                 match context {
                     CaptureContext::Live(live) => {
@@ -96,7 +123,8 @@ impl PcapService {
             }
             CaptureSource::File(file_source) => {
                 info!("Opening pcap file: {}", file_source.path);
-                let context = CaptureContext::from_source(&target, None)?;
+                let context =
+                    CaptureContext::from_source(&target, self.snaplen, self.bpf_filter.as_deref())?;
 
                 match context {
                     CaptureContext::Offline(offline) => {
@@ -123,7 +151,7 @@ impl PcapService {
                 }
             }
             CaptureSource::None => {
-                info!("No capture source selected, nothing to connect");
+                anyhow::bail!("PCAP capture requires a selected source")
             }
         }
 
@@ -178,35 +206,10 @@ impl NetAgent for PcapService {
     fn name(&self) -> &'static str {
         "Pcap"
     }
-
-    fn set_target_device(&mut self, device: Option<DeviceInfo>) {
-        let mut target = match self.target_device.lock() {
-            Ok(t) => t,
-            Err(e) => {
-                error!("Failed to lock target device: {}", e);
-                return;
-            }
-        };
-        *target = match device {
-            Some(DeviceInfo::Pcap(d)) => CaptureSource::Device(DeviceInfo::Pcap(d)),
-            _ => CaptureSource::None,
-        };
-        drop(target);
-
-        if self.capture_running.load(Ordering::SeqCst) {
-            self.stop();
-            if let Err(err) = self.connect_inner() {
-                error!(
-                    "Failed to reconnect pcap service after target change: {}",
-                    err
-                );
-            }
-        }
-    }
 }
 
-pub fn factory_pcap() -> Box<dyn NetAgent> {
-    Box::new(PcapService::new())
+pub(crate) fn factory_pcap(options: PcapStartOptions) -> Box<dyn NetAgent> {
+    Box::new(PcapService::new(options))
 }
 
 fn capture_loop_live(
@@ -425,5 +428,43 @@ fn parse_packet_info(data: &[u8]) -> (String, String, String, u64) {
             data.len() as u64,
         ),
         _ => (String::new(), String::new(), "L2".into(), data.len() as u64),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::device::PcapDevice;
+
+    fn test_device() -> DeviceInfo {
+        DeviceInfo::Pcap(PcapDevice {
+            name: "test0".to_string(),
+            desc: None,
+            addresses: Vec::new(),
+            link_type: 0,
+            version: String::new(),
+        })
+    }
+
+    #[test]
+    fn pcap_start_options_trim_filter_and_use_full_snaplen() {
+        let options = PcapStartOptions::new(test_device(), Some("  tcp port 443  ".to_string()));
+        assert_eq!(options.bpf_filter.as_deref(), Some("tcp port 443"));
+        assert_eq!(options.snaplen, DEFAULT_LIVE_SNAPLEN);
+    }
+
+    #[test]
+    fn pcap_start_options_drop_empty_filter() {
+        let options = PcapStartOptions::new(test_device(), Some("  ".to_string()));
+        assert_eq!(options.bpf_filter, None);
+    }
+
+    #[test]
+    fn short_packet_reports_raw_size() {
+        let packet = [0_u8; 8];
+        assert_eq!(
+            parse_packet_info(&packet),
+            (String::new(), String::new(), "RAW".to_string(), 8)
+        );
     }
 }

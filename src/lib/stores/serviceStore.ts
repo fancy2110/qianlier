@@ -12,6 +12,7 @@ interface ServiceStore {
   unlisten: UnlistenFn | null;
 
   start: () => Promise<void>;
+  startPcap: (device: string, filter?: string) => Promise<void>;
   stop: () => Promise<void>;
   setMode: (mode: NetworkMode) => Promise<void>;
   startListening: () => Promise<void>;
@@ -59,9 +60,23 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   start: async () => {
     try {
       const mode = get().currentMode;
-      const cmd = mode === 'proxy' ? 'start_proxy' : mode === 'pcap' ? 'start_capture' : 'start_vpn';
+      if (mode === 'pcap') {
+        throw new Error('Select a capture device in the PCAP panel');
+      }
+      const cmd = mode === 'proxy' ? 'start_proxy' : 'start_vpn';
       set({ status: 'Starting', lastError: null });
       await invoke(cmd);
+      set({ status: 'Running', isRunning: true, lastError: null });
+    } catch (e) {
+      const msg = typeof e === 'string' ? e : String(e);
+      set({ status: 'Failed', lastError: msg, isRunning: false });
+    }
+  },
+
+  startPcap: async (device, filter) => {
+    set({ status: 'Starting', lastError: null, isRunning: false });
+    try {
+      await invoke('start_capture', { device, filter: filter || null });
       set({ status: 'Running', isRunning: true, lastError: null });
     } catch (e) {
       const msg = typeof e === 'string' ? e : String(e);
@@ -83,7 +98,7 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   },
 
   setMode: async (mode: NetworkMode) => {
-    set({ currentMode: mode });
+    set({ currentMode: mode, lastError: null });
     try {
       await invoke('set_network_mode', { mode });
     } catch (e) {

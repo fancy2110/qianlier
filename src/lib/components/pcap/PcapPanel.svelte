@@ -43,7 +43,13 @@
 
   // ── Capture control ──
   let running = $state(serviceStore.getState().isRunning);
-  const unsubscribeService = serviceStore.subscribe((s) => { running = s.isRunning; });
+  let serviceStatus = $state(serviceStore.getState().status);
+  let serviceError = $state(serviceStore.getState().lastError);
+  const unsubscribeService = serviceStore.subscribe((s) => {
+    running = s.isRunning;
+    serviceStatus = s.status;
+    serviceError = s.lastError;
+  });
   onDestroy(() => {
     unsubscribeTraffic();
     unsubscribeService();
@@ -53,7 +59,7 @@
     if (running) {
       await serviceStore.getState().stop();
     } else {
-      await invoke('start_capture', { device: selectedDevice, filter: bpfFilter || null });
+      await serviceStore.getState().startPcap(selectedDevice, bpfFilter || undefined);
     }
   }
 
@@ -118,10 +124,19 @@
     {/if}
     <input class="field mono bpf-field" placeholder="e.g. tcp port 443" bind:value={bpfFilter} />
     <span class="count">{pcapRecords.length} packets</span>
-    <button class="btn" class:primary={!running} onclick={toggleCapture}>
-      {running ? '● Stop' : '▶ Capture'}
+    <button
+      class="btn"
+      class:primary={!running}
+      disabled={serviceStatus === 'Starting' || serviceStatus === 'Stopping' || !selectedDevice}
+      onclick={toggleCapture}
+    >
+      {serviceStatus === 'Starting' ? 'Starting…' : serviceStatus === 'Stopping' ? 'Stopping…' : running ? '● Stop' : '▶ Capture'}
     </button>
   </div>
+
+  {#if serviceError}
+    <div class="pcap-error" role="alert">{serviceError}</div>
+  {/if}
 
   <div
     class="pcap-workspace"

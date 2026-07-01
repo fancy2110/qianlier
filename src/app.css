@@ -1485,6 +1485,17 @@ button {
   width: 100%;
 }
 
+.pcap-error {
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid rgba(248, 113, 113, 0.22);
+  background: rgba(248, 113, 113, 0.08);
+  color: var(--red);
+  font-size: 11px;
+}
+
 .field {
   height: 30px;
   min-width: 0;

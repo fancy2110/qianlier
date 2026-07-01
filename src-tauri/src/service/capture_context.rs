@@ -23,25 +23,29 @@ pub enum CaptureContext {
 }
 
 impl CaptureContext {
-    pub fn from_source(source: &CaptureSource, save_file: Option<String>) -> Result<Self, Error> {
+    pub fn from_source(
+        source: &CaptureSource,
+        snaplen: i32,
+        bpf_filter: Option<&str>,
+    ) -> Result<Self, Error> {
         match source {
             CaptureSource::Device(device_info) => {
                 let pcap_dev = device_info
                     .clone()
                     .into_pcap()
                     .ok_or_else(|| anyhow::anyhow!("Not a pcap device"))?;
-                let inactive = Capture::from_device(pcap_dev)?;
-                let cap = inactive
+                let inactive = Capture::from_device(pcap_dev.name.as_str())?;
+                let mut cap = inactive
                     .promisc(true)
                     .buffer_size(2_000_000)
-                    .snaplen(if save_file.is_some() {
-                        i32::from(u16::MAX)
-                    } else {
-                        200
-                    })
+                    .snaplen(snaplen)
                     .immediate_mode(false)
                     .timeout(150)
                     .open()?;
+                if let Some(filter) = bpf_filter {
+                    cap.filter(filter, true)
+                        .with_context(|| format!("Invalid BPF filter: {filter}"))?;
+                }
                 Ok(CaptureContext::Live(Live { cap }))
             }
             CaptureSource::File(file_source) => {
