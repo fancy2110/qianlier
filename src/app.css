@@ -1476,6 +1476,15 @@ button {
   border-bottom: 1px solid var(--border);
 }
 
+.vpn-monitor-toolbar {
+  min-height: 44px;
+  flex: 0 0 44px;
+}
+
+.vpn-empty {
+  min-height: 180px;
+}
+
 .pcap-toolbar {
   display: grid;
   grid-template-columns: auto minmax(180px, 240px) minmax(200px, 1fr) auto auto;

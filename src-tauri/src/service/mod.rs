@@ -130,12 +130,11 @@ impl Service {
                 crate::service::pcap::factory_pcap(options)
             }
             NetworkMode::Vpn => {
-                // Vpn agent not yet implemented — use stub
-                self.status = ServiceStatus::Running;
-                self.is_active = true;
-                self.publish_status(ServiceStatus::Running);
-                info!("{} mode active (stub)", self.current_mode);
-                return Ok(());
+                let message =
+                    "VPN is a read-only system tunnel monitor; packet capture is not implemented";
+                self.status = ServiceStatus::Failed(message.to_string());
+                self.publish_status(self.status.clone());
+                anyhow::bail!(message);
             }
         };
 
@@ -217,5 +216,33 @@ impl Service {
         self.is_active = false;
         self.status = ServiceStatus::Idle;
         self.publish_status(ServiceStatus::Idle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vpn_connect_reports_unsupported_instead_of_running() {
+        let (traffic_tx, _) = broadcast::channel(4);
+        let (status_tx, mut status_rx) = broadcast::channel(4);
+        let mut service = Service::new(NetworkMode::Vpn, traffic_tx, status_tx);
+
+        let error = service
+            .connect(&crate::settings::DaoSettings::default())
+            .expect_err("VPN capture must not report success without an agent");
+
+        assert!(error.to_string().contains("read-only"));
+        assert!(!service.is_active);
+        assert!(matches!(service.status(), ServiceStatus::Failed(_)));
+        assert_eq!(
+            status_rx.try_recv().expect("Starting status"),
+            ServiceStatus::Starting
+        );
+        assert!(matches!(
+            status_rx.try_recv().expect("Failed status"),
+            ServiceStatus::Failed(_)
+        ));
     }
 }

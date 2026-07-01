@@ -1,5 +1,5 @@
 import { createStore } from 'zustand/vanilla';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 
 export interface VpnMetrics {
   upload_speed: number;
@@ -52,6 +52,18 @@ interface VpnStore {
   stopPolling: () => void;
 }
 
+const EMPTY_VPN_STATUS: VpnStatus = {
+  interfaces: [],
+  connections: [],
+  dns: [],
+  metrics: {
+    upload_speed: 0,
+    download_speed: 0,
+    active_connections: 0,
+    total_data: 0,
+  },
+};
+
 export const vpnStore = createStore<VpnStore>((set, get) => ({
   status: null,
   loading: false,
@@ -59,6 +71,10 @@ export const vpnStore = createStore<VpnStore>((set, get) => ({
   refreshInterval: null,
 
   refresh: async () => {
+    if (!isTauri()) {
+      set({ status: EMPTY_VPN_STATUS, loading: false, error: null });
+      return;
+    }
     try {
       set({ loading: true, error: null });
       const status = await invoke<VpnStatus>('get_vpn_status');

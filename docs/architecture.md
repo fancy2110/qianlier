@@ -52,7 +52,7 @@ Production CSP is configured in `src-tauri/tauri.conf.json`. If future UI work n
 ## Data Flow
 
 1. The user starts a mode through `serviceStore.start()`.
-2. The store invokes `start_proxy`, `start_capture`, or `start_vpn`.
+2. The store invokes `start_proxy` or the PCAP panel invokes `start_capture`; VPN mode polls read-only system tunnel status.
 3. The command calls `Service::connect`.
 4. `Service` creates the mode-specific `NetAgent`, starts it, and relays agent traffic into the shared traffic broadcast channel.
 5. Frontend stores listen for Tauri events and append records to Zustand state.
@@ -70,4 +70,4 @@ Production CSP is configured in `src-tauri/tauri.conf.json`. If future UI work n
 
 - Frontend dropped-event display is not yet wired to the Rust counter.
 - Some frontend actions (`copy_curl`, `export_har`, `update_traffic_notes`) still need registered command contracts or UI gating.
-- VPN mode reports native interface state but does not provide a packet-producing `NetAgent`.
+- VPN is intentionally a read-only system tunnel monitor. Compatibility start/stop commands return an explicit unsupported error and never publish `Running`.

@@ -63,7 +63,10 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
       if (mode === 'pcap') {
         throw new Error('Select a capture device in the PCAP panel');
       }
-      const cmd = mode === 'proxy' ? 'start_proxy' : 'start_vpn';
+      if (mode === 'vpn') {
+        throw new Error('VPN is a read-only system tunnel monitor');
+      }
+      const cmd = 'start_proxy';
       set({ status: 'Starting', lastError: null });
       await invoke(cmd);
       set({ status: 'Running', isRunning: true, lastError: null });
@@ -87,7 +90,10 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   stop: async () => {
     try {
       const mode = get().currentMode;
-      const cmd = mode === 'proxy' ? 'stop_proxy' : mode === 'pcap' ? 'stop_capture' : 'stop_vpn';
+      if (mode === 'vpn') {
+        throw new Error('VPN monitor has no capture service to stop');
+      }
+      const cmd = mode === 'proxy' ? 'stop_proxy' : 'stop_capture';
       set({ status: 'Stopping' });
       await invoke(cmd);
       set({ status: 'Idle', isRunning: false });

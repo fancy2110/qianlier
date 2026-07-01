@@ -30,9 +30,9 @@ This document defines the frontend/backend boundary for the active Tauri applica
 | `start_capture` | `{ device: string, filter?: string \| null }` | `()` | `commands/pcap.rs` | Validates the device, applies the optional BPF expression, and starts live capture with a 65535-byte snaplen. Invalid devices and filters are returned as visible errors. |
 | `stop_capture` | none | `()` | `commands/pcap.rs` | Disconnects current service. |
 | `list_devices` | none | `{ name, description, addresses }[]` | `commands/pcap.rs` | Lists OS PCAP devices. |
-| `start_vpn` | none | `()` | `commands/vpn.rs` | Starts service in current mode. |
-| `stop_vpn` | none | `()` | `commands/vpn.rs` | Disconnects current service. |
-| `get_vpn_status` | none | `VpnStatus` | `commands/vpn.rs` | macOS-oriented VPN interface scan. |
+| `start_vpn` | none | error | `commands/vpn.rs` | Compatibility command that explicitly reports VPN capture as unsupported; VPN is currently a read-only monitor. |
+| `stop_vpn` | none | error | `commands/vpn.rs` | Compatibility command; there is no VPN capture agent to stop. |
+| `get_vpn_status` | none | `VpnStatus` | `commands/vpn.rs` | Read-only macOS system tunnel scan. It does not claim packet capture or measured throughput. |
 
 ## Events
 
