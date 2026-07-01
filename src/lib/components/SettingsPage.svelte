@@ -7,7 +7,13 @@
   let { onclose }: { onclose: () => void } = $props();
   let activeSection = $state('proxy');
   let settings = $state(settingsStore.getState().settings);
-  const _unsub = settingsStore.subscribe((s) => { settings = s.settings; });
+  let restartRequired = $state(settingsStore.getState().restartRequired);
+  let settingsError = $state(settingsStore.getState().error);
+  const _unsub = settingsStore.subscribe((s) => {
+    settings = s.settings;
+    restartRequired = s.restartRequired;
+    settingsError = s.error;
+  });
   onDestroy(() => _unsub());
 
   const sections = ['proxy', 'security', 'storage', 'rewrite', 'breakpoint', 'map', 'about'];
@@ -105,6 +111,12 @@
       </select>
 
       <div class="settings-panel">
+        {#if restartRequired}
+          <div class="settings-notice" role="status">Restart the active proxy to apply these changes.</div>
+        {/if}
+        {#if settingsError}
+          <div class="settings-notice error" role="alert">{settingsError}</div>
+        {/if}
         {#if activeSection === 'proxy'}
           <h3 class="settings-heading">Proxy Settings</h3>
           <div class="setting-row"><strong>HTTP Port</strong><input type="number" class="field" value={settings.http_port || ''} placeholder="8080" onchange={(e) => update('http_port', parseInt((e.target as HTMLInputElement).value) || undefined)} /></div>

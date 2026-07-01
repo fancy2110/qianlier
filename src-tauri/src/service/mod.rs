@@ -37,6 +37,7 @@ pub struct Service {
     agent: Option<Box<dyn NetAgent>>,
     relay_handle: Option<JoinHandle<()>>,
     pcap_options: Option<PcapStartOptions>,
+    active_proxy_settings: Option<crate::settings::DaoSettings>,
 }
 
 impl Service {
@@ -56,6 +57,7 @@ impl Service {
             agent: None,
             relay_handle: None,
             pcap_options: None,
+            active_proxy_settings: None,
         }
     }
 
@@ -88,6 +90,15 @@ impl Service {
         Ok(())
     }
 
+    pub(crate) fn proxy_restart_required(&self, settings: &crate::settings::DaoSettings) -> bool {
+        self.is_active
+            && self.current_mode == NetworkMode::Proxy
+            && self
+                .active_proxy_settings
+                .as_ref()
+                .is_some_and(|active| active.proxy_runtime_fields_changed(settings))
+    }
+
     /// Resume the currently paused breakpoint.
     pub fn respond_breakpoint(&self) {
         if let Some(ref agent) = self.agent {
@@ -108,39 +119,33 @@ impl Service {
         info!("Connecting with network mode: {}", self.current_mode);
 
         // ── Create and start the agent ──
-        let mut agent: Box<dyn NetAgent> = match self.current_mode {
-            NetworkMode::Proxy => {
-                let config = ::proxy::ProxyConfig::builder()
-                    .http_port(settings.http_port.unwrap_or(8080))
-                    .https_port(settings.https_port.unwrap_or(8443))
-                    .keepalive(settings.keepalive)
-                    .sni_consistency(settings.sni_consistency)
-                    .max_clients(settings.max_clients)
-                    .max_concurrent_streams(settings.max_concurrent_streams)
-                    .capture_body(settings.capture_body)
-                    .max_body_capture_size(settings.max_body_capture_size)
-                    .build();
-                crate::service::proxy::factory_proxy(config, settings.ssl_proxying_enabled)
-            }
-            NetworkMode::Pcap => {
-                let options = self
-                    .pcap_options
-                    .take()
-                    .ok_or_else(|| anyhow::anyhow!("PCAP capture requires a selected device"))?;
-                crate::service::pcap::factory_pcap(options)
-            }
-            NetworkMode::Vpn => {
-                let message =
-                    "VPN is a read-only system tunnel monitor; packet capture is not implemented";
-                self.status = ServiceStatus::Failed(message.to_string());
+        let agent_result: anyhow::Result<Box<dyn NetAgent>> = match self.current_mode {
+            NetworkMode::Proxy => crate::service::proxy::ProxyLaunchConfig::try_from(settings)
+                .map(crate::service::proxy::factory_proxy),
+            NetworkMode::Pcap => self
+                .pcap_options
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("PCAP capture requires a selected device"))
+                .map(crate::service::pcap::factory_pcap),
+            NetworkMode::Vpn => Err(anyhow::anyhow!(
+                "VPN is a read-only system tunnel monitor; packet capture is not implemented"
+            )),
+        };
+        let mut agent = match agent_result {
+            Ok(agent) => agent,
+            Err(error) => {
+                let message = format!("Failed to configure {} agent: {error}", self.current_mode);
+                self.last_error = Some(message.clone());
+                self.status = ServiceStatus::Failed(message.clone());
                 self.publish_status(self.status.clone());
-                anyhow::bail!(message);
+                return Err(anyhow::anyhow!(message));
             }
         };
 
         agent.start().map_err(|e| {
             let msg = format!("Failed to start {} agent: {}", agent.name(), e);
             error!("{}", msg);
+            self.last_error = Some(msg.clone());
             self.status = ServiceStatus::Failed(msg.clone());
             self.publish_status(self.status.clone());
             anyhow::anyhow!(msg)
@@ -187,6 +192,8 @@ impl Service {
         self.relay_handle = Some(relay);
         self.agent = Some(agent);
         self.is_active = true;
+        self.active_proxy_settings =
+            (self.current_mode == NetworkMode::Proxy).then(|| settings.clone());
         self.status = ServiceStatus::Running;
         self.publish_status(ServiceStatus::Running);
         info!("Service connected successfully");
@@ -212,6 +219,7 @@ impl Service {
             agent.stop();
         }
         self.agent = None;
+        self.active_proxy_settings = None;
 
         self.is_active = false;
         self.status = ServiceStatus::Idle;
@@ -244,5 +252,20 @@ mod tests {
             status_rx.try_recv().expect("Failed status"),
             ServiceStatus::Failed(_)
         ));
+    }
+
+    #[test]
+    fn restart_requirement_compares_against_active_proxy_snapshot() {
+        let (traffic_tx, _) = broadcast::channel(4);
+        let (status_tx, _) = broadcast::channel(4);
+        let active = crate::settings::DaoSettings::default();
+        let mut service = Service::new(NetworkMode::Proxy, traffic_tx, status_tx);
+        service.is_active = true;
+        service.active_proxy_settings = Some(active.clone());
+
+        let mut changed = active.clone();
+        changed.max_clients += 1;
+        assert!(service.proxy_restart_required(&changed));
+        assert!(!service.proxy_restart_required(&active));
     }
 }

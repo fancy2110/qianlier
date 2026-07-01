@@ -2,6 +2,7 @@ import { createStore } from 'zustand/vanilla';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { NetworkMode, ServiceStatus } from '$lib/types/traffic';
+import { settingsStore } from '$lib/stores/settingsStore';
 
 interface ServiceStore {
   isRunning: boolean;
@@ -70,6 +71,7 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
       set({ status: 'Starting', lastError: null });
       await invoke(cmd);
       set({ status: 'Running', isRunning: true, lastError: null });
+      settingsStore.getState().clearRestartRequired();
     } catch (e) {
       const msg = typeof e === 'string' ? e : String(e);
       set({ status: 'Failed', lastError: msg, isRunning: false });

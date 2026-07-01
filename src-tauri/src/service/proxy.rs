@@ -12,6 +12,73 @@ use tracing::{debug, error, info};
 
 use crate::model::traffic::TrafficRecord;
 use crate::service::agent::NetAgent;
+use crate::settings::DaoSettings;
+
+#[derive(Clone)]
+pub(crate) struct ProxyLaunchConfig {
+    engine: ProxyConfig,
+    ssl_proxying_enabled: bool,
+    storage_enabled: bool,
+}
+
+impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
+    type Error = anyhow::Error;
+
+    fn try_from(settings: &DaoSettings) -> Result<Self> {
+        let http_port = settings.http_port.unwrap_or(8080);
+        let https_port = settings.https_port.unwrap_or(8443);
+        if http_port == 0 || https_port == 0 {
+            anyhow::bail!("Proxy ports must be greater than zero");
+        }
+        if http_port == https_port {
+            anyhow::bail!("HTTP and HTTPS proxy ports must be different");
+        }
+        if settings.max_clients == 0 {
+            anyhow::bail!("max_clients must be greater than zero");
+        }
+        if settings.max_concurrent_streams == 0 {
+            anyhow::bail!("max_concurrent_streams must be greater than zero");
+        }
+        if settings.proxy_idle_timeout_secs == 0 || settings.upstream_idle_timeout_secs == 0 {
+            anyhow::bail!("Proxy idle timeouts must be greater than zero");
+        }
+        if settings.max_body_capture_size == 0 {
+            anyhow::bail!("max_body_capture_size must be greater than zero");
+        }
+        let storage_enabled = settings.storage_enabled && settings.full_persistence;
+        if storage_enabled
+            && (settings.storage_retention_days == 0 || settings.storage_max_records == 0)
+        {
+            anyhow::bail!("Storage retention and max records must be greater than zero");
+        }
+
+        let storage_config = proxy::StorageConfig::builder()
+            .enabled(storage_enabled)
+            .storage_path(DaoSettings::config_dir())
+            .retention_days(settings.storage_retention_days)
+            .max_records(settings.storage_max_records)
+            .build();
+        let engine = ProxyConfig::builder()
+            .http_port(http_port)
+            .https_port(https_port)
+            .proxy_idle_timeout(Duration::from_secs(settings.proxy_idle_timeout_secs))
+            .upstream_idle_timeout(Duration::from_secs(settings.upstream_idle_timeout_secs))
+            .keepalive(settings.keepalive)
+            .sni_consistency(settings.sni_consistency)
+            .max_clients(settings.max_clients)
+            .max_concurrent_streams(settings.max_concurrent_streams)
+            .capture_body(settings.capture_body)
+            .max_body_capture_size(settings.max_body_capture_size)
+            .storage_config(storage_config)
+            .build();
+
+        Ok(Self {
+            engine,
+            ssl_proxying_enabled: settings.ssl_proxying_enabled,
+            storage_enabled,
+        })
+    }
+}
 
 pub(crate) struct ProxyService {
     proxy_runtime: Arc<Mutex<Option<ProxyRuntime>>>,
@@ -19,19 +86,21 @@ pub(crate) struct ProxyService {
     relay_stop: Option<oneshot::Sender<()>>,
     config: ProxyConfig,
     ssl_proxying_enabled: bool,
+    storage_enabled: bool,
     running: bool,
     traffic_tx: broadcast::Sender<TrafficRecord>,
 }
 
 impl ProxyService {
-    pub fn new(config: ProxyConfig, ssl_proxying_enabled: bool) -> Self {
+    pub fn new(config: ProxyLaunchConfig) -> Self {
         let (traffic_tx, _) = broadcast::channel(1024);
         Self {
             proxy_runtime: Arc::new(Mutex::new(None)),
             relay_thread: None,
             relay_stop: None,
-            config,
-            ssl_proxying_enabled,
+            config: config.engine,
+            ssl_proxying_enabled: config.ssl_proxying_enabled,
+            storage_enabled: config.storage_enabled,
             running: false,
             traffic_tx,
         }
@@ -61,6 +130,7 @@ impl NetAgent for ProxyService {
         };
 
         let config = self.config.clone();
+        let storage_enabled = self.storage_enabled;
         let traffic_tx = self.traffic_tx.clone();
         let proxy_rt_ref = self.proxy_runtime.clone();
         let (startup_tx, startup_rx) = mpsc::sync_channel(1);
@@ -86,7 +156,7 @@ impl NetAgent for ProxyService {
                 };
 
                 runtime.block_on(async move {
-                    let options = ProxyOptions::new(config.clone());
+                    let options = ProxyOptions::new(config.clone()).with_storage(storage_enabled);
 
                     let proxy_rt = match ProxyRuntime::new(options, cert_cache).await {
                         Ok(rt) => rt,
@@ -240,8 +310,8 @@ impl NetAgent for ProxyService {
     }
 }
 
-pub fn factory_proxy(config: ProxyConfig, ssl_proxying_enabled: bool) -> Box<dyn NetAgent> {
-    Box::new(ProxyService::new(config, ssl_proxying_enabled))
+pub(crate) fn factory_proxy(config: ProxyLaunchConfig) -> Box<dyn NetAgent> {
+    Box::new(ProxyService::new(config))
 }
 
 #[cfg(test)]
@@ -262,17 +332,74 @@ mod tests {
     #[test]
     fn starts_without_a_caller_tokio_runtime() {
         let (http_port, https_port) = available_ports();
-        let config = ProxyConfig::builder()
-            .http_port(http_port)
-            .https_port(https_port)
-            .capture_body(true)
-            .build();
-        let mut service = ProxyService::new(config, false);
+        let mut settings = DaoSettings::default();
+        settings.http_port = Some(http_port);
+        settings.https_port = Some(https_port);
+        settings.ssl_proxying_enabled = false;
+        settings.storage_enabled = false;
+        let config = ProxyLaunchConfig::try_from(&settings).expect("valid launch config");
+        let mut service = ProxyService::new(config);
 
         service.start().expect("proxy should start");
         assert!(service.running);
 
         service.stop();
         assert!(!service.running);
+    }
+
+    #[test]
+    fn launch_config_maps_supported_runtime_settings() {
+        let mut settings = DaoSettings::default();
+        settings.http_port = Some(18080);
+        settings.https_port = Some(18443);
+        settings.keepalive = false;
+        settings.max_clients = 77;
+        settings.max_concurrent_streams = 13;
+        settings.proxy_idle_timeout_secs = 31;
+        settings.upstream_idle_timeout_secs = 47;
+        settings.capture_body = false;
+        settings.max_body_capture_size = 4096;
+        settings.storage_enabled = true;
+        settings.full_persistence = true;
+        settings.storage_retention_days = 9;
+        settings.storage_max_records = 1234;
+
+        let config = ProxyLaunchConfig::try_from(&settings).expect("valid launch config");
+
+        assert_eq!(config.engine.http_port, Some(18080));
+        assert_eq!(config.engine.https_port, Some(18443));
+        assert!(!config.engine.keepalive);
+        assert_eq!(config.engine.max_clients, 77);
+        assert_eq!(config.engine.max_concurrent_streams, 13);
+        assert_eq!(config.engine.proxy_idle_timeout, Duration::from_secs(31));
+        assert_eq!(config.engine.upstream_idle_timeout, Duration::from_secs(47));
+        assert!(!config.engine.capture_body);
+        assert_eq!(config.engine.max_body_capture_size, 4096);
+        assert!(config.storage_enabled);
+        assert_eq!(config.engine.storage_config.retention_days, 9);
+        assert_eq!(config.engine.storage_config.max_records, 1234);
+        assert_eq!(
+            config.engine.storage_config.storage_path,
+            DaoSettings::config_dir()
+        );
+    }
+
+    #[test]
+    fn launch_config_rejects_invalid_runtime_settings() {
+        let mut settings = DaoSettings::default();
+        settings.https_port = settings.http_port;
+        assert!(ProxyLaunchConfig::try_from(&settings).is_err());
+
+        settings.https_port = Some(8443);
+        settings.max_clients = 0;
+        assert!(ProxyLaunchConfig::try_from(&settings).is_err());
+    }
+
+    #[test]
+    fn launch_config_keeps_storage_in_memory_without_full_persistence() {
+        let settings = DaoSettings::default();
+        let config = ProxyLaunchConfig::try_from(&settings).expect("valid launch config");
+        assert!(!config.storage_enabled);
+        assert!(!config.engine.storage_config.enabled);
     }
 }

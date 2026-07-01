@@ -59,3 +59,7 @@ export interface DaoSettings {
   breakpoint_rules: BreakpointRule[];
   map_rules: MapRule[];
 }
+
+export interface SettingsUpdateResult {
+  restart_required: boolean;
+}

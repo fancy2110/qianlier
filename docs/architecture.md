@@ -36,6 +36,7 @@ Svelte components
   - `Service` tracks active mode, status, active agent, relay task, traffic sender, and dropped event count.
   - `NetAgent` is the backend capture abstraction.
   - `pcap` and `proxy` implement capture agents; VPN status inspection is exposed through dedicated commands.
+  - `ProxyLaunchConfig::try_from(&DaoSettings)` is the single mapping point for active proxy connection, capacity, body-capture, timeout, TLS mode, and storage settings.
 - `src-tauri/src/model/traffic.rs` owns traffic DTOs, filtering, bounded session storage, and optional full-detail persistence.
 - `src-tauri/src/settings.rs` owns `DaoSettings` load/save.
 

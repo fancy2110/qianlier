@@ -13,6 +13,7 @@ Traffic details can contain credentials, personal data, and binary payloads. Qia
 When `full_persistence` is enabled:
 
 - Proxy records are written to `session_store.json` under the platform Qianlier config directory.
+- When traffic storage is also enabled, the active proxy engine writes its queryable `proxy_traffic.db` under the same config directory. Both stores are disabled for disk writes unless full persistence is enabled.
 - Each record retains its complete serialized request, response, timing, and metadata detail.
 - Writes occur when a record is added or the store is cleared.
 - Startup restores only records with complete detail, preventing summary-only sessions from opening an empty inspector.

@@ -120,9 +120,31 @@ impl Default for DaoSettings {
 }
 
 impl DaoSettings {
-    fn settings_path() -> PathBuf {
+    pub(crate) fn config_dir() -> PathBuf {
         let config_dir = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-        config_dir.join("qianlier").join(DAO_SETTINGS_FILE)
+        config_dir.join("qianlier")
+    }
+
+    fn settings_path() -> PathBuf {
+        Self::config_dir().join(DAO_SETTINGS_FILE)
+    }
+
+    pub(crate) fn proxy_runtime_fields_changed(&self, other: &Self) -> bool {
+        self.http_port != other.http_port
+            || self.https_port != other.https_port
+            || self.keepalive != other.keepalive
+            || self.max_clients != other.max_clients
+            || self.max_concurrent_streams != other.max_concurrent_streams
+            || self.proxy_idle_timeout_secs != other.proxy_idle_timeout_secs
+            || self.upstream_idle_timeout_secs != other.upstream_idle_timeout_secs
+            || self.sni_consistency != other.sni_consistency
+            || self.capture_body != other.capture_body
+            || self.max_body_capture_size != other.max_body_capture_size
+            || self.storage_enabled != other.storage_enabled
+            || self.storage_retention_days != other.storage_retention_days
+            || self.storage_max_records != other.storage_max_records
+            || self.full_persistence != other.full_persistence
+            || self.ssl_proxying_enabled != other.ssl_proxying_enabled
     }
 
     pub fn load_from_file() -> Self {
@@ -187,5 +209,17 @@ mod tests {
         let json = serde_json::to_string(&settings).unwrap();
         let restored: DaoSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.http_port, Some(9999));
+    }
+
+    #[test]
+    fn proxy_runtime_change_detection_ignores_policy_only_fields() {
+        let current = DaoSettings::default();
+        let mut policy_only = current.clone();
+        policy_only.no_cache_enabled = true;
+        assert!(!current.proxy_runtime_fields_changed(&policy_only));
+
+        let mut runtime_change = current.clone();
+        runtime_change.proxy_idle_timeout_secs += 1;
+        assert!(current.proxy_runtime_fields_changed(&runtime_change));
     }
 }

@@ -2029,6 +2029,21 @@ button {
   font-size: 11px;
 }
 
+.settings-notice {
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-left: 2px solid var(--amber);
+  background: rgba(251, 191, 36, 0.08);
+  color: var(--amber);
+  font-size: 11px;
+}
+
+.settings-notice.error {
+  border-left-color: var(--red);
+  background: rgba(248, 113, 113, 0.08);
+  color: var(--red);
+}
+
 .settings-description {
   margin-bottom: var(--space-3);
 }

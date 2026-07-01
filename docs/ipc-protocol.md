@@ -25,7 +25,7 @@ This document defines the frontend/backend boundary for the active Tauri applica
 | `clear_traffic` | none | `()` | `commands/traffic.rs` | Clears records and selection. |
 | `filter_traffic` | `TrafficFilter` | `TrafficRecord[]` | `commands/traffic.rs` | Applies the request filter to the current in-memory records. |
 | `get_settings` | none | `DaoSettings` | `commands/settings.rs` | Loads current in-memory settings. |
-| `update_settings` | `{ newSettings: DaoSettings }` | `()` | `commands/settings.rs` | Saves settings and syncs runtime persistence mode. |
+| `update_settings` | `{ newSettings: DaoSettings }` | `{ restart_required: boolean }` | `commands/settings.rs` | Saves settings, syncs runtime persistence mode, and reports when an active proxy must restart before runtime fields take effect. |
 | `set_network_mode` | `{ mode: NetworkMode }` | `()` | `commands/settings.rs` | Rejects mode changes while a service is active, then updates runtime and persisted settings. |
 | `start_capture` | `{ device: string, filter?: string \| null }` | `()` | `commands/pcap.rs` | Validates the device, applies the optional BPF expression, and starts live capture with a 65535-byte snaplen. Invalid devices and filters are returned as visible errors. |
 | `stop_capture` | none | `()` | `commands/pcap.rs` | Disconnects current service. |
