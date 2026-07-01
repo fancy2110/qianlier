@@ -43,6 +43,31 @@ pub struct RawTraffic {
     pub protocol: String,
     pub size: u64,
     pub metadata: HashMap<String, String>,
+    #[serde(default)]
+    pub raw_bytes: Vec<u8>,
+    #[serde(default)]
+    pub captured_length: u64,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub layers: Vec<ProtocolLayer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtocolLayer {
+    pub name: String,
+    pub summary: String,
+    pub offset: usize,
+    pub length: usize,
+    pub fields: Vec<PacketField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PacketField {
+    pub name: String,
+    pub value: String,
+    pub offset: usize,
+    pub length: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

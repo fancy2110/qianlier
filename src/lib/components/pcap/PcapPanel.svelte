@@ -20,16 +20,14 @@
   let devices = $state<NetDevice[]>([]);
   let selectedDevice = $state('');
   let bpfFilter = $state('');
-  let selectedNo = $state<number | null>(null);
+  let selectedId = $state<string | null>(null);
+  let selectedRange = $state<{ offset: number; length: number } | null>(null);
   let workspaceElement: HTMLDivElement;
   let detailHeight = $state(220);
   let hexWidth = $state(380);
   let resizing = $state<'detail' | 'hex' | null>(null);
 
-  let selectedPkt = $derived(pcapRecords.find(r => {
-    if (selectedNo === null) return false;
-    return r.raw && r.raw.size === selectedNo;
-  }) ?? null);
+  let selectedPkt = $derived(pcapRecords.find(r => r.id === selectedId) ?? null);
 
   onMount(async () => {
     // Load device list
@@ -96,17 +94,17 @@
     return d.toTimeString().split(' ')[0] + '.' + d.getMilliseconds().toString().padStart(3, '0');
   }
 
-  function hexDump(data: string | undefined): string {
-    if (!data) return '';
-    const bytes = new TextEncoder().encode(data.substring(0, 80));
-    let result = '';
-    for (let i = 0; i < bytes.length; i += 16) {
-      const line = bytes.slice(i, i + 16);
-      const hex = Array.from(line).map(b => b.toString(16).padStart(2, '0')).join(' ');
-      const ascii = Array.from(line).map(b => b >= 32 && b <= 126 ? String.fromCharCode(b) : '.').join('');
-      result += `${i.toString(16).padStart(8, '0')}  ${hex.padEnd(48)}  ${ascii}\n`;
+  function hexLines(bytes: number[] | undefined) {
+    if (!bytes) return [];
+    const lines = [];
+    for (let offset = 0; offset < bytes.length; offset += 16) {
+      lines.push({ offset, bytes: bytes.slice(offset, offset + 16) });
     }
-    return result;
+    return lines;
+  }
+
+  function selectedByte(offset: number) {
+    return selectedRange && offset >= selectedRange.offset && offset < selectedRange.offset + selectedRange.length;
   }
 </script>
 
@@ -169,8 +167,8 @@
           {#each pcapRecords as pkt, i}
             {@const raw = pkt.raw}
             <tr
-              class:selected={selectedNo === (raw?.size || i)}
-              onclick={() => selectedNo = (raw?.size || i)}
+              class:selected={selectedId === pkt.id}
+              onclick={() => { selectedId = pkt.id; selectedRange = null; }}
             >
               <td class="numeric">{i + 1}</td>
               <td>{timeStr(raw?.timestamp)}</td>
@@ -198,28 +196,20 @@
       <div class="packet-tree">
         {#if selectedPkt && selectedPkt.raw}
           <div class="pl-0">
-            <div class="packet-node">
-              <span class="packet-chevron">▾</span>
-              <span class="packet-node-title">Packet</span>
-              <span>: {selectedPkt.raw.size} bytes, {selectedPkt.raw.protocol}</span>
-            </div>
-            <div class="packet-node">
-              <span class="packet-chevron">▾</span>
-              <span class="packet-node-title">Source</span>
-              <span>: {selectedPkt.raw.source}</span>
-            </div>
-            <div class="packet-node">
-              <span class="packet-chevron">▾</span>
-              <span class="packet-node-title">Destination</span>
-              <span>: {selectedPkt.raw.destination}</span>
-            </div>
-            {#if selectedPkt.method}
-              <div class="packet-node">
-                <span class="packet-chevron">▾</span>
-                <span class="packet-node-title">Method</span>
-                <span>: {selectedPkt.method}</span>
-              </div>
-            {/if}
+            <button class="packet-node packet-layer" onclick={() => selectedRange = { offset: 0, length: selectedPkt.raw!.captured_length }}>
+              <span class="packet-chevron">▾</span><span class="packet-node-title">Packet</span>
+              <span>: {selectedPkt.raw.size} bytes{selectedPkt.raw.truncated ? ' (truncated)' : ''}</span>
+            </button>
+            {#each selectedPkt.raw.layers as layer}
+              <button class="packet-node packet-layer" onclick={() => selectedRange = { offset: layer.offset, length: layer.length }}>
+                <span class="packet-chevron">▾</span><span class="packet-node-title">{layer.name}</span><span>: {layer.summary}</span>
+              </button>
+              {#each layer.fields as field}
+                <button class="packet-node packet-field" onclick={() => selectedRange = { offset: field.offset, length: field.length }}>
+                  <span class="packet-node-title">{field.name}</span><span>: {field.value}</span>
+                </button>
+              {/each}
+            {/each}
           </div>
         {:else if pcapRecords.length > 0}
           <div class="packet-node text-[var(--color-text-dim)]">Select a packet to view details</div>
@@ -233,8 +223,12 @@
         onmousedown={(event) => { resizing = 'hex'; event.preventDefault(); }}
       ></button>
       <div class="hex-pane">
-        {#if selectedPkt}
-          <pre class="font-mono text-[11px] text-[var(--color-green)] leading-relaxed whitespace-pre">{hexDump(selectedPkt.path)}</pre>
+        {#if selectedPkt?.raw}
+          <div class="hex-dump" aria-label="Packet bytes">
+            {#each hexLines(selectedPkt.raw.raw_bytes) as line}
+              <div class="hex-line"><span class="hex-offset">{line.offset.toString(16).padStart(8, '0')}</span><span class="hex-values">{#each line.bytes as byte, index}<button class:selected={selectedByte(line.offset + index)} onclick={() => selectedRange = { offset: line.offset + index, length: 1 }}>{byte.toString(16).padStart(2, '0')}</button>{/each}</span><span class="hex-ascii">{line.bytes.map(byte => byte >= 32 && byte <= 126 ? String.fromCharCode(byte) : '.').join('')}</span></div>
+            {/each}
+          </div>
         {:else}
           <div class="text-[var(--color-text-dim)] text-[11px]">Hex dump will appear here</div>
         {/if}

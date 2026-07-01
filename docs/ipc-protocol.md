@@ -61,6 +61,10 @@ Event names should stay kebab-case and domain-prefixed when the domain is not ob
 
 Policy edits are restart-required while a proxy is active. On startup, the backend converts all enabled rules plus Throttle and No-Cache settings into a single proxy-engine policy snapshot.
 
+### PCAP Records
+
+PCAP `RawTraffic` carries `raw_bytes`, `captured_length`, `truncated`, and ordered `ProtocolLayer[]`. Every layer and field uses byte `offset` and `length` into `raw_bytes`; the protocol tree and Hex selection must use that shared coordinate system. IPC bytes are capped at 16 KiB while `size` retains the original packet length. The first parser tier covers Ethernet, IPv4, IPv6, TCP, UDP, ICMP, and ICMPv6 and labels malformed or unknown packets without indexing beyond captured data.
+
 ## Error Shape
 
 Current commands return `String` errors. The target contract is:

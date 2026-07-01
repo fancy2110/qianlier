@@ -5,6 +5,25 @@ export interface RawTraffic {
   protocol: string;
   size: number;
   metadata: Record<string, string>;
+  raw_bytes: number[];
+  captured_length: number;
+  truncated: boolean;
+  layers: ProtocolLayer[];
+}
+
+export interface PacketField {
+  name: string;
+  value: string;
+  offset: number;
+  length: number;
+}
+
+export interface ProtocolLayer {
+  name: string;
+  summary: string;
+  offset: number;
+  length: number;
+  fields: PacketField[];
 }
 
 export interface TrafficRecord {

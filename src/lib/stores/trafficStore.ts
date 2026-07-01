@@ -197,6 +197,7 @@ function mapRecords(raws: any[]): TrafficRecord[] {
             title: raw.destination || raw.protocol || 'Unknown',
             protocol: raw.protocol || '',
             sourceType: (r.type === 'vpn' || r.type === 'Vpn') ? 'vpn' : 'pcap',
+            raw,
         };
     });
 }

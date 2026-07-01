@@ -226,15 +226,8 @@ fn capture_loop_live(
         match live.cap.next_packet() {
             Ok(packet) => {
                 debug!("Captured packet: {} bytes from device", packet.data.len());
-                let (source, destination, protocol, size) = parse_packet_info(&packet.data);
-                let record = TrafficRecord::Pcap(RawTraffic {
-                    timestamp: chrono::Utc::now().timestamp_millis(),
-                    source,
-                    destination,
-                    protocol,
-                    size,
-                    metadata: std::collections::HashMap::new(),
-                });
+                let record =
+                    TrafficRecord::Pcap(parse_packet(packet.data, packet.header.len as u64));
                 if let Err(err) = traffic_tx.send(record) {
                     debug!("No pcap traffic subscribers available: {}", err);
                 }
@@ -276,15 +269,8 @@ fn capture_loop_offline(
                     packet_count,
                     packet.data.len()
                 );
-                let (source, destination, protocol, size) = parse_packet_info(&packet.data);
-                let record = TrafficRecord::Pcap(RawTraffic {
-                    timestamp: chrono::Utc::now().timestamp_millis(),
-                    source,
-                    destination,
-                    protocol,
-                    size,
-                    metadata: std::collections::HashMap::new(),
-                });
+                let record =
+                    TrafficRecord::Pcap(parse_packet(packet.data, packet.header.len as u64));
                 if let Err(err) = traffic_tx.send(record) {
                     debug!("No pcap traffic subscribers available: {}", err);
                 }
@@ -311,124 +297,236 @@ fn capture_loop_offline(
 
 /// Parse Ethernet/IP/TCP/UDP packet headers to extract source, destination, protocol, and size.
 /// Falls back gracefully on parse errors — returns empty strings for unparseable fields.
-fn parse_packet_info(data: &[u8]) -> (String, String, String, u64) {
-    if data.len() < 14 {
-        return (
-            String::new(),
-            String::new(),
-            "RAW".into(),
-            data.len() as u64,
-        );
+const MAX_PACKET_BYTES: usize = 16 * 1024;
+
+fn parse_packet(data: &[u8], original_length: u64) -> RawTraffic {
+    use crate::model::traffic::{PacketField, ProtocolLayer};
+    let bytes = &data[..data.len().min(MAX_PACKET_BYTES)];
+    let mut traffic = RawTraffic {
+        timestamp: chrono::Utc::now().timestamp_millis(),
+        source: String::new(),
+        destination: String::new(),
+        protocol: "RAW".to_string(),
+        size: original_length,
+        metadata: std::collections::HashMap::new(),
+        raw_bytes: bytes.to_vec(),
+        captured_length: bytes.len() as u64,
+        truncated: original_length > bytes.len() as u64,
+        layers: Vec::new(),
+    };
+    if bytes.len() < 14 {
+        return traffic;
     }
-
-    let ethertype = u16::from_be_bytes([data[12], data[13]]);
-    let ip_start = 14;
-
+    let ethertype = u16::from_be_bytes([bytes[12], bytes[13]]);
+    traffic.layers.push(ProtocolLayer {
+        name: "Ethernet".to_string(),
+        summary: format!("EtherType 0x{ethertype:04x}"),
+        offset: 0,
+        length: 14,
+        fields: vec![
+            PacketField {
+                name: "Destination MAC".to_string(),
+                value: mac(&bytes[0..6]),
+                offset: 0,
+                length: 6,
+            },
+            PacketField {
+                name: "Source MAC".to_string(),
+                value: mac(&bytes[6..12]),
+                offset: 6,
+                length: 6,
+            },
+            PacketField {
+                name: "EtherType".to_string(),
+                value: format!("0x{ethertype:04x}"),
+                offset: 12,
+                length: 2,
+            },
+        ],
+    });
     match ethertype {
-        0x0800 => {
-            if data.len() < ip_start + 20 {
-                return (
-                    String::new(),
-                    String::new(),
-                    "IPv4".into(),
-                    data.len() as u64,
-                );
-            }
-            let src = format!(
-                "{}.{}.{}.{}",
-                data[ip_start + 12],
-                data[ip_start + 13],
-                data[ip_start + 14],
-                data[ip_start + 15]
-            );
-            let dst = format!(
-                "{}.{}.{}.{}",
-                data[ip_start + 16],
-                data[ip_start + 17],
-                data[ip_start + 18],
-                data[ip_start + 19]
-            );
-            let protocol = data[ip_start + 9];
-            let ihl = ((data[ip_start] & 0x0F) * 4) as usize;
-            let layer4_start = ip_start + ihl;
-
-            let proto_name = match protocol {
-                1 => "ICMP",
-                6 => "TCP",
-                17 => "UDP",
-                _ => "IPv4",
-            };
-
-            if data.len() < layer4_start + 4 {
-                return (src, dst, proto_name.into(), data.len() as u64);
-            }
-
-            (src, dst, proto_name.into(), data.len() as u64)
-        }
-        0x86DD => {
-            if data.len() < ip_start + 40 {
-                return (
-                    String::new(),
-                    String::new(),
-                    "IPv6".into(),
-                    data.len() as u64,
-                );
-            }
-            let src = format!(
-                "{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}",
-                data[ip_start + 8],
-                data[ip_start + 9],
-                data[ip_start + 10],
-                data[ip_start + 11],
-                data[ip_start + 12],
-                data[ip_start + 13],
-                data[ip_start + 14],
-                data[ip_start + 15],
-                data[ip_start + 16],
-                data[ip_start + 17],
-                data[ip_start + 18],
-                data[ip_start + 19],
-                data[ip_start + 20],
-                data[ip_start + 21],
-                data[ip_start + 22],
-                data[ip_start + 23],
-            );
-            let dst = format!(
-                "{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}:{:02x}{:02x}",
-                data[ip_start + 24],
-                data[ip_start + 25],
-                data[ip_start + 26],
-                data[ip_start + 27],
-                data[ip_start + 28],
-                data[ip_start + 29],
-                data[ip_start + 30],
-                data[ip_start + 31],
-                data[ip_start + 32],
-                data[ip_start + 33],
-                data[ip_start + 34],
-                data[ip_start + 35],
-                data[ip_start + 36],
-                data[ip_start + 37],
-                data[ip_start + 38],
-                data[ip_start + 39],
-            );
-            let next_header = data[ip_start + 6];
-            let proto_name = match next_header {
-                6 => "TCP",
-                17 => "UDP",
-                58 => "ICMPv6",
-                _ => "IPv6",
-            };
-            (src, dst, proto_name.into(), data.len() as u64)
-        }
-        0x0806 => (
-            String::new(),
-            String::new(),
-            "ARP".into(),
-            data.len() as u64,
-        ),
-        _ => (String::new(), String::new(), "L2".into(), data.len() as u64),
+        0x0800 => parse_ipv4(bytes, &mut traffic),
+        0x86dd => parse_ipv6(bytes, &mut traffic),
+        0x0806 => traffic.protocol = "ARP".to_string(),
+        _ => traffic.protocol = "L2".to_string(),
     }
+    traffic
+}
+
+fn parse_ipv4(bytes: &[u8], traffic: &mut RawTraffic) {
+    use crate::model::traffic::{PacketField, ProtocolLayer};
+    let offset = 14;
+    if bytes.len() < offset + 20 {
+        traffic.protocol = "Malformed IPv4".to_string();
+        return;
+    }
+    let header_len = usize::from(bytes[offset] & 0x0f) * 4;
+    if header_len < 20 || bytes.len() < offset + header_len {
+        traffic.protocol = "Malformed IPv4".to_string();
+        return;
+    }
+    let source = std::net::Ipv4Addr::new(
+        bytes[offset + 12],
+        bytes[offset + 13],
+        bytes[offset + 14],
+        bytes[offset + 15],
+    )
+    .to_string();
+    let destination = std::net::Ipv4Addr::new(
+        bytes[offset + 16],
+        bytes[offset + 17],
+        bytes[offset + 18],
+        bytes[offset + 19],
+    )
+    .to_string();
+    let protocol = bytes[offset + 9];
+    traffic.source = source.clone();
+    traffic.destination = destination.clone();
+    traffic.layers.push(ProtocolLayer {
+        name: "IPv4".to_string(),
+        summary: format!("{source} -> {destination}"),
+        offset,
+        length: header_len,
+        fields: vec![
+            PacketField {
+                name: "Source".to_string(),
+                value: source,
+                offset: offset + 12,
+                length: 4,
+            },
+            PacketField {
+                name: "Destination".to_string(),
+                value: destination,
+                offset: offset + 16,
+                length: 4,
+            },
+            PacketField {
+                name: "Protocol".to_string(),
+                value: protocol.to_string(),
+                offset: offset + 9,
+                length: 1,
+            },
+        ],
+    });
+    parse_transport(bytes, offset + header_len, protocol, traffic);
+}
+
+fn parse_ipv6(bytes: &[u8], traffic: &mut RawTraffic) {
+    use crate::model::traffic::{PacketField, ProtocolLayer};
+    let offset = 14;
+    if bytes.len() < offset + 40 {
+        traffic.protocol = "Malformed IPv6".to_string();
+        return;
+    }
+    let source = std::net::Ipv6Addr::from(
+        <[u8; 16]>::try_from(&bytes[offset + 8..offset + 24]).unwrap_or([0; 16]),
+    )
+    .to_string();
+    let destination = std::net::Ipv6Addr::from(
+        <[u8; 16]>::try_from(&bytes[offset + 24..offset + 40]).unwrap_or([0; 16]),
+    )
+    .to_string();
+    let next = bytes[offset + 6];
+    traffic.source = source.clone();
+    traffic.destination = destination.clone();
+    traffic.layers.push(ProtocolLayer {
+        name: "IPv6".to_string(),
+        summary: format!("{source} -> {destination}"),
+        offset,
+        length: 40,
+        fields: vec![
+            PacketField {
+                name: "Source".to_string(),
+                value: source,
+                offset: offset + 8,
+                length: 16,
+            },
+            PacketField {
+                name: "Destination".to_string(),
+                value: destination,
+                offset: offset + 24,
+                length: 16,
+            },
+            PacketField {
+                name: "Next Header".to_string(),
+                value: next.to_string(),
+                offset: offset + 6,
+                length: 1,
+            },
+        ],
+    });
+    parse_transport(bytes, offset + 40, next, traffic);
+}
+
+fn parse_transport(bytes: &[u8], offset: usize, protocol: u8, traffic: &mut RawTraffic) {
+    use crate::model::traffic::{PacketField, ProtocolLayer};
+    let (name, minimum) = match protocol {
+        6 => ("TCP", 20),
+        17 => ("UDP", 8),
+        1 => ("ICMP", 4),
+        58 => ("ICMPv6", 4),
+        _ => {
+            traffic.protocol = if traffic.layers.last().is_some_and(|l| l.name == "IPv6") {
+                "IPv6"
+            } else {
+                "IPv4"
+            }
+            .to_string();
+            return;
+        }
+    };
+    traffic.protocol = name.to_string();
+    if bytes.len() < offset + minimum {
+        traffic.protocol = format!("Malformed {name}");
+        return;
+    }
+    let mut fields = Vec::new();
+    let summary = if protocol == 6 || protocol == 17 {
+        let source = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
+        let destination = u16::from_be_bytes([bytes[offset + 2], bytes[offset + 3]]);
+        fields.push(PacketField {
+            name: "Source Port".to_string(),
+            value: source.to_string(),
+            offset,
+            length: 2,
+        });
+        fields.push(PacketField {
+            name: "Destination Port".to_string(),
+            value: destination.to_string(),
+            offset: offset + 2,
+            length: 2,
+        });
+        format!("{source} -> {destination}")
+    } else {
+        fields.push(PacketField {
+            name: "Type".to_string(),
+            value: bytes[offset].to_string(),
+            offset,
+            length: 1,
+        });
+        fields.push(PacketField {
+            name: "Code".to_string(),
+            value: bytes[offset + 1].to_string(),
+            offset: offset + 1,
+            length: 1,
+        });
+        format!("Type {}, code {}", bytes[offset], bytes[offset + 1])
+    };
+    traffic.layers.push(ProtocolLayer {
+        name: name.to_string(),
+        summary,
+        offset,
+        length: minimum,
+        fields,
+    });
+}
+
+fn mac(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 #[cfg(test)]
@@ -462,9 +560,45 @@ mod tests {
     #[test]
     fn short_packet_reports_raw_size() {
         let packet = [0_u8; 8];
+        let parsed = parse_packet(&packet, packet.len() as u64);
+        assert_eq!(parsed.protocol, "RAW");
+        assert_eq!(parsed.size, 8);
+        assert_eq!(parsed.raw_bytes, packet);
+    }
+
+    #[test]
+    fn parses_ipv4_tcp_fixture_and_preserves_original_bytes() {
+        let mut packet = vec![0_u8; 54];
+        packet[12..14].copy_from_slice(&0x0800_u16.to_be_bytes());
+        packet[14] = 0x45;
+        packet[23] = 6;
+        packet[26..30].copy_from_slice(&[192, 168, 1, 10]);
+        packet[30..34].copy_from_slice(&[93, 184, 216, 34]);
+        packet[34..36].copy_from_slice(&51_234_u16.to_be_bytes());
+        packet[36..38].copy_from_slice(&443_u16.to_be_bytes());
+
+        let parsed = parse_packet(&packet, packet.len() as u64);
+
+        assert_eq!(parsed.raw_bytes, packet);
+        assert_eq!(parsed.source, "192.168.1.10");
+        assert_eq!(parsed.destination, "93.184.216.34");
+        assert_eq!(parsed.protocol, "TCP");
         assert_eq!(
-            parse_packet_info(&packet),
-            (String::new(), String::new(), "RAW".to_string(), 8)
+            parsed
+                .layers
+                .iter()
+                .map(|layer| layer.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Ethernet", "IPv4", "TCP"]
         );
+        assert_eq!(parsed.layers[2].fields[1].value, "443");
+    }
+
+    #[test]
+    fn bounds_ipc_packet_bytes_and_marks_truncation() {
+        let packet = vec![0_u8; MAX_PACKET_BYTES + 100];
+        let parsed = parse_packet(&packet, packet.len() as u64);
+        assert_eq!(parsed.raw_bytes.len(), MAX_PACKET_BYTES);
+        assert!(parsed.truncated);
     }
 }
