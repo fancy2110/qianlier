@@ -29,6 +29,7 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // 4. 初始化 Service (with channels)
     let network_mode = dao_settings.network_mode;
     let service = crate::service::Service::new(network_mode, traffic_tx.clone(), status_tx.clone());
+    let dropped_traffic = service.dropped_traffic();
 
     // 5. 创建 AppState
     let app_state = AppState::new(traffic_store, service, dao_settings, traffic_tx.clone());
@@ -39,6 +40,7 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
     // 7. 启动 Tauri → 前端 事件中继 (使用 tauri::async_runtime 而非 tokio::spawn)
     let app_handle = app.handle().clone();
+    let dropped_from_traffic_relay = dropped_traffic.clone();
     let mut traffic_rx = traffic_tx.subscribe();
     tauri::async_runtime::spawn(async move {
         loop {
@@ -53,8 +55,25 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
+                    dropped_from_traffic_relay.record(n);
                     tracing::warn!("Tauri event relay lagged by {} records", n);
                 }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    let mut dropped_rx = dropped_traffic.subscribe();
+    let dropped_app_handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match dropped_rx.recv().await {
+                Ok(update) => {
+                    if let Err(error) = dropped_app_handle.emit("traffic-dropped", update) {
+                        tracing::debug!("Emit traffic-dropped failed: {}", error);
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }

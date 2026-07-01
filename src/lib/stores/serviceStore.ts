@@ -10,7 +10,7 @@ interface ServiceStore {
   currentMode: NetworkMode;
   lastError: string | null;
   droppedCount: number;
-  unlisten: UnlistenFn | null;
+  unlisten: UnlistenFn[];
 
   start: () => Promise<void>;
   startPcap: (device: string, filter?: string) => Promise<void>;
@@ -56,7 +56,7 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   currentMode: 'proxy',
   lastError: null,
   droppedCount: 0,
-  unlisten: null,
+  unlisten: [],
 
   start: async () => {
     try {
@@ -68,7 +68,7 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
         throw new Error('VPN is a read-only system tunnel monitor');
       }
       const cmd = 'start_proxy';
-      set({ status: 'Starting', lastError: null });
+      set({ status: 'Starting', lastError: null, droppedCount: 0 });
       await invoke(cmd);
       set({ status: 'Running', isRunning: true, lastError: null });
       settingsStore.getState().clearRestartRequired();
@@ -79,7 +79,7 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   },
 
   startPcap: async (device, filter) => {
-    set({ status: 'Starting', lastError: null, isRunning: false });
+    set({ status: 'Starting', lastError: null, isRunning: false, droppedCount: 0 });
     try {
       await invoke('start_capture', { device, filter: filter || null });
       set({ status: 'Running', isRunning: true, lastError: null });
@@ -106,7 +106,7 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   },
 
   setMode: async (mode: NetworkMode) => {
-    set({ currentMode: mode, lastError: null });
+    set({ currentMode: mode, lastError: null, droppedCount: 0 });
     try {
       await invoke('set_network_mode', { mode });
     } catch (e) {
@@ -117,13 +117,16 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   startListening: async () => {
     if (!isTauri()) return;
     // Clean up any existing listener
-    const { unlisten: prev } = get();
-    if (prev) prev();
+    const { unlisten: previous } = get();
+    previous.forEach((stopListening) => stopListening());
 
-    const ul = await listen<unknown>('service-status-changed', (event) => {
+    const statusUnlisten = await listen<unknown>('service-status-changed', (event) => {
       set(applyStatusPayload(event.payload));
     });
+    const droppedUnlisten = await listen<{ count: number }>('traffic-dropped', (event) => {
+      set({ droppedCount: event.payload.count });
+    });
 
-    set({ unlisten: ul });
+    set({ unlisten: [statusUnlisten, droppedUnlisten] });
   },
 }));

@@ -26,6 +26,42 @@ pub enum ServiceStatus {
     Failed(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TrafficDropped {
+    pub count: u64,
+}
+
+#[derive(Clone)]
+pub struct DroppedTrafficTelemetry {
+    count: Arc<AtomicU64>,
+    tx: broadcast::Sender<TrafficDropped>,
+}
+
+impl DroppedTrafficTelemetry {
+    pub fn new() -> Self {
+        let (tx, _) = broadcast::channel(32);
+        Self {
+            count: Arc::new(AtomicU64::new(0)),
+            tx,
+        }
+    }
+
+    pub fn record(&self, dropped: u64) -> u64 {
+        let count = self.count.fetch_add(dropped, Ordering::SeqCst) + dropped;
+        let _ = self.tx.send(TrafficDropped { count });
+        count
+    }
+
+    pub fn reset(&self) {
+        self.count.store(0, Ordering::SeqCst);
+        let _ = self.tx.send(TrafficDropped { count: 0 });
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<TrafficDropped> {
+        self.tx.subscribe()
+    }
+}
+
 pub struct Service {
     pub is_active: bool,
     pub last_error: Option<String>,
@@ -33,7 +69,7 @@ pub struct Service {
     current_mode: NetworkMode,
     traffic_tx: broadcast::Sender<TrafficRecord>,
     status_tx: broadcast::Sender<ServiceStatus>,
-    dropped_events: Arc<AtomicU64>,
+    dropped_traffic: DroppedTrafficTelemetry,
     agent: Option<Box<dyn NetAgent>>,
     relay_handle: Option<JoinHandle<()>>,
     pcap_options: Option<PcapStartOptions>,
@@ -53,7 +89,7 @@ impl Service {
             current_mode: network_mode,
             traffic_tx,
             status_tx,
-            dropped_events: Arc::new(AtomicU64::new(0)),
+            dropped_traffic: DroppedTrafficTelemetry::new(),
             agent: None,
             relay_handle: None,
             pcap_options: None,
@@ -63,6 +99,10 @@ impl Service {
 
     pub fn status(&self) -> &ServiceStatus {
         &self.status
+    }
+
+    pub fn dropped_traffic(&self) -> DroppedTrafficTelemetry {
+        self.dropped_traffic.clone()
     }
 
     fn publish_status(&self, status: ServiceStatus) {
@@ -76,6 +116,7 @@ impl Service {
             anyhow::bail!("Stop the active service before changing network mode");
         }
         self.current_mode = mode;
+        self.dropped_traffic.reset();
         if mode != NetworkMode::Pcap {
             self.pcap_options = None;
         }
@@ -114,6 +155,7 @@ impl Service {
         }
 
         self.last_error = None;
+        self.dropped_traffic.reset();
         self.status = ServiceStatus::Starting;
         self.publish_status(ServiceStatus::Starting);
         info!("Connecting with network mode: {}", self.current_mode);
@@ -154,7 +196,7 @@ impl Service {
         // ── Relay: agent's broadcast → AppState's broadcast → Tauri events ──
         let mut agent_rx = agent.subscribe();
         let traffic_tx = self.traffic_tx.clone();
-        let dropped = self.dropped_events.clone();
+        let dropped = self.dropped_traffic.clone();
         let status_tx = self.status_tx.clone();
         let agent_name = agent.name().to_string();
 
@@ -171,7 +213,7 @@ impl Service {
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
-                        dropped.fetch_add(n, Ordering::SeqCst);
+                        dropped.record(n);
                         debug!("{} traffic relay lagged by {} records", agent_name, n);
                     }
                     Err(broadcast::error::RecvError::Closed) => {
@@ -267,5 +309,19 @@ mod tests {
         changed.max_clients += 1;
         assert!(service.proxy_restart_required(&changed));
         assert!(!service.proxy_restart_required(&active));
+    }
+
+    #[test]
+    fn dropped_traffic_telemetry_accumulates_and_resets() {
+        let telemetry = DroppedTrafficTelemetry::new();
+        let mut receiver = telemetry.subscribe();
+
+        assert_eq!(telemetry.record(2), 2);
+        assert_eq!(telemetry.record(3), 5);
+        assert_eq!(receiver.try_recv().expect("first update").count, 2);
+        assert_eq!(receiver.try_recv().expect("second update").count, 5);
+
+        telemetry.reset();
+        assert_eq!(receiver.try_recv().expect("reset update").count, 0);
     }
 }

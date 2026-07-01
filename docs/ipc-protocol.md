@@ -40,7 +40,7 @@ This document defines the frontend/backend boundary for the active Tauri applica
 |---|---|---|---|---|
 | `traffic-record` | `TrafficRecord` | setup/service relay | `trafficStore.startListening()` | Active target pattern. |
 | `service-status-changed` | `ServiceStatus` | service status channel | `serviceStore.startListening()` | Active target pattern. |
-| `traffic-dropped` | `{ count: number }` | service relay | `serviceStore` / `StatusBar` | Planned. |
+| `traffic-dropped` | `{ count: number }` | shared service/Tauri relay telemetry | `serviceStore` / `StatusBar` | Active; cumulative per capture run and reset on start or mode change. |
 
 Event names should stay kebab-case and domain-prefixed when the domain is not obvious.
 
