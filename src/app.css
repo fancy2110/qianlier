@@ -1352,6 +1352,160 @@ button {
 .body-search-hit { background: rgba(251, 191, 36, 0.28); color: var(--text); }
 .body-search-hit.active { background: var(--amber); color: var(--bg); }
 
+.structured-json-viewer {
+  position: relative;
+  min-height: 220px;
+  max-height: min(620px, 68vh);
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--panel-soft);
+}
+
+.structured-toolbar {
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.structured-search {
+  min-width: 220px;
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.structured-search input {
+  height: 26px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+  padding: 0 var(--space-2);
+  font-size: 11px;
+}
+
+.structured-search span,
+.json-stats,
+.json-pointer-bar {
+  color: var(--text-dim);
+  font: 10px/16px var(--mono);
+  white-space: nowrap;
+}
+
+.json-stats {
+  margin-left: auto;
+}
+
+.json-pointer-bar {
+  min-height: 24px;
+  padding: var(--space-1) var(--space-2);
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  text-overflow: ellipsis;
+}
+
+.json-search-results {
+  max-height: 160px;
+  overflow: auto;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.json-search-results button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(140px, 0.7fr) minmax(180px, 1fr);
+  gap: var(--space-2);
+  border: 0;
+  border-bottom: 1px solid var(--border-soft);
+  background: transparent;
+  color: var(--text-muted);
+  padding: var(--space-1) var(--space-2);
+  text-align: left;
+}
+
+.json-search-results button:hover { background: var(--panel-soft); }
+.json-search-results code { color: var(--blue); overflow: hidden; text-overflow: ellipsis; }
+.json-search-results span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.json-tree {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-2) 0;
+  font: 11px/18px var(--mono);
+}
+
+.json-tree-node { min-width: max-content; }
+.json-tree-row {
+  height: 22px;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: center;
+  padding-left: calc(var(--json-depth) * 16px + 6px);
+  padding-right: var(--space-2);
+}
+.json-tree-row:hover { background: var(--panel); }
+.json-tree-row.selected { background: rgba(79, 140, 255, 0.18); }
+
+.json-toggle,
+.json-toggle-placeholder {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  padding: 0;
+}
+
+.json-node-select {
+  min-width: 0;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+}
+
+.json-key { color: var(--blue); }
+.json-separator { color: var(--text-dim); }
+.json-value.string { color: var(--green); }
+.json-value.number { color: var(--amber); }
+.json-value.boolean { color: var(--violet); }
+.json-value.null { color: var(--text-dim); font-style: italic; }
+.json-value.object,
+.json-value.array { color: var(--text-muted); }
+
+.json-more {
+  height: 24px;
+  margin-left: calc(var(--json-depth) * 16px + 26px);
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font-size: 10px;
+}
+
+@media (max-width: 760px) {
+  .structured-toolbar { flex-wrap: wrap; }
+  .structured-search { min-width: 100%; }
+  .json-stats { margin-left: 0; margin-right: auto; }
+}
+
 .body-content {
   width: 100%;
   min-height: 120px;

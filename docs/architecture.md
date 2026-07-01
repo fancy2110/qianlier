@@ -26,6 +26,7 @@ Svelte components
   - `vpn/` for VPN status dashboards.
 - `src/lib/stores/` contains Zustand vanilla stores. Components may call store actions through `store.getState().action()`, but reactive reads must use `$state` plus `store.subscribe(...)` and release subscriptions with `onDestroy`.
 - `src/lib/types/` mirrors command payloads and backend DTOs.
+- JSON response bodies use a dedicated structured-view adapter. Parsing, node/depth validation, and key/value search run in `jsonStructure.worker.ts`; the Svelte tree consumes JSON Pointer paths, renders large containers in 100-item pages, and retains Pretty/Raw/Hex as independent fallback views. Structure mode is disabled for truncated or over-2 MiB bodies.
 
 ## Backend
 
@@ -71,6 +72,5 @@ Production CSP is configured in `src-tauri/tauri.conf.json`. If future UI work n
 
 ## Known Gaps
 
-- Frontend dropped-event display is not yet wired to the Rust counter.
-- Some frontend actions (`copy_curl`, `export_har`, `update_traffic_notes`) still need registered command contracts or UI gating.
+- Some frontend actions (`copy_curl`, `export_har`) still need registered command contracts or UI gating.
 - VPN is intentionally a read-only system tunnel monitor. Compatibility start/stop commands return an explicit unsupported error and never publish `Running`.

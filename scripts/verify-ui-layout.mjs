@@ -12,6 +12,9 @@ const requestTab = readFileSync(resolve(root, 'src/lib/components/proxy/tabs/Req
 const responseTab = readFileSync(resolve(root, 'src/lib/components/proxy/tabs/ResponseTab.svelte'), 'utf8');
 const headerList = readFileSync(resolve(root, 'src/lib/components/proxy/detail/HeaderList.svelte'), 'utf8');
 const bodyViewer = readFileSync(resolve(root, 'src/lib/components/proxy/detail/BodyViewer.svelte'), 'utf8');
+const structuredViewer = readFileSync(resolve(root, 'src/lib/components/proxy/detail/StructuredJsonViewer.svelte'), 'utf8');
+const structuredService = readFileSync(resolve(root, 'src/lib/services/structuredJson.ts'), 'utf8');
+const structuredWorker = readFileSync(resolve(root, 'src/lib/workers/jsonStructure.worker.ts'), 'utf8');
 const pcapPanel = readFileSync(resolve(root, 'src/lib/components/pcap/PcapPanel.svelte'), 'utf8');
 const settingsPage = readFileSync(resolve(root, 'src/lib/components/SettingsPage.svelte'), 'utf8');
 
@@ -56,6 +59,13 @@ requireMatch('bookmark navigation exposes section metadata', `${requestTab}\n${r
 rejectMatch('bookmark active state avoids decorative gradients', css, /\.bm-item\.active\s*{[^}]*gradient/s);
 requireMatch('bookmark navigation becomes horizontal in narrow mode', css, /@media\s*\(max-width:\s*719px\)[\s\S]*\.bm-nav\s*{[^}]*flex-direction:\s*row/s);
 rejectMatch('body viewer must expose full captured content', `${bodyViewer}\n${css}`, /\.body-content\s*{[^}]*max-height:/s);
+requireMatch('JSON bodies expose Structure mode', bodyViewer, /structureEnabled[\s\S]*structure[\s\S]*StructuredJsonViewer/);
+requireMatch('Structure mode rejects truncated and oversized bodies', bodyViewer, /!body\.truncated[\s\S]*2\s*\*\s*1024\s*\*\s*1024/);
+requireMatch('JSON parsing runs in a dedicated worker', structuredService, /new Worker\(new URL\('[^']*jsonStructure\.worker\.ts'/);
+requireMatch('JSON worker bounds node count and depth', `${structuredService}\n${structuredWorker}`, /maxNodes:\s*200_000[\s\S]*maxDepth:\s*128/);
+requireMatch('JSON tree pages large containers', structuredViewer, /visibleCounts\[path\]\s*\?\?\s*100[\s\S]*Show 100 more/);
+requireMatch('JSON selection uses pointer paths', structuredViewer, /data-json-pointer[\s\S]*appendPointer/);
+requireMatch('structured viewer owns bounded scrolling', css, /\.structured-json-viewer\s*{[^}]*max-height:[^}]*overflow:\s*hidden/s);
 
 requireMatch('PCAP workspace grows inside its panel', css, /\.pcap-workspace\s*{[^}]*flex:\s*1/s);
 requireMatch('PCAP workspace reserves an adjustable detail row', css, /grid-template-rows:\s*minmax\(0,\s*1fr\)\s+8px\s+var\(--detail-height/);
@@ -71,5 +81,5 @@ if (failures.length > 0) {
   for (const failure of failures) console.error(`- ${failure}`);
   process.exitCode = 1;
 } else {
-  console.log('UI layout contract passed (33 checks).');
+  console.log('UI layout contract passed (40 checks).');
 }

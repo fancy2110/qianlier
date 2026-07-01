@@ -2,6 +2,7 @@
   import type { BodyRecord } from '$lib/types/traffic';
   import { bodyContentDataUrl, bodyForMode, bodyRecordText } from '$lib/utils/bodyContent';
   import { tick } from 'svelte';
+  import StructuredJsonViewer from './StructuredJsonViewer.svelte';
 
   const MAX_TOOL_BYTES = 256 * 1024;
   const MAX_LINES = 5_000;
@@ -17,9 +18,10 @@
     emptyText?: string;
   } = $props();
 
-  let viewMode = $state<'pretty' | 'raw' | 'hex'>('pretty');
+  let viewMode = $state<'structure' | 'pretty' | 'raw' | 'hex'>('pretty');
   let query = $state('');
   let activeMatch = $state(0);
+  let previousBody = $state<BodyRecord | null>();
   let mimeType = $derived(contentType?.split(';')[0].trim() ?? '');
   let hasBody = $derived(!!body && (body.size > 0 || !!bodyRecordText(body)));
   let imageUrl = $derived(
@@ -27,7 +29,13 @@
       ? bodyContentDataUrl(body.content, mimeType)
       : '',
   );
-  let displayText = $derived(body ? bodyForMode(body.content, viewMode, contentType) : '');
+  let rawText = $derived(bodyRecordText(body));
+  let structureEnabled = $derived(
+    !!body && !body.truncated && body.size <= 2 * 1024 * 1024
+      && (mimeType.includes('json') || ['{', '['].includes(rawText.trim().charAt(0))),
+  );
+  let modes = $derived(structureEnabled ? ['structure', 'pretty', 'raw', 'hex'] as const : ['pretty', 'raw', 'hex'] as const);
+  let displayText = $derived(body ? bodyForMode(body.content, viewMode === 'structure' ? 'pretty' : viewMode, contentType) : '');
   let textToolsEnabled = $derived(
     viewMode !== 'hex' && !mimeType.startsWith('image/') && !!body && body.size <= MAX_TOOL_BYTES
       && !bodyRecordText(body).startsWith('[binary body'),
@@ -48,6 +56,13 @@
       }
     }
     return result;
+  });
+
+  $effect(() => {
+    if (body === previousBody) return;
+    previousBody = body;
+    viewMode = structureEnabled ? 'structure' : 'pretty';
+    query = '';
   });
 
   $effect(() => { void query; activeMatch = 0; });
@@ -104,7 +119,7 @@
         </div>
       {/if}
       <div class="body-modes" aria-label="Body view mode">
-        {#each ['pretty', 'raw', 'hex'] as mode}
+        {#each modes as mode}
           <button
             class:active={viewMode === (mode as typeof viewMode)}
             onclick={() => viewMode = mode as typeof viewMode}
@@ -113,7 +128,9 @@
       </div>
     </div>
 
-    {#if imageUrl && viewMode === 'pretty'}
+    {#if viewMode === 'structure' && structureEnabled}
+      <StructuredJsonViewer text={rawText} />
+    {:else if imageUrl && viewMode === 'pretty'}
       <div class="image-preview">
         <img src={imageUrl} alt="Captured response body" />
       </div>
