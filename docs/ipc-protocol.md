@@ -51,6 +51,10 @@ Event names should stay kebab-case and domain-prefixed when the domain is not ob
 - New DTOs should be added to both Rust and TypeScript in the same task.
 - Avoid exposing raw engine types directly when the UI only needs summaries.
 
+### Policy Rules
+
+`DaoSettings` owns the canonical IPC and persistence shape for Rewrite, Breakpoint, and Map rules. Every rule has a stable `id`, editable `name`, `url_pattern`, optional HTTP `method`, and `enabled` state. Rewrite actions use an internally tagged `{ type: "snake_case", ...fields }` union; breakpoint phases are `request | response`; map types are `local | remote`. Proxy engine rule types remain internal and are populated through an explicit conversion layer.
+
 ## Error Shape
 
 Current commands return `String` errors. The target contract is:

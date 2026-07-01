@@ -2023,6 +2023,40 @@ button {
   grid-template-columns: minmax(100px, 1fr) auto minmax(100px, 160px) 24px;
 }
 
+.settings-rule-editor {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.8fr) minmax(180px, 1.5fr) 104px auto 24px;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.settings-rule-editor .field {
+  width: 100%;
+  min-width: 0;
+}
+
+.rule-enabled {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.rule-action-editor,
+.settings-rule-editor .rule-target {
+  grid-column: 2 / -1;
+}
+
+.rule-action-editor {
+  display: grid;
+  grid-template-columns: 120px repeat(2, minmax(120px, 1fr));
+  gap: var(--space-2);
+}
+
 .settings-description,
 .settings-empty {
   color: var(--text-muted);
@@ -2348,6 +2382,21 @@ button {
     grid-row: 2;
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+
+  .settings-rule-editor {
+    grid-template-columns: minmax(0, 1fr) 96px auto 24px;
+  }
+
+  .settings-rule-editor .rule-name,
+  .settings-rule-editor .rule-pattern,
+  .rule-action-editor,
+  .settings-rule-editor .rule-target {
+    grid-column: 1 / -1;
+  }
+
+  .rule-action-editor {
+    grid-template-columns: 1fr;
   }
 }
 

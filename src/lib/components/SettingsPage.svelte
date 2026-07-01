@@ -1,7 +1,7 @@
 <script lang="ts">
   import { settingsStore } from '$lib/stores/settingsStore';
   import { invoke } from '@tauri-apps/api/core';
-  import type { DaoSettings } from '$lib/types/settings';
+  import type { BreakpointRule, DaoSettings, MapRule, RewriteAction, RewriteRule } from '$lib/types/settings';
   import { onMount, onDestroy } from 'svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -52,9 +52,38 @@
   let breakpointRules = $derived(settings.breakpoint_rules);
   let mapRules = $derived(settings.map_rules);
 
+  function ruleId(prefix: string) {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+
   function addRewriteRule() {
-    const updated = [...rewriteRules, { pattern: '/api/*', method: 'GET', action: 'rewrite', enabled: true }];
+    const updated: RewriteRule[] = [...rewriteRules, {
+      id: ruleId('rewrite'),
+      name: 'New rewrite rule',
+      url_pattern: 'https://example.com/*',
+      method: 'GET',
+      actions: [{ type: 'set_header', name: 'x-qianlier', value: 'enabled' }],
+      enabled: true,
+    }];
     settingsStore.getState().updateSettings({ rewrite_rules: updated });
+  }
+  function updateRewriteRule(index: number, patch: Partial<RewriteRule>) {
+    settingsStore.getState().updateSettings({ rewrite_rules: rewriteRules.map((rule, i) => i === index ? { ...rule, ...patch } : rule) });
+  }
+  function replaceRewriteAction(index: number, type: RewriteAction['type']) {
+    const defaults: Record<RewriteAction['type'], RewriteAction> = {
+      set_header: { type: 'set_header', name: 'x-qianlier', value: 'enabled' },
+      remove_header: { type: 'remove_header', name: 'x-header' },
+      set_url: { type: 'set_url', url: 'https://example.com/' },
+      set_body: { type: 'set_body', body: '' },
+      set_status: { type: 'set_status', code: 200 },
+      set_query: { type: 'set_query', key: 'key', value: 'value' },
+      remove_query: { type: 'remove_query', key: 'key' },
+    };
+    updateRewriteRule(index, { actions: [defaults[type]] });
+  }
+  function updateRewriteAction(index: number, action: RewriteAction) {
+    updateRewriteRule(index, { actions: [action] });
   }
   function removeRewriteRule(index: number) {
     const updated = rewriteRules.filter((_, i) => i !== index);
@@ -62,8 +91,14 @@
   }
 
   function addBreakpointRule() {
-    const updated = [...breakpointRules, { pattern: '/api/*', phase: 'request', enabled: true }];
+    const updated: BreakpointRule[] = [...breakpointRules, {
+      id: ruleId('breakpoint'), name: 'New breakpoint', url_pattern: 'https://example.com/*',
+      method: 'GET', phase: 'request', enabled: true,
+    }];
     settingsStore.getState().updateSettings({ breakpoint_rules: updated });
+  }
+  function updateBreakpointRule(index: number, patch: Partial<BreakpointRule>) {
+    settingsStore.getState().updateSettings({ breakpoint_rules: breakpointRules.map((rule, i) => i === index ? { ...rule, ...patch } : rule) });
   }
   function removeBreakpointRule(index: number) {
     const updated = breakpointRules.filter((_, i) => i !== index);
@@ -71,8 +106,14 @@
   }
 
   function addMapRule() {
-    const updated = [...mapRules, { pattern: '/api/*', type: 'local', target: '/path/to/file', enabled: true }];
+    const updated: MapRule[] = [...mapRules, {
+      id: ruleId('map'), name: 'New map rule', url_pattern: 'https://example.com/*',
+      type: 'local', target: '/path/to/file', enabled: true,
+    }];
     settingsStore.getState().updateSettings({ map_rules: updated });
+  }
+  function updateMapRule(index: number, patch: Partial<MapRule>) {
+    settingsStore.getState().updateSettings({ map_rules: mapRules.map((rule, i) => i === index ? { ...rule, ...patch } : rule) });
   }
   function removeMapRule(index: number) {
     const updated = mapRules.filter((_, i) => i !== index);
@@ -214,25 +255,52 @@
           <h3 class="settings-heading">Rewrite Rules</h3>
           <p class="settings-description">Modify request/response on the fly by URL pattern matching.</p>
           {#each rewriteRules as rule, i}
-            <div class="settings-rule-row">
-              <span class="rule-pattern">{rule.pattern}</span>
-              <span class="rule-badge">{rule.method}</span>
-              <span class="rule-badge">{rule.action}</span>
+            {@const action = rule.actions[0]}
+            <div class="settings-rule-editor">
+              <input class="field rule-name" aria-label="Rule name" value={rule.name} onchange={(e) => updateRewriteRule(i, { name: e.currentTarget.value })} />
+              <input class="field rule-pattern" aria-label="URL pattern" value={rule.url_pattern} onchange={(e) => updateRewriteRule(i, { url_pattern: e.currentTarget.value })} />
+              <select class="field" aria-label="HTTP method" value={rule.method ?? ''} onchange={(e) => updateRewriteRule(i, { method: e.currentTarget.value || undefined })}>
+                <option value="">Any method</option><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option>
+              </select>
+              <label class="rule-enabled"><input type="checkbox" checked={rule.enabled} onchange={(e) => updateRewriteRule(i, { enabled: e.currentTarget.checked })} /> Enabled</label>
               <button class="small-icon-button danger" aria-label="Remove rewrite rule" title="Remove rule" onclick={() => removeRewriteRule(i)}>×</button>
+              <div class="rule-action-editor">
+                <select class="field" aria-label="Rewrite action" value={action?.type ?? 'set_header'} onchange={(e) => replaceRewriteAction(i, e.currentTarget.value as RewriteAction['type'])}>
+                  <option value="set_header">Set header</option><option value="remove_header">Remove header</option><option value="set_url">Set URL</option><option value="set_body">Set body</option><option value="set_status">Set status</option><option value="set_query">Set query</option><option value="remove_query">Remove query</option>
+                </select>
+                {#if action?.type === 'set_header'}
+                  <input class="field" aria-label="Header name" value={action.name} onchange={(e) => updateRewriteAction(i, { ...action, name: e.currentTarget.value })} />
+                  <input class="field" aria-label="Header value" value={action.value} onchange={(e) => updateRewriteAction(i, { ...action, value: e.currentTarget.value })} />
+                {:else if action?.type === 'remove_header'}
+                  <input class="field" aria-label="Header name" value={action.name} onchange={(e) => updateRewriteAction(i, { ...action, name: e.currentTarget.value })} />
+                {:else if action?.type === 'set_url'}
+                  <input class="field" aria-label="Replacement URL" value={action.url} onchange={(e) => updateRewriteAction(i, { ...action, url: e.currentTarget.value })} />
+                {:else if action?.type === 'set_body'}
+                  <input class="field" aria-label="Replacement body" value={action.body} onchange={(e) => updateRewriteAction(i, { ...action, body: e.currentTarget.value })} />
+                {:else if action?.type === 'set_status'}
+                  <input class="field" type="number" min="100" max="599" aria-label="Status code" value={action.code} onchange={(e) => updateRewriteAction(i, { ...action, code: Number(e.currentTarget.value) })} />
+                {:else if action?.type === 'set_query'}
+                  <input class="field" aria-label="Query key" value={action.key} onchange={(e) => updateRewriteAction(i, { ...action, key: e.currentTarget.value })} />
+                  <input class="field" aria-label="Query value" value={action.value} onchange={(e) => updateRewriteAction(i, { ...action, value: e.currentTarget.value })} />
+                {:else if action?.type === 'remove_query'}
+                  <input class="field" aria-label="Query key" value={action.key} onchange={(e) => updateRewriteAction(i, { ...action, key: e.currentTarget.value })} />
+                {/if}
+              </div>
             </div>
           {/each}
           {#if rewriteRules.length === 0}
             <div class="settings-empty">No rewrite rules configured.</div>
           {/if}
           <button class="btn btn-sm add-rule" onclick={addRewriteRule}>+ Add Rule</button>
-          <!-- TODO: Backend integration — save rewrite rules to DaoSettings and implement actual rewrite engine -->
         {:else if activeSection === 'breakpoint'}
           <h3 class="settings-heading">Breakpoint Rules</h3>
           <p class="settings-description">Pause matching requests or responses for inspection before forwarding.</p>
           {#each breakpointRules as rule, i}
-            <div class="settings-rule-row breakpoint-rule">
-              <span class="rule-pattern">{rule.pattern}</span>
-              <span class="rule-badge">{rule.phase}</span>
+            <div class="settings-rule-editor">
+              <input class="field rule-name" aria-label="Rule name" value={rule.name} onchange={(e) => updateBreakpointRule(i, { name: e.currentTarget.value })} />
+              <input class="field rule-pattern" aria-label="URL pattern" value={rule.url_pattern} onchange={(e) => updateBreakpointRule(i, { url_pattern: e.currentTarget.value })} />
+              <select class="field" aria-label="Breakpoint phase" value={rule.phase} onchange={(e) => updateBreakpointRule(i, { phase: e.currentTarget.value as BreakpointRule['phase'] })}><option value="request">Request</option><option value="response">Response</option></select>
+              <label class="rule-enabled"><input type="checkbox" checked={rule.enabled} onchange={(e) => updateBreakpointRule(i, { enabled: e.currentTarget.checked })} /> Enabled</label>
               <button class="small-icon-button danger" aria-label="Remove breakpoint rule" title="Remove rule" onclick={() => removeBreakpointRule(i)}>×</button>
             </div>
           {/each}
@@ -240,23 +308,23 @@
             <div class="settings-empty">No breakpoint rules configured.</div>
           {/if}
           <button class="btn btn-sm add-rule" onclick={addBreakpointRule}>+ Add Rule</button>
-          <!-- TODO: Backend integration — save breakpoint rules to DaoSettings and implement breakpoint engine -->
         {:else if activeSection === 'map'}
           <h3 class="settings-heading">Map Local / Remote</h3>
           <p class="settings-description">Redirect matching requests to local files or remote servers.</p>
           {#each mapRules as rule, i}
-            <div class="settings-rule-row map-rule">
-              <span class="rule-pattern">{rule.pattern}</span>
-              <span class="rule-badge">{rule.type}</span>
-              <span class="rule-target">{rule.target}</span>
+            <div class="settings-rule-editor map-rule">
+              <input class="field rule-name" aria-label="Rule name" value={rule.name} onchange={(e) => updateMapRule(i, { name: e.currentTarget.value })} />
+              <input class="field rule-pattern" aria-label="URL pattern" value={rule.url_pattern} onchange={(e) => updateMapRule(i, { url_pattern: e.currentTarget.value })} />
+              <select class="field" aria-label="Map type" value={rule.type} onchange={(e) => updateMapRule(i, { type: e.currentTarget.value as MapRule['type'] })}><option value="local">Local</option><option value="remote">Remote</option></select>
+              <label class="rule-enabled"><input type="checkbox" checked={rule.enabled} onchange={(e) => updateMapRule(i, { enabled: e.currentTarget.checked })} /> Enabled</label>
               <button class="small-icon-button danger" aria-label="Remove map rule" title="Remove rule" onclick={() => removeMapRule(i)}>×</button>
+              <input class="field rule-target" aria-label="Map target" value={rule.target} onchange={(e) => updateMapRule(i, { target: e.currentTarget.value })} />
             </div>
           {/each}
           {#if mapRules.length === 0}
             <div class="settings-empty">No map rules configured.</div>
           {/if}
           <button class="btn btn-sm add-rule" onclick={addMapRule}>+ Add Rule</button>
-          <!-- TODO: Backend integration — implement Map Local/Remote engine -->
         {:else if activeSection === 'about'}
           <h3 class="settings-heading">About</h3>
           <div class="setting-row"><strong>Application</strong><span>Qianlier — Traffic Inspector</span></div>

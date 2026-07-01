@@ -26,6 +26,8 @@ PCAP and VPN records are not persisted by this store.
 - Disabling persistence stops subsequent writes; it does not implicitly delete an existing file.
 - `clear_traffic` clears the persisted file when full persistence is active.
 - Changes to the record schema require a compatibility or migration decision and a test.
+- Rewrite, Breakpoint, and Map rules are persisted inside `dao_settings.json` using stable rule IDs and the canonical DTO documented in `ipc-protocol.md`.
+- Legacy rules using `pattern` are migrated to `url_pattern`. Legacy rewrite rules containing only the old placeholder `action` string are retained but disabled because that value did not describe an executable rewrite; users must review and replace the action before enabling them.
 
 ## Verification
 
