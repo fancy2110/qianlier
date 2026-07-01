@@ -163,9 +163,15 @@
           <div class="setting-row"><strong>HTTP Port</strong><input type="number" class="field" value={settings.http_port || ''} placeholder="8080" onchange={(e) => update('http_port', parseInt((e.target as HTMLInputElement).value) || undefined)} /></div>
           <div class="setting-row"><strong>HTTPS Port</strong><input type="number" class="field" value={settings.https_port || ''} placeholder="8443" onchange={(e) => update('https_port', parseInt((e.target as HTMLInputElement).value) || undefined)} /></div>
           <div class="setting-row"><strong>Max Clients</strong><input type="number" class="field" value={settings.max_clients} onchange={(e) => update('max_clients', parseInt((e.target as HTMLInputElement).value) || 512)} /></div>
+          <div class="setting-row"><strong>Max Streams</strong><input type="number" class="field" value={settings.max_concurrent_streams} onchange={(e) => update('max_concurrent_streams', parseInt(e.currentTarget.value) || 64)} /></div>
+          <div class="setting-row"><strong>Client Idle Timeout</strong><input type="number" class="field" min="1" value={settings.proxy_idle_timeout_secs} onchange={(e) => update('proxy_idle_timeout_secs', parseInt(e.currentTarget.value) || 20)} /></div>
+          <div class="setting-row"><strong>Upstream Idle Timeout</strong><input type="number" class="field" min="1" value={settings.upstream_idle_timeout_secs} onchange={(e) => update('upstream_idle_timeout_secs', parseInt(e.currentTarget.value) || 20)} /></div>
           <label class="setting-row"><strong>Keepalive</strong><input type="checkbox" checked={settings.keepalive} onchange={(e) => update('keepalive', (e.target as HTMLInputElement).checked)} /></label>
           <label class="setting-row"><strong>Capture HTTP Body</strong><input type="checkbox" checked={settings.capture_body} onchange={(e) => update('capture_body', (e.target as HTMLInputElement).checked)} /></label>
-          <label class="setting-row"><strong>Storage Enabled</strong><input type="checkbox" checked={settings.storage_enabled} onchange={(e) => update('storage_enabled', (e.target as HTMLInputElement).checked)} /></label>
+          <div class="setting-row"><strong>Max Body Bytes</strong><input type="number" class="field" min="1" value={settings.max_body_capture_size} onchange={(e) => update('max_body_capture_size', parseInt(e.currentTarget.value) || 10_485_760)} /></div>
+          <label class="setting-row"><strong>No-Cache Headers</strong><input type="checkbox" checked={settings.no_cache_enabled} onchange={(e) => update('no_cache_enabled', e.currentTarget.checked)} /></label>
+          <label class="setting-row"><strong>Network Throttle</strong><input type="checkbox" checked={settings.throttle_enabled} onchange={(e) => update('throttle_enabled', e.currentTarget.checked)} /></label>
+          <div class="setting-row"><strong>Throttle Profile</strong><select class="field" value={settings.throttle_profile} disabled={!settings.throttle_enabled} onchange={(e) => update('throttle_profile', e.currentTarget.value)}><option>No Limit</option><option>WiFi</option><option>4G/LTE</option><option>3G</option><option>ISDN</option><option>56K Modem</option></select></div>
         {:else if activeSection === 'security'}
           <h3 class="settings-heading">SSL / Security</h3>
           <label class="setting-row"><strong>SSL/TLS MITM</strong><input type="checkbox" checked={settings.ssl_proxying_enabled} onchange={(e) => update('ssl_proxying_enabled', (e.target as HTMLInputElement).checked)} /></label>
@@ -251,6 +257,8 @@
           <h3 class="settings-heading">Storage & Persistence</h3>
           <label class="setting-row"><strong>Traffic storage</strong><input type="checkbox" checked={settings.storage_enabled} onchange={(e) => update('storage_enabled', (e.target as HTMLInputElement).checked)} /></label>
           <label class="setting-row"><strong>Full body persistence</strong><input type="checkbox" checked={settings.full_persistence} onchange={(e) => update('full_persistence', (e.target as HTMLInputElement).checked)} /></label>
+          <div class="setting-row"><strong>Retention Days</strong><input type="number" class="field" min="1" value={settings.storage_retention_days} disabled={!settings.storage_enabled} onchange={(e) => update('storage_retention_days', parseInt(e.currentTarget.value) || 7)} /></div>
+          <div class="setting-row"><strong>Maximum Records</strong><input type="number" class="field" min="1" value={settings.storage_max_records} disabled={!settings.storage_enabled} onchange={(e) => update('storage_max_records', parseInt(e.currentTarget.value) || 100_000)} /></div>
         {:else if activeSection === 'rewrite'}
           <h3 class="settings-heading">Rewrite Rules</h3>
           <p class="settings-description">Modify request/response on the fly by URL pattern matching.</p>
@@ -294,6 +302,7 @@
           <button class="btn btn-sm add-rule" onclick={addRewriteRule}>+ Add Rule</button>
         {:else if activeSection === 'breakpoint'}
           <h3 class="settings-heading">Breakpoint Rules</h3>
+          <label class="setting-row"><strong>Breakpoints</strong><input type="checkbox" checked={settings.breakpoints_enabled} onchange={(e) => update('breakpoints_enabled', e.currentTarget.checked)} /></label>
           <p class="settings-description">Pause matching requests or responses for inspection before forwarding.</p>
           {#each breakpointRules as rule, i}
             <div class="settings-rule-editor">
