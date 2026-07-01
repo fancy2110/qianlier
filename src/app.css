@@ -2011,6 +2011,72 @@ button {
   gap: var(--space-2);
 }
 
+.breakpoint-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  background: rgba(0, 0, 0, 0.48);
+}
+
+.breakpoint-dialog {
+  position: static;
+  width: min(720px, 100%);
+  max-height: min(720px, calc(100vh - 32px));
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  margin: 0;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);
+}
+
+.breakpoint-dialog > header,
+.breakpoint-dialog > footer {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-4);
+}
+
+.breakpoint-dialog > header {
+  border-bottom: 1px solid var(--border);
+}
+
+.breakpoint-dialog > header span {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.breakpoint-dialog > footer {
+  grid-template-columns: auto 1fr auto auto;
+  border-top: 1px solid var(--border);
+}
+
+.breakpoint-fields {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) 88px;
+  gap: var(--space-2);
+  padding: var(--space-4);
+}
+
+.breakpoint-fields .headers,
+.breakpoint-fields .body {
+  grid-column: 1 / -1;
+  min-height: 150px;
+  resize: vertical;
+  font-family: var(--mono);
+}
+
+.breakpoint-fields .body {
+  min-height: 180px;
+}
+
 .settings-rule-row {
   display: grid;
   grid-template-columns: minmax(120px, 1fr) auto auto 24px;

@@ -70,6 +70,7 @@ pub struct Service {
     current_mode: NetworkMode,
     traffic_tx: broadcast::Sender<TrafficRecord>,
     status_tx: broadcast::Sender<ServiceStatus>,
+    breakpoint_tx: broadcast::Sender<::proxy::breakpoint::BreakpointHit>,
     dropped_traffic: DroppedTrafficTelemetry,
     agent: Option<Box<dyn NetAgent>>,
     relay_handle: Option<JoinHandle<()>>,
@@ -83,6 +84,7 @@ impl Service {
         traffic_tx: broadcast::Sender<TrafficRecord>,
         status_tx: broadcast::Sender<ServiceStatus>,
     ) -> Self {
+        let (breakpoint_tx, _) = broadcast::channel(64);
         Self {
             is_active: false,
             last_error: None,
@@ -90,6 +92,7 @@ impl Service {
             current_mode: network_mode,
             traffic_tx,
             status_tx,
+            breakpoint_tx,
             dropped_traffic: DroppedTrafficTelemetry::new(),
             agent: None,
             relay_handle: None,
@@ -104,6 +107,10 @@ impl Service {
 
     pub fn dropped_traffic(&self) -> DroppedTrafficTelemetry {
         self.dropped_traffic.clone()
+    }
+
+    pub fn subscribe_breakpoints(&self) -> broadcast::Receiver<::proxy::breakpoint::BreakpointHit> {
+        self.breakpoint_tx.subscribe()
     }
 
     fn publish_status(&self, status: ServiceStatus) {
@@ -142,9 +149,15 @@ impl Service {
     }
 
     /// Resume the currently paused breakpoint.
-    pub fn respond_breakpoint(&self) {
+    pub fn respond_breakpoint(
+        &self,
+        id: &str,
+        decision: ::proxy::breakpoint::BreakpointDecision,
+    ) -> anyhow::Result<()> {
         if let Some(ref agent) = self.agent {
-            agent.respond_breakpoint();
+            agent.respond_breakpoint(id, decision)
+        } else {
+            anyhow::bail!("No active proxy service")
         }
     }
 
@@ -163,8 +176,11 @@ impl Service {
 
         // ── Create and start the agent ──
         let agent_result: anyhow::Result<Box<dyn NetAgent>> = match self.current_mode {
-            NetworkMode::Proxy => crate::service::proxy::ProxyLaunchConfig::try_from(settings)
-                .map(crate::service::proxy::factory_proxy),
+            NetworkMode::Proxy => {
+                crate::service::proxy::ProxyLaunchConfig::try_from(settings).map(|config| {
+                    crate::service::proxy::factory_proxy(config, self.breakpoint_tx.clone())
+                })
+            }
             NetworkMode::Pcap => self
                 .pcap_options
                 .take()

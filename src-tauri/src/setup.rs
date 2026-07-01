@@ -30,6 +30,7 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let network_mode = dao_settings.network_mode;
     let service = crate::service::Service::new(network_mode, traffic_tx.clone(), status_tx.clone());
     let dropped_traffic = service.dropped_traffic();
+    let mut breakpoint_rx = service.subscribe_breakpoints();
 
     // 5. 创建 AppState
     let mut system_proxy = crate::service::system_proxy::SystemProxyManager::new();
@@ -70,6 +71,23 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     dropped_from_traffic_relay.record(n);
                     tracing::warn!("Tauri event relay lagged by {} records", n);
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    let breakpoint_app_handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match breakpoint_rx.recv().await {
+                Ok(hit) => {
+                    if let Err(error) = breakpoint_app_handle.emit("breakpoint-hit", hit) {
+                        tracing::debug!("Emit breakpoint-hit failed: {}", error);
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(count)) => {
+                    tracing::warn!("Breakpoint event relay lagged by {} hits", count);
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }

@@ -1,4 +1,5 @@
 use crate::ProxyPolicyConfig;
+use crate::breakpoint::{BreakpointCoordinator, BreakpointDecision, BreakpointHit};
 use crate::config::ProxyConfig;
 use crate::error::ProxyResult;
 use crate::executor::{LocalExecutor, TokioTimer};
@@ -27,9 +28,7 @@ pub struct ProxyServer {
     cert_cache: Option<Arc<crate::ca::CertCache>>,
     request_count: Arc<AtomicUsize>,
     runtime_handle: tokio::runtime::Handle,
-    /// Shared oneshot sender for breakpoint resume. Created in start(), stored
-    /// here so ProxyRuntime can call respond_breakpoint().
-    breakpoint_respond_tx: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    breakpoint_coordinator: Arc<BreakpointCoordinator>,
     policy: ProxyPolicyConfig,
 }
 
@@ -41,7 +40,7 @@ impl ProxyServer {
             cert_cache: None,
             request_count: Arc::new(AtomicUsize::new(0)),
             runtime_handle: tokio::runtime::Handle::current(),
-            breakpoint_respond_tx: Arc::new(std::sync::Mutex::new(None)),
+            breakpoint_coordinator: Arc::new(BreakpointCoordinator::new(Duration::from_secs(60))),
             policy: ProxyPolicyConfig::default(),
         }
     }
@@ -82,7 +81,7 @@ impl ProxyServer {
         }
 
         let mut handler = handler_builder.build()?;
-        handler.set_breakpoint_respond_tx(self.breakpoint_respond_tx.clone());
+        handler.set_breakpoint_coordinator(self.breakpoint_coordinator.clone());
         let handler = Arc::new(handler);
 
         let connection_builder = Arc::new(self.build_connection_builder());
@@ -321,19 +320,16 @@ impl ProxyServer {
         self.request_count.load(Ordering::SeqCst)
     }
 
-    /// Resume the currently paused breakpoint.
-    pub fn respond_breakpoint(&self) {
-        let mut guard = match self.breakpoint_respond_tx.lock() {
-            Ok(g) => g,
-            Err(e) => {
-                warn!("Failed to lock breakpoint respond tx: {}", e);
-                return;
-            }
-        };
-        if let Some(sender) = guard.take() {
-            debug!("Resuming breakpoint (via ProxyServer)");
-            let _ = sender.send(());
-        }
+    pub fn subscribe_breakpoints(&self) -> tokio::sync::broadcast::Receiver<BreakpointHit> {
+        self.breakpoint_coordinator.subscribe()
+    }
+
+    pub fn respond_breakpoint(&self, id: &str, decision: BreakpointDecision) -> anyhow::Result<()> {
+        self.breakpoint_coordinator.respond(id, decision)
+    }
+
+    pub fn cancel_breakpoints(&self) {
+        self.breakpoint_coordinator.cancel_all();
     }
 }
 

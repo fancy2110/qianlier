@@ -179,10 +179,14 @@ pub(crate) struct ProxyService {
     policy: proxy::ProxyPolicyConfig,
     running: bool,
     traffic_tx: broadcast::Sender<TrafficRecord>,
+    breakpoint_tx: broadcast::Sender<proxy::breakpoint::BreakpointHit>,
 }
 
 impl ProxyService {
-    pub fn new(config: ProxyLaunchConfig) -> Self {
+    pub fn new(
+        config: ProxyLaunchConfig,
+        breakpoint_tx: broadcast::Sender<proxy::breakpoint::BreakpointHit>,
+    ) -> Self {
         let (traffic_tx, _) = broadcast::channel(1024);
         Self {
             proxy_runtime: Arc::new(Mutex::new(None)),
@@ -194,6 +198,7 @@ impl ProxyService {
             policy: config.policy,
             running: false,
             traffic_tx,
+            breakpoint_tx,
         }
     }
 
@@ -224,6 +229,7 @@ impl NetAgent for ProxyService {
         let storage_enabled = self.storage_enabled;
         let policy = self.policy.clone();
         let traffic_tx = self.traffic_tx.clone();
+        let breakpoint_tx = self.breakpoint_tx.clone();
         let proxy_rt_ref = self.proxy_runtime.clone();
         let (startup_tx, startup_rx) = mpsc::sync_channel(1);
         let (relay_stop_tx, mut relay_stop_rx) = oneshot::channel();
@@ -276,6 +282,7 @@ impl NetAgent for ProxyService {
                             return;
                         }
                     };
+                    let mut breakpoint_rx = proxy_rt.subscribe_breakpoints();
 
                     match proxy_rt_ref.lock() {
                         Ok(mut guard) => {
@@ -310,6 +317,13 @@ impl NetAgent for ProxyService {
                                 let record = Self::convert_record(proxy_record);
                                 if let Err(err) = traffic_tx.send(record) {
                                     debug!("Proxy traffic relay has no receivers: {}", err);
+                                }
+                            }
+                            hit = breakpoint_rx.recv() => {
+                                match hit {
+                                    Ok(hit) => { let _ = breakpoint_tx.send(hit); }
+                                    Err(broadcast::error::RecvError::Lagged(count)) => debug!("Breakpoint relay lagged by {} hits", count),
+                                    Err(broadcast::error::RecvError::Closed) => break,
                                 }
                             }
                         }
@@ -395,17 +409,25 @@ impl NetAgent for ProxyService {
         "Proxy"
     }
 
-    fn respond_breakpoint(&self) {
+    fn respond_breakpoint(
+        &self,
+        id: &str,
+        decision: proxy::breakpoint::BreakpointDecision,
+    ) -> Result<()> {
         if let Ok(guard) = self.proxy_runtime.lock() {
             if let Some(ref rt) = *guard {
-                rt.respond_breakpoint();
+                return rt.respond_breakpoint(id, decision);
             }
         }
+        anyhow::bail!("Proxy runtime is not active")
     }
 }
 
-pub(crate) fn factory_proxy(config: ProxyLaunchConfig) -> Box<dyn NetAgent> {
-    Box::new(ProxyService::new(config))
+pub(crate) fn factory_proxy(
+    config: ProxyLaunchConfig,
+    breakpoint_tx: broadcast::Sender<proxy::breakpoint::BreakpointHit>,
+) -> Box<dyn NetAgent> {
+    Box::new(ProxyService::new(config, breakpoint_tx))
 }
 
 #[cfg(test)]
@@ -432,7 +454,8 @@ mod tests {
         settings.ssl_proxying_enabled = false;
         settings.storage_enabled = false;
         let config = ProxyLaunchConfig::try_from(&settings).expect("valid launch config");
-        let mut service = ProxyService::new(config);
+        let (breakpoint_tx, _) = broadcast::channel(4);
+        let mut service = ProxyService::new(config, breakpoint_tx);
 
         service.start().expect("proxy should start");
         assert!(service.running);

@@ -17,7 +17,7 @@ This document defines the frontend/backend boundary for the active Tauri applica
 | `start_proxy` | none | `()` | `commands/proxy.rs` | Starts current service mode using loaded settings. |
 | `stop_proxy` | none | `()` | `commands/proxy.rs` | Disconnects current service. |
 | `get_proxy_status` | none | `String` | `commands/proxy.rs` | Temporary debug shape; should become typed status DTO. |
-| `breakpoint_respond` | none | `()` | `commands/proxy.rs` | Placeholder until breakpoint state is modeled. |
+| `breakpoint_respond` | `{ id: string, decision: BreakpointDecision }` | `()` | `commands/proxy.rs` | Resolves exactly one pending hit; rejects stale or duplicate IDs. Decisions are `forward`, `replace_and_forward`, or `abort`. |
 | `copy_cert_to_downloads` | none | `String` | `commands/proxy.rs` | Returns a user-facing message. |
 | `replay_request` | `{ id: string }` | `TrafficRecord` | `commands/proxy.rs` | Adds replay result to `TrafficStore` and traffic broadcast. |
 | `get_traffic_records` | none | `TrafficRecord[]` | `commands/traffic.rs` | Reads persisted/in-memory traffic summaries. |
@@ -44,6 +44,7 @@ This document defines the frontend/backend boundary for the active Tauri applica
 | `traffic-record` | `TrafficRecord` | setup/service relay | `trafficStore.startListening()` | Active target pattern. |
 | `service-status-changed` | `ServiceStatus` | service status channel | `serviceStore.startListening()` | Active target pattern. |
 | `traffic-dropped` | `{ count: number }` | shared service/Tauri relay telemetry | `serviceStore` / `StatusBar` | Active; cumulative per capture run and reset on start or mode change. |
+| `breakpoint-hit` | `BreakpointHit` | proxy breakpoint coordinator | `BreakpointDialog` | Includes unique hit/rule IDs, phase, and editable method, URL, status, headers, and body. |
 
 Event names should stay kebab-case and domain-prefixed when the domain is not obvious.
 

@@ -1,6 +1,9 @@
 use crate::ProxyPolicyConfig;
 use crate::body::{RequestBody, ResponseBody};
-use crate::breakpoint::{BreakpointEngine, BreakpointPhase};
+use crate::breakpoint::{
+    BreakpointCoordinator, BreakpointDecision, BreakpointEngine, BreakpointHit, BreakpointMessage,
+    BreakpointPhase,
+};
 use crate::ca::CertCache;
 use crate::config::ProxyConfig;
 use crate::constants::RESPONSE_HEADER_SERVER;
@@ -18,6 +21,7 @@ use bytes::Bytes;
 use http::{Request, Response, StatusCode, Uri};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -31,7 +35,7 @@ pub struct HttpMessageHandler {
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
     cert_cache: Option<Arc<CertCache>>,
     breakpoint_engine: Arc<std::sync::Mutex<BreakpointEngine>>,
-    breakpoint_respond_tx: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    breakpoint_coordinator: Arc<BreakpointCoordinator>,
     rewrite_engine: Arc<std::sync::Mutex<RewriteEngine>>,
     throttle_engine: Arc<std::sync::Mutex<ThrottleEngine>>,
     dns_engine: Arc<std::sync::Mutex<DnsSpoofEngine>>,
@@ -51,7 +55,9 @@ impl HttpMessageHandler {
             traffic_sender,
             cert_cache: None,
             breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
-            breakpoint_respond_tx: Arc::new(std::sync::Mutex::new(None)),
+            breakpoint_coordinator: Arc::new(BreakpointCoordinator::new(
+                std::time::Duration::from_secs(60),
+            )),
             rewrite_engine: Arc::new(std::sync::Mutex::new(RewriteEngine::new())),
             throttle_engine: Arc::new(std::sync::Mutex::new(ThrottleEngine::new())),
             dns_engine: Arc::new(std::sync::Mutex::new(DnsSpoofEngine::load())),
@@ -81,26 +87,8 @@ impl HttpMessageHandler {
     }
 
     /// Inject a shared breakpoint respond channel (called from ProxyServer::start).
-    pub fn set_breakpoint_respond_tx(
-        &mut self,
-        tx: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
-    ) {
-        self.breakpoint_respond_tx = tx;
-    }
-
-    /// Resume the currently paused breakpoint (called from Tauri command).
-    pub fn respond_breakpoint(&self) {
-        let mut guard = match self.breakpoint_respond_tx.lock() {
-            Ok(g) => g,
-            Err(e) => {
-                warn!("Failed to lock breakpoint respond tx: {}", e);
-                return;
-            }
-        };
-        if let Some(sender) = guard.take() {
-            debug!("Resuming breakpoint");
-            let _ = sender.send(());
-        }
+    pub fn set_breakpoint_coordinator(&mut self, coordinator: Arc<BreakpointCoordinator>) {
+        self.breakpoint_coordinator = coordinator;
     }
 
     pub async fn handle_request(
@@ -259,7 +247,7 @@ impl HttpMessageHandler {
             traffic_sender: self.traffic_sender.clone(),
             cert_cache: self.cert_cache.clone(),
             breakpoint_engine: self.breakpoint_engine.clone(),
-            breakpoint_respond_tx: self.breakpoint_respond_tx.clone(),
+            breakpoint_coordinator: self.breakpoint_coordinator.clone(),
             rewrite_engine: self.rewrite_engine.clone(),
             throttle_engine: self.throttle_engine.clone(),
             dns_engine: self.dns_engine.clone(),
@@ -274,32 +262,69 @@ impl HttpMessageHandler {
         traffic_record: &mut TrafficRecord,
         tls_enabled: bool,
     ) -> ProxyResult<Response<ResponseBody>> {
-        let method = req.method().clone();
-        let uri = req.uri().clone();
-        let method_str = method.to_string();
-        let uri_str = uri.to_string();
+        let mut method = req.method().clone();
+        let mut uri = req.uri().clone();
+        let mut method_str = method.to_string();
+        let mut uri_str = uri.to_string();
         let version = req.version();
-        let headers = req.headers().clone();
+        let mut headers = req.headers().clone();
+        let mut breakpoint_body = None;
 
         // === BREAKPOINT REQUEST ===
         {
-            let should_break = {
+            let rule_id = {
                 let engine = self.breakpoint_engine.lock().unwrap();
                 engine
                     .should_break(&method_str, &uri_str, BreakpointPhase::Request)
-                    .is_some()
+                    .map(|rule| rule.id.clone())
             };
-            if should_break {
+            if let Some(rule_id) = rule_id {
                 traffic_record.add_tag("breakpoint-request".to_string());
                 debug!("Breakpoint hit for request: {} {}", method_str, uri_str);
-                // Wait for frontend to call respond_breakpoint (oneshot channel)
-                let rx = {
-                    let (tx, rx) = tokio::sync::oneshot::channel();
-                    let mut guard = self.breakpoint_respond_tx.lock().unwrap();
-                    *guard = Some(tx);
-                    rx
-                };
-                let _ = rx.await;
+                let decision = self
+                    .breakpoint_coordinator
+                    .pause(BreakpointHit {
+                        id: String::new(),
+                        rule_id,
+                        phase: BreakpointPhase::Request,
+                        message: BreakpointMessage {
+                            method: method_str.clone(),
+                            url: uri_str.clone(),
+                            status: None,
+                            headers: header_map_to_values(&headers),
+                            body: None,
+                        },
+                    })
+                    .await;
+                match decision {
+                    BreakpointDecision::Forward => {}
+                    BreakpointDecision::ReplaceAndForward { message } => {
+                        method = message.method.parse().map_err(|error| {
+                            ProxyError::FailedToGenerateUpstreamRequest(format!(
+                                "Invalid breakpoint method: {error}"
+                            ))
+                        })?;
+                        uri = message.url.parse().map_err(|error| {
+                            ProxyError::FailedToGenerateUpstreamRequest(format!(
+                                "Invalid breakpoint URL: {error}"
+                            ))
+                        })?;
+                        headers = values_to_header_map(&message.headers);
+                        breakpoint_body = message.body.map(String::into_bytes);
+                        method_str = method.to_string();
+                        uri_str = uri.to_string();
+                    }
+                    BreakpointDecision::Abort => {
+                        return Response::builder()
+                            .status(StatusCode::FORBIDDEN)
+                            .body(ResponseBody::from_string(
+                                "Request aborted by breakpoint".to_string(),
+                            ))
+                            .map_err(|error| {
+                                ProxyError::FailedToGenerateUpstreamRequest(error.to_string())
+                            });
+                    }
+                }
             }
         }
 
@@ -406,6 +431,9 @@ impl HttpMessageHandler {
         } else {
             (None, RequestBody::incoming(req.into_body()))
         };
+        if breakpoint_body.is_some() {
+            body_data = breakpoint_body;
+        }
 
         if let Some(ref body_data) = body_data {
             let content_type = traffic_record.request.content_type.as_deref();
@@ -415,7 +443,6 @@ impl HttpMessageHandler {
         }
 
         // === REWRITE REQUEST ===
-        let mut headers = headers.clone();
         {
             let engine = self.rewrite_engine.lock().unwrap();
             let matched = engine.find_matching(&method_str, &uri_str);
@@ -533,31 +560,59 @@ impl HttpMessageHandler {
             }
         }
 
-        // Capture the final response after rewrite processing so the inspector
-        // shows exactly what was sent back to the client.
-        let mut response = self.process_response(response, traffic_record).await?;
-
         // === BREAKPOINT RESPONSE ===
-        {
-            let should_break = {
-                let engine = self.breakpoint_engine.lock().unwrap();
-                engine
-                    .should_break(&method_str, &uri_str, BreakpointPhase::Response)
-                    .is_some()
+        let rule_id = {
+            let engine = self.breakpoint_engine.lock().unwrap();
+            engine
+                .should_break(&method_str, &uri_str, BreakpointPhase::Response)
+                .map(|rule| rule.id.clone())
+        };
+        if let Some(rule_id) = rule_id {
+            traffic_record.add_tag("breakpoint-response".to_string());
+            debug!("Breakpoint hit for response: {} {}", method_str, uri_str);
+            let (parts, body) = response.into_parts();
+            let body = Self::collect_response_body(body).await?;
+            let original = BreakpointMessage {
+                method: method_str.clone(),
+                url: uri_str.clone(),
+                status: Some(parts.status.as_u16()),
+                headers: header_map_to_values(&parts.headers),
+                body: Some(String::from_utf8_lossy(&body).into_owned()),
             };
-            if should_break {
-                traffic_record.add_tag("breakpoint-response".to_string());
-                debug!("Breakpoint hit for response: {} {}", method_str, uri_str);
-                // Wait for frontend to call respond_breakpoint (oneshot channel)
-                let rx = {
-                    let (tx, rx) = tokio::sync::oneshot::channel();
-                    let mut guard = self.breakpoint_respond_tx.lock().unwrap();
-                    *guard = Some(tx);
-                    rx
-                };
-                let _ = rx.await;
+            let decision = self
+                .breakpoint_coordinator
+                .pause(BreakpointHit {
+                    id: String::new(),
+                    rule_id,
+                    phase: BreakpointPhase::Response,
+                    message: original.clone(),
+                })
+                .await;
+            let message = match decision {
+                BreakpointDecision::Forward => original,
+                BreakpointDecision::ReplaceAndForward { message } => message,
+                BreakpointDecision::Abort => BreakpointMessage {
+                    status: Some(StatusCode::BAD_GATEWAY.as_u16()),
+                    body: Some("Response aborted by breakpoint".to_string()),
+                    headers: HashMap::new(),
+                    ..original
+                },
+            };
+            let status = StatusCode::from_u16(message.status.unwrap_or(StatusCode::OK.as_u16()))
+                .map_err(|error| ProxyError::FailedToGenerateUpstreamRequest(error.to_string()))?;
+            let mut builder = Response::builder().status(status);
+            for (name, value) in values_to_header_map(&message.headers).iter() {
+                builder = builder.header(name, value);
             }
+            response = builder
+                .body(ResponseBody::from_bytes(Bytes::from(
+                    message.body.unwrap_or_default(),
+                )))
+                .map_err(|error| ProxyError::FailedToGenerateUpstreamRequest(error.to_string()))?;
         }
+
+        // Capture after rewrite and breakpoint edits so the inspector matches the client response.
+        let mut response = self.process_response(response, traffic_record).await?;
 
         response.headers_mut().insert(
             http::header::SERVER,
@@ -742,6 +797,34 @@ fn is_hop_by_hop_header(name: &str) -> bool {
     )
 }
 
+fn header_map_to_values(headers: &http::HeaderMap) -> HashMap<String, Vec<String>> {
+    let mut values: HashMap<String, Vec<String>> = HashMap::new();
+    for (name, value) in headers {
+        if let Ok(value) = value.to_str() {
+            values
+                .entry(name.as_str().to_string())
+                .or_default()
+                .push(value.to_string());
+        }
+    }
+    values
+}
+
+fn values_to_header_map(values: &HashMap<String, Vec<String>>) -> http::HeaderMap {
+    let mut headers = http::HeaderMap::new();
+    for (name, entries) in values {
+        let Ok(name) = name.parse::<http::header::HeaderName>() else {
+            continue;
+        };
+        for entry in entries {
+            if let Ok(value) = http::HeaderValue::from_str(entry) {
+                headers.append(name.clone(), value);
+            }
+        }
+    }
+    headers
+}
+
 pub struct HttpMessageHandlerBuilder {
     config: Option<Arc<ProxyConfig>>,
     forwarder: Option<Arc<HttpsForwarder>>,
@@ -863,7 +946,9 @@ impl HttpMessageHandlerBuilder {
             traffic_sender,
             cert_cache: self.cert_cache,
             breakpoint_engine: Arc::new(std::sync::Mutex::new(breakpoint)),
-            breakpoint_respond_tx: Arc::new(std::sync::Mutex::new(None)),
+            breakpoint_coordinator: Arc::new(BreakpointCoordinator::new(
+                std::time::Duration::from_secs(60),
+            )),
             rewrite_engine: Arc::new(std::sync::Mutex::new(rewrite)),
             throttle_engine,
             dns_engine: Arc::new(std::sync::Mutex::new(DnsSpoofEngine::load())),

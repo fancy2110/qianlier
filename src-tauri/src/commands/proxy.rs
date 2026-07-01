@@ -28,10 +28,15 @@ pub async fn get_proxy_status(state: State<'_, AppState>) -> Result<String, Stri
 }
 
 #[tauri::command]
-pub async fn breakpoint_respond(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn breakpoint_respond(
+    state: State<'_, AppState>,
+    id: String,
+    decision: ::proxy::breakpoint::BreakpointDecision,
+) -> Result<(), String> {
     let service = state.service.lock().await;
-    service.respond_breakpoint();
-    Ok(())
+    service
+        .respond_breakpoint(&id, decision)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

@@ -11,6 +11,11 @@ pub(crate) trait NetAgent: Send + Sync {
 
     fn name(&self) -> &'static str;
 
-    /// Resume the currently paused breakpoint. Default: no-op (not all agents support breakpoints).
-    fn respond_breakpoint(&self) {}
+    fn respond_breakpoint(
+        &self,
+        _id: &str,
+        _decision: proxy::breakpoint::BreakpointDecision,
+    ) -> Result<()> {
+        anyhow::bail!("This capture agent does not support breakpoints")
+    }
 }

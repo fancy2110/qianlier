@@ -217,12 +217,22 @@ impl ProxyRuntime {
 
     pub fn shutdown(&self) {
         info!("Shutting down proxy runtime...");
+        self.server.cancel_breakpoints();
         self.cancel_token.cancel();
     }
 
-    /// Resume the currently paused breakpoint.
-    pub fn respond_breakpoint(&self) {
-        self.server.respond_breakpoint();
+    pub fn subscribe_breakpoints(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<breakpoint::BreakpointHit> {
+        self.server.subscribe_breakpoints()
+    }
+
+    pub fn respond_breakpoint(
+        &self,
+        id: &str,
+        decision: breakpoint::BreakpointDecision,
+    ) -> anyhow::Result<()> {
+        self.server.respond_breakpoint(id, decision)
     }
 }
 

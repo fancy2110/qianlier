@@ -9,6 +9,7 @@
   import PcapPanel from '$lib/components/pcap/PcapPanel.svelte';
   import VpnPanel from '$lib/components/vpn/VpnPanel.svelte';
   import SettingsPage from '$lib/components/SettingsPage.svelte';
+  import BreakpointDialog from '$lib/components/BreakpointDialog.svelte';
 
   type Mode = 'proxy' | 'pcap' | 'vpn';
   let mode: Mode = $state('proxy');
@@ -41,4 +42,5 @@
   {#if showSettings}
     <SettingsPage onclose={() => showSettings = false} />
   {/if}
+  <BreakpointDialog />
 </div>
