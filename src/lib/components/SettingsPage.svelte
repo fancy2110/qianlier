@@ -1,7 +1,7 @@
 <script lang="ts">
   import { settingsStore } from '$lib/stores/settingsStore';
-  import { invoke } from '@tauri-apps/api/core';
-  import type { BreakpointRule, DaoSettings, MapRule, RewriteAction, RewriteRule } from '$lib/types/settings';
+  import { invoke, isTauri } from '@tauri-apps/api/core';
+  import type { BreakpointRule, DaoSettings, MapRule, RewriteAction, RewriteRule, SystemProxyStatus } from '$lib/types/settings';
   import { onMount, onDestroy } from 'svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -38,6 +38,39 @@
   // ─── Installation Guide ───
   let showInstallGuide = $state(false);
   let expandedPlatform = $state('');
+  let systemProxy = $state<SystemProxyStatus>({ services: [] });
+  let selectedNetworkService = $state('');
+  let systemProxyError = $state('');
+
+  async function loadSystemProxy() {
+    if (!isTauri()) return;
+    try {
+      systemProxy = await invoke<SystemProxyStatus>('get_system_proxy_status');
+      selectedNetworkService ||= systemProxy.services[0] ?? '';
+      systemProxyError = '';
+    } catch (error) {
+      systemProxyError = String(error);
+    }
+  }
+
+  async function enableSystemProxy() {
+    if (!selectedNetworkService) return;
+    try {
+      systemProxy = await invoke<SystemProxyStatus>('enable_system_proxy', { service: selectedNetworkService });
+      systemProxyError = '';
+    } catch (error) {
+      systemProxyError = String(error);
+    }
+  }
+
+  async function restoreSystemProxy() {
+    try {
+      await invoke('disable_system_proxy');
+      await loadSystemProxy();
+    } catch (error) {
+      systemProxyError = String(error);
+    }
+  }
 
   function toggleGuide() {
     showInstallGuide = !showInstallGuide;
@@ -122,6 +155,7 @@
 
   onMount(() => {
     settingsStore.getState().loadSettings();
+    loadSystemProxy();
   });
 </script>
 
@@ -175,6 +209,20 @@
         {:else if activeSection === 'security'}
           <h3 class="settings-heading">SSL / Security</h3>
           <label class="setting-row"><strong>SSL/TLS MITM</strong><input type="checkbox" checked={settings.ssl_proxying_enabled} onchange={(e) => update('ssl_proxying_enabled', (e.target as HTMLInputElement).checked)} /></label>
+          <div class="setting-row">
+            <strong>macOS System Proxy</strong>
+            {#if systemProxy.managed}
+              <button class="btn btn-sm" onclick={restoreSystemProxy}>Restore {systemProxy.managed.service}</button>
+            {:else}
+              <span class="setting-inline-control">
+                <select class="field" aria-label="Network service" bind:value={selectedNetworkService} disabled={systemProxy.services.length === 0}>
+                  {#each systemProxy.services as service}<option value={service}>{service}</option>{/each}
+                </select>
+                <button class="btn btn-sm" disabled={!selectedNetworkService} onclick={enableSystemProxy}>Enable</button>
+              </span>
+            {/if}
+          </div>
+          {#if systemProxyError}<div class="settings-notice error" role="alert">{systemProxyError}</div>{/if}
           <div class="setting-row">
             <strong>CA Certificate</strong>
             <button class="btn btn-sm primary" onclick={downloadCert}>Download CA Certificate</button>

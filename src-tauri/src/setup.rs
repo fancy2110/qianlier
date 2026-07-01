@@ -32,7 +32,20 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let dropped_traffic = service.dropped_traffic();
 
     // 5. 创建 AppState
-    let app_state = AppState::new(traffic_store, service, dao_settings, traffic_tx.clone());
+    let mut system_proxy = crate::service::system_proxy::SystemProxyManager::new();
+    if let Err(error) = system_proxy.recover_after_unclean_exit() {
+        tracing::warn!(
+            "Failed to recover system proxy from an unclean exit: {}",
+            error
+        );
+    }
+    let app_state = AppState::new(
+        traffic_store,
+        service,
+        dao_settings,
+        traffic_tx.clone(),
+        system_proxy,
+    );
     let traffic_store = app_state.traffic_store.clone();
 
     // 6. 注册全局状态

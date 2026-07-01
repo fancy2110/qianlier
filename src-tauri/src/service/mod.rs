@@ -16,6 +16,7 @@ pub mod capture_source;
 pub(crate) mod device;
 pub(crate) mod pcap;
 pub(crate) mod proxy;
+pub(crate) mod system_proxy;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ServiceStatus {

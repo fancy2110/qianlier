@@ -20,6 +20,10 @@ When `full_persistence` is enabled:
 
 PCAP and VPN records are not persisted by this store.
 
+## System Proxy Recovery
+
+While Qianlier manages a selected macOS network service, the original Web and Secure Web Proxy values and the values applied by Qianlier are stored in `system_proxy_recovery.json`. Stop, normal process exit, and the next launch after an unclean exit attempt restoration. Restoration proceeds only when the current values still equal Qianlier's applied values; external changes produce a visible conflict instead of being overwritten. PAC and SOCKS settings are never modified.
+
 ## Contract
 
 - Changing the setting updates both `DaoSettings` and the live `TrafficStore`.

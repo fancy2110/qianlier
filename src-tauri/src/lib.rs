@@ -11,7 +11,7 @@ use tauri::menu::{MenuBuilder, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -161,10 +161,36 @@ pub fn run() {
             commands::vpn::start_vpn,
             commands::vpn::stop_vpn,
             commands::vpn::get_vpn_status,
+            commands::system_proxy::get_system_proxy_status,
+            commands::system_proxy::enable_system_proxy,
+            commands::system_proxy::disable_system_proxy,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .unwrap_or_else(|err| {
-            eprintln!("Fatal: failed to start Qianlier: {}", err);
+            eprintln!("Fatal: failed to build Qianlier: {}", err);
             std::process::exit(1);
         });
+
+    app.run(|app_handle, event| {
+        if matches!(
+            event,
+            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
+        ) {
+            if let Some(state) = app_handle.try_state::<crate::state::AppState>() {
+                match state.system_proxy.lock() {
+                    Ok(mut manager) => {
+                        if let Err(error) = manager.restore() {
+                            tracing::error!(
+                                "Failed to restore system proxy during exit: {}",
+                                error
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!("Failed to lock system proxy during exit: {}", error)
+                    }
+                }
+            }
+        }
+    });
 }

@@ -79,3 +79,21 @@ export interface DaoSettings {
 export interface SettingsUpdateResult {
   restart_required: boolean;
 }
+
+export interface ProxyEndpointState {
+  enabled: boolean;
+  server: string;
+  port: number;
+  authenticated: boolean;
+}
+
+export interface NetworkServiceProxyState {
+  service: string;
+  web: ProxyEndpointState;
+  secure_web: ProxyEndpointState;
+}
+
+export interface SystemProxyStatus {
+  services: string[];
+  managed?: NetworkServiceProxyState;
+}

@@ -13,6 +13,7 @@ This matrix governs which persisted `DaoSettings` fields may appear as editable 
 | Fields | Owner |
 |---|---|
 | `network_mode` | service mode selection; changes are rejected while active |
+| macOS system proxy service selection | `SystemProxyManager`; explicit enable and conflict-aware restore |
 
 ## Restart Required
 

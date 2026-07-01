@@ -33,6 +33,9 @@ This document defines the frontend/backend boundary for the active Tauri applica
 | `start_vpn` | none | error | `commands/vpn.rs` | Compatibility command that explicitly reports VPN capture as unsupported; VPN is currently a read-only monitor. |
 | `stop_vpn` | none | error | `commands/vpn.rs` | Compatibility command; there is no VPN capture agent to stop. |
 | `get_vpn_status` | none | `VpnStatus` | `commands/vpn.rs` | Read-only macOS system tunnel scan. It does not claim packet capture or measured throughput. |
+| `get_system_proxy_status` | none | `SystemProxyStatus` | `commands/system_proxy.rs` | Lists enabled macOS network services and the currently Qianlier-managed proxy state. |
+| `enable_system_proxy` | `{ service: string }` | `SystemProxyStatus` | `commands/system_proxy.rs` | Snapshots and sets Web/Secure Web Proxy for one explicitly selected service. |
+| `disable_system_proxy` | none | `()` | `commands/system_proxy.rs` | Conflict-checks and restores the saved proxy snapshot. |
 
 ## Events
 

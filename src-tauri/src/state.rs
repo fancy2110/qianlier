@@ -11,6 +11,7 @@ pub struct AppState {
     pub service: Arc<Mutex<Service>>,
     pub settings: Arc<Mutex<DaoSettings>>,
     pub traffic_tx: broadcast::Sender<TrafficRecord>,
+    pub system_proxy: Arc<std::sync::Mutex<crate::service::system_proxy::SystemProxyManager>>,
 }
 
 impl AppState {
@@ -19,12 +20,14 @@ impl AppState {
         service: Service,
         settings: DaoSettings,
         traffic_tx: broadcast::Sender<TrafficRecord>,
+        system_proxy: crate::service::system_proxy::SystemProxyManager,
     ) -> Self {
         Self {
             traffic_store: Arc::new(Mutex::new(traffic_store)),
             service: Arc::new(Mutex::new(service)),
             settings: Arc::new(Mutex::new(settings)),
             traffic_tx,
+            system_proxy: Arc::new(std::sync::Mutex::new(system_proxy)),
         }
     }
 }

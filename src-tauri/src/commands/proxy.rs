@@ -12,9 +12,13 @@ pub async fn start_proxy(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn stop_proxy(state: State<'_, AppState>) -> Result<(), String> {
-    let mut service = state.service.lock().await;
-    service.disconnect();
-    Ok(())
+    state.service.lock().await.disconnect();
+    state
+        .system_proxy
+        .lock()
+        .map_err(|error| error.to_string())?
+        .restore()
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
