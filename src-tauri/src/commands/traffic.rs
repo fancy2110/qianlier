@@ -31,6 +31,27 @@ pub async fn clear_traffic(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn update_traffic_notes(
+    state: State<'_, AppState>,
+    id: String,
+    notes: String,
+) -> Result<(), String> {
+    let storage = state.service.lock().await.proxy_storage();
+    if let Some(storage) = storage {
+        storage
+            .update_notes(&id, (!notes.is_empty()).then_some(notes.as_str()))
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    state
+        .traffic_store
+        .lock()
+        .await
+        .update_notes(&id, notes)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub async fn filter_traffic(
     state: State<'_, AppState>,
     filter: crate::model::traffic::TrafficFilter,

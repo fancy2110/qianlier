@@ -11,6 +11,10 @@ pub(crate) trait NetAgent: Send + Sync {
 
     fn name(&self) -> &'static str;
 
+    fn traffic_storage(&self) -> Option<std::sync::Arc<proxy::TrafficStorage>> {
+        None
+    }
+
     fn respond_breakpoint(
         &self,
         _id: &str,

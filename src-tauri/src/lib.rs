@@ -151,6 +151,7 @@ pub fn run() {
             commands::traffic::get_traffic_records,
             commands::traffic::get_traffic_detail,
             commands::traffic::clear_traffic,
+            commands::traffic::update_traffic_notes,
             commands::traffic::filter_traffic,
             commands::settings::get_settings,
             commands::settings::update_settings,

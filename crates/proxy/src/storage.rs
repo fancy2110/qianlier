@@ -11,6 +11,16 @@ pub struct TrafficStorage {
 }
 
 impl TrafficStorage {
+    pub async fn update_notes(&self, id: &str, notes: Option<&str>) -> ProxyResult<()> {
+        let connection = self.connection.lock().await;
+        connection
+            .execute(
+                "UPDATE traffic_records SET notes = ?1 WHERE id = ?2",
+                rusqlite::params![notes, id],
+            )
+            .map_err(|error| ProxyError::StorageError(error.to_string()))?;
+        Ok(())
+    }
     pub async fn new(config: StorageConfig) -> ProxyResult<Self> {
         let db_path = config.storage_path.join(crate::constants::STORAGE_DB_NAME);
         let connection = Self::open_connection(&db_path)?;
@@ -585,6 +595,22 @@ mod tests {
         assert_eq!(retrieved.id, id);
         assert_eq!(retrieved.request.method, "GET");
         assert_eq!(retrieved.request.host, Some("example.com".to_string()));
+    }
+
+    #[tokio::test]
+    async fn update_notes_round_trips_through_storage() {
+        let storage = create_test_storage().await;
+        let record = create_test_record();
+        let id = record.id.clone();
+        storage.save(&record).await.expect("save should succeed");
+
+        storage
+            .update_notes(&id, Some("Stored note"))
+            .await
+            .expect("update notes");
+
+        let restored = storage.get(&id).await.expect("get").expect("record");
+        assert_eq!(restored.metadata.notes.as_deref(), Some("Stored note"));
     }
 
     #[tokio::test]

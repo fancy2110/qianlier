@@ -113,6 +113,12 @@ impl Service {
         self.breakpoint_tx.subscribe()
     }
 
+    pub fn proxy_storage(&self) -> Option<Arc<::proxy::TrafficStorage>> {
+        self.agent
+            .as_ref()
+            .and_then(|agent| agent.traffic_storage())
+    }
+
     fn publish_status(&self, status: ServiceStatus) {
         if let Err(err) = self.status_tx.send(status) {
             debug!("No service status subscribers available: {}", err);

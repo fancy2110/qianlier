@@ -53,7 +53,9 @@
     if (saving || !selectedId) return;
     saving = true;
     try {
-      trafficStore.getState().setNote(selectedId, notes);
+      await trafficStore.getState().updateNote(selectedId, notes);
+      const proxyDetail = detail as ProxyTrafficDetail | null;
+      if (proxyDetail) proxyDetail.metadata.notes = notes || null;
       saved = true;
     } catch (e) {
       error = 'Failed to save: ' + String(e);

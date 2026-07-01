@@ -409,6 +409,13 @@ impl NetAgent for ProxyService {
         "Proxy"
     }
 
+    fn traffic_storage(&self) -> Option<Arc<proxy::TrafficStorage>> {
+        self.proxy_runtime
+            .lock()
+            .ok()
+            .and_then(|runtime| runtime.as_ref().map(|runtime| runtime.storage().clone()))
+    }
+
     fn respond_breakpoint(
         &self,
         id: &str,

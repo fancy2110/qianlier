@@ -87,7 +87,6 @@ interface TrafficStore {
     viewMode: ViewMode;
     treeData: TreeHostGroup[];
     unlisten: UnlistenFn | null;
-    notes: Record<string, string>;
 
     loadRecords: () => Promise<void>;
     loadMockData: () => void;
@@ -99,8 +98,7 @@ interface TrafficStore {
     setFilter: (filter: TrafficFilter) => void;
     setSearch: (query: string | undefined) => void;
     setViewMode: (mode: ViewMode) => void;
-    setNote: (id: string, note: string) => void;
-    getNote: (id: string) => string;
+    updateNote: (id: string, note: string) => Promise<void>;
     clearAll: () => Promise<void>;
     startListening: () => Promise<void>;
     addRecord: (record: TrafficRecord) => void;
@@ -213,7 +211,6 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
     viewMode: 'tree',
     treeData: buildTree(initialRecords),
     unlisten: null,
-    notes: {},
 
     loadRecords: async () => {
         if (!isTauri()) {
@@ -293,8 +290,10 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
 
     setViewMode: (mode) => set({ viewMode: mode }),
 
-    setNote: (id, note) => set((s) => ({ notes: { ...s.notes, [id]: note } })),
-    getNote: (id) => get().notes[id] || '',
+    updateNote: async (id, note) => {
+        if (!isTauri()) return;
+        await invoke('update_traffic_notes', { id, notes: note });
+    },
 
     clearAll: async () => {
         set({ records: [], filteredRecords: [], treeData: [], selectedId: null, diffIds: null });

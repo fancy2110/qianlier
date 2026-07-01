@@ -355,6 +355,22 @@ impl TrafficStore {
         })
     }
 
+    pub fn update_notes(&mut self, id: &str, notes: String) -> anyhow::Result<()> {
+        let record = self
+            .records
+            .iter_mut()
+            .find(|record| matches!(record.as_ref(), TrafficRecord::Proxy(proxy) if proxy.id == id))
+            .ok_or_else(|| anyhow::anyhow!("Proxy traffic record not found: {id}"))?;
+        let TrafficRecord::Proxy(proxy) = Arc::make_mut(record) else {
+            anyhow::bail!("Traffic notes are only supported for proxy records");
+        };
+        proxy.metadata.notes = (!notes.is_empty()).then_some(notes);
+        if self.full_persistence {
+            self.persist();
+        }
+        Ok(())
+    }
+
     pub fn clear(&mut self) {
         self.records.clear();
         if self.full_persistence {
@@ -550,5 +566,27 @@ mod tests {
             serialized["response"]["body"]["content"]["data"],
             r#"{"captured":true}"#,
         );
+    }
+
+    #[test]
+    fn traffic_notes_update_proxy_metadata_and_reject_missing_ids() {
+        let record = proxy_record("GET", "api.example.test", "/notes", 200, true);
+        let id = match record.as_ref() {
+            TrafficRecord::Proxy(record) => record.id.clone(),
+            _ => unreachable!(),
+        };
+        let mut store = TrafficStore::new_with_persistence(false);
+        store.add_traffic_record(record.as_ref().clone());
+
+        store
+            .update_notes(&id, "Investigate caching".to_string())
+            .expect("save notes");
+
+        let notes = store
+            .get_by_id(&id)
+            .and_then(|record| record.as_proxy())
+            .and_then(|record| record.metadata.notes.as_deref());
+        assert_eq!(notes, Some("Investigate caching"));
+        assert!(store.update_notes("missing", "note".to_string()).is_err());
     }
 }

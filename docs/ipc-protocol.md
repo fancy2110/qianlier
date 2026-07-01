@@ -23,6 +23,7 @@ This document defines the frontend/backend boundary for the active Tauri applica
 | `get_traffic_records` | none | `TrafficRecord[]` | `commands/traffic.rs` | Reads persisted/in-memory traffic summaries. |
 | `get_traffic_detail` | `{ id: string }` | `TrafficRecord | null` | `commands/traffic.rs` | Currently proxy-id oriented. |
 | `clear_traffic` | none | `()` | `commands/traffic.rs` | Clears records and selection. |
+| `update_traffic_notes` | `{ id: string, notes: string }` | `()` | `commands/traffic.rs` | Updates active SQLite when available, then the in-memory record and full-persistence store. Rejects missing/non-proxy IDs. |
 | `filter_traffic` | `TrafficFilter` | `TrafficRecord[]` | `commands/traffic.rs` | Applies the request filter to the current in-memory records. |
 | `get_settings` | none | `DaoSettings` | `commands/settings.rs` | Loads current in-memory settings. |
 | `update_settings` | `{ newSettings: DaoSettings }` | `{ restart_required: boolean }` | `commands/settings.rs` | Saves settings, syncs runtime persistence mode, and reports when an active proxy must restart before runtime fields take effect. |
@@ -81,6 +82,6 @@ Until this is implemented, command callers must still display or store the retur
 
 ## Known Protocol Gaps
 
-- `copy_curl`, `export_har`, and `update_traffic_notes` are called by some frontend components but are not registered Tauri commands yet.
+- `copy_curl` and `export_har` are called by some frontend components but are not registered Tauri commands yet.
 - `get_proxy_status` should return typed `ServiceStatus` instead of a formatted debug string.
 - Dropped event counts exist in Rust service state but need a stable frontend event or command query.
