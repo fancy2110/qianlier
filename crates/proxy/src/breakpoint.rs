@@ -1,4 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Duration;
+use tokio::sync::{broadcast, oneshot};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BreakpointRule {
@@ -39,9 +43,97 @@ impl BreakpointRule {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BreakpointPhase {
+    #[serde(alias = "Request")]
     Request,
+    #[serde(alias = "Response")]
     Response,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreakpointMessage {
+    pub method: String,
+    pub url: String,
+    pub status: Option<u16>,
+    pub headers: HashMap<String, Vec<String>>,
+    pub body: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreakpointHit {
+    pub id: String,
+    pub rule_id: String,
+    pub phase: BreakpointPhase,
+    pub message: BreakpointMessage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum BreakpointDecision {
+    Forward,
+    ReplaceAndForward { message: BreakpointMessage },
+    Abort,
+}
+
+pub struct BreakpointCoordinator {
+    hit_tx: broadcast::Sender<BreakpointHit>,
+    pending: Mutex<HashMap<String, oneshot::Sender<BreakpointDecision>>>,
+    timeout: Duration,
+}
+
+impl BreakpointCoordinator {
+    pub fn new(timeout: Duration) -> Self {
+        let (hit_tx, _) = broadcast::channel(64);
+        Self {
+            hit_tx,
+            pending: Mutex::new(HashMap::new()),
+            timeout,
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<BreakpointHit> {
+        self.hit_tx.subscribe()
+    }
+
+    pub async fn pause(&self, mut hit: BreakpointHit) -> BreakpointDecision {
+        hit.id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.insert(hit.id.clone(), tx);
+        } else {
+            return BreakpointDecision::Abort;
+        }
+        let _ = self.hit_tx.send(hit.clone());
+        let result = tokio::time::timeout(self.timeout, rx).await;
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.remove(&hit.id);
+        }
+        match result {
+            Ok(Ok(decision)) => decision,
+            _ => BreakpointDecision::Abort,
+        }
+    }
+
+    pub fn respond(&self, id: &str, decision: BreakpointDecision) -> anyhow::Result<()> {
+        let sender = self
+            .pending
+            .lock()
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?
+            .remove(id)
+            .ok_or_else(|| anyhow::anyhow!("Breakpoint hit is stale or already resolved: {id}"))?;
+        sender
+            .send(decision)
+            .map_err(|_| anyhow::anyhow!("Breakpoint waiter is no longer active: {id}"))
+    }
+
+    pub fn cancel_all(&self) {
+        if let Ok(mut pending) = self.pending.lock() {
+            for (_, sender) in pending.drain() {
+                let _ = sender.send(BreakpointDecision::Abort);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -137,5 +229,53 @@ mod tests {
                 .should_break("GET", "/other", BreakpointPhase::Request)
                 .is_none()
         );
+    }
+
+    fn hit() -> BreakpointHit {
+        BreakpointHit {
+            id: String::new(),
+            rule_id: "rule-1".to_string(),
+            phase: BreakpointPhase::Request,
+            message: BreakpointMessage {
+                method: "GET".to_string(),
+                url: "/api".to_string(),
+                status: None,
+                headers: HashMap::new(),
+                body: None,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn coordinator_routes_decisions_by_hit_id_and_rejects_stale_responses() {
+        let coordinator = std::sync::Arc::new(BreakpointCoordinator::new(Duration::from_secs(1)));
+        let mut hits = coordinator.subscribe();
+        let waiting = {
+            let coordinator = coordinator.clone();
+            tokio::spawn(async move { coordinator.pause(hit()).await })
+        };
+        let emitted = hits.recv().await.expect("hit event");
+        coordinator
+            .respond(&emitted.id, BreakpointDecision::Forward)
+            .expect("respond");
+        assert_eq!(waiting.await.expect("waiter"), BreakpointDecision::Forward);
+        assert!(
+            coordinator
+                .respond(&emitted.id, BreakpointDecision::Forward)
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn coordinator_cancels_pending_hits() {
+        let coordinator = std::sync::Arc::new(BreakpointCoordinator::new(Duration::from_secs(1)));
+        let mut hits = coordinator.subscribe();
+        let waiting = {
+            let coordinator = coordinator.clone();
+            tokio::spawn(async move { coordinator.pause(hit()).await })
+        };
+        hits.recv().await.expect("hit event");
+        coordinator.cancel_all();
+        assert_eq!(waiting.await.expect("waiter"), BreakpointDecision::Abort);
     }
 }

@@ -6,6 +6,7 @@
     import ContextMenu from "./ContextMenu.svelte";
 
     let records = $state(trafficStore.getState().records);
+    let filteredRecords = $state(trafficStore.getState().filteredRecords);
     let selectedId = $state(trafficStore.getState().selectedId);
     let diffIds = $state(trafficStore.getState().diffIds);
     let treeData = $state(trafficStore.getState().treeData);
@@ -25,6 +26,7 @@
     // Subscribe to zustand store changes
     const unsub = trafficStore.subscribe((s) => {
         records = s.records;
+        filteredRecords = s.filteredRecords;
         selectedId = s.selectedId;
         diffIds = s.diffIds;
         viewMode = s.viewMode;
@@ -103,13 +105,13 @@
         </div>
     {/if}
 
-    <div class="session-columns" aria-hidden="true">
-        <span>Resource</span>
-        <span>Status</span>
-    </div>
-
     <div class="records">
-        {#if viewMode === "tree"}
+        {#if filteredRecords.length === 0}
+            <div class="session-empty">
+                <strong>{records.length === 0 ? 'No sessions' : 'No matches'}</strong>
+                <span>{records.length === 0 ? 'Captured requests will appear here.' : 'Adjust the host or status filter.'}</span>
+            </div>
+        {:else if viewMode === "tree"}
             {#each treeData as group (group.host)}
                 {@const totalCount =
                     group.opGroups.reduce((s, og) => s + og.records.length, 0) +
@@ -173,7 +175,7 @@
                 </section>
             {/each}
         {:else}
-            {#each records as record (record.id)}
+            {#each filteredRecords as record (record.id)}
                 <SessionItem
                     {record}
                     selected={record.id === selectedId}
@@ -207,6 +209,24 @@
     .session-list :global(.records) {
         min-width: 0;
         flex: 1;
+    }
+    .session-empty {
+        height: 100%;
+        min-height: 120px;
+        display: grid;
+        place-content: center;
+        gap: 4px;
+        padding: 12px;
+        color: var(--text-dim);
+        text-align: center;
+    }
+    .session-empty strong {
+        color: var(--text-muted);
+        font-size: 11px;
+        font-weight: 650;
+    }
+    .session-empty span {
+        font-size: 10px;
     }
     .diff-bar {
         display: flex;

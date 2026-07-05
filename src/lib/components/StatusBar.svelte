@@ -82,7 +82,7 @@
   </div>
   <div class="statusbar-right">
     {#if dropped > 0}
-      <span class="status warn">⚠ {dropped} dropped</span>
+      <span class="status warn" role="status">Dropped: {dropped}</span>
     {/if}
     <span class="statusbar-transfer">↑ {upStr} ↓ {downStr}</span>
   </div>

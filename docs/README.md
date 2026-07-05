@@ -9,6 +9,7 @@ This directory contains current product documentation. Code and tests win when a
 | [Architecture](architecture.md) | application architecture | module, dependency, or runtime flow changes |
 | [IPC Protocol](ipc-protocol.md) | frontend/backend contract | command, event, DTO, or error changes |
 | [Persistence Policy](persistence-policy.md) | session data lifecycle | storage format, retention, or privacy changes |
+| [Settings Capability Matrix](settings-capabilities.md) | settings truthfulness | setting visibility or runtime ownership changes |
 | [HTTPS MITM Design](https-mitm-design.md) | proxy/TLS behavior | CONNECT, certificate, TLS, or body capture changes |
 
 ## Operations

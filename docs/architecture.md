@@ -17,6 +17,12 @@ Svelte components
   -> frontend stores
 ```
 
+## Android Tunnel Validation
+
+The Android demo is a separate mobile runtime, not a fourth desktop capture mode. The Tauri/Svelte shell calls `tauri-plugin-tunnel`, whose Kotlin implementation requests `VpnService` permission and owns the foreground service and TUN file descriptor. The current validation service reads and classifies IPv4/IPv6 packets but intentionally does not forward them; normal networking is restored when capture stops.
+
+Desktop-only proxy, PCAP, tray, menu, and system-proxy modules are excluded from mobile compilation. A production data path must add a bounded encrypted transport and desktop gateway before the Android service may claim forwarding or inspection.
+
 ## Frontend
 
 - `src/App.svelte` owns the shell layout and switches mode panels.
@@ -26,6 +32,7 @@ Svelte components
   - `vpn/` for VPN status dashboards.
 - `src/lib/stores/` contains Zustand vanilla stores. Components may call store actions through `store.getState().action()`, but reactive reads must use `$state` plus `store.subscribe(...)` and release subscriptions with `onDestroy`.
 - `src/lib/types/` mirrors command payloads and backend DTOs.
+- JSON response bodies use a dedicated structured-view adapter. Parsing, node/depth validation, and key/value search run in `jsonStructure.worker.ts`; the Svelte tree consumes JSON Pointer paths, renders large containers in 100-item pages, and retains Pretty/Raw/Hex as independent fallback views. Structure mode is disabled for truncated or over-2 MiB bodies.
 
 ## Backend
 
@@ -36,6 +43,9 @@ Svelte components
   - `Service` tracks active mode, status, active agent, relay task, traffic sender, and dropped event count.
   - `NetAgent` is the backend capture abstraction.
   - `pcap` and `proxy` implement capture agents; VPN status inspection is exposed through dedicated commands.
+  - `ProxyLaunchConfig::try_from(&DaoSettings)` is the single mapping point for active proxy connection, capacity, body-capture, timeout, TLS mode, storage, and policy settings.
+  - Rewrite, Breakpoint, Map, Throttle, and No-Cache are converted into one immutable `ProxyPolicyConfig` snapshot when the proxy starts. The active handler does not load same-named rules from independent files; changes require a proxy restart.
+  - Breakpoint hits are coordinated by unique IDs. Pending decisions are isolated per request, expire after 60 seconds, and are aborted when the proxy runtime shuts down.
 - `src-tauri/src/model/traffic.rs` owns traffic DTOs, filtering, bounded session storage, and optional full-detail persistence.
 - `src-tauri/src/settings.rs` owns `DaoSettings` load/save.
 
@@ -45,14 +55,14 @@ The Rust workspace contains only the active desktop app and its dependency closu
 
 ## Security Boundary
 
-The webview is not trusted with direct system access. Tauri commands are the only frontend-to-backend API. The app uses `src-tauri/capabilities/main.json` to bind the main window to explicit core permissions. Shell plugin permissions are not granted because the active frontend does not call shell APIs.
+The webview is not trusted with unrestricted system access. Tauri commands are the primary frontend-to-backend API, while narrowly scoped plugins provide explicit native capabilities. The app uses `src-tauri/capabilities/main.json` to bind the main window to core window permissions and clipboard text writes used by session copy actions. Shell plugin permissions are not granted because the active frontend does not call shell APIs.
 
 Production CSP is configured in `src-tauri/tauri.conf.json`. If future UI work needs external assets or WebSocket dev endpoints, update CSP deliberately and document the reason.
 
 ## Data Flow
 
 1. The user starts a mode through `serviceStore.start()`.
-2. The store invokes `start_proxy`, `start_capture`, or `start_vpn`.
+2. The store invokes `start_proxy` or the PCAP panel invokes `start_capture`; VPN mode polls read-only system tunnel status.
 3. The command calls `Service::connect`.
 4. `Service` creates the mode-specific `NetAgent`, starts it, and relays agent traffic into the shared traffic broadcast channel.
 5. Frontend stores listen for Tauri events and append records to Zustand state.
@@ -68,6 +78,5 @@ Production CSP is configured in `src-tauri/tauri.conf.json`. If future UI work n
 
 ## Known Gaps
 
-- Frontend dropped-event display is not yet wired to the Rust counter.
-- Some frontend actions (`copy_curl`, `export_har`, `update_traffic_notes`) still need registered command contracts or UI gating.
-- VPN mode reports native interface state but does not provide a packet-producing `NetAgent`.
+- Some frontend actions (`copy_curl`, `export_har`) still need registered command contracts or UI gating.
+- VPN is intentionally a read-only system tunnel monitor. Compatibility start/stop commands return an explicit unsupported error and never publish `Running`.

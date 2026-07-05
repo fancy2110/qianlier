@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { onDestroy, onMount } from 'svelte';
   import { trafficStore } from '$lib/stores/trafficStore';
-  import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+  import { copyText } from '$lib/services/clipboard';
+  import { buildRecordCurl, buildRecordUrl } from '$lib/services/trafficRecordActions';
   import type { TrafficRecord } from '$lib/types/traffic';
 
   let { record, x, y, onclose }: {
@@ -10,31 +12,38 @@
     onclose: () => void;
   } = $props();
 
-  function buildUrl(rec: TrafficRecord): string {
-    const scheme = rec.tlsEnabled ? 'https' : 'http';
-    const host = rec.host || 'localhost';
-    const path = rec.path || '/';
-    return `${scheme}://${host}${path}`;
-  }
+  let menuElement: HTMLDivElement;
+  let feedback = $state('');
+  let feedbackIsError = $state(false);
+  let busy = $state(false);
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function buildCurl(rec: TrafficRecord): string {
-    const url = buildUrl(rec);
-    const method = rec.method || 'GET';
-    return `curl -X ${method} '${url}'`;
-  }
+  const menuWidth = 224;
+  const menuHeight = 266;
+  let adjustedX = $derived(Math.max(8, Math.min(x, (typeof window !== 'undefined' ? window.innerWidth : 1920) - menuWidth - 8)));
+  let adjustedY = $derived(Math.max(8, Math.min(y, (typeof window !== 'undefined' ? window.innerHeight : 1080) - menuHeight - 8)));
 
-  async function copyUrl() {
+  onMount(() => {
+    menuElement.querySelector<HTMLButtonElement>('.context-item')?.focus();
+  });
+
+  onDestroy(() => {
+    if (closeTimer) clearTimeout(closeTimer);
+  });
+
+  async function copyValue(value: string, label: string) {
+    busy = true;
+    feedback = '';
     try {
-      await writeText(buildUrl(record));
-    } catch { /* ignore */ }
-    onclose();
-  }
-
-  async function copyCurl() {
-    try {
-      await writeText(buildCurl(record));
-    } catch { /* ignore */ }
-    onclose();
+      await copyText(value);
+      feedback = `${label} copied`;
+      feedbackIsError = false;
+      closeTimer = setTimeout(onclose, 550);
+    } catch (error) {
+      feedback = `Copy failed: ${String(error)}`;
+      feedbackIsError = true;
+      busy = false;
+    }
   }
 
   function focusHost() {
@@ -42,72 +51,102 @@
     onclose();
   }
 
-  async function exportHar() {
+  function exportHar() {
     try {
-      const url = `${record.tlsEnabled ? 'https' : 'http'}://${record.host || ''}${record.path || '/'}`;
       const har = {
         log: {
           version: '1.2',
           creator: { name: 'Qianlier', version: '0.0.1' },
           entries: [{
             startedDateTime: new Date().toISOString(),
-            request: { method: record.method || 'GET', url, bodySize: record.responseSize || 0 },
-            response: { status: record.statusCode || 200, bodySize: record.responseSize || 0 },
+            request: { method: record.method || 'GET', url: buildRecordUrl(record), bodySize: 0 },
+            response: { status: record.statusCode || 0, bodySize: record.responseSize || 0 },
             time: record.durationMs || 0,
-          }]
-        }
+          }],
+        },
       };
-      const blob = new Blob([JSON.stringify(har, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `${record.host || 'record'}-${Date.now()}.har`;
-      a.click();
-      URL.revokeObjectURL(a.href);
-    } catch (e) {
-      console.warn('Failed to export HAR:', e);
-    }
-    onclose();
-  }
-
-  function handleKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
+      const blobUrl = URL.createObjectURL(new Blob([JSON.stringify(har, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = `${record.host || 'record'}-${Date.now()}.har`;
+      link.click();
+      URL.revokeObjectURL(blobUrl);
       onclose();
+    } catch (error) {
+      feedback = `Export failed: ${String(error)}`;
+      feedbackIsError = true;
     }
   }
 
-  function handleBackdropClick(e: MouseEvent) {
-    if (e.target === e.currentTarget) {
+  function handleKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
       onclose();
+      return;
     }
+
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const items = Array.from(menuElement.querySelectorAll<HTMLButtonElement>('.context-item:not(:disabled)'));
+    if (!items.length) return;
+    event.preventDefault();
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? items.length - 1
+        : event.key === 'ArrowDown'
+          ? (current + 1 + items.length) % items.length
+          : (current - 1 + items.length) % items.length;
+    items[next]?.focus();
   }
 
-  // Adjust position to keep menu within viewport
-  let adjustedX = $derived(Math.min(x, (typeof window !== 'undefined' ? window.innerWidth : 1920) - 200));
-  let adjustedY = $derived(Math.min(y, (typeof window !== 'undefined' ? window.innerHeight : 1080) - 180));
+  function handleBackdropClick(event: MouseEvent) {
+    if (event.target === event.currentTarget) onclose();
+  }
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="context-menu-backdrop" onclick={handleBackdropClick} onkeydown={undefined}>
-  <div class="context-menu" style="left:{adjustedX}px; top:{adjustedY}px;" role="menu">
-    <button class="context-item" role="menuitem" onclick={copyUrl}>
-      <span class="context-icon">🔗</span>
-      Copy URL
-    </button>
-    <button class="context-item" role="menuitem" onclick={copyCurl}>
-      <span class="context-icon">📋</span>
-      Copy cURL
-    </button>
-    <button class="context-item" role="menuitem" onclick={focusHost}>
-      <span class="context-icon">🔍</span>
-      Focus Host
-    </button>
+  <div
+    bind:this={menuElement}
+    class="context-menu"
+    style="left:{adjustedX}px; top:{adjustedY}px;"
+    role="menu"
+    aria-label="Session actions"
+  >
+    <header class="context-heading">
+      <strong>{record.host || 'Session'}</strong>
+      <span>{record.path || '/'}</span>
+    </header>
+
+    <div class="context-group" aria-label="Copy actions">
+      <button class="context-item" role="menuitem" disabled={busy} onclick={() => copyValue(buildRecordUrl(record), 'URL')}>
+        <span class="context-icon" aria-hidden="true">⧉</span>
+        <span class="context-label"><strong>Copy URL</strong><small>Full request address</small></span>
+      </button>
+      <button class="context-item" role="menuitem" disabled={busy} onclick={() => copyValue(buildRecordCurl(record), 'cURL')}>
+        <span class="context-icon context-code" aria-hidden="true">›_</span>
+        <span class="context-label"><strong>Copy cURL</strong><small>Command line request</small></span>
+      </button>
+    </div>
+
     <div class="context-divider"></div>
-    <button class="context-item" role="menuitem" onclick={exportHar}>
-      <span class="context-icon">📦</span>
-      Export HAR
-    </button>
+
+    <div class="context-group" aria-label="Session actions">
+      <button class="context-item" role="menuitem" disabled={busy} onclick={focusHost}>
+        <span class="context-icon" aria-hidden="true">◎</span>
+        <span class="context-label"><strong>Focus Host</strong><small>Filter this domain</small></span>
+      </button>
+      <button class="context-item" role="menuitem" disabled={busy} onclick={exportHar}>
+        <span class="context-icon" aria-hidden="true">↓</span>
+        <span class="context-label"><strong>Export HAR</strong><small>Save this session</small></span>
+      </button>
+    </div>
+
+    {#if feedback}
+      <div class="context-feedback" class:error={feedbackIsError} role="status">{feedback}</div>
+    {/if}
   </div>
 </div>
 
@@ -116,52 +155,155 @@
     position: fixed;
     inset: 0;
     z-index: 50;
-    border: none;
+    padding: 0;
+    border: 0;
     background: transparent;
     cursor: default;
-    padding: 0;
   }
 
   .context-menu {
     position: fixed;
     z-index: 51;
-    min-width: 180px;
-    padding: 4px;
+    width: 224px;
+    padding: 6px;
     border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--panel-raised);
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--panel-raised) 94%, transparent);
+    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.24);
+    backdrop-filter: blur(16px);
+  }
+
+  .context-heading {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 8px 8px;
+  }
+
+  .context-heading strong,
+  .context-heading span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .context-heading strong {
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .context-heading span {
+    color: var(--text-dim);
+    font-family: var(--mono);
+    font-size: 9px;
+  }
+
+  .context-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
 
   .context-item {
     width: 100%;
+    min-height: 42px;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 7px 10px;
-    border: none;
-    border-radius: 4px;
+    gap: 9px;
+    padding: 5px 7px;
+    border: 0;
+    border-radius: 5px;
     background: transparent;
     color: var(--text);
-    font-size: 12px;
     text-align: left;
-    cursor: pointer;
-    white-space: nowrap;
+    cursor: default;
+    transition: background 0.1s ease, color 0.1s ease;
   }
 
-  .context-item:hover {
-    background: var(--panel-soft);
+  .context-item:hover,
+  .context-item:focus-visible {
+    outline: 0;
+    background: var(--blue);
+    color: white;
+  }
+
+  .context-item:disabled {
+    opacity: 0.65;
   }
 
   .context-icon {
-    width: 18px;
-    text-align: center;
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    background: var(--panel-soft);
+    color: var(--text-muted);
+    font-family: var(--mono);
     font-size: 13px;
+    font-weight: 650;
+  }
+
+  .context-code {
+    font-size: 10px;
+  }
+
+  .context-item:hover .context-icon,
+  .context-item:focus-visible .context-icon {
+    background: rgba(255, 255, 255, 0.18);
+    color: white;
+  }
+
+  .context-label {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .context-label strong,
+  .context-label small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .context-label strong {
+    font-size: 11px;
+    font-weight: 650;
+  }
+
+  .context-label small {
+    color: var(--text-dim);
+    font-size: 9px;
+  }
+
+  .context-item:hover small,
+  .context-item:focus-visible small {
+    color: rgba(255, 255, 255, 0.72);
   }
 
   .context-divider {
     height: 1px;
-    margin: 4px 6px;
-    background: var(--border);
+    margin: 5px 7px;
+    background: var(--border-soft);
+  }
+
+  .context-feedback {
+    margin: 5px 2px 1px;
+    padding: 6px 8px;
+    border-radius: 4px;
+    background: rgba(54, 211, 153, 0.1);
+    color: var(--green);
+    font-size: 10px;
+  }
+
+  .context-feedback.error {
+    background: rgba(255, 90, 101, 0.1);
+    color: var(--red);
   }
 </style>

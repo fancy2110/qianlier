@@ -79,6 +79,7 @@ function extractGraphQLOperation(raw: any): string | undefined {
 
 interface TrafficStore {
     records: TrafficRecord[];
+    filteredRecords: TrafficRecord[];
     selectedId: string | null;
     /** Two IDs selected for diff comparison */
     diffIds: [string, string] | null;
@@ -86,7 +87,6 @@ interface TrafficStore {
     viewMode: ViewMode;
     treeData: TreeHostGroup[];
     unlisten: UnlistenFn | null;
-    notes: Record<string, string>;
 
     loadRecords: () => Promise<void>;
     loadMockData: () => void;
@@ -98,8 +98,7 @@ interface TrafficStore {
     setFilter: (filter: TrafficFilter) => void;
     setSearch: (query: string | undefined) => void;
     setViewMode: (mode: ViewMode) => void;
-    setNote: (id: string, note: string) => void;
-    getNote: (id: string) => string;
+    updateNote: (id: string, note: string) => Promise<void>;
     clearAll: () => Promise<void>;
     startListening: () => Promise<void>;
     addRecord: (record: TrafficRecord) => void;
@@ -132,6 +131,22 @@ function buildTree(records: TrafficRecord[]): TreeHostGroup[] {
     });
 }
 
+function filterRecords(records: TrafficRecord[], filter: TrafficFilter): TrafficRecord[] {
+    const query = filter.search?.toLowerCase();
+    return records.filter((record) => {
+        if (filter.statusFilter) {
+            const family = Math.floor(filter.statusFilter / 100);
+            if (!record.statusCode || Math.floor(record.statusCode / 100) !== family) return false;
+        }
+        if (filter.tlsFilter && !record.tlsEnabled) return false;
+        if (query) {
+            const fields = [record.method, record.path, record.host, record.statusCode?.toString()];
+            if (!fields.some((value) => value?.toLowerCase().includes(query))) return false;
+        }
+        return true;
+    });
+}
+
 // ─── Mock data for dev fallback ───
 function createMockRecords(): TrafficRecord[] {
     return [
@@ -159,6 +174,7 @@ function mapRecords(raws: any[]): TrafficRecord[] {
                 type: 'Proxy' as const,
                 method: r.request?.method || '',
                 path: r.request?.path || '',
+                url: r.request?.uri || '',
                 host: r.request?.host || r.metadata?.host || '',
                 statusCode: r.response?.status_code,
                 tlsEnabled: r.metadata?.tls_enabled || false,
@@ -179,19 +195,22 @@ function mapRecords(raws: any[]): TrafficRecord[] {
             title: raw.destination || raw.protocol || 'Unknown',
             protocol: raw.protocol || '',
             sourceType: (r.type === 'vpn' || r.type === 'Vpn') ? 'vpn' : 'pcap',
+            raw,
         };
     });
 }
 
+const initialRecords = createMockRecords();
+
 export const trafficStore = createStore<TrafficStore>((set, get) => ({
-    records: createMockRecords(),
+    records: initialRecords,
+    filteredRecords: initialRecords,
     selectedId: '1',
     diffIds: null,
     filter: {},
     viewMode: 'tree',
-    treeData: buildTree(createMockRecords()),
+    treeData: buildTree(initialRecords),
     unlisten: null,
-    notes: {},
 
     loadRecords: async () => {
         if (!isTauri()) {
@@ -201,9 +220,11 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
         try {
             const raws: any[] = await invoke('get_traffic_records');
             const records = mapRecords(raws);
+            const filteredRecords = filterRecords(records, get().filter);
             set((state) => ({
                 records,
-                treeData: buildTree(records),
+                filteredRecords,
+                treeData: buildTree(filteredRecords),
                 selectedId: records.some((record) => record.id === state.selectedId)
                     ? state.selectedId
                     : records[0]?.id ?? null,
@@ -211,13 +232,15 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
         } catch (e) {
             console.warn('Failed to load records from backend, using mock data:', e);
             const records = createMockRecords();
-            set({ records, treeData: buildTree(records) });
+            const filteredRecords = filterRecords(records, get().filter);
+            set({ records, filteredRecords, treeData: buildTree(filteredRecords) });
         }
     },
 
     loadMockData: () => {
         const records = createMockRecords();
-        set({ records, treeData: buildTree(records), selectedId: '1' });
+        const filteredRecords = filterRecords(records, get().filter);
+        set({ records, filteredRecords, treeData: buildTree(filteredRecords), selectedId: '1' });
     },
 
     selectRecord: (id) => set({ selectedId: id }),
@@ -249,27 +272,9 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
     },
 
     setFilter: (filter) => {
-        set({ filter });
         const { records } = get();
-        let filtered = records;
-        if (filter.statusFilter) {
-            const family = Math.floor(filter.statusFilter / 100);
-            filtered = filtered.filter(r => r.statusCode && Math.floor(r.statusCode / 100) === family);
-        }
-        if (filter.tlsFilter) {
-            filtered = filtered.filter(r => r.tlsEnabled);
-        }
-        if (filter.search) {
-            const q = filter.search.toLowerCase();
-            filtered = filtered.filter(r => {
-                const method = (r.method || '').toLowerCase();
-                const path = (r.path || '').toLowerCase();
-                const host = (r.host || '').toLowerCase();
-                const status = r.statusCode?.toString() || '';
-                return method.includes(q) || path.includes(q) || host.includes(q) || status.includes(q);
-            });
-        }
-        set({ treeData: buildTree(filtered) });
+        const filteredRecords = filterRecords(records, filter);
+        set({ filter, filteredRecords, treeData: buildTree(filteredRecords) });
     },
 
     setSearch: (query) => {
@@ -285,11 +290,13 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
 
     setViewMode: (mode) => set({ viewMode: mode }),
 
-    setNote: (id, note) => set((s) => ({ notes: { ...s.notes, [id]: note } })),
-    getNote: (id) => get().notes[id] || '',
+    updateNote: async (id, note) => {
+        if (!isTauri()) return;
+        await invoke('update_traffic_notes', { id, notes: note });
+    },
 
     clearAll: async () => {
-        set({ records: [], treeData: [], selectedId: null, diffIds: null });
+        set({ records: [], filteredRecords: [], treeData: [], selectedId: null, diffIds: null });
         try {
             await invoke('clear_traffic');
         } catch (e) {
@@ -298,9 +305,10 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
     },
 
     addRecord: (record) => {
-        const { records } = get();
+        const { records, filter } = get();
         const updated = [record, ...records];
-        set({ records: updated, treeData: buildTree(updated) });
+        const filteredRecords = filterRecords(updated, filter);
+        set({ records: updated, filteredRecords, treeData: buildTree(filteredRecords) });
     },
 
     startListening: async () => {

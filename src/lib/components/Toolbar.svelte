@@ -8,7 +8,7 @@
   const modes: { key: NetworkMode; label: string; endpoint: string }[] = [
     { key: 'proxy', label: 'Proxy', endpoint: '127.0.0.1:8080' },
     { key: 'pcap', label: 'PCAP', endpoint: 'en0 · live capture' },
-    { key: 'vpn', label: 'VPN', endpoint: 'utun6 · system tunnel' },
+    { key: 'vpn', label: 'VPN', endpoint: 'System tunnels · monitor' },
   ];
 
   let currentMode = $state<NetworkMode>(serviceStore.getState().currentMode);
@@ -66,6 +66,7 @@
     <span class="status-endpoint">{endpoint}</span>
   </div>
   <div class="toolbar-spacer"></div>
+  {#if currentMode !== 'vpn'}
   <div class="toolbar-actions">
     <button
       class="btn"
@@ -84,4 +85,5 @@
       {actionLabel}
     </button>
   </div>
+  {/if}
 </div>

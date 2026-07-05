@@ -3,6 +3,11 @@ use crate::settings::NetworkMode;
 use crate::state::AppState;
 use tauri::State;
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SettingsUpdateResult {
+    pub restart_required: bool,
+}
+
 #[tauri::command]
 pub async fn get_settings(state: State<'_, AppState>) -> Result<DaoSettings, String> {
     let s = state.settings.lock().await;
@@ -13,8 +18,9 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<DaoSettings, Str
 pub async fn update_settings(
     state: State<'_, AppState>,
     new_settings: DaoSettings,
-) -> Result<(), String> {
+) -> Result<SettingsUpdateResult, String> {
     let full_persistence = new_settings.full_persistence;
+    let saved_settings = new_settings.clone();
 
     {
         let mut settings = state.settings.lock().await;
@@ -24,12 +30,19 @@ pub async fn update_settings(
 
     let mut traffic_store = state.traffic_store.lock().await;
     traffic_store.set_full_persistence(full_persistence);
-    Ok(())
+    drop(traffic_store);
+
+    let restart_required = state
+        .service
+        .lock()
+        .await
+        .proxy_restart_required(&saved_settings);
+    Ok(SettingsUpdateResult { restart_required })
 }
 
 #[tauri::command]
 pub async fn set_network_mode(state: State<'_, AppState>, mode: NetworkMode) -> Result<(), String> {
-    let service_mode = crate::service::network_mode_from_settings(&mode);
+    let service_mode = mode;
     state
         .service
         .lock()

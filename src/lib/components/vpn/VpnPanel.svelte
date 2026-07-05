@@ -23,32 +23,19 @@
 </script>
 
 <div class="mode-panel scrollable">
+  <div class="mode-panel-toolbar vpn-monitor-toolbar">
+    <span class="eyebrow">System Tunnels</span>
+    <span class="count">{status?.interfaces.length ?? 0} detected</span>
+    <div class="toolbar-spacer"></div>
+    <button class="btn btn-sm" disabled={loading} onclick={() => vpnStore.getState().refresh()}>
+      {loading ? 'Refreshing…' : 'Refresh'}
+    </button>
+  </div>
   {#if loading && !status}
     <div class="empty">Loading VPN status…</div>
   {:else if error && !status}
     <div class="empty text-red">Error: {error}</div>
   {:else}
-    <!-- Speed Dashboard -->
-    <div class="metric-grid">
-      <div class="metric-card">
-        <div class="metric-value green">{status?.metrics.upload_speed.toFixed(1) ?? '0.0'}<span>MB/s</span></div>
-        <div class="metric-label">↑ Upload Speed</div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-value blue">{status?.metrics.download_speed.toFixed(1) ?? '0.0'}<span>MB/s</span></div>
-        <div class="metric-label">↓ Download Speed</div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-value cyan">{status?.metrics.active_connections ?? 0}</div>
-        <div class="metric-label">Active Connections</div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-value violet">{status?.metrics.total_data.toFixed(1) ?? '0.0'}<span>GB</span></div>
-        <div class="metric-label">Total Data</div>
-      </div>
-    </div>
-
-    <!-- Tunnel Cards -->
     {#if status?.interfaces && status.interfaces.length > 0}
       <div class="section-label">Tunnels</div>
       <div class="card-grid">
@@ -72,40 +59,8 @@
           </div>
         {/each}
       </div>
-    {/if}
-
-    <!-- Active Connections -->
-    {#if status?.connections && status.connections.length > 0}
-      <div class="section-label">Active Connections</div>
-      <div class="connection-list">
-        {#each status.connections as conn}
-          <div class="connection-row" class:warning={!!conn.tunnel.includes('⚠')}>
-            <span class="connection-source">{conn.source}</span>
-            <span class="connection-destination">{conn.destination}</span>
-            <span class="pill connection-protocol" class:success={conn.protocol === 'TCP'}>{conn.protocol}</span>
-            <span class="connection-transfer">{conn.transferred}</span>
-            <span class="connection-tunnel">{conn.tunnel.replace('⚠', '').trim()}</span>
-          </div>
-        {/each}
-      </div>
-    {:else if status?.interfaces && status.interfaces.length > 0 && status.interfaces[0].status === 'Active'}
-      <div class="section-label">Active Connections</div>
-      <div class="connection-list">
-        <div class="text-[var(--color-text-dim)] px-3 py-2 text-[11px]">Connection tracking requires active traffic through VPN tunnel.</div>
-      </div>
-    {/if}
-
-    <!-- DNS Resolution -->
-    {#if status?.dns && status.dns.length > 0}
-      <div class="section-label">DNS Resolution</div>
-      <div class="dns-grid">
-        {#each status.dns as entry}
-          <div class="dns-card" class:danger={entry.leaked}>
-            <div class="font-mono">{entry.domain} → {entry.resolved}</div>
-            <span>{entry.leaked ? 'Leaked via ' + entry.via : 'via ' + entry.via}</span>
-          </div>
-        {/each}
-      </div>
+    {:else}
+      <div class="empty vpn-empty">No active system VPN tunnels detected.</div>
     {/if}
   {/if}
 </div>

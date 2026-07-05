@@ -1,17 +1,41 @@
+#[cfg(desktop)]
 mod commands;
+#[cfg(desktop)]
 mod model;
+#[cfg(desktop)]
 mod service;
+#[cfg(desktop)]
 pub mod settings;
+#[cfg(desktop)]
 mod setup;
+#[cfg(desktop)]
 mod state;
 
+#[cfg(desktop)]
 use tauri::Emitter;
+#[cfg(desktop)]
 use tauri::Manager;
+#[cfg(desktop)]
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
+#[cfg(desktop)]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
+#[cfg(mobile)]
+#[tauri::mobile_entry_point]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_tunnel::init())
+        .run(tauri::generate_context!())
+        .unwrap_or_else(|err| {
+            eprintln!("Fatal: failed to build Qianlier mobile client: {err}");
+            std::process::exit(1);
+        });
+}
+
+#[cfg(desktop)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_tunnel::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -23,7 +47,9 @@ pub fn run() {
 
             // Set native window title
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_title("Qianlier — Traffic Inspector");
+                if let Err(e) = window.set_title("Qianlier — Traffic Inspector") {
+                    tracing::warn!("Failed to set window title: {}", e);
+                }
             }
 
             // ── System Tray ──
@@ -49,21 +75,29 @@ pub fn run() {
                     match id {
                         "show_hide" => {
                             if let Some(window) = app.get_webview_window("main") {
-                                let _ = if window.is_visible().unwrap_or(true) {
+                                if let Err(e) = if window.is_visible().unwrap_or(true) {
                                     window.hide()
                                 } else {
                                     window.show()
-                                };
+                                } {
+                                    tracing::warn!("Failed to toggle window visibility: {}", e);
+                                }
                             }
                         }
                         "tray_start" => {
-                            let _ = app.emit("tray-action", "start");
+                            if let Err(e) = app.emit("tray-action", "start") {
+                                tracing::debug!("Failed to emit tray-action: {}", e);
+                            }
                         }
                         "tray_stop" => {
-                            let _ = app.emit("tray-action", "stop");
+                            if let Err(e) = app.emit("tray-action", "stop") {
+                                tracing::debug!("Failed to emit tray-action: {}", e);
+                            }
                         }
                         "tray_settings" => {
-                            let _ = app.emit("tray-action", "settings");
+                            if let Err(e) = app.emit("tray-action", "settings") {
+                                tracing::debug!("Failed to emit tray-action: {}", e);
+                            }
                         }
                         "tray_quit" => {
                             app.exit(0);
@@ -79,8 +113,12 @@ pub fn run() {
                     } = event
                     {
                         if let Some(window) = tray.app_handle().get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
+                            if let Err(e) = window.show() {
+                                tracing::warn!("Failed to show window: {}", e);
+                            }
+                            if let Err(e) = window.set_focus() {
+                                tracing::warn!("Failed to focus window: {}", e);
+                            }
                         }
                     }
                 })
@@ -137,6 +175,7 @@ pub fn run() {
             commands::traffic::get_traffic_records,
             commands::traffic::get_traffic_detail,
             commands::traffic::clear_traffic,
+            commands::traffic::update_traffic_notes,
             commands::traffic::filter_traffic,
             commands::settings::get_settings,
             commands::settings::update_settings,
@@ -147,7 +186,36 @@ pub fn run() {
             commands::vpn::start_vpn,
             commands::vpn::stop_vpn,
             commands::vpn::get_vpn_status,
+            commands::system_proxy::get_system_proxy_status,
+            commands::system_proxy::enable_system_proxy,
+            commands::system_proxy::disable_system_proxy,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .unwrap_or_else(|err| {
+            eprintln!("Fatal: failed to build Qianlier: {}", err);
+            std::process::exit(1);
+        });
+
+    app.run(|app_handle, event| {
+        if matches!(
+            event,
+            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
+        ) {
+            if let Some(state) = app_handle.try_state::<crate::state::AppState>() {
+                match state.system_proxy.lock() {
+                    Ok(mut manager) => {
+                        if let Err(error) = manager.restore() {
+                            tracing::error!(
+                                "Failed to restore system proxy during exit: {}",
+                                error
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!("Failed to lock system proxy during exit: {}", error)
+                    }
+                }
+            }
+        }
+    });
 }

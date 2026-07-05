@@ -1,0 +1,44 @@
+import { isTauri } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+
+export type AppCommand = 'focus-search' | 'clear-search' | 'replay-selected' | 'clear-sessions' | 'escape';
+
+const listeners = new Map<AppCommand, Set<() => void>>();
+
+export function onAppCommand(command: AppCommand, listener: () => void): () => void {
+  const commandListeners = listeners.get(command) ?? new Set();
+  commandListeners.add(listener);
+  listeners.set(command, commandListeners);
+  return () => commandListeners.delete(listener);
+}
+
+export function isEditableTarget(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement
+    && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+}
+
+export function dispatchAppCommand(command: AppCommand, target: EventTarget | null = null) {
+  if (isEditableTarget(target) && ['replay-selected', 'clear-sessions'].includes(command)) return;
+  listeners.get(command)?.forEach((listener) => listener());
+}
+
+export async function startAppCommandBridge(): Promise<() => void> {
+  const keydown = (event: KeyboardEvent) => {
+    const commandModifier = event.metaKey || event.ctrlKey;
+    if (commandModifier && event.key.toLowerCase() === 'f') {
+      event.preventDefault();
+      dispatchAppCommand('focus-search');
+    } else if (event.key === 'Escape') {
+      dispatchAppCommand('escape', event.target);
+    }
+  };
+  window.addEventListener('keydown', keydown);
+  let unlisten: UnlistenFn | undefined;
+  if (isTauri()) {
+    unlisten = await listen<AppCommand>('app-command', (event) => dispatchAppCommand(event.payload, document.activeElement));
+  }
+  return () => {
+    window.removeEventListener('keydown', keydown);
+    unlisten?.();
+  };
+}

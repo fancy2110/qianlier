@@ -2,8 +2,6 @@ use anyhow::Result;
 use tokio::sync::broadcast;
 
 use crate::model::traffic::TrafficRecord;
-use crate::service::device::DeviceInfo;
-
 pub(crate) trait NetAgent: Send + Sync {
     fn start(&mut self) -> Result<()>;
 
@@ -13,8 +11,15 @@ pub(crate) trait NetAgent: Send + Sync {
 
     fn name(&self) -> &'static str;
 
-    fn set_target_device(&mut self, _device: Option<DeviceInfo>) {}
+    fn traffic_storage(&self) -> Option<std::sync::Arc<proxy::TrafficStorage>> {
+        None
+    }
 
-    /// Resume the currently paused breakpoint. Default: no-op (not all agents support breakpoints).
-    fn respond_breakpoint(&self) {}
+    fn respond_breakpoint(
+        &self,
+        _id: &str,
+        _decision: proxy::breakpoint::BreakpointDecision,
+    ) -> Result<()> {
+        anyhow::bail!("This capture agent does not support breakpoints")
+    }
 }

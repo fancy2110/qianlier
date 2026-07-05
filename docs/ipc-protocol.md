@@ -2,6 +2,10 @@
 
 This document defines the frontend/backend boundary for the active Tauri application.
 
+## Android Tunnel Plugin
+
+The mobile validation build exposes `plugin:tunnel|start`, `plugin:tunnel|stop`, and `plugin:tunnel|status`. Each returns `TunnelStatus` with lifecycle state, permission state, packet/byte counters, IP/protocol counters, latest packet endpoints, and an optional error. These commands control an Android foreground `VpnService`; they do not start the desktop proxy service and the demo does not forward captured packets.
+
 ## Command Rules
 
 - Commands live under `src-tauri/src/commands/`.
@@ -17,22 +21,26 @@ This document defines the frontend/backend boundary for the active Tauri applica
 | `start_proxy` | none | `()` | `commands/proxy.rs` | Starts current service mode using loaded settings. |
 | `stop_proxy` | none | `()` | `commands/proxy.rs` | Disconnects current service. |
 | `get_proxy_status` | none | `String` | `commands/proxy.rs` | Temporary debug shape; should become typed status DTO. |
-| `breakpoint_respond` | none | `()` | `commands/proxy.rs` | Placeholder until breakpoint state is modeled. |
+| `breakpoint_respond` | `{ id: string, decision: BreakpointDecision }` | `()` | `commands/proxy.rs` | Resolves exactly one pending hit; rejects stale or duplicate IDs. Decisions are `forward`, `replace_and_forward`, or `abort`. |
 | `copy_cert_to_downloads` | none | `String` | `commands/proxy.rs` | Returns a user-facing message. |
-| `replay_request` | `{ id: string }` | `TrafficRecord` | `commands/proxy.rs` | Adds replay result to `TrafficStore` and traffic broadcast. |
+| `replay_request` | `{ input: ReplayRequestInput }` | `TrafficRecord` | `commands/proxy.rs` | Replays source defaults or validated method/URL/header/body overrides and records `replay-source:<id>`. Sensitive headers are excluded unless explicitly enabled; Host, Content-Length, and Transfer-Encoding are always regenerated. |
 | `get_traffic_records` | none | `TrafficRecord[]` | `commands/traffic.rs` | Reads persisted/in-memory traffic summaries. |
 | `get_traffic_detail` | `{ id: string }` | `TrafficRecord | null` | `commands/traffic.rs` | Currently proxy-id oriented. |
 | `clear_traffic` | none | `()` | `commands/traffic.rs` | Clears records and selection. |
+| `update_traffic_notes` | `{ id: string, notes: string }` | `()` | `commands/traffic.rs` | Updates active SQLite when available, then the in-memory record and full-persistence store. Rejects missing/non-proxy IDs. |
 | `filter_traffic` | `TrafficFilter` | `TrafficRecord[]` | `commands/traffic.rs` | Applies the request filter to the current in-memory records. |
 | `get_settings` | none | `DaoSettings` | `commands/settings.rs` | Loads current in-memory settings. |
-| `update_settings` | `{ newSettings: DaoSettings }` | `()` | `commands/settings.rs` | Saves settings and syncs runtime persistence mode. |
+| `update_settings` | `{ newSettings: DaoSettings }` | `{ restart_required: boolean }` | `commands/settings.rs` | Saves settings, syncs runtime persistence mode, and reports when an active proxy must restart before runtime fields take effect. |
 | `set_network_mode` | `{ mode: NetworkMode }` | `()` | `commands/settings.rs` | Rejects mode changes while a service is active, then updates runtime and persisted settings. |
-| `start_capture` | `{ device: string, filter?: string }` | `()` | `commands/pcap.rs` | Selects PCAP device then starts service. |
+| `start_capture` | `{ device: string, filter?: string \| null }` | `()` | `commands/pcap.rs` | Validates the device, applies the optional BPF expression, and starts live capture with a 65535-byte snaplen. Invalid devices and filters are returned as visible errors. |
 | `stop_capture` | none | `()` | `commands/pcap.rs` | Disconnects current service. |
 | `list_devices` | none | `{ name, description, addresses }[]` | `commands/pcap.rs` | Lists OS PCAP devices. |
-| `start_vpn` | none | `()` | `commands/vpn.rs` | Starts service in current mode. |
-| `stop_vpn` | none | `()` | `commands/vpn.rs` | Disconnects current service. |
-| `get_vpn_status` | none | `VpnStatus` | `commands/vpn.rs` | macOS-oriented VPN interface scan. |
+| `start_vpn` | none | error | `commands/vpn.rs` | Compatibility command that explicitly reports VPN capture as unsupported; VPN is currently a read-only monitor. |
+| `stop_vpn` | none | error | `commands/vpn.rs` | Compatibility command; there is no VPN capture agent to stop. |
+| `get_vpn_status` | none | `VpnStatus` | `commands/vpn.rs` | Read-only macOS system tunnel scan. It does not claim packet capture or measured throughput. |
+| `get_system_proxy_status` | none | `SystemProxyStatus` | `commands/system_proxy.rs` | Lists enabled macOS network services and the currently Qianlier-managed proxy state. |
+| `enable_system_proxy` | `{ service: string }` | `SystemProxyStatus` | `commands/system_proxy.rs` | Snapshots and sets Web/Secure Web Proxy for one explicitly selected service. |
+| `disable_system_proxy` | none | `()` | `commands/system_proxy.rs` | Conflict-checks and restores the saved proxy snapshot. |
 
 ## Events
 
@@ -40,7 +48,8 @@ This document defines the frontend/backend boundary for the active Tauri applica
 |---|---|---|---|---|
 | `traffic-record` | `TrafficRecord` | setup/service relay | `trafficStore.startListening()` | Active target pattern. |
 | `service-status-changed` | `ServiceStatus` | service status channel | `serviceStore.startListening()` | Active target pattern. |
-| `traffic-dropped` | `{ count: number }` | service relay | `serviceStore` / `StatusBar` | Planned. |
+| `traffic-dropped` | `{ count: number }` | shared service/Tauri relay telemetry | `serviceStore` / `StatusBar` | Active; cumulative per capture run and reset on start or mode change. |
+| `breakpoint-hit` | `BreakpointHit` | proxy breakpoint coordinator | `BreakpointDialog` | Includes unique hit/rule IDs, phase, and editable method, URL, status, headers, and body. |
 
 Event names should stay kebab-case and domain-prefixed when the domain is not obvious.
 
@@ -50,6 +59,16 @@ Event names should stay kebab-case and domain-prefixed when the domain is not ob
 - TypeScript interfaces in `src/lib/types/` are the frontend contract mirror.
 - New DTOs should be added to both Rust and TypeScript in the same task.
 - Avoid exposing raw engine types directly when the UI only needs summaries.
+
+### Policy Rules
+
+`DaoSettings` owns the canonical IPC and persistence shape for Rewrite, Breakpoint, and Map rules. Every rule has a stable `id`, editable `name`, `url_pattern`, optional HTTP `method`, and `enabled` state. Rewrite actions use an internally tagged `{ type: "snake_case", ...fields }` union; breakpoint phases are `request | response`; map types are `local | remote`. Proxy engine rule types remain internal and are populated through an explicit conversion layer.
+
+Policy edits are restart-required while a proxy is active. On startup, the backend converts all enabled rules plus Throttle and No-Cache settings into a single proxy-engine policy snapshot.
+
+### PCAP Records
+
+PCAP `RawTraffic` carries `raw_bytes`, `captured_length`, `truncated`, and ordered `ProtocolLayer[]`. Every layer and field uses byte `offset` and `length` into `raw_bytes`; the protocol tree and Hex selection must use that shared coordinate system. IPC bytes are capped at 16 KiB while `size` retains the original packet length. The first parser tier covers Ethernet, IPv4, IPv6, TCP, UDP, ICMP, and ICMPv6 and labels malformed or unknown packets without indexing beyond captured data.
 
 ## Error Shape
 
@@ -67,6 +86,6 @@ Until this is implemented, command callers must still display or store the retur
 
 ## Known Protocol Gaps
 
-- `copy_curl`, `export_har`, and `update_traffic_notes` are called by some frontend components but are not registered Tauri commands yet.
+- `copy_curl` and `export_har` are called by some frontend components but are not registered Tauri commands yet.
 - `get_proxy_status` should return typed `ServiceStatus` instead of a formatted debug string.
 - Dropped event counts exist in Rust service state but need a stable frontend event or command query.

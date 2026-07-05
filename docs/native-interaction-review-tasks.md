@@ -43,8 +43,8 @@ Official Tauri APIs reviewed:
 
 ## P1: Replace HTML-Only Features With Native Tauri Capabilities
 
-- [ ] Replace `navigator.clipboard` usage with Tauri Clipboard plugin.
-  - Current locations: `RecordHeader.svelte`, `ContextMenu.svelte`.
+- [x] Replace `navigator.clipboard` usage with Tauri Clipboard plugin.
+  - Implementation: shared clipboard service used by `RecordHeader.svelte` and `ContextMenu.svelte`; browser fallback is limited to web preview development.
   - Target: use native clipboard API with explicit capability permissions.
   - UX gain: consistent desktop clipboard behavior and better permission/error reporting.
   - Verify: Copy URL and Copy cURL work in packaged app and show success/failure feedback.
@@ -132,9 +132,10 @@ Official Tauri APIs reviewed:
   - Target: detect frontend `invoke(...)` calls missing from `tauri::generate_handler!`.
   - Verify: CI fails when a component calls an unregistered command.
 
-- [ ] Add frontend native capability inventory.
+- [x] Add frontend native capability inventory.
   - Target: document each Tauri plugin permission in `src-tauri/capabilities/main.json`.
-  - Verify: every plugin permission has a user-facing feature owner.
+  - Current inventory: core event/path/window permissions support application lifecycle and titlebar behavior; `clipboard-manager:allow-write-text` owns Copy URL and Copy cURL actions.
+  - Verify: every new plugin permission is added to the Security Boundary section in `docs/architecture.md` with a user-facing feature owner.
 
 - [x] Remove legacy GPUI/Vue implementation docs and generated review reports.
   - Target: avoid old docs competing with `docs/architecture.md` and `docs/ipc-protocol.md`.

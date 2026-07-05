@@ -16,9 +16,11 @@
   let notes = $state('');
   let saved = $state(false);
   let saving = $state(false);
+  let requestVersion = 0;
 
   $effect(() => {
     const id = selectedId;
+    const version = ++requestVersion;
     if (!id || record?.type !== 'Proxy') {
       detail = null;
       loading = false;
@@ -28,12 +30,17 @@
     loading = true;
     error = '';
     loadTrafficDetail(id)
-      .then(d => {
-        detail = d;
+      .then((data) => {
+        if (version !== requestVersion) return;
+        detail = data;
         loading = false;
-        notes = (d as ProxyTrafficDetail)?.metadata?.notes ?? '';
+        notes = (data as ProxyTrafficDetail)?.metadata?.notes ?? '';
       })
-      .catch(e => { error = String(e); loading = false; });
+      .catch((cause) => {
+        if (version !== requestVersion) return;
+        error = String(cause);
+        loading = false;
+      });
   });
 
   // Reset saved indicator when notes change
@@ -46,7 +53,9 @@
     if (saving || !selectedId) return;
     saving = true;
     try {
-      trafficStore.getState().setNote(selectedId, notes);
+      await trafficStore.getState().updateNote(selectedId, notes);
+      const proxyDetail = detail as ProxyTrafficDetail | null;
+      if (proxyDetail) proxyDetail.metadata.notes = notes || null;
       saved = true;
     } catch (e) {
       error = 'Failed to save: ' + String(e);
@@ -66,7 +75,7 @@
   <div class="notes-tab">
     <div class="notes-header">
       <div class="notes-info">
-        <span class="record-info">{record.method} {record.host}{record.path}</span>
+        <strong>Session Notes</strong>
         <span class="char-count">{charCount} characters</span>
       </div>
       <div class="notes-actions">
@@ -97,14 +106,17 @@
   .notes-tab {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--space-2);
     height: 100%;
+    min-height: 0;
+    padding: var(--space-3);
   }
   .notes-header {
+    min-height: 32px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--space-3);
     flex-wrap: wrap;
   }
   .notes-info {
@@ -113,13 +125,10 @@
     gap: 2px;
     min-width: 0;
   }
-  .record-info {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--text-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .notes-info strong {
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 750;
   }
   .char-count {
     font-size: 10px;
@@ -128,7 +137,7 @@
   .notes-actions {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--space-2);
     flex-shrink: 0;
   }
   .save-indicator {
@@ -136,7 +145,8 @@
     color: var(--green);
   }
   .save-btn {
-    padding: 5px 16px;
+    height: var(--control-default);
+    padding: 0 var(--space-3);
     border: 1px solid var(--blue);
     border-radius: var(--radius-sm);
     background: var(--blue);
@@ -155,15 +165,15 @@
   }
   .notes-area {
     flex: 1;
-    min-height: 200px;
-    padding: 12px;
+    min-height: 160px;
+    padding: var(--space-3);
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--panel-soft);
     color: var(--text);
     font-family: var(--mono);
     font-size: 12px;
-    line-height: 1.6;
+    line-height: 1.55;
     resize: none;
     outline: none;
   }

@@ -1,19 +1,35 @@
+export type RewriteAction =
+  | { type: 'set_header'; name: string; value: string }
+  | { type: 'remove_header'; name: string }
+  | { type: 'set_url'; url: string }
+  | { type: 'set_body'; body: string }
+  | { type: 'set_status'; code: number }
+  | { type: 'set_query'; key: string; value: string }
+  | { type: 'remove_query'; key: string };
+
 export interface RewriteRule {
-  pattern: string;
-  method: string;
-  action: string;
+  id: string;
+  name: string;
+  url_pattern: string;
+  method?: string;
+  actions: RewriteAction[];
   enabled: boolean;
 }
 
 export interface BreakpointRule {
-  pattern: string;
-  phase: string;
+  id: string;
+  name: string;
+  url_pattern: string;
+  method?: string;
+  phase: 'request' | 'response';
   enabled: boolean;
 }
 
 export interface MapRule {
-  pattern: string;
-  type: string;
+  id: string;
+  name: string;
+  url_pattern: string;
+  type: 'local' | 'remote';
   target: string;
   enabled: boolean;
 }
@@ -58,4 +74,26 @@ export interface DaoSettings {
   rewrite_rules: RewriteRule[];
   breakpoint_rules: BreakpointRule[];
   map_rules: MapRule[];
+}
+
+export interface SettingsUpdateResult {
+  restart_required: boolean;
+}
+
+export interface ProxyEndpointState {
+  enabled: boolean;
+  server: string;
+  port: number;
+  authenticated: boolean;
+}
+
+export interface NetworkServiceProxyState {
+  service: string;
+  web: ProxyEndpointState;
+  secure_web: ProxyEndpointState;
+}
+
+export interface SystemProxyStatus {
+  services: string[];
+  managed?: NetworkServiceProxyState;
 }

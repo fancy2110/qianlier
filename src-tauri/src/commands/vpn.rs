@@ -49,17 +49,13 @@ pub struct VpnStatus {
 }
 
 #[tauri::command]
-pub async fn start_vpn(state: State<'_, AppState>) -> Result<(), String> {
-    let mut service = state.service.lock().await;
-    let settings = state.settings.lock().await;
-    service.connect(&settings).map_err(|e| e.to_string())
+pub async fn start_vpn(_state: State<'_, AppState>) -> Result<(), String> {
+    Err("VPN is a read-only system tunnel monitor; packet capture is not implemented".to_string())
 }
 
 #[tauri::command]
-pub async fn stop_vpn(state: State<'_, AppState>) -> Result<(), String> {
-    let mut service = state.service.lock().await;
-    service.disconnect();
-    Ok(())
+pub async fn stop_vpn(_state: State<'_, AppState>) -> Result<(), String> {
+    Err("VPN monitor has no capture service to stop".to_string())
 }
 
 #[tauri::command]
@@ -80,12 +76,12 @@ pub async fn get_vpn_status(_state: State<'_, AppState>) -> Result<VpnStatus, St
                     if has_inet {
                         interfaces.push(VpnInterface {
                             name: iface.to_string(),
-                            protocol: "WireGuard".into(),
+                            protocol: "System Tunnel".into(),
                             status: "Active".into(),
-                            endpoint: "auto-detected".into(),
-                            encryption: "ChaCha20Poly1305".into(),
-                            handshake: "recent".into(),
-                            transfer: format!("{} MB ↑ / {} MB ↓", 0, 0),
+                            endpoint: "local interface".into(),
+                            encryption: "Managed by macOS".into(),
+                            handshake: "Detected".into(),
+                            transfer: "—".into(),
                             warning: None,
                         });
                     }
@@ -109,31 +105,17 @@ pub async fn get_vpn_status(_state: State<'_, AppState>) -> Result<VpnStatus, St
                 if !interfaces.iter().any(|i| i.name == name) {
                     interfaces.push(VpnInterface {
                         name: name.to_string(),
-                        protocol: "IKEv2/IPSec".into(),
+                        protocol: "System VPN".into(),
                         status: "Active".into(),
                         endpoint: "system".into(),
-                        encryption: "AES-256-GCM".into(),
-                        handshake: "established".into(),
+                        encryption: "Managed by macOS".into(),
+                        handshake: "Connected".into(),
                         transfer: "—".into(),
                         warning: None,
                     });
                 }
             }
         }
-    }
-
-    // If no VPN interfaces found, return empty
-    if interfaces.is_empty() {
-        interfaces.push(VpnInterface {
-            name: "No VPN detected".into(),
-            protocol: "—".into(),
-            status: "Idle".into(),
-            endpoint: "—".into(),
-            encryption: "—".into(),
-            handshake: "—".into(),
-            transfer: "—".into(),
-            warning: None,
-        });
     }
 
     Ok(VpnStatus {

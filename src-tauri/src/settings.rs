@@ -1,60 +1,96 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{error, info, warn};
 
-/// Network monitoring mode for Qianlier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NetworkMode {
-    Pcap,
-    Proxy,
-    Vpn,
-}
-
-impl std::fmt::Display for NetworkMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            NetworkMode::Pcap => write!(f, "pcap"),
-            NetworkMode::Proxy => write!(f, "proxy"),
-            NetworkMode::Vpn => write!(f, "vpn"),
-        }
-    }
-}
-
-impl NetworkMode {
-    pub fn label(&self) -> &'static str {
-        match self {
-            NetworkMode::Pcap => "Pcap",
-            NetworkMode::Proxy => "Proxy",
-            NetworkMode::Vpn => "Vpn",
-        }
-    }
-}
+pub use crate::model::traffic::NetworkMode;
 
 const DAO_SETTINGS_FILE: &str = "dao_settings.json";
 
+static RULE_ID_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn new_rule_id() -> String {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis());
+    let sequence = RULE_ID_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("rule-{timestamp}-{sequence}")
+}
+
+fn default_rule_name() -> String {
+    "Untitled rule".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RewriteAction {
+    SetHeader { name: String, value: String },
+    RemoveHeader { name: String },
+    SetUrl { url: String },
+    SetBody { body: String },
+    SetStatus { code: u16 },
+    SetQuery { key: String, value: String },
+    RemoveQuery { key: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RewriteRule {
-    pub pattern: String,
-    pub method: String,
-    pub action: String,
+    #[serde(default = "new_rule_id")]
+    pub id: String,
+    #[serde(default = "default_rule_name")]
+    pub name: String,
+    #[serde(alias = "pattern")]
+    pub url_pattern: String,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub actions: Vec<RewriteAction>,
     pub enabled: bool,
+    #[serde(default, rename = "action", skip_serializing)]
+    legacy_action: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BreakpointRule {
-    pub pattern: String,
-    pub phase: String,
+    #[serde(default = "new_rule_id")]
+    pub id: String,
+    #[serde(default = "default_rule_name")]
+    pub name: String,
+    #[serde(alias = "pattern")]
+    pub url_pattern: String,
+    #[serde(default)]
+    pub method: Option<String>,
+    pub phase: BreakpointPhase,
     pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakpointPhase {
+    Request,
+    Response,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MapRule {
-    pub pattern: String,
+    #[serde(default = "new_rule_id")]
+    pub id: String,
+    #[serde(default = "default_rule_name")]
+    pub name: String,
+    #[serde(alias = "pattern")]
+    pub url_pattern: String,
     #[serde(rename = "type")]
-    pub map_type: String,
+    pub map_type: MapType,
     pub target: String,
     pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapType {
+    Local,
+    Remote,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,16 +183,59 @@ impl Default for DaoSettings {
 }
 
 impl DaoSettings {
-    fn settings_path() -> PathBuf {
+    pub(crate) fn config_dir() -> PathBuf {
         let config_dir = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-        config_dir.join("qianlier").join(DAO_SETTINGS_FILE)
+        config_dir.join("qianlier")
+    }
+
+    fn settings_path() -> PathBuf {
+        Self::config_dir().join(DAO_SETTINGS_FILE)
+    }
+
+    pub(crate) fn proxy_runtime_fields_changed(&self, other: &Self) -> bool {
+        self.http_port != other.http_port
+            || self.https_port != other.https_port
+            || self.keepalive != other.keepalive
+            || self.max_clients != other.max_clients
+            || self.max_concurrent_streams != other.max_concurrent_streams
+            || self.proxy_idle_timeout_secs != other.proxy_idle_timeout_secs
+            || self.upstream_idle_timeout_secs != other.upstream_idle_timeout_secs
+            || self.sni_consistency != other.sni_consistency
+            || self.capture_body != other.capture_body
+            || self.max_body_capture_size != other.max_body_capture_size
+            || self.storage_enabled != other.storage_enabled
+            || self.storage_retention_days != other.storage_retention_days
+            || self.storage_max_records != other.storage_max_records
+            || self.full_persistence != other.full_persistence
+            || self.ssl_proxying_enabled != other.ssl_proxying_enabled
+            || self.breakpoints_enabled != other.breakpoints_enabled
+            || self.throttle_enabled != other.throttle_enabled
+            || self.throttle_profile != other.throttle_profile
+            || self.no_cache_enabled != other.no_cache_enabled
+            || self.rewrite_rules != other.rewrite_rules
+            || self.breakpoint_rules != other.breakpoint_rules
+            || self.map_rules != other.map_rules
+    }
+
+    fn migrate_legacy_rules(&mut self) {
+        for rule in &mut self.rewrite_rules {
+            if let Some(action) = rule.legacy_action.take() {
+                rule.name = format!("Migrated legacy action: {action}");
+                rule.enabled = false;
+                warn!(
+                    rule_id = %rule.id,
+                    "Disabled a legacy rewrite rule whose placeholder action had no executable semantics"
+                );
+            }
+        }
     }
 
     pub fn load_from_file() -> Self {
         let path = Self::settings_path();
         match std::fs::read_to_string(&path) {
             Ok(json) => match serde_json::from_str::<DaoSettings>(&json) {
-                Ok(settings) => {
+                Ok(mut settings) => {
+                    settings.migrate_legacy_rules();
                     info!("Loaded DaoSettings from {:?}", path);
                     settings
                 }
@@ -211,8 +290,71 @@ mod tests {
     fn test_serialization_roundtrip() {
         let mut settings = DaoSettings::default();
         settings.http_port = Some(9999);
+        settings.rewrite_rules.push(RewriteRule {
+            id: "rewrite-1".to_string(),
+            name: "Add request header".to_string(),
+            url_pattern: "https://example.com/*".to_string(),
+            method: Some("GET".to_string()),
+            actions: vec![RewriteAction::SetHeader {
+                name: "x-qianlier".to_string(),
+                value: "enabled".to_string(),
+            }],
+            enabled: true,
+            legacy_action: None,
+        });
+        settings.breakpoint_rules.push(BreakpointRule {
+            id: "breakpoint-1".to_string(),
+            name: "Inspect writes".to_string(),
+            url_pattern: "https://example.com/api/*".to_string(),
+            method: Some("POST".to_string()),
+            phase: BreakpointPhase::Request,
+            enabled: true,
+        });
+        settings.map_rules.push(MapRule {
+            id: "map-1".to_string(),
+            name: "Local fixture".to_string(),
+            url_pattern: "https://example.com/data".to_string(),
+            map_type: MapType::Local,
+            target: "/tmp/data.json".to_string(),
+            enabled: true,
+        });
         let json = serde_json::to_string(&settings).unwrap();
         let restored: DaoSettings = serde_json::from_str(&json).unwrap();
-        assert_eq!(restored.http_port, Some(9999));
+        assert_eq!(restored, settings);
+    }
+
+    #[test]
+    fn legacy_rules_are_preserved_and_unsafe_rewrite_is_disabled() {
+        let legacy = r#"{
+            "rewrite_rules": [{"pattern":"/api/*","method":"GET","action":"rewrite","enabled":true}],
+            "breakpoint_rules": [{"pattern":"/api/*","phase":"request","enabled":true}],
+            "map_rules": [{"pattern":"/api/*","type":"local","target":"/tmp/api.json","enabled":true}]
+        }"#;
+        let mut value = serde_json::to_value(DaoSettings::default()).unwrap();
+        let legacy_value: serde_json::Value = serde_json::from_str(legacy).unwrap();
+        for key in ["rewrite_rules", "breakpoint_rules", "map_rules"] {
+            value[key] = legacy_value[key].clone();
+        }
+
+        let mut settings: DaoSettings = serde_json::from_value(value).unwrap();
+        settings.migrate_legacy_rules();
+
+        assert_eq!(settings.rewrite_rules.len(), 1);
+        assert!(!settings.rewrite_rules[0].enabled);
+        assert!(settings.rewrite_rules[0].name.contains("rewrite"));
+        assert_eq!(settings.breakpoint_rules[0].url_pattern, "/api/*");
+        assert_eq!(settings.map_rules[0].map_type, MapType::Local);
+    }
+
+    #[test]
+    fn proxy_runtime_change_detection_includes_policy_fields() {
+        let current = DaoSettings::default();
+        let mut policy_change = current.clone();
+        policy_change.no_cache_enabled = true;
+        assert!(current.proxy_runtime_fields_changed(&policy_change));
+
+        let mut runtime_change = current.clone();
+        runtime_change.proxy_idle_timeout_secs += 1;
+        assert!(current.proxy_runtime_fields_changed(&runtime_change));
     }
 }

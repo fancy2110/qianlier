@@ -1,0 +1,34 @@
+# Settings Capability Matrix
+
+This matrix governs which persisted `DaoSettings` fields may appear as editable controls. A field is not user-facing until its behavior has an active runtime or persistence owner and a verification path.
+
+| State | Meaning |
+|---|---|
+| Active | Takes effect immediately through an explicit owner. |
+| Restart required | Persisted immediately and applied to the next proxy runtime snapshot. |
+| Planned | Retained for compatibility but hidden from Settings until implemented. |
+
+## Active
+
+| Fields | Owner |
+|---|---|
+| `network_mode` | service mode selection; changes are rejected while active |
+| macOS system proxy service selection | `SystemProxyManager`; explicit enable and conflict-aware restore |
+
+## Restart Required
+
+| Fields | Runtime owner |
+|---|---|
+| `http_port`, `https_port`, `keepalive`, `max_clients`, `max_concurrent_streams` | proxy connection and capacity config |
+| `proxy_idle_timeout_secs`, `upstream_idle_timeout_secs`, `sni_consistency` | proxy transport config |
+| `capture_body`, `max_body_capture_size` | handler capture config |
+| `storage_enabled`, `storage_retention_days`, `storage_max_records`, `full_persistence` | proxy traffic storage; `full_persistence` also updates the application store immediately |
+| `ssl_proxying_enabled` | CONNECT/MITM startup mode |
+| `rewrite_rules`, `breakpoints_enabled`, `breakpoint_rules`, `map_rules` | `ProxyPolicyConfig` engines |
+| `throttle_enabled`, `throttle_profile`, `no_cache_enabled` | `ProxyPolicyConfig` handler behavior |
+
+## Planned And Hidden
+
+The following compatibility fields are not editable because no active proxy path consumes them: `proxy_protocol`, URL/host allowlists and blocklists, `reverse_proxy_enabled`, `upstream_servers`, `load_balance_strategy`, `sticky_cookie_name`, `routing_rules`, health-check fields, static-file-server fields, `default_internet_proxy_enabled`, and `ssl_proxying_hosts`.
+
+When one of these capabilities is implemented, move it to the appropriate table in the same commit that adds runtime behavior and tests.

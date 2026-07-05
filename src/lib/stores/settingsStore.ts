@@ -1,12 +1,15 @@
 import { createStore } from 'zustand/vanilla';
 import { invoke } from '@tauri-apps/api/core';
-import type { DaoSettings } from '$lib/types/settings';
+import type { DaoSettings, SettingsUpdateResult } from '$lib/types/settings';
 
 interface SettingsStore {
   settings: DaoSettings;
   loading: boolean;
+  restartRequired: boolean;
+  error: string | null;
   loadSettings: () => Promise<void>;
   updateSettings: (partial: Partial<DaoSettings>) => Promise<void>;
+  clearRestartRequired: () => void;
 }
 
 const DEFAULTS: DaoSettings = {
@@ -99,15 +102,17 @@ function normalize(raw: any): DaoSettings {
 export const settingsStore = createStore<SettingsStore>((set, get) => ({
   settings: DEFAULTS,
   loading: false,
+  restartRequired: false,
+  error: null,
 
   loadSettings: async () => {
     set({ loading: true });
     try {
       const raw = await invoke('get_settings');
-      set({ settings: normalize(raw), loading: false });
+      set({ settings: normalize(raw), loading: false, restartRequired: false, error: null });
     } catch (e) {
       console.warn('Failed to load settings, using defaults:', e);
-      set({ loading: false });
+      set({ loading: false, error: String(e) });
     }
   },
 
@@ -115,14 +120,17 @@ export const settingsStore = createStore<SettingsStore>((set, get) => ({
     // Optimistic local update
     const current = get().settings;
     const updated = { ...current, ...partial };
-    set({ settings: updated });
+    set({ settings: updated, error: null });
 
     try {
-      await invoke('update_settings', { newSettings: updated });
+      const result = await invoke<SettingsUpdateResult>('update_settings', { newSettings: updated });
+      set({ restartRequired: result.restart_required, error: null });
     } catch (e) {
       console.error('Failed to save settings:', e);
       // Rollback on failure
-      set({ settings: current });
+      set({ settings: current, error: String(e) });
     }
   },
+
+  clearRestartRequired: () => set({ restartRequired: false }),
 }));

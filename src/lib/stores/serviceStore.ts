@@ -2,6 +2,7 @@ import { createStore } from 'zustand/vanilla';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { NetworkMode, ServiceStatus } from '$lib/types/traffic';
+import { settingsStore } from '$lib/stores/settingsStore';
 
 interface ServiceStore {
   isRunning: boolean;
@@ -9,9 +10,10 @@ interface ServiceStore {
   currentMode: NetworkMode;
   lastError: string | null;
   droppedCount: number;
-  unlisten: UnlistenFn | null;
+  unlisten: UnlistenFn[];
 
   start: () => Promise<void>;
+  startPcap: (device: string, filter?: string) => Promise<void>;
   stop: () => Promise<void>;
   setMode: (mode: NetworkMode) => Promise<void>;
   startListening: () => Promise<void>;
@@ -54,14 +56,32 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   currentMode: 'proxy',
   lastError: null,
   droppedCount: 0,
-  unlisten: null,
+  unlisten: [],
 
   start: async () => {
     try {
       const mode = get().currentMode;
-      const cmd = mode === 'proxy' ? 'start_proxy' : mode === 'pcap' ? 'start_capture' : 'start_vpn';
-      set({ status: 'Starting', lastError: null });
+      if (mode === 'pcap') {
+        throw new Error('Select a capture device in the PCAP panel');
+      }
+      if (mode === 'vpn') {
+        throw new Error('VPN is a read-only system tunnel monitor');
+      }
+      const cmd = 'start_proxy';
+      set({ status: 'Starting', lastError: null, droppedCount: 0 });
       await invoke(cmd);
+      set({ status: 'Running', isRunning: true, lastError: null });
+      settingsStore.getState().clearRestartRequired();
+    } catch (e) {
+      const msg = typeof e === 'string' ? e : String(e);
+      set({ status: 'Failed', lastError: msg, isRunning: false });
+    }
+  },
+
+  startPcap: async (device, filter) => {
+    set({ status: 'Starting', lastError: null, isRunning: false, droppedCount: 0 });
+    try {
+      await invoke('start_capture', { device, filter: filter || null });
       set({ status: 'Running', isRunning: true, lastError: null });
     } catch (e) {
       const msg = typeof e === 'string' ? e : String(e);
@@ -72,7 +92,10 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   stop: async () => {
     try {
       const mode = get().currentMode;
-      const cmd = mode === 'proxy' ? 'stop_proxy' : mode === 'pcap' ? 'stop_capture' : 'stop_vpn';
+      if (mode === 'vpn') {
+        throw new Error('VPN monitor has no capture service to stop');
+      }
+      const cmd = mode === 'proxy' ? 'stop_proxy' : 'stop_capture';
       set({ status: 'Stopping' });
       await invoke(cmd);
       set({ status: 'Idle', isRunning: false });
@@ -83,7 +106,7 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   },
 
   setMode: async (mode: NetworkMode) => {
-    set({ currentMode: mode });
+    set({ currentMode: mode, lastError: null, droppedCount: 0 });
     try {
       await invoke('set_network_mode', { mode });
     } catch (e) {
@@ -94,13 +117,16 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   startListening: async () => {
     if (!isTauri()) return;
     // Clean up any existing listener
-    const { unlisten: prev } = get();
-    if (prev) prev();
+    const { unlisten: previous } = get();
+    previous.forEach((stopListening) => stopListening());
 
-    const ul = await listen<unknown>('service-status-changed', (event) => {
+    const statusUnlisten = await listen<unknown>('service-status-changed', (event) => {
       set(applyStatusPayload(event.payload));
     });
+    const droppedUnlisten = await listen<{ count: number }>('traffic-dropped', (event) => {
+      set({ droppedCount: event.payload.count });
+    });
 
-    set({ unlisten: ul });
+    set({ unlisten: [statusUnlisten, droppedUnlisten] });
   },
 }));

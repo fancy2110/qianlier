@@ -13,11 +13,16 @@ Traffic details can contain credentials, personal data, and binary payloads. Qia
 When `full_persistence` is enabled:
 
 - Proxy records are written to `session_store.json` under the platform Qianlier config directory.
+- When traffic storage is also enabled, the active proxy engine writes its queryable `proxy_traffic.db` under the same config directory. Both stores are disabled for disk writes unless full persistence is enabled.
 - Each record retains its complete serialized request, response, timing, and metadata detail.
 - Writes occur when a record is added or the store is cleared.
 - Startup restores only records with complete detail, preventing summary-only sessions from opening an empty inspector.
 
 PCAP and VPN records are not persisted by this store.
+
+## System Proxy Recovery
+
+While Qianlier manages a selected macOS network service, the original Web and Secure Web Proxy values and the values applied by Qianlier are stored in `system_proxy_recovery.json`. Stop, normal process exit, and the next launch after an unclean exit attempt restoration. Restoration proceeds only when the current values still equal Qianlier's applied values; external changes produce a visible conflict instead of being overwritten. PAC and SOCKS settings are never modified.
 
 ## Contract
 
@@ -25,6 +30,8 @@ PCAP and VPN records are not persisted by this store.
 - Disabling persistence stops subsequent writes; it does not implicitly delete an existing file.
 - `clear_traffic` clears the persisted file when full persistence is active.
 - Changes to the record schema require a compatibility or migration decision and a test.
+- Rewrite, Breakpoint, and Map rules are persisted inside `dao_settings.json` using stable rule IDs and the canonical DTO documented in `ipc-protocol.md`.
+- Legacy rules using `pattern` are migrated to `url_pattern`. Legacy rewrite rules containing only the old placeholder `action` string are retained but disabled because that value did not describe an executable rewrite; users must review and replace the action before enabling them.
 
 ## Verification
 

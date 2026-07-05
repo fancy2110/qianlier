@@ -5,6 +5,25 @@ export interface RawTraffic {
   protocol: string;
   size: number;
   metadata: Record<string, string>;
+  raw_bytes: number[];
+  captured_length: number;
+  truncated: boolean;
+  layers: ProtocolLayer[];
+}
+
+export interface PacketField {
+  name: string;
+  value: string;
+  offset: number;
+  length: number;
+}
+
+export interface ProtocolLayer {
+  name: string;
+  summary: string;
+  offset: number;
+  length: number;
+  fields: PacketField[];
 }
 
 export interface TrafficRecord {
@@ -12,6 +31,7 @@ export interface TrafficRecord {
   type: 'Pcap' | 'Proxy' | 'Vpn';
   method?: string;
   path?: string;
+  url?: string;
   host?: string;
   statusCode?: number;
   tlsEnabled?: boolean;
@@ -60,6 +80,26 @@ export type ViewMode = 'tree' | 'list';
 export type NetworkMode = 'proxy' | 'pcap' | 'vpn';
 
 export type ServiceStatus = 'Idle' | 'Starting' | 'Running' | 'Stopping' | 'Failed';
+
+export interface BreakpointMessage {
+  method: string;
+  url: string;
+  status?: number;
+  headers: Record<string, string[]>;
+  body?: string;
+}
+
+export interface BreakpointHit {
+  id: string;
+  rule_id: string;
+  phase: 'request' | 'response';
+  message: BreakpointMessage;
+}
+
+export type BreakpointDecision =
+  | { action: 'forward' }
+  | { action: 'replace_and_forward'; message: BreakpointMessage }
+  | { action: 'abort' };
 
 // ─── Detail types (matches backend ProxyTrafficRecord) ───
 
