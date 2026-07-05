@@ -36,10 +36,19 @@ base64.workspace = true
 reqwest.workspace = true
 uuid.workspace = true
 
-# 引用内部 crates (仅纯逻辑 crate，无 gpui 依赖)
+# 引用内部 crates
 proxy = { path = "../crates/proxy" }
 paths = { path = "../crates/paths" }
 util = { path = "../crates/util" }
+
+# 隧道网关依赖
+tunnel-gateway = { path = "../crates/tunnel-gateway" }
+tunnel-core = { path = "../crates/tunnel-core" }
+tokio-rustls = "0.26"
+rustls = "0.23"
+rustls-pemfile = "2"
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
+tokio-util = "0.7"
 
 [lints]
 workspace = true

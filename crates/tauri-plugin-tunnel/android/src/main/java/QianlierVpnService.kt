@@ -5,17 +5,16 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
-import java.io.FileInputStream
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.concurrent.thread
 
 class QianlierVpnService : VpnService() {
     private var tunnel: ParcelFileDescriptor? = null
-    private var worker: Thread? = null
+    private var tunReader: TunReader? = null
     private val running = AtomicBoolean(false)
 
     // P0: netStack is created when tunnel session connects
@@ -46,11 +45,27 @@ class QianlierVpnService : VpnService() {
         TunnelState.resetCounters()
 
         // Read desktop connection params from intent extras (set by TunnelPlugin)
-        val desktopHost = intent?.getStringExtra(EXTRA_DESKTOP_HOST) ?: "10.0.2.2"
+        val desktopHost = intent?.getStringExtra(EXTRA_DESKTOP_HOST) ?: "127.0.0.1"
         val desktopPort = intent?.getIntExtra(EXTRA_DESKTOP_PORT, 9843) ?: 9843
         val deviceId = intent?.getStringExtra(EXTRA_DEVICE_ID) ?: "android-dev"
 
         try {
+            // Establish the protected control channel before changing the device's
+            // default route. This is required for emulator host addresses and also
+            // prevents the tunnel from capturing its own transport.
+            val isDebuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+            val session = TunnelSession(
+                desktopHost,
+                desktopPort,
+                deviceId,
+                isDebuggable,
+                protectSocket = { socket -> protect(socket) },
+            )
+            val result = session.connect()
+            if (result.isFailure) {
+                error("Failed to connect to desktop: ${result.exceptionOrNull()?.message}")
+            }
+
             tunnel = Builder()
                 .setSession("Qianlier")
                 .setMtu(1500)
@@ -66,17 +81,12 @@ class QianlierVpnService : VpnService() {
             TunnelState.state = "capturing"
             TunnelState.permissionGranted = true
 
-            // Create tunnel session and network stack
-            val session = TunnelSession(desktopHost, desktopPort, deviceId)
-            val result = session.connect()
-            if (result.isFailure) {
-                error("Failed to connect to desktop: ${result.exceptionOrNull()?.message}")
-            }
             val dnsProxy = DnsProxy(session)
-            netStack = NetStack(session, dnsProxy)
+            val stack = NetStack(session, dnsProxy)
+            netStack = stack
 
             val descriptor = tunnel ?: error("VPN interface was closed during startup")
-            worker = thread(name = "qianlier-tun-reader") { capturePackets(descriptor) }
+            tunReader = TunReader(descriptor, stack).also { it.start() }
         } catch (error: Exception) {
             TunnelState.state = "failed"
             TunnelState.error = error.message ?: error.javaClass.simpleName
@@ -84,34 +94,13 @@ class QianlierVpnService : VpnService() {
         }
     }
 
-    private fun capturePackets(descriptor: ParcelFileDescriptor) {
-        val input = FileInputStream(descriptor.fileDescriptor)
-        val packet = ByteArray(65_535)
-        try {
-            while (running.get()) {
-                val length = input.read(packet)
-                if (length <= 0) continue
-                TunnelState.packets.incrementAndGet()
-                TunnelState.bytes.addAndGet(length.toLong())
-                netStack?.processPacket(packet, length)
-            }
-        } catch (error: Exception) {
-            if (running.get()) {
-                TunnelState.state = "failed"
-                TunnelState.error = error.message ?: error.javaClass.simpleName
-            }
-        } finally {
-            running.set(false)
-        }
-    }
-
     private fun stopTunnel() {
         running.set(false)
+        tunReader?.stop()
+        tunReader = null
         tunnel?.close()
         tunnel = null
         netStack = null
-        worker?.interrupt()
-        worker = null
         TunnelState.state = "idle"
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

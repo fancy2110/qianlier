@@ -5,10 +5,11 @@
 
   import { onMount } from 'svelte';
 
+  let { ondevices }: { ondevices: () => void } = $props();
+
   const modes: { key: NetworkMode; label: string; endpoint: string }[] = [
     { key: 'proxy', label: 'Proxy', endpoint: '127.0.0.1:8080' },
     { key: 'pcap', label: 'PCAP', endpoint: 'en0 · live capture' },
-    { key: 'vpn', label: 'VPN', endpoint: 'System tunnels · monitor' },
   ];
 
   let currentMode = $state<NetworkMode>(serviceStore.getState().currentMode);
@@ -66,7 +67,10 @@
     <span class="status-endpoint">{endpoint}</span>
   </div>
   <div class="toolbar-spacer"></div>
-  {#if currentMode !== 'vpn'}
+  <button class="btn" onclick={ondevices} title="Connected devices">
+    <span aria-hidden="true">⌁</span>
+    Devices
+  </button>
   <div class="toolbar-actions">
     <button
       class="btn"
@@ -85,5 +89,4 @@
       {actionLabel}
     </button>
   </div>
-  {/if}
 </div>

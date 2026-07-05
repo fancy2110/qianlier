@@ -3,6 +3,7 @@ use tokio::sync::broadcast;
 use tracing::info;
 
 use crate::service::ServiceStatus;
+use crate::service::tunnel::TunnelService;
 use crate::settings::DaoSettings;
 use crate::state::AppState;
 
@@ -32,7 +33,37 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let dropped_traffic = service.dropped_traffic();
     let mut breakpoint_rx = service.subscribe_breakpoints();
 
-    // 5. 创建 AppState
+    // 5. 初始化 Tunnel 网关服务
+    let tunnel_config = crate::service::tunnel::TunnelConfig {
+        bind_addr: ([0, 0, 0, 0], 9843).into(),
+        cert_path: None, // P0: self-signed dev cert
+        key_path: None,
+    };
+    let tunnel_service = std::sync::Arc::new(TunnelService::new(
+        tunnel_config.clone(),
+        traffic_tx.clone(),
+    ));
+    let session_manager = tunnel_service.session_manager();
+
+    #[cfg(debug_assertions)]
+    session_manager.authorize_device(
+        tunnel_core::types::DeviceId("android-dev".to_string()),
+        "Android Demo".to_string(),
+    );
+
+    // Start tunnel gateway in background
+    let tunnel_svc = tunnel_service.clone();
+    tauri::async_runtime::spawn(async move {
+        match tunnel_svc.start().await {
+            Ok(_) => eprintln!("Tunnel gateway starting on 0.0.0.0:9843"),
+            Err(e) => {
+                tracing::warn!("Tunnel gateway failed to start: {}", e);
+                eprintln!("Tunnel gateway failed to start: {e}");
+            }
+        }
+    });
+
+    // 6. 创建 AppState
     let mut system_proxy = crate::service::system_proxy::SystemProxyManager::new();
     if let Err(error) = system_proxy.recover_after_unclean_exit() {
         tracing::warn!(
@@ -49,10 +80,12 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     );
     let traffic_store = app_state.traffic_store.clone();
 
-    // 6. 注册全局状态
+    // 7. 注册全局状态
     app.manage(app_state);
+    app.manage(session_manager);
+    app.manage(tunnel_service);
 
-    // 7. 启动 Tauri → 前端 事件中继 (使用 tauri::async_runtime 而非 tokio::spawn)
+    // 8. 启动 Tauri → 前端 事件中继 (使用 tauri::async_runtime 而非 tokio::spawn)
     let app_handle = app.handle().clone();
     let dropped_from_traffic_relay = dropped_traffic.clone();
     let mut traffic_rx = traffic_tx.subscribe();

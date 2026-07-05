@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+// ── Status ──
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TunnelStatus {
@@ -15,4 +17,71 @@ pub struct TunnelStatus {
     pub last_source: Option<String>,
     pub last_destination: Option<String>,
     pub error: Option<String>,
+}
+
+// ── Pairing ──
+
+/// Parameters for the pairing command.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairParams {
+    /// Desktop gateway host address (shown in QR code / manual entry).
+    pub gateway_host: String,
+    /// Desktop gateway port.
+    pub gateway_port: u16,
+    /// The device's Ed25519 public key (hex-encoded) for Noise authentication.
+    /// P0: optional; P1: required.
+    pub device_public_key: Option<String>,
+}
+
+/// Result of a pairing operation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairResult {
+    pub success: bool,
+    pub device_id: String,
+    pub session_id: String,
+    pub message: String,
+}
+
+// ── Connect ──
+
+/// Parameters for the tunnel connect command.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectParams {
+    pub desktop_host: String,
+    pub desktop_port: u16,
+    pub device_id: String,
+    /// P1: Noise static key for the desktop (hex-encoded).
+    pub desktop_public_key: Option<String>,
+}
+
+// ── Device info ──
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+    pub device_id: String,
+    pub device_name: String,
+    pub connected: bool,
+    pub session_id: Option<String>,
+    pub bytes_recv: u64,
+    pub bytes_sent: u64,
+    pub active_streams: u64,
+    pub connected_at: Option<String>,
+}
+
+// ── Session info ──
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInfo {
+    pub session_id: String,
+    pub device_id: String,
+    pub state: String,
+    pub bytes_recv: u64,
+    pub bytes_sent: u64,
+    pub active_streams: u64,
+    pub elapsed_secs: u64,
 }

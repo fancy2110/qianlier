@@ -6,7 +6,6 @@ use tauri::{
 
 use crate::models::*;
 
-// initializes the Kotlin or Swift plugin classes
 pub fn init<R: Runtime, C: DeserializeOwned>(
     _app: &AppHandle<R>,
     api: PluginApi<R, C>,
@@ -32,5 +31,33 @@ impl<R: Runtime> Tunnel<R> {
 
     pub fn status(&self) -> crate::Result<TunnelStatus> {
         self.0.run_mobile_plugin("status", ()).map_err(Into::into)
+    }
+
+    pub fn pair(&self, params: PairParams) -> crate::Result<PairResult> {
+        self.0.run_mobile_plugin("pair", params).map_err(Into::into)
+    }
+
+    pub fn connect_to_tunnel(&self, params: ConnectParams) -> crate::Result<TunnelStatus> {
+        self.0
+            .run_mobile_plugin("connect", params)
+            .map_err(Into::into)
+    }
+
+    pub fn disconnect(&self) -> crate::Result<TunnelStatus> {
+        self.0
+            .run_mobile_plugin("disconnect", ())
+            .map_err(Into::into)
+    }
+
+    pub fn list_devices(&self) -> crate::Result<Vec<DeviceInfo>> {
+        self.0
+            .run_mobile_plugin("listDevices", ())
+            .map_err(Into::into)
+    }
+
+    pub fn list_sessions(&self) -> crate::Result<Vec<SessionInfo>> {
+        self.0
+            .run_mobile_plugin("listSessions", ())
+            .map_err(Into::into)
     }
 }

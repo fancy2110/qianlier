@@ -4,13 +4,12 @@ version = "0.1.0"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Desktop gateway that accepts encrypted tunnel connections from Qianlier mobile clients and routes traffic into the proxy engine"
 
 [dependencies]
 tunnel-core = { path = "../tunnel-core" }
 proxy = { path = "../proxy" }
 tokio = { version = "1", features = ["full"] }
-tokio-util = { version = "0.7", features = ["codec"] }
+tokio-util = "0.7"
 bytes = "1"
 tracing = "0.1"
 anyhow = "1"
@@ -26,6 +25,10 @@ rustls = { version = "0.23", default-features = false }
 tokio-rustls = "0.26"
 rustls-pemfile = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+hex = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
 
 [lib]
 path = "src/lib.rs"

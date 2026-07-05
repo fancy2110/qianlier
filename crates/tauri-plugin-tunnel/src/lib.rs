@@ -38,7 +38,12 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .invoke_handler(tauri::generate_handler![
             commands::start,
             commands::stop,
-            commands::status
+            commands::status,
+            commands::pair,
+            commands::connect_to_tunnel,
+            commands::disconnect,
+            commands::list_devices,
+            commands::list_sessions,
         ])
         .setup(|app, api| {
             #[cfg(mobile)]

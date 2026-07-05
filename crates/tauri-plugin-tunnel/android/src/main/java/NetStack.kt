@@ -35,8 +35,8 @@ class NetStack(
         val payload = packet.copyOfRange(headerLen, length)
 
         when (protocol) {
-            6 -> processTcpSegment(payload, packet)
-            17 -> processUdpDatagram(payload)
+            6 -> processTcpSegment(payload, destinationAddress(packet, 4))
+            17 -> processUdpDatagram(payload, destinationAddress(packet, 4))
         }
     }
 
@@ -47,12 +47,12 @@ class NetStack(
         val payload = packet.copyOfRange(40, length)
 
         when (protocol) {
-            6 -> processTcpSegment(payload, packet)
-            17 -> processUdpDatagram(payload)
+            6 -> processTcpSegment(payload, destinationAddress(packet, 6))
+            17 -> processUdpDatagram(payload, destinationAddress(packet, 6))
         }
     }
 
-    private fun processTcpSegment(segment: ByteArray, ipPacket: ByteArray) {
+    private fun processTcpSegment(segment: ByteArray, destination: String) {
         if (segment.size < 20) return
         val srcPort = ((segment[0].toInt() and 0xff) shl 8) or (segment[1].toInt() and 0xff)
         val dstPort = ((segment[2].toInt() and 0xff) shl 8) or (segment[3].toInt() and 0xff)
@@ -61,14 +61,12 @@ class NetStack(
         val isFin = (flags and 0x01) != 0
         val isRst = (flags and 0x04) != 0
 
-        val connKey = "$srcPort→$dstPort"
+        val connKey = "$srcPort→$destination:$dstPort"
 
         if (isSyn && !tcpConns.containsKey(connKey)) {
             // New connection → open a tunnel stream
-            val streamId = tunnel.openTcpStream(dstPort)
+            val streamId = tunnel.openTcpStream(destination, dstPort)
             tcpConns[connKey] = TcpConn(streamId, srcPort, dstPort)
-            // Fake SYN-ACK to keep the app from timing out
-            sendSynAck(ipPacket, srcPort, dstPort)
         } else if (isRst) {
             val conn = tcpConns.remove(connKey) ?: return
             tunnel.closeStream(conn.streamId)
@@ -87,7 +85,7 @@ class NetStack(
         }
     }
 
-    private fun processUdpDatagram(datagram: ByteArray) {
+    private fun processUdpDatagram(datagram: ByteArray, destination: String) {
         if (datagram.size < 8) return
         val srcPort = ((datagram[0].toInt() and 0xff) shl 8) or (datagram[1].toInt() and 0xff)
         val dstPort = ((datagram[2].toInt() and 0xff) shl 8) or (datagram[3].toInt() and 0xff)
@@ -96,23 +94,13 @@ class NetStack(
         if (dstPort == 53) {
             dnsProxy.forward(srcPort, payload)
         } else {
-            tunnel.sendUdpDatagram(dstPort, payload)
+            tunnel.sendUdpDatagram(destination, dstPort, payload)
         }
     }
 
-    // Fake SYN-ACK to prevent the sending app from retransmitting.
-    // This is a minimal implementation – full TCP state machine is P1.
-    private fun sendSynAck(
-        ipPacket: ByteArray,
-        srcPort: Int,
-        dstPort: Int,
-    ) {
-        // For P0 we simply acknowledge the SYN and let the app proceed.
-        // The desktop mitigates any data loss through its own TCP stack.
-        // A proper implementation would:
-        //   1. Swap src/dst IP, ports
-        //   2. Set ACK + SYN flags
-        //   3. Write back to TUN fd
+    private fun destinationAddress(packet: ByteArray, version: Int): String = when (version) {
+        4 -> InetAddress.getByAddress(packet.copyOfRange(16, 20)).hostAddress ?: "0.0.0.0"
+        else -> InetAddress.getByAddress(packet.copyOfRange(24, 40)).hostAddress ?: "::"
     }
 }
 

@@ -58,6 +58,8 @@ impl TunnelAcceptor {
                             tokio::spawn(async move {
                                 if let Err(e) = handle_connection(stream, addr, tls, ingress, sessions).await {
                                     warn!("Tunnel connection from {} closed: {}", addr, e);
+                                    #[cfg(debug_assertions)]
+                                    eprintln!("[tunnel-validation] connection from {addr} failed: {e:#}");
                                 }
                             });
                         }

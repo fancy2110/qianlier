@@ -189,6 +189,8 @@ pub fn run() {
             commands::system_proxy::get_system_proxy_status,
             commands::system_proxy::enable_system_proxy,
             commands::system_proxy::disable_system_proxy,
+            commands::tunnel::get_tunnel_gateway_status,
+            commands::tunnel::revoke_tunnel_device,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {

@@ -33,9 +33,16 @@
 //! ```
 
 pub mod acceptor;
+pub mod dns_proxy;
 pub mod ingress;
 pub mod session_manager;
+pub mod socks5;
 
 pub use acceptor::TunnelAcceptor;
+pub use dns_proxy::{DnsCache, DnsProxy};
 pub use ingress::{ProtocolHint, TransparentIngress};
 pub use session_manager::{DeviceInfo, SessionInfo, SessionManager};
+pub use socks5::{
+    SocksAddress, SocksCommand, SocksError, SocksRequest, build_greeting, build_response,
+    failure_response, parse_method_response, parse_request, success_response,
+};

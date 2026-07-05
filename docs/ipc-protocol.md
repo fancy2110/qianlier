@@ -6,6 +6,8 @@ This document defines the frontend/backend boundary for the active Tauri applica
 
 The mobile validation build exposes `plugin:tunnel|start`, `plugin:tunnel|stop`, and `plugin:tunnel|status`. Each returns `TunnelStatus` with lifecycle state, permission state, packet/byte counters, IP/protocol counters, latest packet endpoints, and an optional error. These commands control an Android foreground `VpnService`; they do not start the desktop proxy service and the demo does not forward captured packets.
 
+The desktop exposes `get_tunnel_gateway_status` for the Devices surface and `revoke_tunnel_device` for removing an authorization. Gateway status includes the reachable host, port, paired devices, active connection state, byte counters, and stream count.
+
 ## Command Rules
 
 - Commands live under `src-tauri/src/commands/`.

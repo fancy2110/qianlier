@@ -23,6 +23,8 @@ The Android demo is a separate mobile runtime, not a fourth desktop capture mode
 
 Desktop-only proxy, PCAP, tray, menu, and system-proxy modules are excluded from mobile compilation. A production data path must add a bounded encrypted transport and desktop gateway before the Android service may claim forwarding or inspection.
 
+The desktop product treats the tunnel as an ingress channel for Proxy sessions, not as a separate VPN workspace. The primary mode switch therefore contains Proxy and PCAP only; device pairing and gateway state live in the Devices surface. The legacy VPN monitor commands remain compatibility APIs but have no primary navigation entry.
+
 ## Frontend
 
 - `src/App.svelte` owns the shell layout and switches mode panels.

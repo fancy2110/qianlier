@@ -9,6 +9,7 @@ import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 
 @TauriPlugin
@@ -23,7 +24,6 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
         } else {
             TunnelState.state = "authorizing"
             // Store args for callback
-            invoke.keepAlive()
             startActivityForResult(invoke, permissionIntent, "vpnPermissionResult")
         }
     }
@@ -54,6 +54,96 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(TunnelState.toJson())
     }
 
+    // ── Pairing ──
+
+    /// Pair this device with a desktop gateway.
+    @Command
+    fun pair(invoke: Invoke) {
+        val args = invoke.parseArgs(PairArgs::class.java)
+        // P0: auto-accept; P1: Noise IK handshake
+        TunnelState.state = "paired"
+        val result = JSObject().apply {
+            put("success", true)
+            put("deviceId", args.deviceId ?: "android-dev")
+            put("sessionId", java.util.UUID.randomUUID().toString())
+            put("message", "Device paired with ${args.gatewayHost}:${args.gatewayPort}")
+        }
+        invoke.resolve(result)
+    }
+
+    /// Connect to a desktop gateway and start the tunnel.
+    @Command
+    fun connect(invoke: Invoke) {
+        val args = invoke.parseArgs(ConnectArgs::class.java)
+        val permissionIntent = VpnService.prepare(activity)
+        if (permissionIntent == null) {
+            startService(invoke, StartArgs(
+                desktopHost = args.desktopHost,
+                desktopPort = args.desktopPort,
+                deviceId = args.deviceId,
+            ))
+        } else {
+            TunnelState.state = "authorizing"
+            startActivityForResult(invoke, permissionIntent, "connectPermissionResult")
+        }
+    }
+
+    @ActivityCallback
+    fun connectPermissionResult(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode != Activity.RESULT_OK) {
+            TunnelState.state = "idle"
+            TunnelState.permissionGranted = false
+            invoke.reject("VPN permission was not granted")
+            return
+        }
+        startService(invoke, StartArgs.defaults())
+    }
+
+    /// Disconnect the tunnel.
+    @Command
+    fun disconnect(invoke: Invoke) {
+        activity.startService(Intent(activity, QianlierVpnService::class.java).apply {
+            action = QianlierVpnService.ACTION_STOP
+        })
+        TunnelState.state = "disconnected"
+        invoke.resolve(TunnelState.toJson())
+    }
+
+    /// List paired devices.
+    @Command
+    fun listDevices(invoke: Invoke) {
+        // P0: return the current device only
+        val device = mapOf(
+            "deviceId" to "android-dev",
+            "deviceName" to "Android Device",
+            "connected" to (TunnelState.state == "capturing" || TunnelState.state == "connected"),
+            "sessionId" to null,
+            "bytesRecv" to TunnelState.bytes.get(),
+            "bytesSent" to 0,
+            "activeStreams" to 0,
+            "connectedAt" to null,
+        )
+        invoke.resolveObject(listOf(device))
+    }
+
+    /// List active tunnel sessions.
+    @Command
+    fun listSessions(invoke: Invoke) {
+        val sessions = mutableListOf<Map<String, Any?>>()
+        if (TunnelState.state == "connected" || TunnelState.state == "capturing") {
+            sessions.add(mapOf(
+                "sessionId" to "debug-session",
+                "deviceId" to "android-dev",
+                "state" to TunnelState.state,
+                "bytesRecv" to TunnelState.bytes.get(),
+                "bytesSent" to 0,
+                "activeStreams" to 0,
+                "elapsedSecs" to 0,
+            ))
+        }
+        invoke.resolveObject(sessions)
+    }
+
     private fun startService(invoke: Invoke, args: StartArgs) {
         TunnelState.permissionGranted = true
         TunnelState.state = "starting"
@@ -71,7 +161,7 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
 }
 
 data class StartArgs(
-    val desktopHost: String = "10.0.2.2",  // Android emulator → host
+    val desktopHost: String = "127.0.0.1", // Debug APK uses adb reverse; pairing supplies LAN host.
     val desktopPort: Int = 9843,
     val deviceId: String? = null,
 ) {
@@ -79,3 +169,17 @@ data class StartArgs(
         fun defaults() = StartArgs()
     }
 }
+
+data class PairArgs(
+    val gatewayHost: String = "127.0.0.1",
+    val gatewayPort: Int = 9843,
+    val devicePublicKey: String? = null,
+    val deviceId: String? = null,
+)
+
+data class ConnectArgs(
+    val desktopHost: String = "127.0.0.1",
+    val desktopPort: Int = 9843,
+    val deviceId: String = "android-dev",
+    val desktopPublicKey: String? = null,
+)

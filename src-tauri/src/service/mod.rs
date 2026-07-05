@@ -17,6 +17,7 @@ pub(crate) mod device;
 pub(crate) mod pcap;
 pub(crate) mod proxy;
 pub(crate) mod system_proxy;
+pub(crate) mod tunnel;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ServiceStatus {
