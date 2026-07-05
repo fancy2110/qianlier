@@ -10,21 +10,32 @@
   import VpnPanel from '$lib/components/vpn/VpnPanel.svelte';
   import SettingsPage from '$lib/components/SettingsPage.svelte';
   import BreakpointDialog from '$lib/components/BreakpointDialog.svelte';
+  import AndroidTunnelDemo from '$lib/components/mobile/AndroidTunnelDemo.svelte';
+  import { onAppCommand, startAppCommandBridge } from '$lib/services/appCommands';
 
   type Mode = 'proxy' | 'pcap' | 'vpn';
   let mode: Mode = $state('proxy');
   let showSettings = $state(false);
+  const isAndroid = /Android/i.test(navigator.userAgent);
 
   onMount(() => {
+    if (isAndroid) return;
     trafficStore.getState().startListening();
     serviceStore.getState().startListening();
+    let stopBridge: (() => void) | undefined;
+    startAppCommandBridge().then((stop) => stopBridge = stop);
+    const stopEscape = onAppCommand('escape', () => showSettings = false);
 
-    return serviceStore.subscribe((s) => {
+    const stopService = serviceStore.subscribe((s) => {
       if (s.currentMode) mode = s.currentMode;
     });
+    return () => { stopBridge?.(); stopEscape(); stopService(); };
   });
 </script>
 
+{#if isAndroid}
+  <AndroidTunnelDemo />
+{:else}
 <div class="flex flex-col h-screen bg-[var(--color-bg)]">
   <TitleBar onsettings={() => showSettings = true} />
   <Toolbar />
@@ -44,3 +55,4 @@
   {/if}
   <BreakpointDialog />
 </div>
+{/if}

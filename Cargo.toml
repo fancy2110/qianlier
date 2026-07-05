@@ -5,6 +5,7 @@ members = [
     "crates/collections",
     "crates/paths",
     "crates/proxy",
+    "crates/tauri-plugin-tunnel",
     "crates/util",
     "crates/util_macros",
     "tooling/perf",

@@ -1,17 +1,41 @@
+#[cfg(desktop)]
 mod commands;
+#[cfg(desktop)]
 mod model;
+#[cfg(desktop)]
 mod service;
+#[cfg(desktop)]
 pub mod settings;
+#[cfg(desktop)]
 mod setup;
+#[cfg(desktop)]
 mod state;
 
+#[cfg(desktop)]
 use tauri::Emitter;
+#[cfg(desktop)]
 use tauri::Manager;
+#[cfg(desktop)]
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
+#[cfg(desktop)]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
+#[cfg(mobile)]
+#[tauri::mobile_entry_point]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_tunnel::init())
+        .run(tauri::generate_context!())
+        .unwrap_or_else(|err| {
+            eprintln!("Fatal: failed to build Qianlier mobile client: {err}");
+            std::process::exit(1);
+        });
+}
+
+#[cfg(desktop)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_tunnel::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())

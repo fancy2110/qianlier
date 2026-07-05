@@ -17,6 +17,12 @@ Svelte components
   -> frontend stores
 ```
 
+## Android Tunnel Validation
+
+The Android demo is a separate mobile runtime, not a fourth desktop capture mode. The Tauri/Svelte shell calls `tauri-plugin-tunnel`, whose Kotlin implementation requests `VpnService` permission and owns the foreground service and TUN file descriptor. The current validation service reads and classifies IPv4/IPv6 packets but intentionally does not forward them; normal networking is restored when capture stops.
+
+Desktop-only proxy, PCAP, tray, menu, and system-proxy modules are excluded from mobile compilation. A production data path must add a bounded encrypted transport and desktop gateway before the Android service may claim forwarding or inspection.
+
 ## Frontend
 
 - `src/App.svelte` owns the shell layout and switches mode panels.

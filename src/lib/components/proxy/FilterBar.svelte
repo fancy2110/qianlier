@@ -1,6 +1,8 @@
 <script lang="ts">
   import { trafficStore } from '$lib/stores/trafficStore';
   import type { TrafficFilter } from '$lib/types/traffic';
+  import { onDestroy } from 'svelte';
+  import { onAppCommand } from '$lib/services/appCommands';
 
   const options: { value: string; label: string; filter: Partial<TrafficFilter> }[] = [
     { value: 'all', label: 'All', filter: {} },
@@ -20,6 +22,10 @@
         ? `${Math.floor(initialFilter.statusFilter / 100)}xx`
         : 'all',
   );
+  let searchInput: HTMLInputElement;
+  const stopFocus = onAppCommand('focus-search', () => { searchInput?.focus(); searchInput?.select(); });
+  const stopClear = onAppCommand('clear-search', clearSearch);
+  onDestroy(() => { stopFocus(); stopClear(); });
 
   function updateSearch(event: Event) {
     search = (event.currentTarget as HTMLInputElement).value;
@@ -46,6 +52,7 @@
   <div class="filter-combo">
     <span class="filter-search-icon" aria-hidden="true">⌕</span>
     <input
+      bind:this={searchInput}
       class="filter-search-input"
       type="text"
       placeholder="Filter host or path..."

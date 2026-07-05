@@ -2,6 +2,10 @@
 
 This document defines the frontend/backend boundary for the active Tauri application.
 
+## Android Tunnel Plugin
+
+The mobile validation build exposes `plugin:tunnel|start`, `plugin:tunnel|stop`, and `plugin:tunnel|status`. Each returns `TunnelStatus` with lifecycle state, permission state, packet/byte counters, IP/protocol counters, latest packet endpoints, and an optional error. These commands control an Android foreground `VpnService`; they do not start the desktop proxy service and the demo does not forward captured packets.
+
 ## Command Rules
 
 - Commands live under `src-tauri/src/commands/`.

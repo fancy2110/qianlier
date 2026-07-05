@@ -6,6 +6,7 @@
   import ContentTabs from './ContentTabs.svelte';
   import RecordHeader from './RecordHeader.svelte';
   import { trafficStore } from '$lib/stores/trafficStore';
+  import { onAppCommand } from '$lib/services/appCommands';
 
   const SIDEBAR_MIN = 240;
   const SIDEBAR_MAX = 480;
@@ -24,7 +25,9 @@
     }
     selectedId = state.selectedId;
   });
-  onDestroy(unsubscribe);
+  const stopClearSessions = onAppCommand('clear-sessions', () => trafficStore.getState().clearAll());
+  const stopEscape = onAppCommand('escape', () => mobileDetailOpen = false);
+  onDestroy(() => { unsubscribe(); stopClearSessions(); stopEscape(); });
 
   onMount(() => {
     const storedWidth = localStorage.getItem(SIDEBAR_STORAGE_KEY);

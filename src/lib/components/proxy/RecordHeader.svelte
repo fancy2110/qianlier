@@ -7,6 +7,7 @@
   import { loadTrafficDetail } from '$lib/services/trafficDetail';
   import { bodyContentText } from '$lib/utils/bodyContent';
   import type { ProxyTrafficDetail } from '$lib/types/traffic';
+  import { onAppCommand } from '$lib/services/appCommands';
 
   let { onback }: { onback?: () => void } = $props();
 
@@ -18,6 +19,9 @@
     records = s.records;
   });
   onDestroy(unsubscribe);
+  const stopReplayCommand = onAppCommand('replay-selected', handleReplay);
+  const stopEscapeCommand = onAppCommand('escape', () => showReplay = false);
+  onDestroy(() => { stopReplayCommand(); stopEscapeCommand(); });
 
   let record = $derived(records.find(r => r.id === selectedId));
   let method = $derived(record?.method || '');
