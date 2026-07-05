@@ -1,0 +1,675 @@
+use crate::websocket::WsFrame;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrafficRecord {
+    pub id: String,
+    pub request: RequestRecord,
+    pub response: Option<ResponseRecord>,
+    pub timing: TimingRecord,
+    pub metadata: MetadataRecord,
+    pub ws_frame: Option<WsFrame>,
+}
+
+impl TrafficRecord {
+    pub fn new(request: RequestRecord, client_addr: SocketAddr, server_addr: SocketAddr) -> Self {
+        let id = generate_record_id();
+        let start_time = current_timestamp_millis();
+
+        Self {
+            id,
+            request,
+            response: None,
+            timing: TimingRecord {
+                start_time,
+                dns_end: None,
+                connect_end: None,
+                tls_end: None,
+                request_time: None,
+                ttfb: None,
+                response_time: None,
+                end_time: None,
+                total_duration_ms: None,
+            },
+            metadata: MetadataRecord {
+                client_addr: client_addr.to_string(),
+                server_addr: server_addr.to_string(),
+                tls_enabled: false,
+                tls_version: None,
+                cipher_suite: None,
+                http_version: "HTTP/1.1".to_string(),
+                tags: Vec::new(),
+                notes: None,
+            },
+            ws_frame: None,
+        }
+    }
+
+    pub fn set_response(&mut self, response: ResponseRecord) {
+        let end_time = current_timestamp_millis();
+        if self.timing.response_time.is_none() {
+            self.timing.response_time = Some(end_time);
+        }
+        self.response = Some(response);
+        self.timing.end_time = Some(end_time);
+        self.timing.total_duration_ms = Some(end_time - self.timing.start_time);
+    }
+
+    pub fn set_tls_info(&mut self, enabled: bool, version: Option<String>) {
+        self.metadata.tls_enabled = enabled;
+        self.metadata.tls_version = version;
+    }
+
+    pub fn set_tls_cipher(&mut self, cipher_suite: String) {
+        self.metadata.cipher_suite = Some(cipher_suite);
+    }
+
+    pub fn set_dns_end(&mut self, timestamp_ms: u64) {
+        self.timing.dns_end = Some(timestamp_ms);
+    }
+    pub fn set_connect_end(&mut self, timestamp_ms: u64) {
+        self.timing.connect_end = Some(timestamp_ms);
+    }
+    pub fn set_tls_end(&mut self, timestamp_ms: u64) {
+        self.timing.tls_end = Some(timestamp_ms);
+    }
+    pub fn set_request_time(&mut self, timestamp_ms: u64) {
+        self.timing.request_time = Some(timestamp_ms);
+    }
+    pub fn set_ttfb(&mut self, timestamp_ms: u64) {
+        self.timing.ttfb = Some(timestamp_ms);
+    }
+    pub fn set_response_time(&mut self, timestamp_ms: u64) {
+        self.timing.response_time = Some(timestamp_ms);
+    }
+
+    pub fn set_http_version(&mut self, version: &http::Version) {
+        self.metadata.http_version = format!("{:?}", version);
+    }
+
+    pub fn set_ws_frame(&mut self, frame: WsFrame) {
+        self.ws_frame = Some(frame);
+    }
+
+    pub fn from_ws_frame(
+        frame: WsFrame,
+        client_addr: SocketAddr,
+        server_addr: SocketAddr,
+        host: &str,
+    ) -> Self {
+        use crate::record::RequestRecord;
+        let direction = if frame.from_client {
+            "sent"
+        } else {
+            "received"
+        };
+        let uri = format!("ws://{}/", host);
+        let request_record = RequestRecord {
+            method: "WS-FRAME".to_string(),
+            uri,
+            scheme: Some("ws".to_string()),
+            host: Some(host.to_string()),
+            path: "/".to_string(),
+            query: None,
+            headers: HashMap::new(),
+            body: None,
+            content_length: Some(frame.payload_len),
+            content_type: None,
+        };
+        let mut record = Self::new(request_record, client_addr, server_addr);
+        record.set_ws_frame(frame);
+        record.metadata.http_version = "WebSocket".to_string();
+        record.add_tag(direction.to_string());
+        record
+    }
+
+    pub fn add_tag(&mut self, tag: String) {
+        if !self.metadata.tags.contains(&tag) {
+            self.metadata.tags.push(tag);
+        }
+    }
+
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(self)
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestRecord {
+    pub method: String,
+    pub uri: String,
+    pub scheme: Option<String>,
+    pub host: Option<String>,
+    pub path: String,
+    pub query: Option<String>,
+    pub headers: HashMap<String, Vec<String>>,
+    pub body: Option<BodyRecord>,
+    pub content_type: Option<String>,
+    pub content_length: Option<u64>,
+}
+
+impl RequestRecord {
+    pub fn from_request<T>(req: &http::Request<T>) -> Self {
+        let headers = extract_headers(req.headers());
+        let content_type = req
+            .headers()
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
+        let content_length = req
+            .headers()
+            .get(http::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok());
+
+        let host = req
+            .headers()
+            .get(http::header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from)
+            .or_else(|| req.uri().host().map(String::from));
+
+        Self {
+            method: req.method().to_string(),
+            uri: req.uri().to_string(),
+            scheme: req.uri().scheme_str().map(String::from),
+            host,
+            path: req.uri().path().to_string(),
+            query: req.uri().query().map(String::from),
+            headers,
+            body: None,
+            content_type,
+            content_length,
+        }
+    }
+
+    pub fn set_body(&mut self, body: BodyRecord) {
+        self.body = Some(body);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResponseRecord {
+    pub status_code: u16,
+    pub status_text: String,
+    pub headers: HashMap<String, Vec<String>>,
+    pub body: Option<BodyRecord>,
+    pub content_type: Option<String>,
+    pub content_length: Option<u64>,
+}
+
+impl ResponseRecord {
+    pub fn from_response<T>(res: &http::Response<T>) -> Self {
+        Self::from_parts(res.status(), res.headers())
+    }
+
+    pub fn from_parts(status: http::StatusCode, header_map: &http::HeaderMap) -> Self {
+        let headers = extract_headers(header_map);
+        let content_type = header_map
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
+        let content_length = header_map
+            .get(http::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok());
+
+        Self {
+            status_code: status.as_u16(),
+            status_text: status.canonical_reason().unwrap_or("Unknown").to_string(),
+            headers,
+            body: None,
+            content_type,
+            content_length,
+        }
+    }
+
+    pub fn set_body(&mut self, body: BodyRecord) {
+        self.body = Some(body);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BodyRecord {
+    pub size: usize,
+    pub content: BodyContent,
+    pub truncated: bool,
+    pub encoding: Option<String>,
+}
+
+impl BodyRecord {
+    pub fn new_text(text: String, truncated: bool) -> Self {
+        let size = text.len();
+        Self {
+            size,
+            content: BodyContent::Text(text),
+            truncated,
+            encoding: Some("utf-8".to_string()),
+        }
+    }
+
+    pub fn new_binary(data: Vec<u8>, truncated: bool) -> Self {
+        let size = data.len();
+        Self {
+            size,
+            content: BodyContent::Binary(data),
+            truncated,
+            encoding: None,
+        }
+    }
+
+    pub fn new_base64(data: &[u8], truncated: bool) -> Self {
+        use base64::Engine;
+        let size = data.len();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+        Self {
+            size,
+            content: BodyContent::Base64(encoded),
+            truncated,
+            encoding: Some("base64".to_string()),
+        }
+    }
+
+    pub fn empty() -> Self {
+        Self {
+            size: 0,
+            content: BodyContent::Empty,
+            truncated: false,
+            encoding: None,
+        }
+    }
+
+    pub fn from_bytes(data: &[u8], max_size: usize, content_type: Option<&str>) -> Self {
+        if data.is_empty() {
+            return Self::empty();
+        }
+
+        let truncated = data.len() > max_size;
+        let data_to_use = if truncated { &data[..max_size] } else { data };
+
+        let is_text = content_type
+            .map(|ct| is_text_content_type(ct))
+            .unwrap_or(false);
+
+        if is_text {
+            match std::str::from_utf8(data_to_use) {
+                Ok(text) => Self::new_text(text.to_string(), truncated),
+                Err(_) => Self::new_base64(data_to_use, truncated),
+            }
+        } else {
+            Self::new_base64(data_to_use, truncated)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum BodyContent {
+    Text(String),
+    Binary(Vec<u8>),
+    Base64(String),
+    Empty,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimingRecord {
+    pub start_time: u64,
+    pub dns_end: Option<u64>,
+    pub connect_end: Option<u64>,
+    pub tls_end: Option<u64>,
+    pub request_time: Option<u64>,
+    pub ttfb: Option<u64>,
+    pub response_time: Option<u64>,
+    pub end_time: Option<u64>,
+    pub total_duration_ms: Option<u64>,
+}
+
+impl TimingRecord {
+    pub fn dns_duration_ms(&self) -> Option<u64> {
+        self.dns_end.map(|e| e.saturating_sub(self.start_time))
+    }
+    pub fn connect_duration_ms(&self) -> Option<u64> {
+        self.connect_end
+            .map(|e| e.saturating_sub(self.dns_end.unwrap_or(self.start_time)))
+    }
+    pub fn tls_duration_ms(&self) -> Option<u64> {
+        self.tls_end.map(|e| {
+            e.saturating_sub(
+                self.connect_end
+                    .unwrap_or(self.dns_end.unwrap_or(self.start_time)),
+            )
+        })
+    }
+    pub fn ttfb_ms(&self) -> Option<u64> {
+        match (self.ttfb, self.request_time) {
+            (Some(t), Some(r)) => Some(t.saturating_sub(r)),
+            _ => None,
+        }
+    }
+    pub fn transfer_ms(&self) -> Option<u64> {
+        match (self.end_time, self.ttfb) {
+            (Some(e), Some(t)) => Some(e.saturating_sub(t)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetadataRecord {
+    pub client_addr: String,
+    pub server_addr: String,
+    pub tls_enabled: bool,
+    pub tls_version: Option<String>,
+    pub cipher_suite: Option<String>,
+    pub http_version: String,
+    pub tags: Vec<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrafficSummary {
+    pub id: String,
+    pub method: String,
+    pub host: Option<String>,
+    pub path: String,
+    pub status_code: Option<u16>,
+    pub content_type: Option<String>,
+    pub request_size: Option<u64>,
+    pub response_size: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub start_time: u64,
+    pub tls_enabled: bool,
+    pub tags: Vec<String>,
+}
+
+impl From<&TrafficRecord> for TrafficSummary {
+    fn from(record: &TrafficRecord) -> Self {
+        Self {
+            id: record.id.clone(),
+            method: record.request.method.clone(),
+            host: record.request.host.clone(),
+            path: record.request.path.clone(),
+            status_code: record.response.as_ref().map(|r| r.status_code),
+            content_type: record
+                .response
+                .as_ref()
+                .and_then(|r| r.content_type.clone()),
+            request_size: record.request.content_length,
+            response_size: record.response.as_ref().and_then(|r| r.content_length),
+            duration_ms: record.timing.total_duration_ms,
+            start_time: record.timing.start_time,
+            tls_enabled: record.metadata.tls_enabled,
+            tags: record.metadata.tags.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrafficQuery {
+    pub start_time: Option<u64>,
+    pub end_time: Option<u64>,
+    pub method: Option<String>,
+    pub host: Option<String>,
+    pub path_pattern: Option<String>,
+    pub status_code: Option<u16>,
+    pub status_code_range: Option<(u16, u16)>,
+    pub content_type: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+    pub order_by: Option<QueryOrderBy>,
+}
+
+impl Default for TrafficQuery {
+    fn default() -> Self {
+        Self {
+            start_time: None,
+            end_time: None,
+            method: None,
+            host: None,
+            path_pattern: None,
+            status_code: None,
+            status_code_range: None,
+            content_type: None,
+            tags: None,
+            limit: Some(100),
+            offset: Some(0),
+            order_by: Some(QueryOrderBy::StartTimeDesc),
+        }
+    }
+}
+
+impl TrafficQuery {
+    pub fn builder() -> TrafficQueryBuilder {
+        TrafficQueryBuilder::default()
+    }
+
+    pub fn last_n_minutes(minutes: u64) -> Self {
+        let now = current_timestamp_millis();
+        let start = now.saturating_sub(minutes * 60 * 1000);
+        Self {
+            start_time: Some(start),
+            end_time: Some(now),
+            ..Default::default()
+        }
+    }
+
+    pub fn last_n_hours(hours: u64) -> Self {
+        Self::last_n_minutes(hours * 60)
+    }
+
+    pub fn today() -> Self {
+        Self::last_n_hours(24)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum QueryOrderBy {
+    StartTimeAsc,
+    StartTimeDesc,
+    DurationAsc,
+    DurationDesc,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TrafficQueryBuilder {
+    query: TrafficQuery,
+}
+
+impl TrafficQueryBuilder {
+    pub fn start_time(mut self, time: u64) -> Self {
+        self.query.start_time = Some(time);
+        self
+    }
+
+    pub fn end_time(mut self, time: u64) -> Self {
+        self.query.end_time = Some(time);
+        self
+    }
+
+    pub fn time_range(mut self, start: u64, end: u64) -> Self {
+        self.query.start_time = Some(start);
+        self.query.end_time = Some(end);
+        self
+    }
+
+    pub fn method(mut self, method: impl Into<String>) -> Self {
+        self.query.method = Some(method.into());
+        self
+    }
+
+    pub fn host(mut self, host: impl Into<String>) -> Self {
+        self.query.host = Some(host.into());
+        self
+    }
+
+    pub fn path_pattern(mut self, pattern: impl Into<String>) -> Self {
+        self.query.path_pattern = Some(pattern.into());
+        self
+    }
+
+    pub fn status_code(mut self, code: u16) -> Self {
+        self.query.status_code = Some(code);
+        self
+    }
+
+    pub fn status_code_range(mut self, min: u16, max: u16) -> Self {
+        self.query.status_code_range = Some((min, max));
+        self
+    }
+
+    pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
+        self.query.content_type = Some(content_type.into());
+        self
+    }
+
+    pub fn tags(mut self, tags: Vec<String>) -> Self {
+        self.query.tags = Some(tags);
+        self
+    }
+
+    pub fn limit(mut self, limit: usize) -> Self {
+        self.query.limit = Some(limit);
+        self
+    }
+
+    pub fn offset(mut self, offset: usize) -> Self {
+        self.query.offset = Some(offset);
+        self
+    }
+
+    pub fn order_by(mut self, order: QueryOrderBy) -> Self {
+        self.query.order_by = Some(order);
+        self
+    }
+
+    pub fn build(self) -> TrafficQuery {
+        self.query
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueryResult {
+    pub records: Vec<TrafficSummary>,
+    pub total_count: usize,
+    pub query: TrafficQuery,
+}
+
+fn generate_record_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+pub(crate) fn current_timestamp_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn extract_headers(headers: &http::HeaderMap) -> HashMap<String, Vec<String>> {
+    let mut result: HashMap<String, Vec<String>> = HashMap::new();
+    for (name, value) in headers.iter() {
+        let name_str = name.as_str().to_string();
+        let value_str = value.to_str().unwrap_or("<binary>").to_string();
+        result.entry(name_str).or_default().push(value_str);
+    }
+    result
+}
+
+fn is_text_content_type(content_type: &str) -> bool {
+    let ct = content_type.to_lowercase();
+    ct.starts_with("text/")
+        || ct.contains("json")
+        || ct.contains("xml")
+        || ct.contains("javascript")
+        || ct.contains("html")
+        || ct.contains("css")
+        || ct.contains("urlencoded")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_traffic_record_serialization() {
+        let request = RequestRecord {
+            method: "GET".to_string(),
+            uri: "https://example.com/api/test".to_string(),
+            scheme: Some("https".to_string()),
+            host: Some("example.com".to_string()),
+            path: "/api/test".to_string(),
+            query: None,
+            headers: HashMap::new(),
+            body: None,
+            content_type: None,
+            content_length: None,
+        };
+
+        let record = TrafficRecord::new(
+            request,
+            "127.0.0.1:12345".parse().expect("valid addr"),
+            "0.0.0.0:8080".parse().expect("valid addr"),
+        );
+
+        let json = record.to_json().expect("serialization should succeed");
+        let parsed = TrafficRecord::from_json(&json).expect("deserialization should succeed");
+
+        assert_eq!(record.id, parsed.id);
+        assert_eq!(record.request.method, parsed.request.method);
+    }
+
+    #[test]
+    fn test_body_record_text() {
+        let body = BodyRecord::new_text("Hello, World!".to_string(), false);
+        assert_eq!(body.size, 13);
+        assert!(!body.truncated);
+        match body.content {
+            BodyContent::Text(text) => assert_eq!(text, "Hello, World!"),
+            _ => panic!("Expected Text content"),
+        }
+    }
+
+    #[test]
+    fn test_body_record_from_bytes() {
+        let data = b"Hello, World!";
+        let body = BodyRecord::from_bytes(data, 1024, Some("text/plain"));
+        assert_eq!(body.size, 13);
+        assert!(!body.truncated);
+    }
+
+    #[test]
+    fn test_traffic_query_builder() {
+        let query = TrafficQuery::builder()
+            .method("GET")
+            .host("example.com")
+            .limit(50)
+            .build();
+
+        assert_eq!(query.method, Some("GET".to_string()));
+        assert_eq!(query.host, Some("example.com".to_string()));
+        assert_eq!(query.limit, Some(50));
+    }
+
+    #[test]
+    fn test_is_text_content_type() {
+        assert!(is_text_content_type("text/plain"));
+        assert!(is_text_content_type("text/html"));
+        assert!(is_text_content_type("application/json"));
+        assert!(is_text_content_type("application/xml"));
+        assert!(is_text_content_type("application/javascript"));
+        assert!(!is_text_content_type("image/png"));
+        assert!(!is_text_content_type("application/octet-stream"));
+    }
+}

@@ -1,0 +1,106 @@
+import { createStore } from 'zustand/vanilla';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type { NetworkMode, ServiceStatus } from '$lib/types/traffic';
+
+interface ServiceStore {
+  isRunning: boolean;
+  status: ServiceStatus;
+  currentMode: NetworkMode;
+  lastError: string | null;
+  droppedCount: number;
+  unlisten: UnlistenFn | null;
+
+  start: () => Promise<void>;
+  stop: () => Promise<void>;
+  setMode: (mode: NetworkMode) => Promise<void>;
+  startListening: () => Promise<void>;
+}
+
+function applyStatusPayload(payload: unknown): Partial<ServiceStore> {
+  if (typeof payload === 'string') {
+    return {
+      status: payload as ServiceStatus,
+      isRunning: payload === 'Running',
+      lastError: payload === 'Failed' ? 'Service failed' : null,
+    };
+  }
+
+  if (payload && typeof payload === 'object') {
+    if ('status' in payload) {
+      const status = String((payload as { status: unknown }).status) as ServiceStatus;
+      return {
+        status,
+        isRunning: status === 'Running',
+        lastError: status === 'Failed' ? 'Service failed' : null,
+      };
+    }
+
+    if ('Failed' in payload) {
+      return {
+        status: 'Failed',
+        isRunning: false,
+        lastError: String((payload as { Failed: unknown }).Failed),
+      };
+    }
+  }
+
+  return {};
+}
+
+export const serviceStore = createStore<ServiceStore>((set, get) => ({
+  isRunning: false,
+  status: 'Idle',
+  currentMode: 'proxy',
+  lastError: null,
+  droppedCount: 0,
+  unlisten: null,
+
+  start: async () => {
+    try {
+      const mode = get().currentMode;
+      const cmd = mode === 'proxy' ? 'start_proxy' : mode === 'pcap' ? 'start_capture' : 'start_vpn';
+      set({ status: 'Starting', lastError: null });
+      await invoke(cmd);
+      set({ status: 'Running', isRunning: true, lastError: null });
+    } catch (e) {
+      const msg = typeof e === 'string' ? e : String(e);
+      set({ status: 'Failed', lastError: msg, isRunning: false });
+    }
+  },
+
+  stop: async () => {
+    try {
+      const mode = get().currentMode;
+      const cmd = mode === 'proxy' ? 'stop_proxy' : mode === 'pcap' ? 'stop_capture' : 'stop_vpn';
+      set({ status: 'Stopping' });
+      await invoke(cmd);
+      set({ status: 'Idle', isRunning: false });
+    } catch (e) {
+      const msg = typeof e === 'string' ? e : String(e);
+      set({ lastError: msg });
+    }
+  },
+
+  setMode: async (mode: NetworkMode) => {
+    set({ currentMode: mode });
+    try {
+      await invoke('set_network_mode', { mode });
+    } catch (e) {
+      console.warn('Failed to persist mode change:', e);
+    }
+  },
+
+  startListening: async () => {
+    if (!isTauri()) return;
+    // Clean up any existing listener
+    const { unlisten: prev } = get();
+    if (prev) prev();
+
+    const ul = await listen<unknown>('service-status-changed', (event) => {
+      set(applyStatusPayload(event.payload));
+    });
+
+    set({ unlisten: ul });
+  },
+}));

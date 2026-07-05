@@ -1,0 +1,42 @@
+[package]
+name = "qianlier"
+version = "0.0.1"
+edition = "2024"
+authors.workspace = true
+license.workspace = true
+
+[lib]
+name = "qianlier_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-shell = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-window-state = "2"
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+anyhow.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+pcap = "2.3.0"
+dirs = "5.0"
+base64.workspace = true
+reqwest.workspace = true
+uuid.workspace = true
+
+# 引用内部 crates (仅纯逻辑 crate，无 gpui 依赖)
+proxy = { path = "../crates/proxy" }
+paths = { path = "../crates/paths" }
+util = { path = "../crates/util" }
+
+[lints]
+workspace = true

@@ -1,0 +1,63 @@
+[package]
+name = "util"
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+readme.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[lib]
+doctest = true
+
+
+[features]
+test-support = ["git2", "rand", "util_macros"]
+
+[dependencies]
+anyhow.workspace = true
+dirs.workspace = true
+globset.workspace = true
+itertools.workspace = true
+regex.workspace = true
+serde.workspace = true
+util_macros = { workspace = true, optional = true }
+schemars.workspace = true
+tracing.workspace = true
+which.workspace = true
+shlex.workspace = true
+smol.workspace = true
+async_zip.workspace = true
+futures.workspace = true
+rust-embed.workspace = true
+futures-lite.workspace = true
+tempfile.workspace = true
+walkdir.workspace = true
+async-fs.workspace = true
+collections.workspace = true
+serde_json.workspace = true
+git2 = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+
+
+
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mach2.workspace = true
+objc2-foundation.workspace = true
+
+
+[dev-dependencies]
+git2.workspace = true
+indoc.workspace = true
+rand.workspace = true
+util_macros.workspace = true
+pretty_assertions.workspace = true
+
+
+
+
+[lints]
+workspace = true

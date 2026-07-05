@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Qianlier Icon V1 Ear Network</title>
+  <desc id="desc">A minimal technology icon with an abstract ear receiving Wi-Fi-like signals.</desc>
+  <defs>
+    <linearGradient id="bg" x1="152" y1="112" x2="872" y2="912" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#101b2e"/>
+      <stop offset="0.52" stop-color="#081724"/>
+      <stop offset="1" stop-color="#061115"/>
+    </linearGradient>
+    <linearGradient id="ear" x1="306" y1="230" x2="586" y2="752" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8ff8ff"/>
+      <stop offset="0.52" stop-color="#2fd5ff"/>
+      <stop offset="1" stop-color="#31f0a5"/>
+    </linearGradient>
+    <linearGradient id="wifi" x1="604" y1="312" x2="824" y2="688" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8ff8ff"/>
+      <stop offset="1" stop-color="#31f0a5"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1024" height="1024" rx="216" fill="url(#bg)"/>
+
+  <path
+    d="M552 744c-72 48-158 18-158-64 0-54 34-82 70-110 50-39 78-80 78-148 0-88-58-150-144-150-96 0-164 76-164 176 0 64 30 118 80 150"
+    fill="none"
+    stroke="url(#ear)"
+    stroke-width="70"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <g fill="none" stroke="url(#wifi)" stroke-linecap="round">
+    <path d="M630 426c28 18 44 44 44 74s-16 56-44 74" stroke-width="28"/>
+    <path d="M692 358c52 34 84 84 84 142s-32 108-84 142" stroke-width="28" opacity="0.82"/>
+    <path d="M756 296c78 52 126 124 126 204s-48 152-126 204" stroke-width="26" opacity="0.58"/>
+  </g>
+
+  <circle cx="592" cy="500" r="30" fill="#8ff8ff"/>
+</svg>

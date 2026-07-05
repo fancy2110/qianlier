@@ -1,0 +1,4 @@
+interface:
+  display_name: "Qianlier Svelte UI"
+  short_description: "Build and validate Qianlier Svelte desktop interfaces."
+  default_prompt: "Use $qianlier-svelte-ui to implement and visually validate this Qianlier Svelte UI change."

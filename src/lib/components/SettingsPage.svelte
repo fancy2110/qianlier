@@ -1,0 +1,362 @@
+<script lang="ts">
+  import { settingsStore } from '$lib/stores/settingsStore';
+  import { invoke } from '@tauri-apps/api/core';
+  import type { DaoSettings } from '$lib/types/settings';
+  import { onMount, onDestroy } from 'svelte';
+
+  let { onclose }: { onclose: () => void } = $props();
+  let activeSection = $state('proxy');
+  let settings = $state(settingsStore.getState().settings);
+  const _unsub = settingsStore.subscribe((s) => { settings = s.settings; });
+  onDestroy(() => _unsub());
+
+  const sections = ['proxy', 'security', 'storage', 'rewrite', 'breakpoint', 'map', 'about'];
+
+  function update(key: keyof DaoSettings, value: any) {
+    settingsStore.getState().updateSettings({ [key]: value } as Partial<DaoSettings>);
+  }
+
+  // ─── Download CA Certificate ───
+  let certStatus = $state('');
+
+  async function downloadCert() {
+    certStatus = 'Copying...';
+    try {
+      const msg: string = await invoke('copy_cert_to_downloads');
+      certStatus = msg;
+    } catch (e) {
+      certStatus = `Error: ${e}`;
+    }
+  }
+
+  // ─── Installation Guide ───
+  let showInstallGuide = $state(false);
+  let expandedPlatform = $state('');
+
+  function toggleGuide() {
+    showInstallGuide = !showInstallGuide;
+  }
+
+  function togglePlatform(platform: string) {
+    expandedPlatform = expandedPlatform === platform ? '' : platform;
+  }
+
+  // ─── Rule management (persisted via settingsStore) ───
+  let rewriteRules = $derived(settings.rewrite_rules);
+  let breakpointRules = $derived(settings.breakpoint_rules);
+  let mapRules = $derived(settings.map_rules);
+
+  function addRewriteRule() {
+    const updated = [...rewriteRules, { pattern: '/api/*', method: 'GET', action: 'rewrite', enabled: true }];
+    settingsStore.getState().updateSettings({ rewrite_rules: updated });
+  }
+  function removeRewriteRule(index: number) {
+    const updated = rewriteRules.filter((_, i) => i !== index);
+    settingsStore.getState().updateSettings({ rewrite_rules: updated });
+  }
+
+  function addBreakpointRule() {
+    const updated = [...breakpointRules, { pattern: '/api/*', phase: 'request', enabled: true }];
+    settingsStore.getState().updateSettings({ breakpoint_rules: updated });
+  }
+  function removeBreakpointRule(index: number) {
+    const updated = breakpointRules.filter((_, i) => i !== index);
+    settingsStore.getState().updateSettings({ breakpoint_rules: updated });
+  }
+
+  function addMapRule() {
+    const updated = [...mapRules, { pattern: '/api/*', type: 'local', target: '/path/to/file', enabled: true }];
+    settingsStore.getState().updateSettings({ map_rules: updated });
+  }
+  function removeMapRule(index: number) {
+    const updated = mapRules.filter((_, i) => i !== index);
+    settingsStore.getState().updateSettings({ map_rules: updated });
+  }
+
+  onMount(() => {
+    settingsStore.getState().loadSettings();
+  });
+</script>
+
+<div class="settings-backdrop open">
+  <button class="settings-scrim" aria-label="Close settings" onclick={onclose}></button>
+  <section class="settings-dialog">
+    <header class="settings-title">
+      <span>Settings</span>
+      <button class="small-icon-button" aria-label="Close settings" title="Close settings" onclick={onclose}>×</button>
+    </header>
+
+    <div class="settings-body">
+      <nav class="settings-nav">
+        {#each sections as s}
+          <button
+            class:active={activeSection === s}
+            onclick={() => activeSection = s}
+          >
+            {s.charAt(0).toUpperCase() + s.slice(1)}
+          </button>
+        {/each}
+      </nav>
+
+      <select class="field settings-section-select" aria-label="Settings section" bind:value={activeSection}>
+        {#each sections as s}
+          <option value={s}>{s.charAt(0).toUpperCase() + s.slice(1)}</option>
+        {/each}
+      </select>
+
+      <div class="settings-panel">
+        {#if activeSection === 'proxy'}
+          <h3 class="settings-heading">Proxy Settings</h3>
+          <div class="setting-row"><strong>HTTP Port</strong><input type="number" class="field" value={settings.http_port || ''} placeholder="8080" onchange={(e) => update('http_port', parseInt((e.target as HTMLInputElement).value) || undefined)} /></div>
+          <div class="setting-row"><strong>HTTPS Port</strong><input type="number" class="field" value={settings.https_port || ''} placeholder="8443" onchange={(e) => update('https_port', parseInt((e.target as HTMLInputElement).value) || undefined)} /></div>
+          <div class="setting-row"><strong>Max Clients</strong><input type="number" class="field" value={settings.max_clients} onchange={(e) => update('max_clients', parseInt((e.target as HTMLInputElement).value) || 512)} /></div>
+          <label class="setting-row"><strong>Keepalive</strong><input type="checkbox" checked={settings.keepalive} onchange={(e) => update('keepalive', (e.target as HTMLInputElement).checked)} /></label>
+          <label class="setting-row"><strong>Capture HTTP Body</strong><input type="checkbox" checked={settings.capture_body} onchange={(e) => update('capture_body', (e.target as HTMLInputElement).checked)} /></label>
+          <label class="setting-row"><strong>Storage Enabled</strong><input type="checkbox" checked={settings.storage_enabled} onchange={(e) => update('storage_enabled', (e.target as HTMLInputElement).checked)} /></label>
+        {:else if activeSection === 'security'}
+          <h3 class="settings-heading">SSL / Security</h3>
+          <label class="setting-row"><strong>SSL/TLS MITM</strong><input type="checkbox" checked={settings.ssl_proxying_enabled} onchange={(e) => update('ssl_proxying_enabled', (e.target as HTMLInputElement).checked)} /></label>
+          <div class="setting-row">
+            <strong>CA Certificate</strong>
+            <button class="btn btn-sm primary" onclick={downloadCert}>Download CA Certificate</button>
+          </div>
+          {#if certStatus}
+            <div class="setting-row">
+              <span></span>
+              <span class="text-muted" style="font-size:11px">{certStatus}</span>
+            </div>
+          {/if}
+          <!-- Installation Guide -->
+          <button class="guide-toggle" onclick={toggleGuide}>
+            <span class="guide-arrow" class:expanded={showInstallGuide}>▶</span>
+            Installation Guide
+          </button>
+          {#if showInstallGuide}
+            <div class="install-guide">
+              <p class="guide-desc">Install the CA certificate on your device or OS to trust HTTPS traffic intercepted by Qianlier.</p>
+              <!-- macOS -->
+              <div class="platform-section">
+                <button class="platform-header" onclick={() => togglePlatform('macos')}>
+                  <span class="platform-arrow" class:expanded={expandedPlatform === 'macos'}>▶</span>
+                  macOS
+                </button>
+                {#if expandedPlatform === 'macos'}
+                  <div class="platform-body">
+                    <ol class="guide-steps">
+                      <li>Download the certificate, then <strong>double-click</strong> the <code>.pem</code> file to open <strong>Keychain Access</strong>.</li>
+                      <li>Drag the certificate into the <strong>System</strong> keychain (you may be prompted for your password).</li>
+                      <li>In Keychain Access, double-click the <strong>Qianlier CA</strong> certificate entry.</li>
+                      <li>Expand <strong>Trust</strong> and set <strong>When using this certificate</strong> to <strong>Always Trust</strong>.</li>
+                    </ol>
+                    <div class="guide-cmd">sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ~/Downloads/qianlier-ca.pem</div>
+                  </div>
+                {/if}
+              </div>
+              <!-- iOS / Android -->
+              <div class="platform-section">
+                <button class="platform-header" onclick={() => togglePlatform('ios')}>
+                  <span class="platform-arrow" class:expanded={expandedPlatform === 'ios'}>▶</span>
+                  iOS / Android
+                </button>
+                {#if expandedPlatform === 'ios'}
+                  <div class="platform-body">
+                    <ol class="guide-steps">
+                      <li>Start the proxy, then on your mobile device visit <code>http://&lt;your-computer-ip&gt;:8080</code> to download the certificate.</li>
+                      <li><strong>iOS:</strong> Settings → Profile Downloaded → Install. Then Settings → General → About → Certificate Trust Settings → enable Qianlier CA.</li>
+                      <li><strong>Android:</strong> Settings → Security → Install from storage → select the downloaded certificate.</li>
+                    </ol>
+                  </div>
+                {/if}
+              </div>
+              <!-- Windows -->
+              <div class="platform-section">
+                <button class="platform-header" onclick={() => togglePlatform('windows')}>
+                  <span class="platform-arrow" class:expanded={expandedPlatform === 'windows'}>▶</span>
+                  Windows
+                </button>
+                {#if expandedPlatform === 'windows'}
+                  <div class="platform-body">
+                    <div class="guide-cmd">certutil -addstore Root qianlier-ca.pem</div>
+                  </div>
+                {/if}
+              </div>
+              <!-- Linux -->
+              <div class="platform-section">
+                <button class="platform-header" onclick={() => togglePlatform('linux')}>
+                  <span class="platform-arrow" class:expanded={expandedPlatform === 'linux'}>▶</span>
+                  Linux
+                </button>
+                {#if expandedPlatform === 'linux'}
+                  <div class="platform-body">
+                    <div class="guide-cmd">sudo cp qianlier-ca.pem /usr/local/share/ca-certificates/ && sudo update-ca-certificates</div>
+                  </div>
+                {/if}
+              </div>
+            </div>
+          {/if}
+        {:else if activeSection === 'storage'}
+          <h3 class="settings-heading">Storage & Persistence</h3>
+          <label class="setting-row"><strong>Traffic storage</strong><input type="checkbox" checked={settings.storage_enabled} onchange={(e) => update('storage_enabled', (e.target as HTMLInputElement).checked)} /></label>
+          <label class="setting-row"><strong>Full body persistence</strong><input type="checkbox" checked={settings.full_persistence} onchange={(e) => update('full_persistence', (e.target as HTMLInputElement).checked)} /></label>
+        {:else if activeSection === 'rewrite'}
+          <h3 class="settings-heading">Rewrite Rules</h3>
+          <p class="settings-description">Modify request/response on the fly by URL pattern matching.</p>
+          {#each rewriteRules as rule, i}
+            <div class="settings-rule-row">
+              <span class="rule-pattern">{rule.pattern}</span>
+              <span class="rule-badge">{rule.method}</span>
+              <span class="rule-badge">{rule.action}</span>
+              <button class="small-icon-button danger" aria-label="Remove rewrite rule" title="Remove rule" onclick={() => removeRewriteRule(i)}>×</button>
+            </div>
+          {/each}
+          {#if rewriteRules.length === 0}
+            <div class="settings-empty">No rewrite rules configured.</div>
+          {/if}
+          <button class="btn btn-sm add-rule" onclick={addRewriteRule}>+ Add Rule</button>
+          <!-- TODO: Backend integration — save rewrite rules to DaoSettings and implement actual rewrite engine -->
+        {:else if activeSection === 'breakpoint'}
+          <h3 class="settings-heading">Breakpoint Rules</h3>
+          <p class="settings-description">Pause matching requests or responses for inspection before forwarding.</p>
+          {#each breakpointRules as rule, i}
+            <div class="settings-rule-row breakpoint-rule">
+              <span class="rule-pattern">{rule.pattern}</span>
+              <span class="rule-badge">{rule.phase}</span>
+              <button class="small-icon-button danger" aria-label="Remove breakpoint rule" title="Remove rule" onclick={() => removeBreakpointRule(i)}>×</button>
+            </div>
+          {/each}
+          {#if breakpointRules.length === 0}
+            <div class="settings-empty">No breakpoint rules configured.</div>
+          {/if}
+          <button class="btn btn-sm add-rule" onclick={addBreakpointRule}>+ Add Rule</button>
+          <!-- TODO: Backend integration — save breakpoint rules to DaoSettings and implement breakpoint engine -->
+        {:else if activeSection === 'map'}
+          <h3 class="settings-heading">Map Local / Remote</h3>
+          <p class="settings-description">Redirect matching requests to local files or remote servers.</p>
+          {#each mapRules as rule, i}
+            <div class="settings-rule-row map-rule">
+              <span class="rule-pattern">{rule.pattern}</span>
+              <span class="rule-badge">{rule.type}</span>
+              <span class="rule-target">{rule.target}</span>
+              <button class="small-icon-button danger" aria-label="Remove map rule" title="Remove rule" onclick={() => removeMapRule(i)}>×</button>
+            </div>
+          {/each}
+          {#if mapRules.length === 0}
+            <div class="settings-empty">No map rules configured.</div>
+          {/if}
+          <button class="btn btn-sm add-rule" onclick={addMapRule}>+ Add Rule</button>
+          <!-- TODO: Backend integration — implement Map Local/Remote engine -->
+        {:else if activeSection === 'about'}
+          <h3 class="settings-heading">About</h3>
+          <div class="setting-row"><strong>Application</strong><span>Qianlier — Traffic Inspector</span></div>
+          <div class="setting-row"><strong>Version</strong><span>0.0.1</span></div>
+          <div class="setting-row"><strong>Runtime</strong><span>Tauri 2.x + Svelte 5</span></div>
+        {/if}
+      </div>
+    </div>
+  </section>
+</div>
+
+<style>
+  .guide-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    height: 28px;
+    margin-top: 8px;
+    border: 0;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 11px;
+    cursor: pointer;
+    padding: 0 8px;
+  }
+  .guide-toggle:hover {
+    background: var(--panel-soft);
+    color: var(--text);
+  }
+  .guide-arrow {
+    display: inline-block;
+    font-size: 10px;
+    transition: transform 0.15s ease;
+  }
+  .guide-arrow.expanded {
+    transform: rotate(90deg);
+  }
+  .install-guide {
+    padding: 8px 0;
+  }
+  .guide-desc {
+    color: var(--text-muted);
+    font-size: 11px;
+    margin-bottom: 8px;
+    padding: 0 0 6px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .platform-section {
+    margin-bottom: 2px;
+  }
+  .platform-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    height: 26px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 11px;
+    cursor: pointer;
+    padding: 0 8px;
+  }
+  .platform-header:hover {
+    background: var(--panel-soft);
+    color: var(--text);
+  }
+  .platform-arrow {
+    display: inline-block;
+    font-size: 9px;
+    transition: transform 0.15s ease;
+  }
+  .platform-arrow.expanded {
+    transform: rotate(90deg);
+  }
+  .platform-body {
+    padding: 6px 0 10px 20px;
+  }
+  .guide-steps {
+    margin: 0;
+    padding: 0 0 0 16px;
+    font-size: 11px;
+    color: var(--text-muted);
+    line-height: 1.65;
+  }
+  .guide-steps li {
+    margin-bottom: 4px;
+  }
+  .guide-steps code {
+    font-family: var(--mono);
+    font-size: 10px;
+    background: var(--panel-raised);
+    padding: 1px 5px;
+    border-radius: 3px;
+    color: var(--text);
+  }
+  .guide-steps strong {
+    color: var(--text);
+  }
+  .guide-cmd {
+    margin-top: 6px;
+    padding: 7px 10px;
+    font-family: var(--mono);
+    font-size: 10px;
+    background: var(--panel-raised);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+</style>

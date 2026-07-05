@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Qianlier Icon V4 Bronze</title>
+  <desc id="desc">Bronze-inspired Qianlier icon with a simplified ear and ancient cloud-wave motifs.</desc>
+  <defs>
+    <linearGradient id="bg" x1="126" y1="118" x2="884" y2="912" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#172421"/>
+      <stop offset="1" stop-color="#07100f"/>
+    </linearGradient>
+    <linearGradient id="bronze" x1="248" y1="196" x2="692" y2="814" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#e7c072"/>
+      <stop offset="0.5" stop-color="#9b7a3d"/>
+      <stop offset="1" stop-color="#5f8c76"/>
+    </linearGradient>
+    <linearGradient id="jade" x1="622" y1="310" x2="830" y2="700" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8ff8db"/>
+      <stop offset="1" stop-color="#35d6ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="216" fill="url(#bg)"/>
+  <path d="M244 312c70-80 184-120 304-96" fill="none" stroke="#5f8c76" stroke-width="22" stroke-linecap="round" opacity="0.24"/>
+  <path d="M238 710c82 74 204 106 332 72" fill="none" stroke="#d7a84d" stroke-width="20" stroke-linecap="round" opacity="0.18"/>
+  <path d="M556 772c-78 52-170 18-170-70 0-58 36-90 74-120 54-42 86-88 86-162 0-98-64-168-158-168-106 0-180 84-180 194" fill="none" stroke="url(#bronze)" stroke-width="82" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M398 418c30-56 116-38 116 32 0 38-18 64-50 92-28 24-44 48-44 82" fill="none" stroke="#f0d28f" stroke-width="38" stroke-linecap="round"/>
+  <path d="M646 376c46 34 72 78 72 124s-26 90-72 124" fill="none" stroke="url(#jade)" stroke-width="34" stroke-linecap="round"/>
+  <path d="M728 320c64 50 100 112 100 180s-36 130-100 180" fill="none" stroke="url(#jade)" stroke-width="26" stroke-linecap="round" opacity="0.7"/>
+  <path d="M282 270c34 0 34 42 0 42h-54M314 340c34 0 34 42 0 42h-80" fill="none" stroke="#d7a84d" stroke-width="18" stroke-linecap="round" opacity="0.35"/>
+</svg>

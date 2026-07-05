@@ -1,0 +1,86 @@
+[package]
+authors.workspace = true
+description = "HTTP/HTTPS proxy library with traffic recording and storage"
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+name = "proxy"
+publish.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[lib]
+path = "src/proxy.rs"
+
+[features]
+cache = ["sha2"]
+default = ["rustls-backend"]
+native-tls-backend = ["hyper-tls"]
+rustls-backend = ["hyper-rustls"]
+
+[dependencies]
+ahash.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+derive_builder.workspace = true
+futures.workspace = true
+pin-project-lite.workspace = true
+rand.workspace = true
+tokio-util.workspace = true
+tokio.workspace = true
+
+# Error handling
+anyhow.workspace = true
+thiserror.workspace = true
+
+# http for both server and client
+futures-channel.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+http.workspace = true
+hyper-util.workspace = true
+hyper.workspace = true
+
+# http client for upstream
+hyper-rustls = {workspace = true, optional = true}
+hyper-tls = {workspace = true, optional = true}
+
+# tls and cert management for server
+rcgen.workspace = true
+rustls-pemfile = "2"
+rustls-platform-verifier.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+
+# CA management
+dirs.workspace = true
+time.workspace = true
+
+# logging
+tracing.workspace = true
+
+# Serialization
+serde = {workspace = true, features = ["derive"]}
+serde_json.workspace = true
+
+# Storage
+rusqlite = {version = "0.33", features = ["bundled"]}
+
+# Utils
+base64.workspace = true
+chrono.workspace = true
+regex.workspace = true
+util.workspace = true
+uuid = {workspace = true, features = ["v4"]}
+
+# Cache
+lru.workspace = true
+sha2 = {workspace = true, optional = true}
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio-test.workspace = true
+tracing-subscriber = "0.3"
+
+[lints]
+workspace = true

@@ -1,0 +1,704 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Qianlier — Proxy / Pcap / VPN Design Preview</title>
+<style>
+/* ============================================================
+   DESIGN SYSTEM — Qianlier v2.0
+   Inspirations: Wireshark (Pcap), Surge/Proxyman (VPN), Charles (Proxy)
+   ============================================================ */
+:root {
+  color-scheme: dark;
+  --bg: #17191d;
+  --panel: #202329;
+  --panel-raised: #262a31;
+  --panel-soft: #2d323b;
+  --border: #373c46;
+  --border-soft: rgba(255,255,255,0.07);
+  --text: #e5e7eb;
+  --text-muted: #9ca3af;
+  --text-dim: #6b7280;
+  --blue: #4f8cff;
+  --cyan: #22d3ee;
+  --green: #35d07f;
+  --amber: #f5b84b;
+  --red: #f87171;
+  --violet: #a78bfa;
+  --pink: #f472b6;
+  --radius: 6px;
+  --mono: "SF Mono", Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--sans);font-size:12px;color:var(--text);background:var(--bg);overflow:hidden;height:100vh;display:flex;flex-direction:column}
+
+/* ─── TITLE BAR ─── */
+#titlebar{display:flex;align-items:center;justify-content:space-between;height:36px;padding:0 12px;background:var(--panel);border-bottom:1px solid var(--border);-webkit-app-region:drag}
+#titlebar .title{font-size:13px;font-weight:600;color:var(--text-muted)}
+#titlebar .actions{display:flex;gap:4px;-webkit-app-region:no-drag}
+#titlebar .actions button{font-size:13px;width:26px;height:24px;border:none;background:none;color:var(--text-muted);cursor:pointer;border-radius:4px}
+#titlebar .actions button:hover{background:var(--panel-raised);color:var(--text)}
+
+/* ─── TOOLBAR ─── */
+#toolbar{display:flex;align-items:center;justify-content:space-between;height:38px;padding:0 12px;background:var(--panel);border-bottom:1px solid var(--border);gap:8px}
+#toolbar .mode-group{display:flex;gap:0;background:var(--panel-soft);border-radius:var(--radius);overflow:hidden}
+#toolbar .mode-btn{padding:5px 16px;font-size:12px;border:none;background:none;color:var(--text-muted);cursor:pointer;transition:all .15s;font-family:var(--sans)}
+#toolbar .mode-btn:hover{color:var(--text)}
+#toolbar .mode-btn.active{background:var(--blue);color:#fff;font-weight:600}
+#toolbar .mode-btn .icon{font-size:14px;margin-right:4px}
+#toolbar .right{display:flex;align-items:center;gap:10px}
+#toolbar .start-btn{padding:5px 20px;font-size:12px;font-weight:600;border:none;border-radius:var(--radius);cursor:pointer;background:var(--green);color:#000;font-family:var(--sans)}
+#toolbar .start-btn:hover{opacity:.9}
+#toolbar .start-btn.pause{background:var(--amber)}
+#toolbar .status-dot{width:8px;height:8px;border-radius:50%;background:var(--green)}
+#toolbar .status-dot.idle{background:var(--text-dim)}
+
+/* ─── MODE PANELS (show/hide via data-mode) ─── */
+body[data-mode="proxy"] .mode-proxy{display:flex}
+body[data-mode="pcap"] .mode-pcap{display:flex}
+body[data-mode="vpn"] .mode-vpn{display:flex}
+.mode-proxy,.mode-pcap,.mode-vpn{display:none;flex:1;overflow:hidden}
+
+/* ============================================================
+   MODE 1: PROXY (Charles/Proxyman style — existing design)
+   ============================================================ */
+.mode-proxy{flex-direction:row}
+.mode-proxy .sidebar{width:292px;min-width:232px;display:flex;flex-direction:column;border-right:1px solid var(--border);background:var(--panel)}
+.mode-proxy .sidebar-header{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--border)}
+.mode-proxy .sidebar-header .count{font-size:11px;color:var(--text-muted)}
+.mode-proxy .sidebar-header .clear-btn{font-size:11px;color:var(--red);cursor:pointer;background:none;border:none}
+.mode-proxy .sidebar-header .clear-btn:hover{opacity:.8}
+
+/* search */
+.mode-proxy .search-wrap{padding:6px 10px;border-bottom:1px solid var(--border)}
+.mode-proxy .search-box{display:flex;align-items:center;background:var(--panel-soft);border:1px solid var(--border);border-radius:var(--radius);padding:4px 8px;gap:6px}
+.mode-proxy .search-box input{flex:1;background:none;border:none;font-size:12px;color:var(--text);outline:none;font-family:var(--sans)}
+.mode-proxy .search-box input::placeholder{color:var(--text-dim)}
+.mode-proxy .search-box .search-icon{color:var(--text-dim);font-size:14px}
+.mode-proxy .search-box .search-clear{color:var(--text-dim);cursor:pointer;font-size:13px;background:none;border:none;display:none}
+.mode-proxy .search-box .search-clear.visible{display:block}
+
+/* filter chips */
+.mode-proxy .filter-bar{display:flex;gap:4px;padding:6px 10px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.mode-proxy .filter-chip{padding:2px 8px;font-size:11px;border-radius:4px;cursor:pointer;border:none;background:none;color:var(--text-muted)}
+.mode-proxy .filter-chip:hover{background:var(--panel-soft);color:var(--text)}
+.mode-proxy .filter-chip.active{background:var(--blue);color:#fff;font-weight:600}
+
+/* view toggle */
+.mode-proxy .view-toggle{display:flex;gap:0;padding:4px 10px;border-bottom:1px solid var(--border)}
+.mode-proxy .view-btn{padding:3px 10px;font-size:11px;border:none;background:none;color:var(--text-muted);cursor:pointer;border-radius:4px}
+.mode-proxy .view-btn.active{background:var(--blue);color:#fff;font-weight:600}
+.mode-proxy .view-btn .icon{font-size:13px}
+
+/* tree/list items */
+.mode-proxy .records-list{flex:1;overflow-y:auto}
+.mode-proxy .record-item{display:grid;grid-template-columns:42px 1fr 58px;align-items:center;padding:6px 12px;cursor:pointer;border-bottom:1px solid var(--border-soft);font-size:11px}
+.mode-proxy .record-item:hover{background:var(--panel-soft)}
+.mode-proxy .record-item.selected{background:var(--panel-raised)}
+.mode-proxy .record-item .method{font-weight:700;font-size:10px;text-transform:uppercase;padding:1px 4px;border-radius:3px}
+.mode-proxy .record-item .method.get{color:var(--green)}
+.mode-proxy .record-item .method.post{color:var(--blue)}
+.mode-proxy .record-item .method.put{color:var(--amber)}
+.mode-proxy .record-item .method.delete{color:var(--red)}
+.mode-proxy .record-item .path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.mode-proxy .record-item .status{text-align:right;font-size:11px}
+.mode-proxy .record-item .status.s2xx{color:var(--green)}
+.mode-proxy .record-item .status.s4xx{color:var(--amber)}
+.mode-proxy .record-item .status.s5xx{color:var(--red)}
+
+/* detail content */
+.mode-proxy .content-panel{flex:1;display:flex;flex-direction:column;overflow:hidden}
+.mode-proxy .record-header{display:flex;align-items:center;gap:8px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--border);flex-wrap:wrap}
+.mode-proxy .record-header .url{font-size:13px;color:var(--text);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}
+.mode-proxy .record-header .status-badge{padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600}
+.mode-proxy .record-header .tls-badge{padding:2px 6px;border-radius:4px;font-size:10px;background:var(--panel-soft);color:var(--violet)}
+.mode-proxy .tab-bar{display:flex;border-bottom:1px solid var(--border);background:var(--panel)}
+.mode-proxy .tab{font-size:12px;padding:8px 16px;cursor:pointer;border:none;background:none;color:var(--text-muted);border-bottom:2px solid transparent}
+.mode-proxy .tab:hover{color:var(--text)}
+.mode-proxy .tab.active{color:var(--text);border-bottom-color:var(--blue);font-weight:500}
+.mode-proxy .tab-content{flex:1;overflow-y:auto;padding:16px}
+
+/* status bar */
+.statusbar{display:flex;align-items:center;justify-content:space-between;height:28px;padding:0 12px;background:var(--panel);border-top:1px solid var(--border);font-size:11px;color:var(--text-muted);flex-shrink:0}
+.statusbar .left,.statusbar .right{display:flex;align-items:center;gap:8px}
+.statusbar .sep{color:var(--border)}
+.statusbar .warn{color:var(--amber)}
+
+/* ============================================================
+   MODE 2: PCAP (Wireshark-inspired 3-pane layout)
+   ============================================================ */
+.mode-pcap{flex-direction:column}
+.mode-pcap .pcap-toolbar{display:flex;align-items:center;padding:6px 10px;gap:6px;background:var(--panel-soft);border-bottom:1px solid var(--border)}
+.mode-pcap .pcap-toolbar .filter-input{flex:1;background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:4px 10px;font-size:12px;color:var(--text);font-family:var(--mono);outline:none}
+.mode-pcap .pcap-toolbar .filter-input::placeholder{color:var(--text-dim)}
+.mode-pcap .pcap-toolbar .filter-hint{font-size:10px;color:var(--text-dim)}
+.mode-pcap .pcap-main{flex:1;display:flex;flex-direction:column;overflow:hidden}
+
+/* ── Packet List (top pane) ── */
+.mode-pcap .pkt-list-pane{flex:1;overflow-y:auto;min-height:0}
+.mode-pcap .pkt-table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:11px}
+.mode-pcap .pkt-table th{position:sticky;top:0;background:var(--panel-raised);padding:5px 10px;text-align:left;font-weight:600;color:var(--text-muted);border-bottom:2px solid var(--border);font-size:10px;text-transform:uppercase;z-index:2}
+.mode-pcap .pkt-table td{padding:3px 10px;border-bottom:1px solid var(--border-soft);white-space:nowrap}
+.mode-pcap .pkt-table tr{cursor:pointer}
+.mode-pcap .pkt-table tr:hover{background:var(--panel-soft)}
+.mode-pcap .pkt-table tr.selected{background:rgba(79,140,255,0.15);outline:1px solid rgba(79,140,255,0.3)}
+/* Wireshark-style color coding */
+.mode-pcap .pkt-table tr.tcp{color:var(--green)}
+.mode-pcap .pkt-table tr.udp{color:var(--blue)}
+.mode-pcap .pkt-table tr.dns{color:var(--cyan)}
+.mode-pcap .pkt-table tr.icmp{color:var(--amber)}
+.mode-pcap .pkt-table tr.tls{color:var(--violet)}
+.mode-pcap .pkt-table tr.http{color:var(--pink)}
+.mode-pcap .pkt-table tr.error{background:rgba(248,113,113,0.08)}
+.mode-pcap .pkt-table tr.error:hover{background:rgba(248,113,113,0.15)}
+.mode-pcap .pkt-table tr.control{color:var(--amber)}
+.mode-pcap .pkt-table td.no{width:50px;color:var(--text-dim);text-align:right}
+.mode-pcap .pkt-table td.time{width:85px}
+.mode-pcap .pkt-table td.src{width:160px}
+.mode-pcap .pkt-table td.dst{width:160px}
+.mode-pcap .pkt-table td.protocol{width:65px;font-weight:600}
+.mode-pcap .pkt-table td.length{width:60px;text-align:right}
+.mode-pcap .pkt-table td.info{overflow:hidden;text-overflow:ellipsis}
+
+/* ── Bottom pane: details + bytes ── */
+.mode-pcap .pcap-bottom{display:flex;height:220px;border-top:2px solid var(--border);flex-shrink:0}
+.mode-pcap .pkt-details-pane{flex:1;overflow-y:auto;font-family:var(--mono);font-size:11px;padding:8px 12px;background:var(--panel)}
+.mode-pcap .tree-node{margin-left:0}
+.mode-pcap .tree-node .children{margin-left:16px;border-left:1px solid var(--border);padding-left:6px}
+.mode-pcap .tree-node .label{cursor:pointer;padding:2px 4px;border-radius:3px;display:flex;align-items:center;gap:4px}
+.mode-pcap .tree-node .label:hover{background:var(--panel-soft)}
+.mode-pcap .tree-node .label .arrow{font-size:10px;color:var(--text-dim);width:12px;text-align:center;flex-shrink:0}
+.mode-pcap .tree-node .label .key{color:var(--blue)}
+.mode-pcap .tree-node .label .val{color:var(--text);margin-left:4px}
+.mode-pcap .tree-node .label .gen{color:var(--text-dim);font-style:italic}
+.mode-pcap .pkt-bytes-pane{width:380px;overflow-y:auto;font-family:var(--mono);font-size:11px;padding:8px 12px;background:var(--panel);border-left:1px solid var(--border)}
+.mode-pcap .hex-row{display:flex;gap:12px;align-items:baseline;padding:1px 0}
+.mode-pcap .hex-row .offset{color:var(--text-dim);width:60px;text-align:right;flex-shrink:0}
+.mode-pcap .hex-row .hex{color:var(--text);flex:1}
+.mode-pcap .hex-row .hex span{padding:0 2px}
+.mode-pcap .hex-row .hex span.hl{background:rgba(79,140,255,0.3);border-radius:2px}
+.mode-pcap .hex-row .ascii{color:var(--green);width:120px;flex-shrink:0}
+.mode-pcap .hex-row .ascii .dot{color:var(--text-dim)}
+
+/* ── Stats sidebar (collapsible) ── */
+.mode-pcap .pcap-stats-toggle{position:absolute;right:0;top:50%;transform:translateY(-50%);width:20px;height:48px;background:var(--panel-raised);border:1px solid var(--border);border-right:none;border-radius:4px 0 0 4px;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:10px;color:var(--text-muted)}
+.mode-pcap .pcap-stats{display:none;flex-direction:column;width:240px;border-left:1px solid var(--border);background:var(--panel);font-size:11px;overflow-y:auto}
+.mode-pcap .pcap-stats.open{display:flex}
+.mode-pcap .pcap-stats h3{font-size:11px;font-weight:600;color:var(--text-muted);padding:8px 12px;border-bottom:1px solid var(--border);text-transform:uppercase;letter-spacing:.5px}
+.mode-pcap .pcap-stats .stat-row{display:flex;justify-content:space-between;padding:4px 12px;border-bottom:1px solid var(--border-soft)}
+.mode-pcap .pcap-stats .stat-row .label{color:var(--text-muted)}
+.mode-pcap .pcap-stats .stat-row .value{color:var(--text);font-family:var(--mono);font-size:10px}
+
+/* ============================================================
+   MODE 3: VPN (Surge/Clash-style dashboard)
+   ============================================================ */
+.mode-vpn{flex-direction:column;overflow-y:auto}
+/* Speed dashboard */
+.mode-vpn .vpn-dashboard{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;padding:12px}
+.mode-vpn .vpn-metric{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:14px;text-align:center}
+.mode-vpn .vpn-metric .metric-value{font-size:28px;font-weight:700;font-family:var(--mono);line-height:1.2}
+.mode-vpn .vpn-metric .metric-label{font-size:11px;color:var(--text-muted);margin-top:4px}
+.mode-vpn .vpn-metric .metric-unit{font-size:14px;font-weight:400;color:var(--text-muted)}
+.mode-vpn .vpn-metric.up .metric-value{color:var(--green)}
+.mode-vpn .vpn-metric.down .metric-value{color:var(--blue)}
+.mode-vpn .vpn-metric.conn .metric-value{color:var(--cyan)}
+.mode-vpn .vpn-metric.total .metric-value{color:var(--violet)}
+
+/* Tunnel status */
+.mode-vpn .vpn-tunnels{padding:0 12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px}
+.mode-vpn .vpn-tunnel-card{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:12px}
+.mode-vpn .vpn-tunnel-card .card-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.mode-vpn .vpn-tunnel-card .tunnel-name{font-weight:600;font-size:12px}
+.mode-vpn .vpn-tunnel-card .tunnel-status{padding:2px 8px;border-radius:4px;font-size:10px;font-weight:600}
+.mode-vpn .vpn-tunnel-card .tunnel-status.active{background:rgba(53,208,127,0.15);color:var(--green)}
+.mode-vpn .vpn-tunnel-card .tunnel-status.idle{background:var(--panel-soft);color:var(--text-dim)}
+.mode-vpn .vpn-tunnel-card .tunnel-detail{font-size:11px;color:var(--text-muted);display:flex;gap:12px;flex-wrap:wrap}
+.mode-vpn .vpn-tunnel-card .tunnel-leak{color:var(--red);font-weight:600}
+.mode-vpn .vpn-tunnel-card .tunnel-ok{color:var(--green)}
+
+/* Connection list */
+.mode-vpn .vpn-section-title{font-size:11px;font-weight:600;color:var(--text-muted);padding:10px 12px 6px;text-transform:uppercase;letter-spacing:.5px}
+.mode-vpn .vpn-conn-list{padding:0 12px;display:flex;flex-direction:column;gap:4px}
+.mode-vpn .vpn-conn-row{display:grid;grid-template-columns:120px 120px 1fr 80px 80px;align-items:center;padding:6px 10px;background:var(--panel);border:1px solid var(--border-soft);border-radius:4px;font-size:11px}
+.mode-vpn .vpn-conn-row:hover{background:var(--panel-soft)}
+.mode-vpn .vpn-conn-row .conn-src{font-family:var(--mono);color:var(--text)}
+.mode-vpn .vpn-conn-row .conn-dst{font-family:var(--mono);color:var(--text)}
+.mode-vpn .vpn-conn-row .conn-proto{padding:1px 6px;border-radius:3px;font-size:10px;font-weight:600;justify-self:start}
+.mode-vpn .vpn-conn-row .conn-proto.tcp{background:rgba(53,208,127,0.15);color:var(--green)}
+.mode-vpn .vpn-conn-row .conn-proto.udp{background:rgba(79,140,255,0.15);color:var(--blue)}
+.mode-vpn .vpn-conn-row .conn-size{text-align:right;font-family:var(--mono);color:var(--text-dim)}
+.mode-vpn .vpn-conn-row .conn-encryption{text-align:right;font-size:10px}
+.mode-vpn .vpn-conn-row .conn-encryption.wg{color:var(--green)}
+.mode-vpn .vpn-conn-row .conn-encryption.ovpn{color:var(--amber)}
+.mode-vpn .vpn-conn-row .conn-encryption.ipsec{color:var(--cyan)}
+.mode-vpn .vpn-conn-row .conn-leak{grid-column:1/-1;font-size:10px;color:var(--red);margin-top:2px;padding:2px 0;border-top:1px solid rgba(248,113,113,0.15)}
+.mode-vpn .vpn-conn-row .conn-leak::before{content:"⚠ "}
+
+/* DNS section */
+.mode-vpn .vpn-dns-section{padding:0 12px;margin-bottom:12px}
+.mode-vpn .vpn-dns-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:6px}
+.mode-vpn .vpn-dns-item{background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:8px 10px;font-size:11px}
+.mode-vpn .vpn-dns-item .dns-domain{font-family:var(--mono);color:var(--text)}
+.mode-vpn .vpn-dns-item .dns-server{color:var(--text-dim);font-size:10px;margin-top:2px}
+.mode-vpn .vpn-dns-item .dns-leak-warn{color:var(--red);font-size:10px;margin-top:2px;font-weight:600}
+</style>
+</head>
+<body data-mode="proxy">
+
+<!-- ═══ TITLE BAR ═══ -->
+<div id="titlebar">
+  <span class="title">Qianlier — Traffic Inspector</span>
+  <div class="actions">
+    <button title="Theme">◐</button>
+    <button title="Settings">⚙</button>
+  </div>
+</div>
+
+<!-- ═══ TOOLBAR ═══ -->
+<div id="toolbar">
+  <div class="mode-group">
+    <button class="mode-btn active" data-select="proxy" onclick="selectMode('proxy')">
+      <span class="icon">🌐</span>Proxy
+    </button>
+    <button class="mode-btn" data-select="pcap" onclick="selectMode('pcap')">
+      <span class="icon">📦</span>Pcap
+    </button>
+    <button class="mode-btn" data-select="vpn" onclick="selectMode('vpn')">
+      <span class="icon">🔒</span>VPN
+    </button>
+  </div>
+  <div class="right">
+    <span class="status-dot" id="statusDot"></span>
+    <button class="start-btn" id="startBtn" onclick="toggleRunning()">▶ Start</button>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════
+     MODE 1: PROXY — Charles/Proxyman style
+     ═══════════════════════════════════════════════ -->
+<div class="mode-proxy">
+  <!-- Sidebar -->
+  <div class="sidebar">
+    <div class="sidebar-header">
+      <span style="font-weight:600;font-size:12px">REQUESTS</span>
+      <span style="display:flex;align-items:center;gap:8px">
+        <span class="count">34 requests</span>
+        <button class="clear-btn">✕ Clear</button>
+      </span>
+    </div>
+    <div class="search-wrap">
+      <div class="search-box">
+        <span class="search-icon">⌕</span>
+        <input type="text" placeholder="Filter host, path, status...">
+        <button class="search-clear visible">✕</button>
+      </div>
+    </div>
+    <div class="filter-bar">
+      <button class="filter-chip active">All</button>
+      <button class="filter-chip">2xx</button>
+      <button class="filter-chip">3xx</button>
+      <button class="filter-chip">4xx</button>
+      <button class="filter-chip">5xx</button>
+      <button class="filter-chip">🔒 HTTPS</button>
+    </div>
+    <div class="view-toggle">
+      <button class="view-btn active"><span class="icon">⊞</span> Tree</button>
+      <button class="view-btn"><span class="icon">☰</span> List</button>
+    </div>
+    <div class="records-list">
+      <div class="record-item selected">
+        <span class="method get">GET</span>
+        <span class="path">/api/v2/users</span>
+        <span class="status s2xx">200 4.2 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method post">POST</span>
+        <span class="path">/v2/auth/login</span>
+        <span class="status s2xx">200 1.2 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method get">GET</span>
+        <span class="path">/styles/main.css</span>
+        <span class="status s2xx">200 8.4 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method get">GET</span>
+        <span class="path">/scripts/app.js</span>
+        <span class="status s2xx">200 128 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method post">POST</span>
+        <span class="path">/v2/orders</span>
+        <span class="status s2xx">201 2.4 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method get">GET</span>
+        <span class="path">/images/hero.jpg</span>
+        <span class="status s2xx">200 185 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method get">GET</span>
+        <span class="path">/v2/admin/users</span>
+        <span class="status s4xx">401 0.6 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method get">GET</span>
+        <span class="path">/v2/health</span>
+        <span class="status s5xx">500 0.5 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method post">POST</span>
+        <span class="path">/graphql</span>
+        <span class="status s2xx">200 3.2 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method delete">DEL</span>
+        <span class="path">/v2/sessions/abc123</span>
+        <span class="status s2xx">204</span>
+      </div>
+      <div class="record-item">
+        <span class="method put">PUT</span>
+        <span class="path">/v2/users/42/profile</span>
+        <span class="status s2xx">200 1.5 KB</span>
+      </div>
+      <div class="record-item">
+        <span class="method get">GET</span>
+        <span class="path">/nonexistent</span>
+        <span class="status s4xx">404 1.2 KB</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Content -->
+  <div class="content-panel">
+    <div class="record-header">
+      <span class="method get" style="padding:2px 6px;border-radius:3px;font-size:11px;font-weight:700;color:var(--green)">GET</span>
+      <span class="url">https://api.example.com/v2/users?page=1&limit=20</span>
+      <span class="status-badge" style="background:rgba(53,208,127,0.15);color:var(--green)">200 OK</span>
+      <span class="tls-badge">🔒 TLSv1.3</span>
+      <span style="font-size:11px;color:var(--text-dim)">⏱ 42ms</span>
+      <button style="font-size:11px;background:var(--panel-soft);border:none;color:var(--text);padding:3px 8px;border-radius:4px;cursor:pointer">⌘ cURL</button>
+      <button style="font-size:11px;background:var(--panel-soft);border:none;color:var(--text);padding:3px 8px;border-radius:4px;cursor:pointer">↺ Replay</button>
+    </div>
+    <div class="tab-bar">
+      <button class="tab active">Overview</button><button class="tab">Request</button><button class="tab">Response</button><button class="tab">Headers</button><button class="tab">Cookies</button><button class="tab">SSL</button><button class="tab">Timing</button><button class="tab">Notes</button>
+    </div>
+    <div class="tab-content">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div style="background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:12px">
+          <h3 style="font-size:11px;color:var(--text-muted);margin-bottom:8px;text-transform:uppercase">General</h3>
+          <div style="font-size:11px;color:var(--text-dim)">Request URL: <span style="color:var(--text);font-family:var(--mono)">https://api.example.com/v2/users</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:4px">Method: <span style="color:var(--text)">GET</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:4px">Status: <span style="color:var(--green)">200 OK</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:4px">Server: <span style="color:var(--text)">nginx/1.25.0</span></div>
+        </div>
+        <div style="background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:12px">
+          <h3 style="font-size:11px;color:var(--text-muted);margin-bottom:8px;text-transform:uppercase">Timing</h3>
+          <div style="font-size:11px;color:var(--text-dim)">DNS: <span style="color:var(--text);font-family:var(--mono)">12ms</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:2px">Connect: <span style="color:var(--text);font-family:var(--mono)">8ms</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:2px">TLS: <span style="color:var(--text);font-family:var(--mono)">15ms</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:2px">TTFB: <span style="color:var(--text);font-family:var(--mono)">42ms</span></div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:2px">Total: <span style="color:var(--green);font-family:var(--mono)">55ms</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════
+     MODE 2: PCAP — Wireshark-inspired 3-pane layout
+     ═══════════════════════════════════════════════ -->
+<div class="mode-pcap">
+  <!-- Filter toolbar -->
+  <div class="pcap-toolbar">
+    <span style="font-size:11px;color:var(--text-muted);font-weight:600">Filter:</span>
+    <input class="filter-input" type="text" placeholder="e.g. tcp.port == 443 or dns or ip.addr == 192.168.1.100" value="">
+    <span class="filter-hint">24 packets captured</span>
+  </div>
+
+  <div class="pcap-main" style="position:relative">
+    <!-- Packet List (top pane) -->
+    <div class="pkt-list-pane">
+      <table class="pkt-table">
+        <thead><tr><th>No.</th><th>Time</th><th>Source</th><th>Destination</th><th>Protocol</th><th>Length</th><th>Info</th></tr></thead>
+        <tbody>
+          <tr class="tcp"><td class="no">1</td><td class="time">14:22:01.001</td><td class="src">192.168.1.100</td><td class="dst">93.184.216.34</td><td class="protocol">TCP</td><td class="length">74</td><td class="info">52341 → 80 [SYN] Seq=0 Win=65535 Len=0 MSS=1460</td></tr>
+          <tr class="tcp"><td class="no">2</td><td class="time">14:22:01.023</td><td class="src">93.184.216.34</td><td class="dst">192.168.1.100</td><td class="protocol">TCP</td><td class="length">74</td><td class="info">80 → 52341 [SYN,ACK] Seq=0 Ack=1 Win=65535</td></tr>
+          <tr class="tcp control"><td class="no">3</td><td class="time">14:22:01.024</td><td class="src">192.168.1.100</td><td class="dst">93.184.216.34</td><td class="protocol">TCP</td><td class="length">66</td><td class="info">52341 → 80 [ACK] Seq=1 Ack=1 Win=65535</td></tr>
+          <tr class="dns"><td class="no">4</td><td class="time">14:22:01.045</td><td class="src">192.168.1.100</td><td class="dst">8.8.8.8</td><td class="protocol">DNS</td><td class="length">78</td><td class="info">Standard query A example.com</td></tr>
+          <tr class="dns"><td class="no">5</td><td class="time">14:22:01.068</td><td class="src">8.8.8.8</td><td class="dst">192.168.1.100</td><td class="protocol">DNS</td><td class="length">142</td><td class="info">Standard query response A 93.184.216.34 TTL=300</td></tr>
+          <tr class="http tcp"><td class="no">6</td><td class="time">14:22:01.085</td><td class="src">192.168.1.100</td><td class="dst">93.184.216.34</td><td class="protocol">HTTP</td><td class="length">484</td><td class="info">GET /index.html HTTP/1.1 Host: example.com</td></tr>
+          <tr class="tcp"><td class="no">7</td><td class="time">14:22:01.086</td><td class="src">93.184.216.34</td><td class="dst">192.168.1.100</td><td class="protocol">TCP</td><td class="length">66</td><td class="info">80 → 52341 [ACK] Seq=1 Ack=419 Win=65535</td></tr>
+          <tr class="http tcp"><td class="no">8</td><td class="time">14:22:01.142</td><td class="src">93.184.216.34</td><td class="dst">192.168.1.100</td><td class="protocol">HTTP</td><td class="length">1514</td><td class="info">HTTP/1.1 200 OK text/html (part 1/3)</td></tr>
+          <tr class="tcp"><td class="no">9</td><td class="time">14:22:01.143</td><td class="src">192.168.1.100</td><td class="dst">93.184.216.34</td><td class="protocol">TCP</td><td class="length">66</td><td class="info">52341 → 80 [ACK] Seq=419 Ack=1461 Win=65535</td></tr>
+          <tr class="http tcp"><td class="no">10</td><td class="time">14:22:01.143</td><td class="src">93.184.216.34</td><td class="dst">192.168.1.100</td><td class="protocol">HTTP</td><td class="length">1514</td><td class="info">HTTP/1.1 200 OK text/html (part 2/3)</td></tr>
+          <tr class="selected tls tcp"><td class="no">11</td><td class="time">14:22:02.210</td><td class="src">192.168.1.100</td><td class="dst">142.250.80.46</td><td class="protocol">TLSv1.3</td><td class="length">583</td><td class="info">Client Hello (SNI=google.com)</td></tr>
+          <tr class="tls tcp"><td class="no">12</td><td class="time">14:22:02.235</td><td class="src">142.250.80.46</td><td class="dst">192.168.1.100</td><td class="protocol">TLSv1.3</td><td class="length">1514</td><td class="info">Server Hello, Certificate, Server Key Exchange</td></tr>
+          <tr class="udp"><td class="no">13</td><td class="time">14:22:03.500</td><td class="src">192.168.1.100</td><td class="dst">224.0.0.251</td><td class="protocol">MDNS</td><td class="length">256</td><td class="info">Standard query _http._tcp.local PTR</td></tr>
+          <tr class="icmp"><td class="no">14</td><td class="time">14:22:04.100</td><td class="src">192.168.1.100</td><td class="dst">8.8.8.8</td><td class="protocol">ICMP</td><td class="length">84</td><td class="info">Echo (ping) request id=0x1234 seq=1</td></tr>
+          <tr class="icmp"><td class="no">15</td><td class="time">14:22:04.125</td><td class="src">8.8.8.8</td><td class="dst">192.168.1.100</td><td class="protocol">ICMP</td><td class="length">84</td><td class="info">Echo (ping) reply id=0x1234 seq=1 ttl=117</td></tr>
+          <tr class="tcp control"><td class="no">16</td><td class="time">14:22:05.001</td><td class="src">192.168.1.100</td><td class="dst">93.184.216.34</td><td class="protocol">TCP</td><td class="length">66</td><td class="info">52341 → 80 [FIN,ACK] Seq=419 Ack=4382</td></tr>
+          <tr class="tcp error"><td class="no">17</td><td class="time">14:22:05.050</td><td class="src">192.168.1.100</td><td class="dst">104.16.132.229</td><td class="protocol">TCP</td><td class="length">66</td><td class="info">52350 → 443 [RST] Seq=1 Win=0 Len=0</td></tr>
+          <tr class="udp"><td class="no">18</td><td class="time">14:22:06.300</td><td class="src">192.168.1.100</td><td class="dst">239.255.255.250</td><td class="protocol">SSDP</td><td class="length">312</td><td class="info">M-SEARCH * HTTP/1.1</td></tr>
+          <tr class="tls tcp"><td class="no">19</td><td class="time">14:22:07.000</td><td class="src">192.168.1.100</td><td class="dst">34.107.221.82</td><td class="protocol">TLSv1.3</td><td class="length">1312</td><td class="info">Application Data (WebSocket frame)</td></tr>
+          <tr class="tcp"><td class="no">20</td><td class="time">14:22:08.500</td><td class="src">192.168.1.100</td><td class="dst">140.82.113.3</td><td class="protocol">SSH</td><td class="length">104</td><td class="info">Client: Protocol (SSH-2.0-OpenSSH_9.6)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Bottom: Details + Bytes panes -->
+    <div class="pcap-bottom">
+      <div class="pkt-details-pane">
+        <div class="tree-node">
+          <div class="label"><span class="arrow">▾</span><span class="key">Frame 11</span><span class="val">: 583 bytes on wire (4664 bits)</span></div>
+          <div class="children">
+            <div class="label"><span class="arrow">▸</span><span class="key">Interface</span><span class="val">: en0</span></div>
+            <div class="label"><span class="arrow">▸</span><span class="gen">[Time delta from previous: 0.001 sec]</span></div>
+          </div>
+        </div>
+        <div class="tree-node">
+          <div class="label"><span class="arrow">▾</span><span class="key">Ethernet II</span><span class="val">, Src: aa:bb:cc:dd:ee:ff, Dst: 11:22:33:44:55:66</span></div>
+          <div class="children">
+            <div class="label"><span class="key">Destination</span><span class="val">: 11:22:33:44:55:66</span></div>
+            <div class="label"><span class="key">Source</span><span class="val">: aa:bb:cc:dd:ee:ff</span></div>
+            <div class="label"><span class="key">Type</span><span class="val">: IPv4 (0x0800)</span></div>
+          </div>
+        </div>
+        <div class="tree-node">
+          <div class="label"><span class="arrow">▾</span><span class="key">Internet Protocol Version 4</span><span class="val">, Src: 192.168.1.100, Dst: 142.250.80.46</span></div>
+          <div class="children">
+            <div class="label"><span class="key">Version</span><span class="val">: 4</span></div>
+            <div class="label"><span class="key">Header Length</span><span class="val">: 20 bytes</span></div>
+            <div class="label"><span class="key">Total Length</span><span class="val">: 583</span></div>
+            <div class="label"><span class="key">Protocol</span><span class="val">: TCP (6)</span></div>
+            <div class="label"><span class="key">Source Address</span><span class="val">: 192.168.1.100</span></div>
+            <div class="label"><span class="key">Destination Address</span><span class="val">: 142.250.80.46</span></div>
+          </div>
+        </div>
+        <div class="tree-node">
+          <div class="label"><span class="arrow">▾</span><span class="key">Transmission Control Protocol</span><span class="val">, Src Port: 52352, Dst Port: 443</span></div>
+          <div class="children">
+            <div class="label"><span class="key">Source Port</span><span class="val">: 52352</span></div>
+            <div class="label"><span class="key">Destination Port</span><span class="val">: 443</span></div>
+            <div class="label"><span class="key">Sequence Number</span><span class="val">: 1 (relative)</span></div>
+            <div class="label"><span class="key">Flags</span><span class="val">: 0x018 (PSH, ACK)</span></div>
+            <div class="label"><span class="gen">[TCP Analysis: Connection OK]</span></div>
+          </div>
+        </div>
+        <div class="tree-node">
+          <div class="label"><span class="arrow">▾</span><span class="key">Transport Layer Security</span><span class="val">: TLSv1.3</span></div>
+          <div class="children">
+            <div class="label"><span class="key">Content Type</span><span class="val">: Handshake (22)</span></div>
+            <div class="label"><span class="key">Version</span><span class="val">: TLS 1.2 (0x0303) — TLSv1.3</span></div>
+            <div class="label"><span class="key">Handshake Type</span><span class="val">: Client Hello (1)</span></div>
+            <div class="label"><span class="key">Server Name (SNI)</span><span class="val">: google.com</span></div>
+            <div class="label"><span class="key">Supported Ciphers</span><span class="val">: 17 suites</span></div>
+            <div class="label"><span class="key">ALPN</span><span class="val">: h2, http/1.1</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="pkt-bytes-pane">
+        <div class="hex-row"><span class="offset">00000000</span><span class="hex"><span>aa</span> <span>bb</span> <span>cc</span> <span>dd</span> <span>ee</span> <span>ff</span> <span>11</span> <span>22</span> <span>33</span> <span>44</span> <span>55</span> <span>66</span> <span>08</span> <span>00</span> <span class="hl">45</span> <span class="hl">00</span></span><span class="ascii">......"3DUf<span class="dot">..</span><span>E.</span></span></div>
+        <div class="hex-row"><span class="offset">00000010</span><span class="hex"><span class="hl">02</span> <span class="hl">47</span> <span class="hl">00</span> <span class="hl">00</span> <span class="hl">40</span> <span class="hl">00</span> <span class="hl">36</span> <span class="hl">06</span> <span>c0</span> <span>a8</span> <span>01</span> <span>64</span> <span>8e</span> <span>fa</span> <span>50</span></span><span class="ascii"><span>.G..@.6.</span>......P</span></div>
+        <div class="hex-row"><span class="offset">00000020</span><span class="hex"><span>2e</span> <span>cc</span> <span>80</span> <span>01</span> <span>bb</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>01</span> <span>50</span> <span>18</span></span><span class="ascii">.............P.<span class="dot">.</span></span></div>
+        <div class="hex-row"><span class="offset">00000030</span><span class="hex"><span>ff</span> <span>ff</span> <span>00</span> <span>00</span> <span>16</span> <span>03</span> <span>01</span> <span>02</span> <span>00</span> <span>01</span> <span>fc</span> <span>03</span> <span>03</span> <span>7f</span> <span>8b</span></span><span class="ascii">...............<span class="dot">..</span></span></div>
+        <div class="hex-row"><span class="offset">00000040</span><span class="hex"><span>c2</span> <span>a1</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span> <span>00</span></span><span class="ascii">................</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════
+     MODE 3: VPN — Surge/Clash Dashboard style
+     ═══════════════════════════════════════════════ -->
+<div class="mode-vpn">
+  <!-- Speed Dashboard -->
+  <div class="vpn-dashboard">
+    <div class="vpn-metric up">
+      <div class="metric-value">3.2<span class="metric-unit">MB/s</span></div>
+      <div class="metric-label">↑ Upload Speed</div>
+    </div>
+    <div class="vpn-metric down">
+      <div class="metric-value">12.8<span class="metric-unit">MB/s</span></div>
+      <div class="metric-label">↓ Download Speed</div>
+    </div>
+    <div class="vpn-metric conn">
+      <div class="metric-value">42</div>
+      <div class="metric-label">Active Connections</div>
+    </div>
+    <div class="vpn-metric total">
+      <div class="metric-value">1.4<span class="metric-unit">GB</span></div>
+      <div class="metric-label">Total Data</div>
+    </div>
+  </div>
+
+  <!-- Tunnel Status Cards -->
+  <div class="vpn-tunnels">
+    <div class="vpn-tunnel-card">
+      <div class="card-header">
+        <span class="tunnel-name">🔒 WireGuard — wg0</span>
+        <span class="tunnel-status active">Active</span>
+      </div>
+      <div class="tunnel-detail">
+        <span>Endpoint: 203.0.113.10:51820</span>
+        <span>Encryption: ChaCha20Poly1305</span>
+        <span>Handshake: 23s ago</span>
+        <span class="tunnel-ok">Transfer: 234 MB ↑ / 1.2 GB ↓</span>
+      </div>
+    </div>
+    <div class="vpn-tunnel-card">
+      <div class="card-header">
+        <span class="tunnel-name">🔒 OpenVPN — tun0</span>
+        <span class="tunnel-status idle">Idle</span>
+      </div>
+      <div class="tunnel-detail">
+        <span>Encryption: AES-256-GCM</span>
+        <span>Status: Standby</span>
+        <span class="tunnel-ok">Last active: 12 min ago</span>
+      </div>
+    </div>
+    <div class="vpn-tunnel-card">
+      <div class="card-header">
+        <span class="tunnel-name">🔒 IPSec — ipsec0</span>
+        <span class="tunnel-status active">Active</span>
+      </div>
+      <div class="tunnel-detail">
+        <span>SPI: 0xCAFEBABE</span>
+        <span>Encryption: AES-256-CBC</span>
+        <span class="tunnel-leak">⚠ DNS Leak Detected</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Active Connections -->
+  <div class="vpn-section-title">Active Connections</div>
+  <div class="vpn-conn-list">
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54321</span>
+      <span class="conn-dst">93.184.216.34:443</span>
+      <span class="conn-proto tcp">TCP</span>
+      <span class="conn-size">1.2 KB</span>
+      <span class="conn-encryption wg">WireGuard</span>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54322</span>
+      <span class="conn-dst">142.250.80.46:443</span>
+      <span class="conn-proto tcp">TCP</span>
+      <span class="conn-size">4.8 KB</span>
+      <span class="conn-encryption wg">WireGuard</span>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54323</span>
+      <span class="conn-dst">8.8.8.8:53</span>
+      <span class="conn-proto udp">UDP</span>
+      <span class="conn-size">72 B</span>
+      <span class="conn-encryption ovpn">OpenVPN</span>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54324</span>
+      <span class="conn-dst">151.101.1.140:443</span>
+      <span class="conn-proto tcp">TCP</span>
+      <span class="conn-size">876 B</span>
+      <span class="conn-encryption wg">WireGuard</span>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54325</span>
+      <span class="conn-dst">1.1.1.1:53</span>
+      <span class="conn-proto udp">UDP</span>
+      <span class="conn-size">64 B</span>
+      <span class="conn-encryption wg">WireGuard</span>
+      <div class="conn-leak">DNS Leak: request to 1.1.1.1 bypassing VPN tunnel via ISP DNS</div>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54326</span>
+      <span class="conn-dst">34.107.221.82:443</span>
+      <span class="conn-proto tcp">TCP</span>
+      <span class="conn-size">1.3 KB</span>
+      <span class="conn-encryption ovpn">OpenVPN</span>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54327</span>
+      <span class="conn-dst">239.255.255.250:1900</span>
+      <span class="conn-proto udp">UDP</span>
+      <span class="conn-size">312 B</span>
+      <span class="conn-encryption wg">WireGuard</span>
+      <div class="conn-leak">LAN Leak: SSDP multicast leaking to local network via tunnel</div>
+    </div>
+    <div class="vpn-conn-row">
+      <span class="conn-src">10.8.0.2:54328</span>
+      <span class="conn-dst">192.168.1.1:53</span>
+      <span class="conn-proto udp">UDP</span>
+      <span class="conn-size">86 B</span>
+      <span class="conn-encryption ipsec">IPSec</span>
+      <div class="conn-leak">DNS Leak: request sent to Local Router (192.168.1.1)</div>
+    </div>
+  </div>
+
+  <!-- DNS Resolution Log -->
+  <div class="vpn-section-title">DNS Resolution</div>
+  <div class="vpn-dns-section">
+    <div class="vpn-dns-grid">
+      <div class="vpn-dns-item">
+        <div class="dns-domain">api.example.com → 93.184.216.34</div>
+        <div class="dns-server">✓ via 8.8.8.8 (encrypted tunnel)</div>
+      </div>
+      <div class="vpn-dns-item">
+        <div class="dns-domain">google.com → 142.250.80.46</div>
+        <div class="dns-server">✓ via 8.8.4.4 (encrypted tunnel)</div>
+      </div>
+      <div class="vpn-dns-item">
+        <div class="dns-domain">cdn.cloudflare.com → 104.16.132.229</div>
+        <div class="dns-server">✓ via 1.1.1.1 (encrypted tunnel)</div>
+      </div>
+      <div class="vpn-dns-item">
+        <div class="dns-domain">tracker.example.org → 203.0.113.5</div>
+        <div class="dns-leak-warn">⚠ Leaked via ISP DNS (192.168.1.1)</div>
+      </div>
+      <div class="vpn-dns-item">
+        <div class="dns-domain">ipv6-test.example.com → 2606:2800:220:1::1</div>
+        <div class="dns-server">✓ via 8.8.8.8 (encrypted tunnel)</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ STATUS BAR ═══ -->
+<div class="statusbar">
+  <div class="left">
+    <span style="color:var(--green)">● Running</span>
+    <span class="sep">|</span>
+    <span>34 requests</span>
+    <span class="sep">|</span>
+    <span>↑ 3.2 MB ↓ 12.8 MB</span>
+  </div>
+  <div class="right">
+    <span class="warn">⚠ 2 dropped</span>
+  </div>
+</div>
+
+<!-- ═══ SCRIPTS ═══ -->
+<script>
+function selectMode(mode) {
+  document.body.setAttribute('data-mode', mode);
+  document.querySelectorAll('.mode-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.select === mode);
+  });
+}
+function toggleRunning() {
+  const btn = document.getElementById('startBtn');
+  const dot = document.getElementById('statusDot');
+  if (btn.textContent.includes('Start')) {
+    btn.textContent = '⏸ Pause';
+    btn.classList.add('pause');
+    dot.classList.remove('idle');
+  } else {
+    btn.textContent = '▶ Start';
+    btn.classList.remove('pause');
+    dot.classList.add('idle');
+  }
+}
+</script>
+</body>
+</html>

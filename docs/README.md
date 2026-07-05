@@ -1,0 +1,32 @@
+# Documentation Index
+
+This directory contains current product documentation. Code and tests win when a document disagrees with implementation; update the affected document in the same change.
+
+## Normative Documents
+
+| Document | Owner | Update trigger |
+|---|---|---|
+| [Architecture](architecture.md) | application architecture | module, dependency, or runtime flow changes |
+| [IPC Protocol](ipc-protocol.md) | frontend/backend contract | command, event, DTO, or error changes |
+| [Persistence Policy](persistence-policy.md) | session data lifecycle | storage format, retention, or privacy changes |
+| [HTTPS MITM Design](https-mitm-design.md) | proxy/TLS behavior | CONNECT, certificate, TLS, or body capture changes |
+
+## Operations
+
+| Document | Purpose |
+|---|---|
+| [Proxy Test Endpoints](proxy-test-endpoints.md) | external response-format verification matrix |
+
+## Design Backlog
+
+| Document | Purpose |
+|---|---|
+| [Native Interaction Tasks](native-interaction-review-tasks.md) | Tauri-native UX backlog; check implementation before executing old items |
+| [UI Layout Review](ui-layout-review.md) | measured desktop layout backlog based on `design-preview.html` |
+
+## Lifecycle Rules
+
+- Keep architecture facts out of planning documents; link to `architecture.md` instead.
+- Completed task plans are deleted after their durable decisions move into a normative document.
+- Do not keep generated review reports or dated implementation transcripts in the repository.
+- `design-preview.html` is a reference prototype, not a runtime or contract source.

@@ -1,0 +1,153 @@
+mod commands;
+mod model;
+mod service;
+pub mod settings;
+mod setup;
+mod state;
+
+use tauri::Emitter;
+use tauri::Manager;
+use tauri::menu::{MenuBuilder, SubmenuBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .setup(|app| {
+            setup::init_app(app)?;
+
+            // Set native window title
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_title("Qianlier — Traffic Inspector");
+            }
+
+            // ── System Tray ──
+            let icon_bytes: &[u8] = include_bytes!("../icons/icon.png");
+            let show_hide = tauri::image::Image::new(icon_bytes, 32, 32);
+
+            let tray_menu = SubmenuBuilder::new(app, "Qianlier")
+                .text("show_hide", "Show/Hide")
+                .separator()
+                .text("tray_start", "Start Capture")
+                .text("tray_stop", "Stop Capture")
+                .separator()
+                .text("tray_settings", "Settings")
+                .text("tray_quit", "Quit")
+                .build()?;
+
+            let _tray = TrayIconBuilder::new()
+                .icon(show_hide)
+                .menu(&tray_menu)
+                .tooltip("Qianlier — Traffic Inspector")
+                .on_menu_event(|app, event| {
+                    let id = event.id().as_ref();
+                    match id {
+                        "show_hide" => {
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = if window.is_visible().unwrap_or(true) {
+                                    window.hide()
+                                } else {
+                                    window.show()
+                                };
+                            }
+                        }
+                        "tray_start" => {
+                            let _ = app.emit("tray-action", "start");
+                        }
+                        "tray_stop" => {
+                            let _ = app.emit("tray-action", "stop");
+                        }
+                        "tray_settings" => {
+                            let _ = app.emit("tray-action", "settings");
+                        }
+                        "tray_quit" => {
+                            app.exit(0);
+                        }
+                        _ => {}
+                    }
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(window) = tray.app_handle().get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                })
+                .build(app)?;
+
+            // ── Native Window Menu ──
+            let file_menu = SubmenuBuilder::new(app, "File")
+                .text("clear", "Clear Sessions")
+                .separator()
+                .text("import_pcap", "Import PCAP…")
+                .text("export_har", "Export HAR…")
+                .separator()
+                .quit()
+                .build()?;
+
+            let capture_menu = SubmenuBuilder::new(app, "Capture")
+                .text("start", "Start")
+                .text("stop", "Stop")
+                .separator()
+                .text("mode_proxy", "Mode: Proxy")
+                .text("mode_pcap", "Mode: PCAP")
+                .text("mode_vpn", "Mode: VPN")
+                .build()?;
+
+            let view_menu = SubmenuBuilder::new(app, "View")
+                .text("search", "Search…")
+                .text("toggle_tree", "Toggle Tree/List")
+                .text("clear_search", "Clear Search")
+                .build()?;
+
+            let help_menu = SubmenuBuilder::new(app, "Help")
+                .text("cert_guide", "Certificate Guide")
+                .text("open_logs", "Open Logs")
+                .build()?;
+
+            let menu = MenuBuilder::new(app)
+                .item(&file_menu)
+                .item(&capture_menu)
+                .item(&view_menu)
+                .item(&help_menu)
+                .build()?;
+
+            app.set_menu(menu)?;
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::proxy::start_proxy,
+            commands::proxy::stop_proxy,
+            commands::proxy::get_proxy_status,
+            commands::proxy::breakpoint_respond,
+            commands::proxy::copy_cert_to_downloads,
+            commands::proxy::replay_request,
+            commands::traffic::get_traffic_records,
+            commands::traffic::get_traffic_detail,
+            commands::traffic::clear_traffic,
+            commands::traffic::filter_traffic,
+            commands::settings::get_settings,
+            commands::settings::update_settings,
+            commands::settings::set_network_mode,
+            commands::pcap::start_capture,
+            commands::pcap::stop_capture,
+            commands::pcap::list_devices,
+            commands::vpn::start_vpn,
+            commands::vpn::stop_vpn,
+            commands::vpn::get_vpn_status,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

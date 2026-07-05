@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Qianlier App Icon</title>
+  <desc id="desc">A simple cosmic listening app icon with a radar dish receiving distant signals.</desc>
+  <defs>
+    <linearGradient id="bg" x1="164" y1="92" x2="860" y2="936" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#17233a"/>
+      <stop offset="0.58" stop-color="#0b1725"/>
+      <stop offset="1" stop-color="#071114"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="278" y1="268" x2="738" y2="782" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a8fbff"/>
+      <stop offset="0.5" stop-color="#28d8ff"/>
+      <stop offset="1" stop-color="#44efa8"/>
+    </linearGradient>
+    <linearGradient id="green" x1="310" y1="690" x2="756" y2="820" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1b6c74"/>
+      <stop offset="1" stop-color="#42efa9"/>
+    </linearGradient>
+    <filter id="shadow" x="-14%" y="-14%" width="128%" height="132%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#02070b" flood-opacity="0.36"/>
+    </filter>
+  </defs>
+
+  <rect width="1024" height="1024" rx="224" fill="url(#bg)"/>
+
+  <g filter="url(#shadow)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M318 760c104-64 284-64 388 0" stroke="url(#green)" stroke-width="58" opacity="0.9"/>
+
+    <path d="M398 620c66 48 162 48 228 0" stroke="url(#cyan)" stroke-width="76"/>
+    <path d="M512 620v-144" stroke="url(#cyan)" stroke-width="60"/>
+    <path d="M444 720h136" stroke="url(#cyan)" stroke-width="60"/>
+
+    <path d="M566 390c64 34 110 82 136 146" stroke="url(#cyan)" stroke-width="54"/>
+    <path d="M624 286c114 56 196 144 236 260" stroke="url(#cyan)" stroke-width="50" opacity="0.72"/>
+  </g>
+
+  <circle cx="512" cy="476" r="34" fill="#d9fdff"/>
+  <circle cx="512" cy="476" r="17" fill="#42efa9"/>
+</svg>
