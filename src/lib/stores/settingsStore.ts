@@ -1,6 +1,6 @@
-import { createStore } from 'zustand/vanilla';
-import { invoke } from '@tauri-apps/api/core';
-import type { DaoSettings, SettingsUpdateResult } from '$lib/types/settings';
+import { createStore } from "zustand/vanilla";
+import { invoke } from "@tauri-apps/api/core";
+import type { DaoSettings, SettingsUpdateResult } from "$lib/types/settings";
 
 interface SettingsStore {
   settings: DaoSettings;
@@ -15,7 +15,7 @@ interface SettingsStore {
 const DEFAULTS: DaoSettings = {
   http_port: 8080,
   https_port: 8443,
-  proxy_protocol: 'auto',
+  proxy_protocol: "auto",
   keepalive: true,
   max_clients: 512,
   max_concurrent_streams: 64,
@@ -33,20 +33,20 @@ const DEFAULTS: DaoSettings = {
   storage_max_records: 100_000,
   reverse_proxy_enabled: false,
   upstream_servers: [],
-  load_balance_strategy: 'round_robin',
-  sticky_cookie_name: 'qianlier_sticky',
+  load_balance_strategy: "round_robin",
+  sticky_cookie_name: "qianlier_sticky",
   routing_rules: [],
   health_check_interval_secs: 30,
-  health_check_path: '/health',
+  health_check_path: "/health",
   static_file_server_enabled: false,
-  static_file_root: '.',
+  static_file_root: ".",
   default_internet_proxy_enabled: false,
-  network_mode: 'proxy',
+  network_mode: "proxy",
   ssl_proxying_enabled: true,
   ssl_proxying_hosts: [],
   breakpoints_enabled: false,
   throttle_enabled: false,
-  throttle_profile: 'No Limit',
+  throttle_profile: "No Limit",
   no_cache_enabled: false,
   full_persistence: false,
   rewrite_rules: [],
@@ -59,7 +59,7 @@ function normalize(raw: any): DaoSettings {
   return {
     http_port: raw.http_port ?? 8080,
     https_port: raw.https_port ?? 8443,
-    proxy_protocol: raw.proxy_protocol ?? 'auto',
+    proxy_protocol: raw.proxy_protocol ?? "auto",
     keepalive: raw.keepalive ?? true,
     max_clients: raw.max_clients ?? 512,
     max_concurrent_streams: raw.max_concurrent_streams ?? 64,
@@ -77,20 +77,20 @@ function normalize(raw: any): DaoSettings {
     storage_max_records: raw.storage_max_records ?? 100_000,
     reverse_proxy_enabled: raw.reverse_proxy_enabled ?? false,
     upstream_servers: raw.upstream_servers ?? [],
-    load_balance_strategy: raw.load_balance_strategy ?? 'round_robin',
-    sticky_cookie_name: raw.sticky_cookie_name ?? 'qianlier_sticky',
+    load_balance_strategy: raw.load_balance_strategy ?? "round_robin",
+    sticky_cookie_name: raw.sticky_cookie_name ?? "qianlier_sticky",
     routing_rules: raw.routing_rules ?? [],
     health_check_interval_secs: raw.health_check_interval_secs ?? 30,
-    health_check_path: raw.health_check_path ?? '/health',
+    health_check_path: raw.health_check_path ?? "/health",
     static_file_server_enabled: raw.static_file_server_enabled ?? false,
-    static_file_root: raw.static_file_root ?? '.',
+    static_file_root: raw.static_file_root ?? ".",
     default_internet_proxy_enabled: raw.default_internet_proxy_enabled ?? false,
-    network_mode: raw.network_mode ?? 'proxy',
+    network_mode: raw.network_mode ?? "proxy",
     ssl_proxying_enabled: raw.ssl_proxying_enabled ?? true,
     ssl_proxying_hosts: raw.ssl_proxying_hosts ?? [],
     breakpoints_enabled: raw.breakpoints_enabled ?? false,
     throttle_enabled: raw.throttle_enabled ?? false,
-    throttle_profile: raw.throttle_profile ?? 'No Limit',
+    throttle_profile: raw.throttle_profile ?? "No Limit",
     no_cache_enabled: raw.no_cache_enabled ?? false,
     full_persistence: raw.full_persistence ?? false,
     rewrite_rules: raw.rewrite_rules ?? [],
@@ -108,10 +108,15 @@ export const settingsStore = createStore<SettingsStore>((set, get) => ({
   loadSettings: async () => {
     set({ loading: true });
     try {
-      const raw = await invoke('get_settings');
-      set({ settings: normalize(raw), loading: false, restartRequired: false, error: null });
+      const raw = await invoke("get_settings");
+      set({
+        settings: normalize(raw),
+        loading: false,
+        restartRequired: false,
+        error: null,
+      });
     } catch (e) {
-      console.warn('Failed to load settings, using defaults:', e);
+      console.warn("Failed to load settings, using defaults:", e);
       set({ loading: false, error: String(e) });
     }
   },
@@ -123,10 +128,12 @@ export const settingsStore = createStore<SettingsStore>((set, get) => ({
     set({ settings: updated, error: null });
 
     try {
-      const result = await invoke<SettingsUpdateResult>('update_settings', { newSettings: updated });
+      const result = await invoke<SettingsUpdateResult>("update_settings", {
+        newSettings: updated,
+      });
       set({ restartRequired: result.restart_required, error: null });
     } catch (e) {
-      console.error('Failed to save settings:', e);
+      console.error("Failed to save settings:", e);
       // Rollback on failure
       set({ settings: current, error: String(e) });
     }

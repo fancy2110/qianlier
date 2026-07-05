@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from "@tauri-apps/api/core";
 
 export interface TunnelDevice {
   deviceId: string;
@@ -10,14 +10,14 @@ export interface TunnelDevice {
 }
 
 export interface TunnelGatewayStatus {
-  state: 'listening';
+  state: "listening";
   host: string;
   port: number;
   devices: TunnelDevice[];
 }
 
 export const getTunnelGatewayStatus = () =>
-  invoke<TunnelGatewayStatus>('get_tunnel_gateway_status');
+  invoke<TunnelGatewayStatus>("get_tunnel_gateway_status");
 
 export const revokeTunnelDevice = (deviceId: string) =>
-  invoke<void>('revoke_tunnel_device', { deviceId });
+  invoke<void>("revoke_tunnel_device", { deviceId });

@@ -1,8 +1,8 @@
-import { createStore } from 'zustand/vanilla';
-import { invoke, isTauri } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { NetworkMode, ServiceStatus } from '$lib/types/traffic';
-import { settingsStore } from '$lib/stores/settingsStore';
+import { createStore } from "zustand/vanilla";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { NetworkMode, ServiceStatus } from "$lib/types/traffic";
+import { settingsStore } from "$lib/stores/settingsStore";
 
 interface ServiceStore {
   isRunning: boolean;
@@ -20,27 +20,29 @@ interface ServiceStore {
 }
 
 function applyStatusPayload(payload: unknown): Partial<ServiceStore> {
-  if (typeof payload === 'string') {
+  if (typeof payload === "string") {
     return {
       status: payload as ServiceStatus,
-      isRunning: payload === 'Running',
-      lastError: payload === 'Failed' ? 'Service failed' : null,
+      isRunning: payload === "Running",
+      lastError: payload === "Failed" ? "Service failed" : null,
     };
   }
 
-  if (payload && typeof payload === 'object') {
-    if ('status' in payload) {
-      const status = String((payload as { status: unknown }).status) as ServiceStatus;
+  if (payload && typeof payload === "object") {
+    if ("status" in payload) {
+      const status = String(
+        (payload as { status: unknown }).status,
+      ) as ServiceStatus;
       return {
         status,
-        isRunning: status === 'Running',
-        lastError: status === 'Failed' ? 'Service failed' : null,
+        isRunning: status === "Running",
+        lastError: status === "Failed" ? "Service failed" : null,
       };
     }
 
-    if ('Failed' in payload) {
+    if ("Failed" in payload) {
       return {
-        status: 'Failed',
+        status: "Failed",
         isRunning: false,
         lastError: String((payload as { Failed: unknown }).Failed),
       };
@@ -52,8 +54,8 @@ function applyStatusPayload(payload: unknown): Partial<ServiceStore> {
 
 export const serviceStore = createStore<ServiceStore>((set, get) => ({
   isRunning: false,
-  status: 'Idle',
-  currentMode: 'proxy',
+  status: "Idle",
+  currentMode: "proxy",
   lastError: null,
   droppedCount: 0,
   unlisten: [],
@@ -61,46 +63,51 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   start: async () => {
     try {
       const mode = get().currentMode;
-      if (mode === 'pcap') {
-        throw new Error('Select a capture device in the PCAP panel');
+      if (mode === "pcap") {
+        throw new Error("Select a capture device in the PCAP panel");
       }
-      if (mode === 'vpn') {
-        throw new Error('VPN is a read-only system tunnel monitor');
+      if (mode === "vpn") {
+        throw new Error("VPN is a read-only system tunnel monitor");
       }
-      const cmd = 'start_proxy';
-      set({ status: 'Starting', lastError: null, droppedCount: 0 });
+      const cmd = "start_proxy";
+      set({ status: "Starting", lastError: null, droppedCount: 0 });
       await invoke(cmd);
-      set({ status: 'Running', isRunning: true, lastError: null });
+      set({ status: "Running", isRunning: true, lastError: null });
       settingsStore.getState().clearRestartRequired();
     } catch (e) {
-      const msg = typeof e === 'string' ? e : String(e);
-      set({ status: 'Failed', lastError: msg, isRunning: false });
+      const msg = typeof e === "string" ? e : String(e);
+      set({ status: "Failed", lastError: msg, isRunning: false });
     }
   },
 
   startPcap: async (device, filter) => {
-    set({ status: 'Starting', lastError: null, isRunning: false, droppedCount: 0 });
+    set({
+      status: "Starting",
+      lastError: null,
+      isRunning: false,
+      droppedCount: 0,
+    });
     try {
-      await invoke('start_capture', { device, filter: filter || null });
-      set({ status: 'Running', isRunning: true, lastError: null });
+      await invoke("start_capture", { device, filter: filter || null });
+      set({ status: "Running", isRunning: true, lastError: null });
     } catch (e) {
-      const msg = typeof e === 'string' ? e : String(e);
-      set({ status: 'Failed', lastError: msg, isRunning: false });
+      const msg = typeof e === "string" ? e : String(e);
+      set({ status: "Failed", lastError: msg, isRunning: false });
     }
   },
 
   stop: async () => {
     try {
       const mode = get().currentMode;
-      if (mode === 'vpn') {
-        throw new Error('VPN monitor has no capture service to stop');
+      if (mode === "vpn") {
+        throw new Error("VPN monitor has no capture service to stop");
       }
-      const cmd = mode === 'proxy' ? 'stop_proxy' : 'stop_capture';
-      set({ status: 'Stopping' });
+      const cmd = mode === "proxy" ? "stop_proxy" : "stop_capture";
+      set({ status: "Stopping" });
       await invoke(cmd);
-      set({ status: 'Idle', isRunning: false });
+      set({ status: "Idle", isRunning: false });
     } catch (e) {
-      const msg = typeof e === 'string' ? e : String(e);
+      const msg = typeof e === "string" ? e : String(e);
       set({ lastError: msg });
     }
   },
@@ -108,9 +115,9 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   setMode: async (mode: NetworkMode) => {
     set({ currentMode: mode, lastError: null, droppedCount: 0 });
     try {
-      await invoke('set_network_mode', { mode });
+      await invoke("set_network_mode", { mode });
     } catch (e) {
-      console.warn('Failed to persist mode change:', e);
+      console.warn("Failed to persist mode change:", e);
     }
   },
 
@@ -120,12 +127,18 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
     const { unlisten: previous } = get();
     previous.forEach((stopListening) => stopListening());
 
-    const statusUnlisten = await listen<unknown>('service-status-changed', (event) => {
-      set(applyStatusPayload(event.payload));
-    });
-    const droppedUnlisten = await listen<{ count: number }>('traffic-dropped', (event) => {
-      set({ droppedCount: event.payload.count });
-    });
+    const statusUnlisten = await listen<unknown>(
+      "service-status-changed",
+      (event) => {
+        set(applyStatusPayload(event.payload));
+      },
+    );
+    const droppedUnlisten = await listen<{ count: number }>(
+      "traffic-dropped",
+      (event) => {
+        set({ droppedCount: event.payload.count });
+      },
+    );
 
     set({ unlisten: [statusUnlisten, droppedUnlisten] });
   },

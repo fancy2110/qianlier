@@ -1,11 +1,11 @@
 export type RewriteAction =
-  | { type: 'set_header'; name: string; value: string }
-  | { type: 'remove_header'; name: string }
-  | { type: 'set_url'; url: string }
-  | { type: 'set_body'; body: string }
-  | { type: 'set_status'; code: number }
-  | { type: 'set_query'; key: string; value: string }
-  | { type: 'remove_query'; key: string };
+  | { type: "set_header"; name: string; value: string }
+  | { type: "remove_header"; name: string }
+  | { type: "set_url"; url: string }
+  | { type: "set_body"; body: string }
+  | { type: "set_status"; code: number }
+  | { type: "set_query"; key: string; value: string }
+  | { type: "remove_query"; key: string };
 
 export interface RewriteRule {
   id: string;
@@ -21,7 +21,7 @@ export interface BreakpointRule {
   name: string;
   url_pattern: string;
   method?: string;
-  phase: 'request' | 'response';
+  phase: "request" | "response";
   enabled: boolean;
 }
 
@@ -29,7 +29,7 @@ export interface MapRule {
   id: string;
   name: string;
   url_pattern: string;
-  type: 'local' | 'remote';
+  type: "local" | "remote";
   target: string;
   enabled: boolean;
 }

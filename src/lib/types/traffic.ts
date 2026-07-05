@@ -28,7 +28,7 @@ export interface ProtocolLayer {
 
 export interface TrafficRecord {
   id: string;
-  type: 'Pcap' | 'Proxy' | 'Vpn';
+  type: "Pcap" | "Proxy" | "Vpn";
   method?: string;
   path?: string;
   url?: string;
@@ -75,11 +75,12 @@ export interface TrafficFilter {
   tlsFilter?: boolean;
 }
 
-export type ViewMode = 'tree' | 'list';
+export type ViewMode = "tree" | "list";
 
-export type NetworkMode = 'proxy' | 'pcap' | 'vpn';
+export type NetworkMode = "proxy" | "pcap" | "vpn";
 
-export type ServiceStatus = 'Idle' | 'Starting' | 'Running' | 'Stopping' | 'Failed';
+export type ServiceStatus =
+  "Idle" | "Starting" | "Running" | "Stopping" | "Failed";
 
 export interface BreakpointMessage {
   method: string;
@@ -92,14 +93,14 @@ export interface BreakpointMessage {
 export interface BreakpointHit {
   id: string;
   rule_id: string;
-  phase: 'request' | 'response';
+  phase: "request" | "response";
   message: BreakpointMessage;
 }
 
 export type BreakpointDecision =
-  | { action: 'forward' }
-  | { action: 'replace_and_forward'; message: BreakpointMessage }
-  | { action: 'abort' };
+  | { action: "forward" }
+  | { action: "replace_and_forward"; message: BreakpointMessage }
+  | { action: "abort" };
 
 // ─── Detail types (matches backend ProxyTrafficRecord) ───
 
@@ -108,7 +109,7 @@ export interface BodyRecord {
   content:
     | string
     | {
-        type?: 'Text' | 'Base64' | 'Binary' | 'Empty';
+        type?: "Text" | "Base64" | "Binary" | "Empty";
         data?: string | number[] | null;
         Text?: string;
         Base64?: string;
@@ -165,7 +166,7 @@ export interface MetadataRecord {
 }
 
 export interface ProxyTrafficDetail {
-  type: 'proxy';
+  type: "proxy";
   id: string;
   request: RequestRecord;
   response: ResponseRecord | null;

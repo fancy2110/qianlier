@@ -108,8 +108,16 @@
     <div class="records">
         {#if filteredRecords.length === 0}
             <div class="session-empty">
-                <strong>{records.length === 0 ? 'No sessions' : 'No matches'}</strong>
-                <span>{records.length === 0 ? 'Captured requests will appear here.' : 'Adjust the host or status filter.'}</span>
+                <strong
+                    >{records.length === 0
+                        ? "No sessions"
+                        : "No matches"}</strong
+                >
+                <span
+                    >{records.length === 0
+                        ? "Captured requests will appear here."
+                        : "Adjust the host or status filter."}</span
+                >
             </div>
         {:else if viewMode === "tree"}
             {#each treeData as group (group.host)}

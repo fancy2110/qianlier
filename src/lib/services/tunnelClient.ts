@@ -1,7 +1,13 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from "@tauri-apps/api/core";
 
 export interface TunnelStatus {
-  state: 'idle' | 'authorizing' | 'starting' | 'capturing' | 'failed' | 'unsupported';
+  state:
+    | "idle"
+    | "authorizing"
+    | "starting"
+    | "capturing"
+    | "failed"
+    | "unsupported";
   permissionGranted: boolean;
   packets: number;
   bytes: number;
@@ -16,11 +22,21 @@ export interface TunnelStatus {
 }
 
 export const emptyTunnelStatus: TunnelStatus = {
-  state: 'idle', permissionGranted: false, packets: 0, bytes: 0,
-  ipv4Packets: 0, ipv6Packets: 0, tcpPackets: 0, udpPackets: 0,
-  lastProtocol: null, lastSource: null, lastDestination: null, error: null,
+  state: "idle",
+  permissionGranted: false,
+  packets: 0,
+  bytes: 0,
+  ipv4Packets: 0,
+  ipv6Packets: 0,
+  tcpPackets: 0,
+  udpPackets: 0,
+  lastProtocol: null,
+  lastSource: null,
+  lastDestination: null,
+  error: null,
 };
 
-export const startTunnel = () => invoke<TunnelStatus>('plugin:tunnel|start');
-export const stopTunnel = () => invoke<TunnelStatus>('plugin:tunnel|stop');
-export const getTunnelStatus = () => invoke<TunnelStatus>('plugin:tunnel|status');
+export const startTunnel = () => invoke<TunnelStatus>("plugin:tunnel|start");
+export const stopTunnel = () => invoke<TunnelStatus>("plugin:tunnel|stop");
+export const getTunnelStatus = () =>
+  invoke<TunnelStatus>("plugin:tunnel|status");

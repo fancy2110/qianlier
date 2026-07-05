@@ -1,9 +1,9 @@
-import { isTauri } from '@tauri-apps/api/core';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+import { isTauri } from "@tauri-apps/api/core";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 
 export async function copyText(text: string): Promise<void> {
   if (!text) {
-    throw new Error('Nothing to copy');
+    throw new Error("Nothing to copy");
   }
 
   if (isTauri()) {
@@ -16,17 +16,17 @@ export async function copyText(text: string): Promise<void> {
     return;
   }
 
-  const input = document.createElement('textarea');
+  const input = document.createElement("textarea");
   input.value = text;
-  input.setAttribute('readonly', '');
-  input.style.position = 'fixed';
-  input.style.opacity = '0';
+  input.setAttribute("readonly", "");
+  input.style.position = "fixed";
+  input.style.opacity = "0";
   document.body.appendChild(input);
   input.select();
 
-  const copied = document.execCommand('copy');
+  const copied = document.execCommand("copy");
   input.remove();
   if (!copied) {
-    throw new Error('Clipboard access is unavailable');
+    throw new Error("Clipboard access is unavailable");
   }
 }
