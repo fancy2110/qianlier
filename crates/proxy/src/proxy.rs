@@ -35,9 +35,8 @@ mod server;
 mod storage;
 mod throttle;
 mod transport;
-mod tunnel;
+pub mod tunnel;
 pub mod types;
-pub mod waterfall;
 pub mod websocket;
 
 pub use body::{BoxBody, CapturedBody, RequestBody, ResponseBody};
@@ -62,7 +61,8 @@ pub use load_balance::{
 pub use map::{MapLocalRule, MapRemoteRule};
 pub use record::{
     BodyContent, BodyRecord, MetadataRecord, QueryOrderBy, QueryResult, RequestRecord,
-    ResponseRecord, TimingRecord, TrafficQuery, TrafficQueryBuilder, TrafficRecord, TrafficSummary,
+    ResponseRecord, TimingRecord, TrafficQuery, TrafficQueryBuilder, TrafficRecord, TrafficSource,
+    TrafficSummary, TunnelType,
 };
 pub use reverse_proxy::{ReverseProxyHandler, StaticFileServer, UpstreamHealth};
 pub use rewrite::{RewriteAction, RewriteRule};

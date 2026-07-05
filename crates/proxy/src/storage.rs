@@ -87,6 +87,10 @@ impl TrafficStorage {
                 response_body TEXT,
                 tags TEXT,
                 notes TEXT,
+                device_id TEXT,
+                connection_id TEXT,
+                tunnel_type TEXT,
+                traffic_source TEXT NOT NULL DEFAULT 'proxy',
                 created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000)
             );
 
@@ -95,6 +99,8 @@ impl TrafficStorage {
             CREATE INDEX IF NOT EXISTS idx_traffic_host ON traffic_records(host);
             CREATE INDEX IF NOT EXISTS idx_traffic_status_code ON traffic_records(status_code);
             CREATE INDEX IF NOT EXISTS idx_traffic_path ON traffic_records(path);
+            CREATE INDEX IF NOT EXISTS idx_traffic_device_id ON traffic_records(device_id);
+            CREATE INDEX IF NOT EXISTS idx_traffic_connection_id ON traffic_records(connection_id);
             "#,
         )
         .map_err(|e| ProxyError::StorageError(e.to_string()))?;
@@ -143,7 +149,7 @@ impl TrafficStorage {
                 start_time, end_time, duration_ms,
                 client_addr, server_addr, tls_enabled, tls_version, http_version,
                 request_headers, response_headers, request_body, response_body,
-                tags, notes
+                tags, notes, device_id, connection_id, tunnel_type, traffic_source
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10,
@@ -151,7 +157,7 @@ impl TrafficStorage {
                 ?13, ?14, ?15,
                 ?16, ?17, ?18, ?19, ?20,
                 ?21, ?22, ?23, ?24,
-                ?25, ?26
+                ?25, ?26, ?27, ?28, ?29, ?30
             )
             "#,
             rusqlite::params![
@@ -187,6 +193,13 @@ impl TrafficStorage {
                 response_body,
                 tags,
                 record.metadata.notes,
+                record.metadata.device_id,
+                record.metadata.connection_id,
+                record
+                    .metadata
+                    .tunnel_type
+                    .map(|t| serde_json::to_string(&t).unwrap_or_default()),
+                serde_json::to_string(&record.metadata.source).unwrap_or_default(),
             ],
         )
         .map_err(|e| ProxyError::StorageError(e.to_string()))?;
@@ -439,6 +452,15 @@ impl TrafficStorage {
         let response_body_json: Option<String> = row.get(23)?;
         let tags_json: String = row.get(24)?;
         let notes: Option<String> = row.get(25)?;
+        let device_id: Option<String> = row.get(26).ok();
+        let connection_id: Option<String> = row.get(27).ok();
+        let tunnel_type_json: Option<String> = row.get(28).ok();
+        let traffic_source_json: Option<String> = row.get(29).ok();
+
+        let tunnel_type = tunnel_type_json.and_then(|j| serde_json::from_str(&j).ok());
+        let source = traffic_source_json
+            .and_then(|j| serde_json::from_str::<TrafficSource>(&j).ok())
+            .unwrap_or(TrafficSource::Proxy);
 
         let request_headers: HashMap<String, Vec<String>> =
             serde_json::from_str(&request_headers_json).unwrap_or_default();
@@ -492,6 +514,7 @@ impl TrafficStorage {
         let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
 
         let metadata = MetadataRecord {
+            source,
             client_addr,
             server_addr,
             tls_enabled: tls_enabled != 0,
@@ -500,6 +523,10 @@ impl TrafficStorage {
             http_version,
             tags,
             notes,
+            device_id,
+            device_name: None,
+            connection_id,
+            tunnel_type,
         };
 
         Ok(TrafficRecord {

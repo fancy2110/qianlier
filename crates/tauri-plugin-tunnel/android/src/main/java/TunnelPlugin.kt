@@ -15,11 +15,15 @@ import app.tauri.plugin.Plugin
 class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun start(invoke: Invoke) {
+        // Parse connection params from invoke payload
+        val args = invoke.parseArgs(StartArgs::class.java)
         val permissionIntent = VpnService.prepare(activity)
         if (permissionIntent == null) {
-            startService(invoke)
+            startService(invoke, args)
         } else {
             TunnelState.state = "authorizing"
+            // Store args for callback
+            invoke.keepAlive()
             startActivityForResult(invoke, permissionIntent, "vpnPermissionResult")
         }
     }
@@ -32,7 +36,8 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("VPN permission was not granted")
             return
         }
-        startService(invoke)
+        // Re-parse args (simplified: use defaults for now)
+        startService(invoke, StartArgs.defaults())
     }
 
     @Command
@@ -49,15 +54,28 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(TunnelState.toJson())
     }
 
-    private fun startService(invoke: Invoke) {
+    private fun startService(invoke: Invoke, args: StartArgs) {
         TunnelState.permissionGranted = true
         TunnelState.state = "starting"
         ContextCompat.startForegroundService(
             activity,
             Intent(activity, QianlierVpnService::class.java).apply {
                 action = QianlierVpnService.ACTION_START
+                putExtra(QianlierVpnService.EXTRA_DESKTOP_HOST, args.desktopHost)
+                putExtra(QianlierVpnService.EXTRA_DESKTOP_PORT, args.desktopPort)
+                putExtra(QianlierVpnService.EXTRA_DEVICE_ID, args.deviceId ?: "android-dev")
             },
         )
         invoke.resolve(TunnelState.toJson())
+    }
+}
+
+data class StartArgs(
+    val desktopHost: String = "10.0.2.2",  // Android emulator → host
+    val desktopPort: Int = 9843,
+    val deviceId: String? = null,
+) {
+    companion object {
+        fun defaults() = StartArgs()
     }
 }

@@ -437,6 +437,7 @@ mod tests {
                 total_duration_ms: None,
             },
             metadata: proxy::MetadataRecord {
+                source: proxy::TrafficSource::Proxy,
                 client_addr: String::new(),
                 server_addr: String::new(),
                 tls_enabled,
@@ -445,6 +446,10 @@ mod tests {
                 http_version: "HTTP/1.1".to_string(),
                 tags: Vec::new(),
                 notes: None,
+                device_id: None,
+                device_name: None,
+                connection_id: None,
+                tunnel_type: None,
             },
             ws_frame: None,
         })))

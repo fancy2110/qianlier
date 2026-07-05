@@ -274,6 +274,7 @@ pub async fn replay_request(
             total_duration_ms: Some(duration_ms),
         },
         metadata: proxy::MetadataRecord {
+            source: proxy::TrafficSource::Proxy,
             client_addr: "replay".to_string(),
             server_addr: prepared.url.host_str().unwrap_or_default().to_string(),
             tls_enabled: prepared.url.scheme() == "https",
@@ -285,6 +286,10 @@ pub async fn replay_request(
                 format!("replay-source:{}", prepared.source_id),
             ],
             notes: Some(format!("Replayed from record {}", prepared.source_id)),
+            device_id: None,
+            device_name: None,
+            connection_id: None,
+            tunnel_type: None,
         },
         ws_frame: None,
     };

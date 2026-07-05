@@ -4,6 +4,18 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// How a TrafficRecord was sourced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrafficSource {
+    /// Regular explicit HTTP proxy or CONNECT.
+    Proxy,
+    /// PCAP packet capture.
+    Pcap,
+    /// Tunneled from a mobile device.
+    Tunnel,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrafficRecord {
     pub id: String,
@@ -35,6 +47,7 @@ impl TrafficRecord {
                 total_duration_ms: None,
             },
             metadata: MetadataRecord {
+                source: TrafficSource::Proxy,
                 client_addr: client_addr.to_string(),
                 server_addr: server_addr.to_string(),
                 tls_enabled: false,
@@ -43,6 +56,70 @@ impl TrafficRecord {
                 http_version: "HTTP/1.1".to_string(),
                 tags: Vec::new(),
                 notes: None,
+                device_id: None,
+                device_name: None,
+                connection_id: None,
+                tunnel_type: None,
+            },
+            ws_frame: None,
+        }
+    }
+
+    /// Create a record for tunneled traffic from a mobile device.
+    pub fn new_tunneled(
+        device_id: String,
+        connection_id: String,
+        target_host: String,
+        target_port: u16,
+        tunnel_type: crate::record::TunnelType,
+    ) -> Self {
+        use std::net::{IpAddr, Ipv4Addr};
+        let id = generate_record_id();
+        let start_time = current_timestamp_millis();
+        let dummy_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 0);
+
+        let request = RequestRecord {
+            method: "TUNNEL".to_string(),
+            uri: format!("{}:{}", target_host, target_port),
+            scheme: Some("tunnel".to_string()),
+            host: Some(target_host),
+            path: "/".to_string(),
+            query: None,
+            headers: HashMap::new(),
+            body: None,
+            content_type: None,
+            content_length: None,
+        };
+
+        Self {
+            id,
+            request,
+            response: None,
+            timing: TimingRecord {
+                start_time,
+                dns_end: None,
+                connect_end: None,
+                tls_end: None,
+                request_time: None,
+                ttfb: None,
+                response_time: None,
+                end_time: None,
+                total_duration_ms: None,
+            },
+            metadata: MetadataRecord {
+                source: TrafficSource::Tunnel,
+                client_addr: device_id.clone(),
+                server_addr: dummy_addr.to_string(),
+                tls_enabled: false,
+                tls_version: None,
+                cipher_suite: None,
+                http_version: "TUNNEL".to_string(),
+                tags: Vec::new(),
+                notes: None,
+                device_id: Some(device_id),
+                device_name: None,
+                connection_id: Some(connection_id),
+                tunnel_type: Some(tunnel_type),
             },
             ws_frame: None,
         }
@@ -130,6 +207,32 @@ impl TrafficRecord {
         if !self.metadata.tags.contains(&tag) {
             self.metadata.tags.push(tag);
         }
+    }
+
+    /// Record an error that prevented upstream connection.
+    pub fn set_error(&mut self, message: String) {
+        self.add_tag(format!("error:{}", &message[..message.len().min(64)]));
+    }
+
+    /// Set the response status code (for optimistic or synthetic responses).
+    pub fn set_response_status(&mut self, status: u16) {
+        if self.response.is_none() {
+            self.response = Some(ResponseRecord {
+                status_code: status,
+                status_text: String::new(),
+                headers: HashMap::new(),
+                body: None,
+                content_type: None,
+                content_length: None,
+            });
+        }
+    }
+
+    /// Mark the request as completed now.
+    pub fn set_end_now(&mut self) {
+        let now = current_timestamp_millis();
+        self.timing.end_time = Some(now);
+        self.timing.total_duration_ms = Some(now - self.timing.start_time);
     }
 
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
@@ -367,6 +470,7 @@ impl TimingRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetadataRecord {
+    pub source: TrafficSource,
     pub client_addr: String,
     pub server_addr: String,
     pub tls_enabled: bool,
@@ -375,6 +479,24 @@ pub struct MetadataRecord {
     pub http_version: String,
     pub tags: Vec<String>,
     pub notes: Option<String>,
+    /// Mobile device that originated this traffic.
+    pub device_id: Option<String>,
+    /// Human-readable device label.
+    pub device_name: Option<String>,
+    /// Tunnel session ID.
+    pub connection_id: Option<String>,
+    /// How the tunnel reached the desktop.
+    pub tunnel_type: Option<TunnelType>,
+}
+
+/// How a tunnel connection reached the desktop gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TunnelType {
+    LanDirect,
+    ExistingVpn,
+    ReverseTunnel,
+    UsbBridge,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

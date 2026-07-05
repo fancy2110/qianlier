@@ -1,4 +1,6 @@
-use crate::record::{MetadataRecord, RequestRecord, ResponseRecord, TimingRecord, TrafficRecord};
+use crate::record::{
+    MetadataRecord, RequestRecord, ResponseRecord, TimingRecord, TrafficRecord, TrafficSource,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -363,6 +365,7 @@ pub fn import_har(json: &str) -> Result<Vec<TrafficRecord>, anyhow::Error> {
                 response: Some(response),
                 timing,
                 metadata: MetadataRecord {
+                    source: TrafficSource::Proxy,
                     client_addr: String::new(),
                     server_addr: String::new(),
                     tls_enabled: false,
@@ -371,6 +374,10 @@ pub fn import_har(json: &str) -> Result<Vec<TrafficRecord>, anyhow::Error> {
                     http_version: entry.request.http_version.clone(),
                     tags: vec!["har-import".to_string()],
                     notes: None,
+                    device_id: None,
+                    device_name: None,
+                    connection_id: None,
+                    tunnel_type: None,
                 },
                 ws_frame: None,
             }

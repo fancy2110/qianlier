@@ -1,0 +1,41 @@
+//! Desktop gateway for Qianlier mobile-to-desktop tunnel connections.
+//!
+//! # Architecture
+//!
+//! ```text
+//! Mobile Client                        Desktop Gateway
+//! ┌──────────┐    TLS/Noise     ┌───────────────────┐
+//! │ TUN  IP  │─── encrypted ──→│   TunnelAcceptor   │
+//! │ packets  │    frames        │   (TcpListener)    │
+//! └──────────┘                  └────────┬──────────┘
+//!                                        │
+//!                              ┌─────────┴──────────┐
+//!                              │  SessionManager    │
+//!                              │  (stream routing)  │
+//!                              └──┬───────┬──────┬──┘
+//!                                 │       │      │
+//!                          ┌──────┘  ┌────┘  ┌───┘
+//!                          ▼         ▼       ▼
+//!                     TCP Relay  UDP Relay  DNS Proxy
+//!                          │         │       │
+//!                          └────┬────┴───────┘
+//!                               ▼
+//!                     ┌─────────────────┐
+//!                     │ Transparent      │
+//!                     │   Ingress        │
+//!                     │ (protocol detect)│
+//!                     └────────┬────────┘
+//!                              │
+//!              ┌───────────────┼───────────────┐
+//!              ▼               ▼               ▼
+//!        HTTP MITM      TLS Passthrough    Raw TCP
+//!      (proxy handler)  (relay)           (relay)
+//! ```
+
+pub mod acceptor;
+pub mod ingress;
+pub mod session_manager;
+
+pub use acceptor::TunnelAcceptor;
+pub use ingress::{ProtocolHint, TransparentIngress};
+pub use session_manager::{DeviceInfo, SessionInfo, SessionManager};
