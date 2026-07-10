@@ -55,7 +55,11 @@ The `tunnel-validator` binary is a development-only gateway that isolates TCP, T
 
 ## Workspace Boundary
 
-The Rust workspace contains only the active desktop app and its dependency closure: `qianlier`, `proxy`, `paths`, `util`, `collections`, `util_macros`, and `perf`. New crates must represent a real ownership boundary and be referenced by an active workspace member.
+The Rust workspace contains the active desktop app and its dependency closure:
+`qianlier`, `proxy`, `tunnel-core`, `tunnel-gateway`,
+`tauri-plugin-tunnel`, `paths`, `util`, `collections`, `util_macros`, and
+`perf`. New crates must represent a real ownership boundary and be referenced
+by an active workspace member.
 
 ## Security Boundary
 
@@ -82,5 +86,6 @@ Production CSP is configured in `src-tauri/tauri.conf.json`. If future UI work n
 
 ## Known Gaps
 
-- Some frontend actions (`copy_curl`, `export_har`) still need registered command contracts or UI gating.
+- HAR export is still frontend-local; it needs a native save/export command
+  before becoming a durable desktop file action.
 - VPN is intentionally a read-only system tunnel monitor. Compatibility start/stop commands return an explicit unsupported error and never publish `Running`.

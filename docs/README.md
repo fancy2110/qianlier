@@ -16,6 +16,7 @@ This directory contains current product documentation. Code and tests win when a
 
 | Document | Purpose |
 |---|---|
+| [Model Context Inventory](model-context-inventory.md) | AI/model context entry points, stale context warnings, and maintenance rules |
 | [Proxy Test Endpoints](proxy-test-endpoints.md) | external response-format verification matrix |
 | [Android Tunnel Validation](android-tunnel-validation.md) | lightweight Android-to-desktop transport verification |
 

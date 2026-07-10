@@ -88,6 +88,7 @@ Until this is implemented, command callers must still display or store the retur
 
 ## Known Protocol Gaps
 
-- `copy_curl` and `export_har` are called by some frontend components but are not registered Tauri commands yet.
+- HAR export is currently frontend-local. It should gain a native save/export
+  command if the app needs filesystem permissions, auditability, or multi-record
+  export.
 - `get_proxy_status` should return typed `ServiceStatus` instead of a formatted debug string.
-- Dropped event counts exist in Rust service state but need a stable frontend event or command query.

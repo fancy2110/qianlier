@@ -21,18 +21,17 @@ Official Tauri APIs reviewed:
 
 ## P0: Correctness and Command Contract
 
-- [ ] Fix `serviceStore.setMode` so it does not call `update_settings` with a partial `DaoSettings`.
-  - Current issue: backend command expects full `DaoSettings`, while frontend sends `{ network_mode: mode }`.
-  - Target: add a dedicated `set_network_mode` command or load/merge full settings before update.
-  - Verify: switching Proxy/PCAP/VPN persists mode without backend deserialization failure.
+- [x] Fix `serviceStore.setMode` so it does not call `update_settings` with a partial `DaoSettings`.
+  - Implementation: frontend mode switching calls the dedicated `set_network_mode` command.
+  - Verify: switching Proxy/PCAP persists mode without backend deserialization failure.
 
-- [ ] Split generic `serviceStore.start()` into mode-specific start flows.
-  - Current issue: `start_capture` requires `{ device, filter }`, but Toolbar calls it without arguments.
-  - Target: Proxy starts from Toolbar; PCAP starts from PCAP panel after device selection; VPN starts from VPN panel or a typed command that needs no extra args.
+- [x] Split generic `serviceStore.start()` into mode-specific start flows.
+  - Implementation: Proxy starts from the toolbar; PCAP starts through the PCAP panel with device/filter arguments; VPN desktop capture is rejected as unsupported/read-only.
   - Verify: clicking Start in each mode either starts correctly or shows a clear missing-input message.
 
-- [ ] Register or remove unimplemented frontend command calls.
-  - Current calls without registered backend commands: `copy_curl`, `export_har`, `update_traffic_notes`.
+- [ ] Register or remove remaining unimplemented frontend command calls.
+  - Current gap: HAR export is frontend-local and should become a native save/export command before it is exposed as a durable desktop file action.
+  - Completed since this review: notes use `update_traffic_notes`; copy actions use the Tauri clipboard-backed frontend service rather than unknown IPC.
   - Target: either implement commands and document them in `docs/ipc-protocol.md`, or disable/hide UI actions until supported.
   - Verify: no visible action calls an unknown Tauri command.
 
