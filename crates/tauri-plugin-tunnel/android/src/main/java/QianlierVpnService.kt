@@ -11,11 +11,15 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 class QianlierVpnService : VpnService() {
     private var tunnel: ParcelFileDescriptor? = null
     private var tunReader: TunReader? = null
+    private var tunnelSession: TunnelSession? = null
     private val running = AtomicBoolean(false)
+    private val starting = AtomicBoolean(false)
+    private val requested = AtomicBoolean(false)
 
     // P0: netStack is created when tunnel session connects
     private var netStack: NetStack? = null
@@ -39,17 +43,29 @@ class QianlierVpnService : VpnService() {
     }
 
     private fun startTunnel(intent: Intent?) {
-        if (running.get()) return
+        if (running.get() || !starting.compareAndSet(false, true)) return
+        requested.set(true)
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
         TunnelState.resetCounters()
+        TunnelState.state = "starting"
 
         // Read desktop connection params from intent extras (set by TunnelPlugin)
         val desktopHost = intent?.getStringExtra(EXTRA_DESKTOP_HOST) ?: "127.0.0.1"
         val desktopPort = intent?.getIntExtra(EXTRA_DESKTOP_PORT, 9843) ?: 9843
         val deviceId = intent?.getStringExtra(EXTRA_DEVICE_ID) ?: "android-dev"
 
+        thread(name = "qianlier-vpn-start", isDaemon = true) {
+            establishTunnel(desktopHost, desktopPort, deviceId)
+        }
+    }
+
+    private fun establishTunnel(desktopHost: String, desktopPort: Int, deviceId: String) {
         try {
+            android.util.Log.i(
+                "QianlierVpnService",
+                "Connecting control channel to $desktopHost:$desktopPort",
+            )
             // Establish the protected control channel before changing the device's
             // default route. This is required for emulator host addresses and also
             // prevents the tunnel from capturing its own transport.
@@ -65,6 +81,12 @@ class QianlierVpnService : VpnService() {
             if (result.isFailure) {
                 error("Failed to connect to desktop: ${result.exceptionOrNull()?.message}")
             }
+            android.util.Log.i("QianlierVpnService", "Control channel connected")
+            if (!requested.get()) {
+                session.disconnect()
+                return
+            }
+            tunnelSession = session
 
             tunnel = Builder()
                 .setSession("Qianlier")
@@ -80,6 +102,7 @@ class QianlierVpnService : VpnService() {
             running.set(true)
             TunnelState.state = "capturing"
             TunnelState.permissionGranted = true
+            android.util.Log.i("QianlierVpnService", "VPN interface established")
 
             val dnsProxy = DnsProxy(session)
             val stack = NetStack(session, dnsProxy)
@@ -88,16 +111,23 @@ class QianlierVpnService : VpnService() {
             val descriptor = tunnel ?: error("VPN interface was closed during startup")
             tunReader = TunReader(descriptor, stack).also { it.start() }
         } catch (error: Exception) {
+            requested.set(false)
             TunnelState.state = "failed"
             TunnelState.error = error.message ?: error.javaClass.simpleName
+            android.util.Log.e("QianlierVpnService", "Tunnel startup failed", error)
             stopForeground(STOP_FOREGROUND_REMOVE)
+        } finally {
+            starting.set(false)
         }
     }
 
     private fun stopTunnel() {
+        requested.set(false)
         running.set(false)
         tunReader?.stop()
         tunReader = null
+        tunnelSession?.disconnect()
+        tunnelSession = null
         tunnel?.close()
         tunnel = null
         netStack = null

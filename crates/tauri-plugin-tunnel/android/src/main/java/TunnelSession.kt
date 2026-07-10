@@ -15,6 +15,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 import kotlin.concurrent.thread
@@ -69,9 +70,7 @@ class TunnelSession(
     var state = SessionState.DISCONNECTED
 
     // ── Connection with retry ──
-    fun connect(): Result<Unit> = runCatching {
-        connectWithRetry()
-    }
+    fun connect(): Result<Unit> = runCatching { doConnect() }
 
     private fun connectWithRetry() {
         state = SessionState.CONNECTING
@@ -119,7 +118,9 @@ class TunnelSession(
         val raw = Socket()
         check(protectSocket(raw)) { "Failed to protect the desktop tunnel socket" }
         raw.connect(InetSocketAddress(desktopHost, desktopPort), 5000)
-        val tlsSocket = factory.createSocket(raw, desktopHost, desktopPort, true)
+        val tlsSocket = factory.createSocket(raw, desktopHost, desktopPort, true) as SSLSocket
+        tlsSocket.soTimeout = 5000
+        tlsSocket.startHandshake()
         socket = tlsSocket
         input = tlsSocket.getInputStream()
         output = tlsSocket.getOutputStream()
@@ -183,7 +184,7 @@ class TunnelSession(
         }
     }
 
-    fun sendDnsQuery(srcPort: Int, query: ByteArray) {
+    fun sendDnsQuery(_srcPort: Int, query: ByteArray) {
         val openJson = """{"stream_type":"DnsQuery","target":{"host":"$desktopHost","port":53}}"""
         val streamId = streamCounter.getAndIncrement()
         sendStreamFrame(streamId, (STREAM_FLAG_SYN + STREAM_FLAG_DATA).toByte(), openJson.toByteArray())
@@ -262,7 +263,7 @@ class TunnelSession(
 
                 val hdr = ByteBuffer.wrap(hdrBuf).order(ByteOrder.BIG_ENDIAN)
                 val frameType = hdr.get()
-                val seq = hdr.short
+                hdr.short // sequence
                 val payloadLen = hdr.short.toInt() and 0xFFFF
                 hdr.get() // reserved
 

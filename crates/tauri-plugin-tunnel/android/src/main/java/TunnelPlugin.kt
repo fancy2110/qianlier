@@ -147,16 +147,23 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
     private fun startService(invoke: Invoke, args: StartArgs) {
         TunnelState.permissionGranted = true
         TunnelState.state = "starting"
-        ContextCompat.startForegroundService(
-            activity,
-            Intent(activity, QianlierVpnService::class.java).apply {
-                action = QianlierVpnService.ACTION_START
-                putExtra(QianlierVpnService.EXTRA_DESKTOP_HOST, args.desktopHost)
-                putExtra(QianlierVpnService.EXTRA_DESKTOP_PORT, args.desktopPort)
-                putExtra(QianlierVpnService.EXTRA_DEVICE_ID, args.deviceId ?: "android-dev")
-            },
-        )
-        invoke.resolve(TunnelState.toJson())
+        try {
+            ContextCompat.startForegroundService(
+                activity,
+                Intent(activity, QianlierVpnService::class.java).apply {
+                    action = QianlierVpnService.ACTION_START
+                    putExtra(QianlierVpnService.EXTRA_DESKTOP_HOST, args.desktopHost)
+                    putExtra(QianlierVpnService.EXTRA_DESKTOP_PORT, args.desktopPort)
+                    putExtra(QianlierVpnService.EXTRA_DEVICE_ID, args.deviceId ?: "android-dev")
+                },
+            )
+            invoke.resolve(TunnelState.toJson())
+        } catch (error: Exception) {
+            TunnelState.state = "failed"
+            TunnelState.error = error.message ?: error.javaClass.simpleName
+            android.util.Log.e("TunnelPlugin", "Unable to start VPN service", error)
+            invoke.reject("Unable to start VPN service: ${TunnelState.error}")
+        }
     }
 }
 

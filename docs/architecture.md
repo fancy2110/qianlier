@@ -25,6 +25,8 @@ Desktop-only proxy, PCAP, tray, menu, and system-proxy modules are excluded from
 
 The desktop product treats the tunnel as an ingress channel for Proxy sessions, not as a separate VPN workspace. The primary mode switch therefore contains Proxy and PCAP only; device pairing and gateway state live in the Devices surface. The legacy VPN monitor commands remain compatibility APIs but have no primary navigation entry.
 
+The `tunnel-validator` binary is a development-only gateway that isolates TCP, TLS, device claim, and stream framing from Tauri and the proxy runtime. Emulator validation uses `adb reverse`; production device pairing must supply a reachable endpoint and pinned desktop identity.
+
 ## Frontend
 
 - `src/App.svelte` owns the shell layout and switches mode panels.

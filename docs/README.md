@@ -17,11 +17,13 @@ This directory contains current product documentation. Code and tests win when a
 | Document | Purpose |
 |---|---|
 | [Proxy Test Endpoints](proxy-test-endpoints.md) | external response-format verification matrix |
+| [Android Tunnel Validation](android-tunnel-validation.md) | lightweight Android-to-desktop transport verification |
 
 ## Design Backlog
 
 | Document | Purpose |
 |---|---|
+| [Tunnel Gateway Implementation Plan](tunnel-gateway-implementation-plan.md) | executable plan for remote device gateway, tunnel relay, and proxy/MITM integration |
 | [Native Interaction Tasks](native-interaction-review-tasks.md) | Tauri-native UX backlog; check implementation before executing old items |
 | [UI Layout Review](ui-layout-review.md) | measured desktop layout backlog based on `design-preview.html` |
 

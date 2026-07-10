@@ -6174,6 +6174,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "proxy",
+ "rcgen",
  "rustls",
  "rustls-pemfile",
  "serde",
