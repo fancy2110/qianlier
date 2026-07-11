@@ -1,7 +1,9 @@
+use bytes::BytesMut;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, error, info, warn};
 
@@ -85,7 +87,7 @@ async fn handle_connection(
 
     // ── Step 1: TLS handshake ──
     let tls_stream = tls_acceptor.accept(stream).await?;
-    let (mut reader, _writer) = tokio::io::split(tls_stream);
+    let (mut reader, mut writer) = tokio::io::split(tls_stream);
 
     // ── Step 2: Read initial device claim ──
     let device_id = {
@@ -113,19 +115,39 @@ async fn handle_connection(
 
     info!("Device {} connected from {}", device_id.0, peer_addr);
 
-    // ── Step 3: Device authorization ──
+    // ── Step 3: Create frame-writer channel ──
+    // StreamFrames produced by the ingress are sent through this channel and
+    // written to the TLS stream by a dedicated writer task.
+    let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<StreamFrame>();
+    ingress.register_frame_sender(&device_id, frame_tx);
+
+    // Spawn the frame-writer task: encodes StreamFrames into wire format and
+    // writes them to the TLS write half.
+    let mut write_seq: u16 = 0;
+    tokio::spawn(async move {
+        while let Some(frame) = frame_rx.recv().await {
+            if let Err(e) = write_stream_frame(&mut writer, &frame, &mut write_seq).await {
+                debug!("Frame writer for device {} closed: {}", peer_addr, e);
+                break;
+            }
+        }
+        debug!("Frame writer for device {} ended", peer_addr);
+    });
+
+    // ── Step 4: Device authorization ──
     if !sessions.is_device_authorized(&device_id) {
         warn!("Unauthorized device {} rejected", device_id.0);
+        ingress.unregister_frame_sender(&device_id);
         anyhow::bail!("device not authorized");
     }
 
-    // ── Step 4: Register session ──
+    // ── Step 5: Register session ──
     let mut session = TunnelSession::new(device_id.0.clone());
     session.state = SessionState::Active;
     let session_id = session.session_id.clone();
     sessions.register(session_id.clone(), session);
 
-    // ── Step 5: Frame read loop ──
+    // ── Step 6: Frame read loop ──
     let mut seq: u16 = 0;
     loop {
         let result = read_frame(&mut reader).await;
@@ -182,7 +204,36 @@ async fn handle_connection(
     }
 
     sessions.remove(&session_id);
+    ingress.unregister_frame_sender(&device_id);
     info!("Tunnel session {} ended", session_id);
+    Ok(())
+}
+
+/// Write a single StreamFrame to the TLS stream in wire format.
+///
+/// Layout: FrameHeader (6 bytes) + encoded StreamFrame payload.
+async fn write_stream_frame<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    frame: &StreamFrame,
+    seq: &mut u16,
+) -> anyhow::Result<()> {
+    // Encode the StreamFrame payload first to know its length
+    let mut payload_buf = BytesMut::with_capacity(4 + frame.payload.len());
+    frame.encode(&mut payload_buf);
+
+    // Build and write the frame header
+    let mut header_buf = BytesMut::with_capacity(6);
+    let hdr = FrameHeader {
+        frame_type: FrameType::Stream,
+        sequence: *seq,
+        payload_length: payload_buf.len() as u16,
+    };
+    hdr.encode(&mut header_buf);
+    *seq = seq.wrapping_add(1);
+
+    writer.write_all(&header_buf).await?;
+    writer.write_all(&payload_buf).await?;
+
     Ok(())
 }
 

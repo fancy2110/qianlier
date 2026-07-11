@@ -290,6 +290,7 @@ pub async fn replay_request(
             device_name: None,
             connection_id: None,
             tunnel_type: None,
+            inspection_mode: None,
         },
         ws_frame: None,
     };

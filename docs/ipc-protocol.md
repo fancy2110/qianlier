@@ -6,7 +6,11 @@ This document defines the frontend/backend boundary for the active Tauri applica
 
 The mobile validation build exposes `plugin:tunnel|start`, `plugin:tunnel|stop`, and `plugin:tunnel|status`. Each returns `TunnelStatus` with lifecycle state, permission state, packet/byte counters, IP/protocol counters, latest packet endpoints, and an optional error. These commands control an Android foreground `VpnService`; they do not start the desktop proxy service and the demo does not forward captured packets.
 
-The desktop exposes `get_tunnel_gateway_status` for the Devices surface and `revoke_tunnel_device` for removing an authorization. Gateway status includes the reachable host, port, paired devices, active connection state, byte counters, and stream count.
+The desktop exposes tunnel gateway commands for the Devices surface. Gateway
+status includes the reachable host, port, paired devices, active connection
+state, byte counters, and stream count. Pairing is currently a desktop-confirmed
+code flow; a mobile-side code submission handshake is still required before
+pairing can be fully automatic.
 
 ## Command Rules
 
@@ -43,6 +47,12 @@ The desktop exposes `get_tunnel_gateway_status` for the Devices surface and `rev
 | `get_system_proxy_status` | none | `SystemProxyStatus` | `commands/system_proxy.rs` | Lists enabled macOS network services and the currently Qianlier-managed proxy state. |
 | `enable_system_proxy` | `{ service: string }` | `SystemProxyStatus` | `commands/system_proxy.rs` | Snapshots and sets Web/Secure Web Proxy for one explicitly selected service. |
 | `disable_system_proxy` | none | `()` | `commands/system_proxy.rs` | Conflict-checks and restores the saved proxy snapshot. |
+| `get_tunnel_gateway_status` | none | `TunnelGatewayStatus` | `commands/tunnel.rs` | Returns derived gateway state, reachable endpoint, and paired device summaries. |
+| `start_tunnel_gateway` | `{ input: { host: string, port: number } }` | `TunnelGatewayStatus` | `commands/tunnel.rs` | Applies the requested bind policy while idle, starts the desktop gateway, and returns an error on invalid bind or startup failure. |
+| `stop_tunnel_gateway` | none | `TunnelGatewayStatus` | `commands/tunnel.rs` | Stops the desktop gateway and returns updated status. |
+| `start_tunnel_pairing` | none | `PairingSession` | `commands/tunnel.rs` | Creates a one-time 6-digit pairing code while the gateway is listening. |
+| `confirm_tunnel_pairing` | `{ input: { code: string, deviceId: string, deviceName: string, publicKeyHex?: string } }` | `TunnelDevice` | `commands/tunnel.rs` | Consumes a valid pairing code and authorizes the device. |
+| `revoke_tunnel_device` | `{ deviceId: string }` | `()` | `commands/tunnel.rs` | Removes a paired device authorization and active sessions for that device. |
 
 ## Events
 
@@ -71,6 +81,18 @@ Policy edits are restart-required while a proxy is active. On startup, the backe
 ### PCAP Records
 
 PCAP `RawTraffic` carries `raw_bytes`, `captured_length`, `truncated`, and ordered `ProtocolLayer[]`. Every layer and field uses byte `offset` and `length` into `raw_bytes`; the protocol tree and Hex selection must use that shared coordinate system. IPC bytes are capped at 16 KiB while `size` retains the original packet length. The first parser tier covers Ethernet, IPv4, IPv6, TCP, UDP, ICMP, and ICMPv6 and labels malformed or unknown packets without indexing beyond captured data.
+
+### Tunnel Gateway DTOs
+
+`TunnelGatewayStatus.state` is `idle | starting | listening | pairing |
+connected | stopping | failed`. The command layer derives `pairing` from active
+unexpired pairing sessions and `connected` from active tunnel sessions, even
+though the service base state remains `listening`.
+
+Tunnel-originated proxy records use `metadata.source = "tunnel"` and may include
+`device_id`, `device_name`, `connection_id`, `tunnel_type`, and
+`inspection_mode`. The frontend summary mapper must preserve these fields so
+session rows can display tunnel and inspection badges.
 
 ## Error Shape
 

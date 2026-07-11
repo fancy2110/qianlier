@@ -327,11 +327,9 @@ button {
     min-height: 0;
     height: 100%;
     display: grid;
-    grid-template-columns: clamp(
-            240px,
-            var(--sidebar-width, 320px),
-            480px
-        ) 6px minmax(0, 1fr);
+    grid-template-columns:
+        clamp(240px, var(--sidebar-width, 320px), 480px)
+        6px minmax(0, 1fr);
     overflow: hidden;
 }
 
@@ -636,6 +634,39 @@ button {
     align-items: center;
     gap: var(--space-1);
     overflow: hidden;
+}
+
+.tunnel-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 4px;
+    height: 16px;
+    font-size: 9px;
+    font-weight: 600;
+    border-radius: 3px;
+    background: rgba(139, 92, 246, 0.15);
+    color: #c4b5fd;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.inspection-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 4px;
+    height: 16px;
+    font-size: 9px;
+    font-weight: 600;
+    border-radius: 3px;
+    background: rgba(52, 211, 153, 0.15);
+    color: #6ee7b7;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.inspection-badge.passthrough {
+    background: rgba(251, 191, 36, 0.15);
+    color: #fde68a;
 }
 
 .host {
@@ -1790,10 +1821,9 @@ button {
 
 .pcap-toolbar {
     display: grid;
-    grid-template-columns: auto minmax(180px, 240px) minmax(
-            200px,
-            1fr
-        ) auto auto;
+    grid-template-columns:
+        auto minmax(180px, 240px) minmax(200px, 1fr)
+        auto auto;
 }
 
 .pcap-toolbar .device-field {
@@ -2174,10 +2204,9 @@ button.packet-node {
 
 .connection-row {
     display: grid;
-    grid-template-columns: minmax(120px, 1fr) minmax(
-            140px,
-            1.2fr
-        ) 56px 80px minmax(90px, 0.8fr);
+    grid-template-columns:
+        minmax(120px, 1fr) minmax(140px, 1.2fr)
+        56px 80px minmax(90px, 0.8fr);
     align-items: center;
     gap: var(--space-2);
     padding: var(--space-2);
@@ -2543,10 +2572,9 @@ button.packet-node {
 
 .settings-rule-editor {
     display: grid;
-    grid-template-columns: minmax(110px, 0.8fr) minmax(
-            180px,
-            1.5fr
-        ) 104px auto 24px;
+    grid-template-columns:
+        minmax(110px, 0.8fr) minmax(180px, 1.5fr)
+        104px auto 24px;
     align-items: center;
     gap: var(--space-2);
     padding: var(--space-2) 0;

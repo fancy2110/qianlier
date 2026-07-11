@@ -88,8 +88,10 @@ impl TrafficStorage {
                 tags TEXT,
                 notes TEXT,
                 device_id TEXT,
+                device_name TEXT,
                 connection_id TEXT,
                 tunnel_type TEXT,
+                inspection_mode TEXT,
                 traffic_source TEXT NOT NULL DEFAULT 'proxy',
                 created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000)
             );
@@ -104,6 +106,17 @@ impl TrafficStorage {
             "#,
         )
         .map_err(|e| ProxyError::StorageError(e.to_string()))?;
+
+        for migration in [
+            "ALTER TABLE traffic_records ADD COLUMN device_name TEXT",
+            "ALTER TABLE traffic_records ADD COLUMN inspection_mode TEXT",
+        ] {
+            if let Err(error) = conn.execute(migration, []) {
+                if !error.to_string().contains("duplicate column name") {
+                    return Err(ProxyError::StorageError(error.to_string()));
+                }
+            }
+        }
 
         Ok(())
     }
@@ -149,7 +162,8 @@ impl TrafficStorage {
                 start_time, end_time, duration_ms,
                 client_addr, server_addr, tls_enabled, tls_version, http_version,
                 request_headers, response_headers, request_body, response_body,
-                tags, notes, device_id, connection_id, tunnel_type, traffic_source
+                tags, notes, device_id, device_name, connection_id, tunnel_type,
+                inspection_mode, traffic_source
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10,
@@ -157,7 +171,7 @@ impl TrafficStorage {
                 ?13, ?14, ?15,
                 ?16, ?17, ?18, ?19, ?20,
                 ?21, ?22, ?23, ?24,
-                ?25, ?26, ?27, ?28, ?29, ?30
+                ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32
             )
             "#,
             rusqlite::params![
@@ -194,11 +208,16 @@ impl TrafficStorage {
                 tags,
                 record.metadata.notes,
                 record.metadata.device_id,
+                record.metadata.device_name,
                 record.metadata.connection_id,
                 record
                     .metadata
                     .tunnel_type
                     .map(|t| serde_json::to_string(&t).unwrap_or_default()),
+                record
+                    .metadata
+                    .inspection_mode
+                    .map(|mode| serde_json::to_string(&mode).unwrap_or_default()),
                 serde_json::to_string(&record.metadata.source).unwrap_or_default(),
             ],
         )
@@ -220,7 +239,8 @@ impl TrafficStorage {
                     start_time, end_time, duration_ms,
                     client_addr, server_addr, tls_enabled, tls_version, http_version,
                     request_headers, response_headers, request_body, response_body,
-                    tags, notes
+                    tags, notes, device_id, device_name, connection_id, tunnel_type,
+                    inspection_mode, traffic_source
                 FROM traffic_records
                 WHERE id = ?1
                 "#,
@@ -453,11 +473,14 @@ impl TrafficStorage {
         let tags_json: String = row.get(24)?;
         let notes: Option<String> = row.get(25)?;
         let device_id: Option<String> = row.get(26).ok();
-        let connection_id: Option<String> = row.get(27).ok();
-        let tunnel_type_json: Option<String> = row.get(28).ok();
-        let traffic_source_json: Option<String> = row.get(29).ok();
+        let device_name: Option<String> = row.get(27).ok();
+        let connection_id: Option<String> = row.get(28).ok();
+        let tunnel_type_json: Option<String> = row.get(29).ok();
+        let inspection_mode_json: Option<String> = row.get(30).ok();
+        let traffic_source_json: Option<String> = row.get(31).ok();
 
         let tunnel_type = tunnel_type_json.and_then(|j| serde_json::from_str(&j).ok());
+        let inspection_mode = inspection_mode_json.and_then(|j| serde_json::from_str(&j).ok());
         let source = traffic_source_json
             .and_then(|j| serde_json::from_str::<TrafficSource>(&j).ok())
             .unwrap_or(TrafficSource::Proxy);
@@ -524,9 +547,10 @@ impl TrafficStorage {
             tags,
             notes,
             device_id,
-            device_name: None,
+            device_name,
             connection_id,
             tunnel_type,
+            inspection_mode,
         };
 
         Ok(TrafficRecord {

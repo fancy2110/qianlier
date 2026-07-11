@@ -69,6 +69,11 @@ class TunnelSession(
     @Volatile
     var state = SessionState.DISCONNECTED
 
+    companion object {
+        private const val TAG = "TunnelSession"
+        private var bytesReceived = AtomicLong(0)
+    }
+
     // ── Connection with retry ──
     fun connect(): Result<Unit> = runCatching { doConnect() }
 
@@ -86,11 +91,8 @@ class TunnelSession(
                 } catch (e: Exception) {
                     lastError = e
                     state = SessionState.RECONNECTING
-                    android.util.Log.w(
-                        "TunnelSession",
-                        "Desktop connection attempt ${attempt + 1} failed",
-                        e,
-                    )
+                    android.util.Log.i(TAG, "reconnect: attempt ${attempt + 1}/$MAX_RETRIES to $desktopHost:$desktopPort")
+                    android.util.Log.w(TAG, "Desktop connection attempt ${attempt + 1} failed", e)
                     val delay = calculateBackoff(attempt)
                     Thread.sleep(delay)
                 }
@@ -99,6 +101,7 @@ class TunnelSession(
 
         // If we get here, all retries failed
         state = SessionState.DISCONNECTED
+        android.util.Log.e(TAG, "reconnect: all $MAX_RETRIES attempts exhausted")
         throw lastError ?: Exception("Failed to connect after $MAX_RETRIES attempts")
     }
 
@@ -118,9 +121,11 @@ class TunnelSession(
         val raw = Socket()
         check(protectSocket(raw)) { "Failed to protect the desktop tunnel socket" }
         raw.connect(InetSocketAddress(desktopHost, desktopPort), 5000)
+        android.util.Log.d(TAG, "conn: tcp connected to $desktopHost:$desktopPort")
         val tlsSocket = factory.createSocket(raw, desktopHost, desktopPort, true) as SSLSocket
         tlsSocket.soTimeout = 5000
         tlsSocket.startHandshake()
+        android.util.Log.d(TAG, "conn: tls handshake complete")
         socket = tlsSocket
         input = tlsSocket.getInputStream()
         output = tlsSocket.getOutputStream()
@@ -129,6 +134,7 @@ class TunnelSession(
         // Send initial device claim frame
         val claimJson = """{"device_id":"$deviceId"}""".toByteArray()
         sendControlFrame(claimJson)
+        android.util.Log.d(TAG, "conn: device claim sent for $deviceId")
 
         // Start reader and writer threads
         readerThread = thread(name = "qianlier-tunnel-reader", isDaemon = true) { readLoop() }
@@ -138,6 +144,7 @@ class TunnelSession(
     }
 
     fun disconnect() {
+        android.util.Log.i(TAG, "conn: disconnected ($bytesReceived bytes received)")
         connected = false
         state = SessionState.DISCONNECTED
         try { socket?.close() } catch (_: Exception) {}
@@ -288,6 +295,7 @@ class TunnelSession(
                         val streamId = sf.short.toInt() and 0xFFFF
                         TunnelState.lastProtocol = "Stream/$streamId"
                         TunnelState.bytes.addAndGet(payloadLen.toLong())
+                        bytesReceived.addAndGet(payloadLen.toLong())
                     }
                     FRAME_TYPE_PADDING -> {}
                 }

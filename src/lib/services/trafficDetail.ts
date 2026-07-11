@@ -131,6 +131,7 @@ function createPreviewDetail(record: TrafficRecord): ProxyTrafficDetail {
       total_duration_ms: duration,
     },
     metadata: {
+      source: record.sourceType === "tunnel" ? "tunnel" : "proxy",
       client_addr: "127.0.0.1:54321",
       server_addr: `${record.host ?? "preview.local"}:443`,
       tls_enabled: record.tlsEnabled ?? false,
@@ -139,6 +140,11 @@ function createPreviewDetail(record: TrafficRecord): ProxyTrafficDetail {
       http_version: "HTTP/2.0",
       tags: ["preview-fixture"],
       notes: null,
+      device_id: record.deviceId ?? null,
+      device_name: record.deviceName ?? null,
+      connection_id: null,
+      tunnel_type: record.tunnelType ?? null,
+      inspection_mode: record.inspectionMode ?? null,
     },
   };
 }

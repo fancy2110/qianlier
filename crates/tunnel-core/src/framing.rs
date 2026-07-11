@@ -144,6 +144,15 @@ impl StreamFrame {
             payload: src,
         })
     }
+
+    /// Convenience: build a pure DATA frame (no SYN/FIN/RST flags).
+    pub fn data(stream_id: u16, payload: impl Into<Bytes>) -> Self {
+        Self {
+            stream_id,
+            flags: StreamFlags::DATA,
+            payload: payload.into(),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

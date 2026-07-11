@@ -27,6 +27,7 @@ rustls-pemfile = "2"
 rcgen.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 hex = "0.4"
+rand = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

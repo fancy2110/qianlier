@@ -1,8 +1,14 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::State;
 use tunnel_core::types::DeviceId;
 use tunnel_gateway::SessionManager;
+
+use crate::service::tunnel::{BindPolicy, TunnelGatewayState, TunnelService};
+
+// ---------------------------------------------------------------------------
+// DTOs
+// ---------------------------------------------------------------------------
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,41 +23,196 @@ pub struct TunnelDeviceDto {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TunnelGatewayStatus {
-    state: &'static str,
+pub struct TunnelGatewayStatusDto {
+    state: String,
     host: String,
     port: u16,
     devices: Vec<TunnelDeviceDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
-#[tauri::command]
-pub async fn get_tunnel_gateway_status(
-    sessions: State<'_, Arc<SessionManager>>,
-) -> Result<TunnelGatewayStatus, String> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingSessionDto {
+    code: String,
+    expires_in_secs: u64,
+    device_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct StartTunnelGatewayInput {
+    host: String,
+    port: u16,
+}
+
+#[derive(Deserialize)]
+pub struct ConfirmPairingInput {
+    code: String,
+    #[serde(rename = "deviceId")]
+    device_id: String,
+    #[serde(rename = "deviceName")]
+    device_name: String,
+    #[serde(rename = "publicKeyHex")]
+    public_key_hex: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn build_status_dto(
+    service: &TunnelService,
+    sessions: &Arc<SessionManager>,
+) -> TunnelGatewayStatusDto {
+    let state = service.state();
     let active = sessions.active_sessions();
+    let pairings = sessions.active_pairings();
+    let display_state = match state {
+        TunnelGatewayState::Listening
+        | TunnelGatewayState::Pairing
+        | TunnelGatewayState::Connected
+            if !active.is_empty() =>
+        {
+            TunnelGatewayState::Connected
+        }
+        TunnelGatewayState::Listening | TunnelGatewayState::Pairing if !pairings.is_empty() => {
+            TunnelGatewayState::Pairing
+        }
+        _ => state,
+    };
+    let bind_policy = service.bind_policy();
     let devices = sessions
         .authorized_devices()
         .into_iter()
         .map(|device| {
-            let session = active
-                .iter()
-                .find(|session| session.device_id == device.device_id.0);
+            let session = active.iter().find(|s| s.device_id == device.device_id.0);
             TunnelDeviceDto {
                 device_id: device.device_id.0,
                 device_name: device.device_name,
                 connected: session.is_some(),
-                bytes_received: session.map_or(0, |value| value.bytes_recv),
-                bytes_sent: session.map_or(0, |value| value.bytes_sent),
-                active_streams: session.map_or(0, |value| value.active_streams),
+                bytes_received: session.map_or(0, |v| v.bytes_recv),
+                bytes_sent: session.map_or(0, |v| v.bytes_sent),
+                active_streams: session.map_or(0, |v| v.active_streams),
             }
         })
         .collect();
 
-    Ok(TunnelGatewayStatus {
-        state: "listening",
-        host: local_gateway_address(),
-        port: 9843,
+    TunnelGatewayStatusDto {
+        state: display_state.as_str().to_string(),
+        host: display_host(&bind_policy),
+        port: bind_policy.port,
         devices,
+        error: (state == TunnelGatewayState::Failed)
+            .then(|| "Gateway encountered an error".to_string()),
+    }
+}
+
+fn display_host(bind_policy: &BindPolicy) -> String {
+    if bind_policy.host != "0.0.0.0" {
+        return bind_policy.host.clone();
+    }
+
+    std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|socket| {
+            socket.connect("1.1.1.1:80")?;
+            socket.local_addr()
+        })
+        .map(|address| address.ip().to_string())
+        .unwrap_or_else(|_| "127.0.0.1".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn get_tunnel_gateway_status(
+    service: State<'_, Arc<TunnelService>>,
+    sessions: State<'_, Arc<SessionManager>>,
+) -> Result<TunnelGatewayStatusDto, String> {
+    Ok(build_status_dto(&service, &sessions))
+}
+
+#[tauri::command]
+pub async fn start_tunnel_gateway(
+    input: StartTunnelGatewayInput,
+    service: State<'_, Arc<TunnelService>>,
+    sessions: State<'_, Arc<SessionManager>>,
+) -> Result<TunnelGatewayStatusDto, String> {
+    let bind_policy = BindPolicy {
+        host: input.host.trim().to_string(),
+        port: input.port,
+    };
+    service
+        .set_bind_policy(bind_policy)
+        .map_err(|e| format!("Invalid gateway bind address: {}", e))?;
+    service
+        .start()
+        .await
+        .map_err(|e| format!("Failed to start gateway: {}", e))?;
+    Ok(build_status_dto(&service, &sessions))
+}
+
+#[tauri::command]
+pub async fn stop_tunnel_gateway(
+    service: State<'_, Arc<TunnelService>>,
+    sessions: State<'_, Arc<SessionManager>>,
+) -> Result<TunnelGatewayStatusDto, String> {
+    service.stop().await;
+    Ok(build_status_dto(&service, &sessions))
+}
+
+#[tauri::command]
+pub async fn start_tunnel_pairing(
+    service: State<'_, Arc<TunnelService>>,
+    sessions: State<'_, Arc<SessionManager>>,
+) -> Result<PairingSessionDto, String> {
+    match service.state() {
+        TunnelGatewayState::Listening
+        | TunnelGatewayState::Pairing
+        | TunnelGatewayState::Connected => {}
+        state => {
+            return Err(format!(
+                "Gateway must be listening before pairing (current: {})",
+                state.as_str()
+            ));
+        }
+    }
+    let session = sessions.start_pairing();
+    let elapsed = session
+        .expires_at
+        .checked_duration_since(std::time::Instant::now())
+        .unwrap_or_default();
+    Ok(PairingSessionDto {
+        code: session.code,
+        expires_in_secs: elapsed.as_secs(),
+        device_name: session.device_name,
+    })
+}
+
+#[tauri::command]
+pub async fn confirm_tunnel_pairing(
+    input: ConfirmPairingInput,
+    sessions: State<'_, Arc<SessionManager>>,
+) -> Result<TunnelDeviceDto, String> {
+    let device_id = DeviceId(input.device_id.clone());
+    let info = sessions
+        .confirm_pairing(
+            &input.code,
+            device_id.clone(),
+            input.device_name.clone(),
+            input.public_key_hex.clone(),
+        )
+        .map_err(|e| format!("Pairing failed: {}", e))?;
+
+    Ok(TunnelDeviceDto {
+        device_id: info.device_id.0,
+        device_name: info.device_name,
+        connected: false,
+        bytes_received: 0,
+        bytes_sent: 0,
+        active_streams: 0,
     })
 }
 
@@ -66,14 +227,4 @@ pub async fn revoke_tunnel_device(
     }
     sessions.revoke_device(&DeviceId(trimmed.to_string()));
     Ok(())
-}
-
-fn local_gateway_address() -> String {
-    std::net::UdpSocket::bind("0.0.0.0:0")
-        .and_then(|socket| {
-            socket.connect("1.1.1.1:80")?;
-            socket.local_addr()
-        })
-        .map(|address| address.ip().to_string())
-        .unwrap_or_else(|_| "127.0.0.1".to_string())
 }

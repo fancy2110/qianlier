@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn session_tracks_streams_and_bytes() {
-        let mut session = TunnelSession::new("test-device".into());
+        let session = TunnelSession::new("test-device".into());
         session.inc_streams();
         session.inc_streams();
         assert_eq!(session.active_streams.load(Ordering::Relaxed), 2);

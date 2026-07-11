@@ -46,7 +46,7 @@ requireMatch('session rows expose only target and status', sessionItem, /record-
 rejectMatch('session rows omit method size and time', sessionItem, /session-method|session-size|session-time/);
 requireMatch('session rows use two efficient columns', css, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+34px/);
 requireMatch('session rows use compact single-line geometry', css, /\.record-row\s*{[^}]*height:\s*32px/s);
-requireMatch('content navigation has five stable views', contentTabs, /\['Overview', 'Request', 'Response', 'Timing', 'Notes'\]/);
+requireMatch('content navigation has five stable views', contentTabs, /\["Overview", "Request", "Response", "Timing", "Notes"\]/);
 rejectMatch('content navigation removes duplicated legacy inspectors', contentTabs, /HeadersTab|CookiesTab|SslTab/);
 requireMatch('content inspector removes outer padding', css, /\.tab-content\s*{[^}]*padding:\s*0/s);
 requireMatch('active tabs merge into the content surface', css, /\.tab\.active\s*{[^}]*background:\s*var\(--window-bg\)/s);
@@ -61,7 +61,7 @@ requireMatch('bookmark navigation becomes horizontal in narrow mode', css, /@med
 rejectMatch('body viewer must expose full captured content', `${bodyViewer}\n${css}`, /\.body-content\s*{[^}]*max-height:/s);
 requireMatch('JSON bodies expose Structure mode', bodyViewer, /structureEnabled[\s\S]*structure[\s\S]*StructuredJsonViewer/);
 requireMatch('Structure mode rejects truncated and oversized bodies', bodyViewer, /!body\.truncated[\s\S]*2\s*\*\s*1024\s*\*\s*1024/);
-requireMatch('JSON parsing runs in a dedicated worker', structuredService, /new Worker\(new URL\('[^']*jsonStructure\.worker\.ts'/);
+requireMatch('JSON parsing runs in a dedicated worker', structuredService, /new Worker\(\s*new URL\(["'][^"']*jsonStructure\.worker\.ts["']/);
 requireMatch('JSON worker bounds node count and depth', `${structuredService}\n${structuredWorker}`, /maxNodes:\s*200_000[\s\S]*maxDepth:\s*128/);
 requireMatch('JSON tree pages large containers', structuredViewer, /visibleCounts\[path\]\s*\?\?\s*100[\s\S]*Show 100 more/);
 requireMatch('JSON selection uses pointer paths', structuredViewer, /data-json-pointer[\s\S]*appendPointer/);

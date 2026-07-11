@@ -190,6 +190,10 @@ pub fn run() {
             commands::system_proxy::enable_system_proxy,
             commands::system_proxy::disable_system_proxy,
             commands::tunnel::get_tunnel_gateway_status,
+            commands::tunnel::start_tunnel_gateway,
+            commands::tunnel::stop_tunnel_gateway,
+            commands::tunnel::start_tunnel_pairing,
+            commands::tunnel::confirm_tunnel_pairing,
             commands::tunnel::revoke_tunnel_device,
         ])
         .build(tauri::generate_context!())

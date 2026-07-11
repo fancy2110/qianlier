@@ -18,6 +18,7 @@ mod h3_server;
 mod handler;
 pub mod har;
 mod infra;
+pub mod ingress;
 mod load_balance;
 mod map;
 pub mod metrics;
@@ -55,14 +56,15 @@ pub use filter::ProxyFilter;
 pub use forwarder::{ForwardRequest, HttpsForwarder, create_forwarder};
 pub use h3_server::{H3Server, H3ServerBuilder};
 pub use handler::{HttpMessageHandler, HttpMessageHandlerBuilder};
+pub use ingress::IngressStream;
 pub use load_balance::{
     LoadBalance, LoadBalanceStrategy, RandomBalance, RoundRobin, Upstream, UpstreamConfig,
 };
 pub use map::{MapLocalRule, MapRemoteRule};
 pub use record::{
-    BodyContent, BodyRecord, MetadataRecord, QueryOrderBy, QueryResult, RequestRecord,
-    ResponseRecord, TimingRecord, TrafficQuery, TrafficQueryBuilder, TrafficRecord, TrafficSource,
-    TrafficSummary, TunnelType,
+    BodyContent, BodyRecord, InspectionMode, MetadataRecord, QueryOrderBy, QueryResult,
+    RequestRecord, ResponseRecord, TimingRecord, TrafficQuery, TrafficQueryBuilder, TrafficRecord,
+    TrafficSource, TrafficSummary, TunnelType,
 };
 pub use reverse_proxy::{ReverseProxyHandler, StaticFileServer, UpstreamHealth};
 pub use rewrite::{RewriteAction, RewriteRule};

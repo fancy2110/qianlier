@@ -35,7 +35,10 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
     // 5. 初始化 Tunnel 网关服务
     let tunnel_config = crate::service::tunnel::TunnelConfig {
-        bind_addr: ([0, 0, 0, 0], 9843).into(),
+        bind_policy: crate::service::tunnel::BindPolicy {
+            host: "0.0.0.0".to_string(),
+            port: 9843,
+        },
         cert_path: None, // P0: self-signed dev cert
         key_path: None,
     };
@@ -51,17 +54,7 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         "Android Demo".to_string(),
     );
 
-    // Start tunnel gateway in background
-    let tunnel_svc = tunnel_service.clone();
-    tauri::async_runtime::spawn(async move {
-        match tunnel_svc.start().await {
-            Ok(_) => eprintln!("Tunnel gateway starting on 0.0.0.0:9843"),
-            Err(e) => {
-                tracing::warn!("Tunnel gateway failed to start: {}", e);
-                eprintln!("Tunnel gateway failed to start: {e}");
-            }
-        }
-    });
+    // NOTE: Gateway no longer auto-starts. User enables via UI.
 
     // 6. 创建 AppState
     let mut system_proxy = crate::service::system_proxy::SystemProxyManager::new();

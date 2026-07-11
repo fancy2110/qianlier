@@ -60,12 +60,12 @@ impl TrafficRecord {
                 device_name: None,
                 connection_id: None,
                 tunnel_type: None,
+                inspection_mode: None,
             },
             ws_frame: None,
         }
     }
 
-    /// Create a record for tunneled traffic from a mobile device.
     pub fn new_tunneled(
         device_id: String,
         connection_id: String,
@@ -120,6 +120,7 @@ impl TrafficRecord {
                 device_name: None,
                 connection_id: Some(connection_id),
                 tunnel_type: Some(tunnel_type),
+                inspection_mode: None,
             },
             ws_frame: None,
         }
@@ -487,6 +488,9 @@ pub struct MetadataRecord {
     pub connection_id: Option<String>,
     /// How the tunnel reached the desktop.
     pub tunnel_type: Option<TunnelType>,
+    /// How the traffic was inspected (Phase 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection_mode: Option<InspectionMode>,
 }
 
 /// How a tunnel connection reached the desktop gateway.
@@ -497,6 +501,28 @@ pub enum TunnelType {
     ExistingVpn,
     ReverseTunnel,
     UsbBridge,
+}
+
+/// How tunnel traffic was inspected by the proxy engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectionMode {
+    /// Plain HTTP — full request/response recorded.
+    Http,
+    /// HTTPS with MITM — decrypted and recorded.
+    HttpsMitm,
+    /// TLS traffic passed through without decryption.
+    TlsPassthrough,
+    /// Raw TCP relay (no protocol detection).
+    RawTcp,
+    /// UDP/QUIC — unsupported, diagnostic only.
+    UdpUnsupported,
+}
+
+impl Default for InspectionMode {
+    fn default() -> Self {
+        Self::RawTcp
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -793,5 +819,29 @@ mod tests {
         assert!(is_text_content_type("application/javascript"));
         assert!(!is_text_content_type("image/png"));
         assert!(!is_text_content_type("application/octet-stream"));
+    }
+
+    #[test]
+    fn metadata_inspection_mode_default() {
+        let md = MetadataRecord {
+            source: TrafficSource::Tunnel,
+            client_addr: "127.0.0.1:0".into(),
+            server_addr: "127.0.0.1:0".into(),
+            tls_enabled: false,
+            tls_version: None,
+            cipher_suite: None,
+            http_version: "1.1".into(),
+            tags: vec![],
+            notes: None,
+            device_id: None,
+            device_name: None,
+            connection_id: None,
+            tunnel_type: None,
+            inspection_mode: None,
+        };
+        let json = serde_json::to_string(&md).unwrap();
+        assert!(!json.contains("inspection_mode"));
+        let md2 = serde_json::from_str::<MetadataRecord>(&json).unwrap();
+        assert!(md2.inspection_mode.is_none());
     }
 }

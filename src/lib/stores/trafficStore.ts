@@ -352,6 +352,10 @@ function mapRecords(raws: any[]): TrafficRecord[] {
       const gqlOp = isGraphQLRequest(r)
         ? extractGraphQLOperation(r)
         : undefined;
+      const source = r.metadata?.source;
+      const sourceType = source === "tunnel" || r.metadata?.device_id
+        ? "tunnel"
+        : "proxy";
       return {
         id: r.id || r.request?.uri || "",
         type: "Proxy" as const,
@@ -365,7 +369,11 @@ function mapRecords(raws: any[]): TrafficRecord[] {
         responseSize: r.response?.content_length ?? r.response?.body?.size,
         title: r.request?.host || r.request?.path || "",
         protocol: r.metadata?.tls_enabled ? "HTTPS" : "HTTP",
-        sourceType: "proxy",
+        sourceType,
+        deviceId: r.metadata?.device_id ?? undefined,
+        deviceName: r.metadata?.device_name ?? undefined,
+        tunnelType: r.metadata?.tunnel_type ?? undefined,
+        inspectionMode: r.metadata?.inspection_mode ?? undefined,
         graphqlOperation: gqlOp,
         ws_frame: r.ws_frame ?? undefined,
       };

@@ -61,14 +61,11 @@ class QianlierVpnService : VpnService() {
     }
 
     private fun establishTunnel(desktopHost: String, desktopPort: Int, deviceId: String) {
+        // Bounded startup: fail after 30 seconds if we can't connect + bring up TUN.
+        val startupEnd = System.currentTimeMillis() + STARTUP_TIMEOUT_MS
         try {
-            android.util.Log.i(
-                "QianlierVpnService",
-                "Connecting control channel to $desktopHost:$desktopPort",
-            )
-            // Establish the protected control channel before changing the device's
-            // default route. This is required for emulator host addresses and also
-            // prevents the tunnel from capturing its own transport.
+            android.util.Log.i(TAG, "startup: connecting to $desktopHost:$desktopPort (device=$deviceId)")
+
             val isDebuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
             val session = TunnelSession(
                 desktopHost,
@@ -81,8 +78,8 @@ class QianlierVpnService : VpnService() {
             if (result.isFailure) {
                 error("Failed to connect to desktop: ${result.exceptionOrNull()?.message}")
             }
-            android.util.Log.i("QianlierVpnService", "Control channel connected")
-            if (!requested.get()) {
+            android.util.Log.i(TAG, "startup: control channel connected")
+            if (!requested.get() || System.currentTimeMillis() > startupEnd) {
                 session.disconnect()
                 return
             }
@@ -95,14 +92,22 @@ class QianlierVpnService : VpnService() {
                 .addAddress("fd77::2", 128)
                 .addRoute("0.0.0.0", 0)
                 .addRoute("::", 0)
-                // DNS queries captured by TUN and proxied through desktop
                 .addDnsServer("10.77.0.1")
                 .establish()
                 ?: error("Android did not establish the VPN interface")
+
+            if (System.currentTimeMillis() > startupEnd) {
+                android.util.Log.w(TAG, "startup: timed out after TUN establishment, stopping")
+                session.disconnect()
+                tunnel?.close()
+                return
+            }
+
             running.set(true)
             TunnelState.state = "capturing"
             TunnelState.permissionGranted = true
-            android.util.Log.i("QianlierVpnService", "VPN interface established")
+            android.util.Log.i(TAG, "startup: VPN interface established (MTU=1500)")
+            TunnelState.error = null
 
             val dnsProxy = DnsProxy(session)
             val stack = NetStack(session, dnsProxy)
@@ -110,11 +115,17 @@ class QianlierVpnService : VpnService() {
 
             val descriptor = tunnel ?: error("VPN interface was closed during startup")
             tunReader = TunReader(descriptor, stack).also { it.start() }
+            android.util.Log.i(TAG, "startup: TUN reader started, forwarding packets")
         } catch (error: Exception) {
+            android.util.Log.e(TAG, "startup: failed — ${error.message}", error)
             requested.set(false)
             TunnelState.state = "failed"
             TunnelState.error = error.message ?: error.javaClass.simpleName
-            android.util.Log.e("QianlierVpnService", "Tunnel startup failed", error)
+            // Clean up partial state
+            try { tunnel?.close() } catch (_: Exception) {}
+            try { tunnelSession?.disconnect() } catch (_: Exception) {}
+            tunnel = null
+            tunnelSession = null
             stopForeground(STOP_FOREGROUND_REMOVE)
         } finally {
             starting.set(false)
@@ -168,5 +179,7 @@ class QianlierVpnService : VpnService() {
         const val EXTRA_DEVICE_ID = "device_id"
         private const val CHANNEL_ID = "qianlier-packet-capture"
         private const val NOTIFICATION_ID = 77
+        private const val TAG = "QianlierVpnService"
+        private const val STARTUP_TIMEOUT_MS = 30000L // 30 seconds
     }
 }

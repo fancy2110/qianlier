@@ -41,6 +41,11 @@ export interface TrafficRecord {
   title: string;
   protocol: string;
   sourceType: string;
+  /** Tunnel source metadata (Phase 3). */
+  deviceId?: string;
+  deviceName?: string;
+  tunnelType?: string;
+  inspectionMode?: string;
   /** Non-null when the request is a GraphQL operation */
   graphqlOperation?: string;
   /** Non-null when this is a WebSocket frame record */
@@ -155,6 +160,7 @@ export interface TimingRecord {
 }
 
 export interface MetadataRecord {
+  source: "proxy" | "pcap" | "tunnel";
   client_addr: string;
   server_addr: string;
   tls_enabled: boolean;
@@ -163,6 +169,11 @@ export interface MetadataRecord {
   http_version: string;
   tags: string[];
   notes: string | null;
+  device_id: string | null;
+  device_name: string | null;
+  connection_id: string | null;
+  tunnel_type: string | null;
+  inspection_mode: string | null;
 }
 
 export interface ProxyTrafficDetail {
