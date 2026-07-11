@@ -152,6 +152,84 @@ function formatXml(text: string): string {
   return lines.join("\n");
 }
 
+function isCssContent(contentType?: string | null): boolean {
+  const normalized = contentType?.toLowerCase() ?? "";
+  return (
+    normalized.includes("text/css") ||
+    normalized.includes("application/css") ||
+    normalized.includes("+css")
+  );
+}
+
+function formatCss(text: string): string {
+  const source = text.trim();
+  if (!source) return "";
+
+  const lines: string[] = [];
+  let current = "";
+  let depth = 0;
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+
+  const pushCurrent = () => {
+    const value = current.trim();
+    if (!value) return;
+    lines.push(`${"  ".repeat(Math.max(depth, 0))}${value}`);
+    current = "";
+  };
+
+  for (const char of source) {
+    if (quote) {
+      current += char;
+      if (escaping) {
+        escaping = false;
+      } else if (char === "\\") {
+        escaping = true;
+      } else if (char === quote) {
+        quote = null;
+      }
+      continue;
+    }
+
+    if (char === "'" || char === '"') {
+      quote = char;
+      current += char;
+      continue;
+    }
+
+    if (char === "{") {
+      current = `${current.trimEnd()} {`;
+      pushCurrent();
+      depth += 1;
+      continue;
+    }
+
+    if (char === "}") {
+      pushCurrent();
+      depth = Math.max(depth - 1, 0);
+      lines.push(`${"  ".repeat(depth)}}`);
+      continue;
+    }
+
+    if (char === ";") {
+      current += ";";
+      pushCurrent();
+      continue;
+    }
+
+    if (char === "\n" || char === "\r" || char === "\t") {
+      if (current && !current.endsWith(" ")) current += " ";
+      continue;
+    }
+
+    if (char === " " && (!current || current.endsWith(" "))) continue;
+    current += char;
+  }
+
+  pushCurrent();
+  return lines.join("\n");
+}
+
 export function prettyBody(
   content: BodyContent,
   contentType?: string | null,
@@ -162,7 +240,9 @@ export function prettyBody(
   try {
     return JSON.stringify(JSON.parse(text), null, 2);
   } catch {
-    return contentType?.toLowerCase().includes("xml") ? formatXml(text) : text;
+    if (contentType?.toLowerCase().includes("xml")) return formatXml(text);
+    if (isCssContent(contentType)) return formatCss(text);
+    return text;
   }
 }
 

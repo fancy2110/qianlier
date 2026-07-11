@@ -11,6 +11,8 @@ const JSON_BODY =
   '{"slideshow":{"author":"Qianlier","title":"Body format fixture","slides":[{"type":"all","title":"JSON sample"}]}}';
 const XML_BODY =
   '<?xml version="1.0" encoding="UTF-8"?><slideshow><title>XML sample</title><slide type="all"><item>Qianlier</item></slide></slideshow>';
+const CSS_BODY =
+  "body{margin:0;color:#e5e7eb;background:#17191d}.session-row:hover{background:rgba(79,140,255,.12)}@media (max-width:720px){.content-panel{grid-template-columns:1fr}}";
 const PNG_1X1 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const TEXT_BODY = "User-agent: *\nDisallow: /deny\n";
@@ -65,6 +67,8 @@ function previewBody(record: TrafficRecord): PreviewBody {
           encoding: null,
         },
       };
+    case "6":
+      return textBody("text/css; charset=utf-8", CSS_BODY);
     default:
       return textBody(
         "application/json; charset=utf-8",

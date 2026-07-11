@@ -112,6 +112,14 @@
             ?.scrollIntoView({ block: "center" });
     }
 
+    function syntaxKind(token: string) {
+        if (token.startsWith("<") || /^[{};:]$/.test(token)) return "tag";
+        if (token.startsWith("/*")) return "comment";
+        if (token.startsWith('"')) return "string";
+        if (token.startsWith("#") || /^-?\d/.test(token)) return "literal";
+        return "literal";
+    }
+
     function lineSegments(line: string, lineNumber: number) {
         const lineMatches = matches
             .map((match, index) => ({ ...match, index }))
@@ -141,6 +149,8 @@
             ? /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?|\b(?:true|false|null)\b/g
             : mimeType.includes("xml") || mimeType.includes("html")
               ? /<[^>]+>/g
+              : mimeType.includes("css")
+                ? /\/\*[\s\S]*?\*\/|[{};:]|#[\da-fA-F]{3,8}\b|-?\d*\.?\d+(?:px|rem|em|vh|vw|%|s|ms)?\b|--?[a-zA-Z_][\w-]*/g
               : null;
         if (!syntax) return [{ text: line || " ", kind: "plain" }];
         const segments: { text: string; kind: string }[] = [];
@@ -154,11 +164,7 @@
                 });
             segments.push({
                 text: token[0],
-                kind: token[0].startsWith("<")
-                    ? "tag"
-                    : token[0].startsWith('"')
-                      ? "string"
-                      : "literal",
+                kind: syntaxKind(token[0]),
             });
             cursor = start + token[0].length;
         }
