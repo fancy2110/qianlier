@@ -44,8 +44,8 @@ pairing can be fully automatic.
 | `start_vpn` | none | error | `commands/vpn.rs` | Compatibility command that explicitly reports VPN capture as unsupported; VPN is currently a read-only monitor. |
 | `stop_vpn` | none | error | `commands/vpn.rs` | Compatibility command; there is no VPN capture agent to stop. |
 | `get_vpn_status` | none | `VpnStatus` | `commands/vpn.rs` | Read-only macOS system tunnel scan. It does not claim packet capture or measured throughput. |
-| `get_system_proxy_status` | none | `SystemProxyStatus` | `commands/system_proxy.rs` | Lists enabled macOS network services and the currently Qianlier-managed proxy state. |
-| `enable_system_proxy` | `{ service: string }` | `SystemProxyStatus` | `commands/system_proxy.rs` | Snapshots and sets Web/Secure Web Proxy for one explicitly selected service. |
+| `get_system_proxy_status` | none | `SystemProxyStatus` | `commands/system_proxy.rs` | Lists enabled macOS network services, the currently Qianlier-managed proxy state, and backend diagnostics. |
+| `enable_system_proxy` | `{ service: string }` | `SystemProxyStatus` | `commands/system_proxy.rs` | Verifies local proxy ports, rejects competing PAC/SOCKS modes, snapshots state, and sets Web/Secure Web Proxy for one explicitly selected service. |
 | `disable_system_proxy` | none | `()` | `commands/system_proxy.rs` | Conflict-checks and restores the saved proxy snapshot. |
 | `get_tunnel_gateway_status` | none | `TunnelGatewayStatus` | `commands/tunnel.rs` | Returns derived gateway state, reachable endpoint, and paired device summaries. |
 | `start_tunnel_gateway` | `{ input: { host: string, port: number } }` | `TunnelGatewayStatus` | `commands/tunnel.rs` | Applies the requested bind policy while idle, starts the desktop gateway, and returns an error on invalid bind or startup failure. |
@@ -93,6 +93,16 @@ Tunnel-originated proxy records use `metadata.source = "tunnel"` and may include
 `device_id`, `device_name`, `connection_id`, `tunnel_type`, and
 `inspection_mode`. The frontend summary mapper must preserve these fields so
 session rows can display tunnel and inspection badges.
+
+### System Proxy DTOs
+
+`SystemProxyStatus.services` contains enabled macOS network service names. `managed`
+is present only while Qianlier has an active recovery snapshot. `managed.web` and
+`managed.secure_web` describe the HTTP and HTTPS proxy endpoints, while
+`managed.environment` reports preserved PAC, SOCKS, auto-discovery, and bypass
+configuration. `diagnostics.backend` is the production writer currently used by
+the manager; `diagnostics.native_read_available` indicates whether the
+SystemConfiguration read-only adapter can be initialized on this machine.
 
 ## Error Shape
 

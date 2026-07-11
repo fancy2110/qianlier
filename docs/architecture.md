@@ -50,6 +50,7 @@ The `tunnel-validator` binary is a development-only gateway that isolates TCP, T
   - `ProxyLaunchConfig::try_from(&DaoSettings)` is the single mapping point for active proxy connection, capacity, body-capture, timeout, TLS mode, storage, and policy settings.
   - Rewrite, Breakpoint, Map, Throttle, and No-Cache are converted into one immutable `ProxyPolicyConfig` snapshot when the proxy starts. The active handler does not load same-named rules from independent files; changes require a proxy restart.
   - Breakpoint hits are coordinated by unique IDs. Pending decisions are isolated per request, expire after 60 seconds, and are aborted when the proxy runtime shuts down.
+  - System proxy management lives in `service/system_proxy/`. `SystemProxyManager` owns product policy, recovery, conflict detection, and local endpoint readiness checks. `NetworkSetupBackend` is the production writer for macOS HTTP/HTTPS system proxy settings, while the macOS-only `SystemConfigurationBackend` is read-only diagnostics until native write is explicitly enabled behind a rollout gate.
 - `src-tauri/src/model/traffic.rs` owns traffic DTOs, filtering, bounded session storage, and optional full-detail persistence.
 - `src-tauri/src/settings.rs` owns `DaoSettings` load/save.
 

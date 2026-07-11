@@ -91,9 +91,22 @@ export interface NetworkServiceProxyState {
   service: string;
   web: ProxyEndpointState;
   secure_web: ProxyEndpointState;
+  environment: {
+    socks_enabled: boolean;
+    pac_enabled: boolean;
+    auto_discovery_enabled: boolean;
+    bypass_domains: string[];
+  };
 }
 
 export interface SystemProxyStatus {
   services: string[];
   managed?: NetworkServiceProxyState;
+  diagnostics: {
+    backend: "network_setup" | "system_configuration";
+    native_read_available: boolean;
+    selected_service?: string;
+    competing_proxy: boolean;
+    endpoint_ready: boolean;
+  };
 }

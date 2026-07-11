@@ -55,7 +55,15 @@
     // ─── Installation Guide ───
     let showInstallGuide = $state(false);
     let expandedPlatform = $state("");
-    let systemProxy = $state<SystemProxyStatus>({ services: [] });
+    let systemProxy = $state<SystemProxyStatus>({
+        services: [],
+        diagnostics: {
+            backend: "network_setup",
+            native_read_available: false,
+            competing_proxy: false,
+            endpoint_ready: false,
+        },
+    });
     let selectedNetworkService = $state("");
     let systemProxyError = $state("");
 
