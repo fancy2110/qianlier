@@ -6,7 +6,7 @@ This document defines the frontend/backend boundary for the active Tauri applica
 
 The mobile validation build exposes `plugin:tunnel|start`, `plugin:tunnel|stop`, and `plugin:tunnel|status`. Each returns `TunnelStatus` with lifecycle state, permission state, packet/byte counters, IP/protocol counters, latest packet endpoints, and an optional error. These commands control an Android foreground `VpnService`; they do not start the desktop proxy service and the demo does not forward captured packets.
 
-`plugin:tunnel|start` is invoked without frontend arguments and the Rust mobile bridge supplies the default Android gateway payload: `desktopHost = "127.0.0.1"`, `desktopPort = 9843`, and no explicit `deviceId`. The Android plugin must also tolerate an omitted payload and retain the resolved start parameters across the `VpnService` permission callback.
+`plugin:tunnel|start` is invoked without frontend arguments and the Rust mobile bridge supplies an automatic Android gateway payload: an empty `desktopHost` means the Android plugin chooses `10.0.2.2` on emulators and `127.0.0.1` otherwise, with `desktopPort = 9843` and no explicit `deviceId`. The Android plugin must also tolerate an omitted payload and retain the resolved start parameters across the `VpnService` permission callback. Explicit `connect` parameters continue to take precedence for LAN or paired-device flows.
 
 The desktop exposes tunnel gateway commands for the Devices surface. Gateway
 status includes the reachable host, port, paired devices, active connection

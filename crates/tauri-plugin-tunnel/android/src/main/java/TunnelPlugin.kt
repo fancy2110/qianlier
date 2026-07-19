@@ -3,6 +3,7 @@ package com.fancy2110.tunnel
 import android.app.Activity
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
 import app.tauri.annotation.ActivityCallback
@@ -151,6 +152,7 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun startService(invoke: Invoke, args: StartArgs) {
+        val desktopHost = args.resolvedDesktopHost()
         TunnelState.permissionGranted = true
         TunnelState.state = "starting"
         try {
@@ -158,7 +160,7 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
                 activity,
                 Intent(activity, QianlierVpnService::class.java).apply {
                     action = QianlierVpnService.ACTION_START
-                    putExtra(QianlierVpnService.EXTRA_DESKTOP_HOST, args.desktopHost)
+                    putExtra(QianlierVpnService.EXTRA_DESKTOP_HOST, desktopHost)
                     putExtra(QianlierVpnService.EXTRA_DESKTOP_PORT, args.desktopPort)
                     putExtra(QianlierVpnService.EXTRA_DEVICE_ID, args.deviceId ?: "android-dev")
                 },
@@ -174,10 +176,19 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
 }
 
 data class StartArgs(
-    val desktopHost: String = "127.0.0.1", // Debug APK uses adb reverse; pairing supplies LAN host.
+    val desktopHost: String = "",
     val desktopPort: Int = 9843,
     val deviceId: String? = null,
 ) {
+    fun resolvedDesktopHost(): String {
+        val trimmed = desktopHost.trim()
+        return if (trimmed.isNotEmpty() && !trimmed.equals("auto", ignoreCase = true)) {
+            trimmed
+        } else {
+            AndroidGatewayDefaults.desktopHost()
+        }
+    }
+
     companion object {
         fun defaults() = StartArgs()
     }
@@ -195,12 +206,38 @@ data class PairArgs(
 }
 
 data class ConnectArgs(
-    val desktopHost: String = "127.0.0.1",
+    val desktopHost: String = "",
     val desktopPort: Int = 9843,
     val deviceId: String = "android-dev",
     val desktopPublicKey: String? = null,
 ) {
     companion object {
         fun defaults() = ConnectArgs()
+    }
+}
+
+private object AndroidGatewayDefaults {
+    fun desktopHost(): String =
+        if (isLikelyEmulator()) "10.0.2.2" else "127.0.0.1"
+
+    private fun isLikelyEmulator(): Boolean {
+        val fingerprint = Build.FINGERPRINT.lowercase()
+        val model = Build.MODEL.lowercase()
+        val manufacturer = Build.MANUFACTURER.lowercase()
+        val brand = Build.BRAND.lowercase()
+        val device = Build.DEVICE.lowercase()
+        val product = Build.PRODUCT.lowercase()
+        val hardware = Build.HARDWARE.lowercase()
+        return fingerprint.startsWith("generic") ||
+            fingerprint.contains("emulator") ||
+            model.contains("google_sdk") ||
+            model.contains("emulator") ||
+            model.contains("android sdk built for") ||
+            manufacturer.contains("genymotion") ||
+            hardware.contains("goldfish") ||
+            hardware.contains("ranchu") ||
+            product.contains("sdk") ||
+            product.contains("emulator") ||
+            brand.startsWith("generic") && device.startsWith("generic")
     }
 }

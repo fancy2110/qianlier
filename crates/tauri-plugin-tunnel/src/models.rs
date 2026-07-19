@@ -14,7 +14,7 @@ pub struct StartParams {
 impl Default for StartParams {
     fn default() -> Self {
         Self {
-            desktop_host: "127.0.0.1".to_string(),
+            desktop_host: String::new(),
             desktop_port: 9843,
             device_id: None,
         }
