@@ -7,8 +7,9 @@ package com.fancy2110.tunnel
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
-import java.net.Socket
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.SecureRandom
@@ -120,8 +121,8 @@ class TunnelSession(
         val factory = sslCtx.socketFactory
 
         val raw = Socket()
-        if (isLoopbackDesktopHost()) {
-            android.util.Log.d(TAG, "conn: skipping VPN protection for loopback gateway $desktopHost")
+        if (isLocalDesktopGateway()) {
+            android.util.Log.d(TAG, "conn: skipping VPN protection for local gateway $desktopHost")
         } else {
             check(protectSocket(raw)) { "Failed to protect the desktop tunnel socket" }
         }
@@ -148,9 +149,55 @@ class TunnelSession(
         TunnelState.state = "connected"
     }
 
-    private fun isLoopbackDesktopHost(): Boolean =
-        desktopHost.equals("localhost", ignoreCase = true) ||
-            runCatching { InetAddress.getByName(desktopHost).isLoopbackAddress }.getOrDefault(false)
+    private fun isLocalDesktopGateway(): Boolean {
+        val address = runCatching { InetAddress.getByName(desktopHost) }.getOrNull() ?: return false
+        return address.isLoopbackAddress ||
+            isEmulatorHostAlias(address) ||
+            isOnLocalSubnet(address)
+    }
+
+    private fun isEmulatorHostAlias(address: InetAddress): Boolean {
+        val hostAddress = address.hostAddress ?: return false
+        return hostAddress == "10.0.2.2" || hostAddress == "10.0.3.2"
+    }
+
+    private fun isOnLocalSubnet(remote: InetAddress): Boolean =
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return false
+            while (interfaces.hasMoreElements()) {
+                val networkInterface = interfaces.nextElement()
+                if (!networkInterface.isUp || networkInterface.isLoopback) continue
+                for (local in networkInterface.interfaceAddresses) {
+                    val localAddress = local.address ?: continue
+                    val prefixLength = local.networkPrefixLength.toInt()
+                    if (
+                        prefixLength <= 0 ||
+                        localAddress.address.size != remote.address.size
+                    ) {
+                        continue
+                    }
+                    if (hasSamePrefix(localAddress.address, remote.address, prefixLength)) {
+                        android.util.Log.d(
+                            TAG,
+                            "conn: gateway $desktopHost shares ${networkInterface.name}/$prefixLength",
+                        )
+                        return true
+                    }
+                }
+            }
+            false
+        }.getOrDefault(false)
+
+    private fun hasSamePrefix(left: ByteArray, right: ByteArray, prefixLength: Int): Boolean {
+        val fullBytes = prefixLength / 8
+        val remainingBits = prefixLength % 8
+        for (index in 0 until fullBytes) {
+            if (left[index] != right[index]) return false
+        }
+        if (remainingBits == 0) return true
+        val mask = (0xff shl (8 - remainingBits)).toByte()
+        return (left[fullBytes] and mask) == (right[fullBytes] and mask)
+    }
 
     fun disconnect() {
         android.util.Log.i(TAG, "conn: disconnected ($bytesReceived bytes received)")

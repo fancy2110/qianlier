@@ -21,7 +21,7 @@ STREAM_OPEN device=android-dev stream=... kind=... target=...:...
 PASS android_to_desktop=true
 ```
 
-The script keeps `adb reverse` configured for compatibility with clients that explicitly use `127.0.0.1:9843`. The app demo's automatic Android gateway host resolves to `10.0.2.2` on emulators, which reaches the desktop loopback listener without requiring the app itself to manage `adb reverse`. A physical-device pairing flow must instead provide a reachable LAN or relay endpoint.
+The script keeps `adb reverse` configured for compatibility with clients that explicitly use `127.0.0.1:9843`. The app demo's automatic Android gateway host resolves to `10.0.2.2` on emulators, which reaches the desktop loopback listener without requiring the app itself to manage `adb reverse`. The Android bootstrap socket treats loopback, emulator host aliases, and same-subnet desktop gateway addresses as local control channels. A physical-device pairing flow must instead provide a reachable LAN or relay endpoint.
 
 ## Failure Boundary
 
