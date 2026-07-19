@@ -1,5 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 
+export interface DeviceNetworkInfo {
+  interfaceName: string;
+  displayName: string;
+  address: string;
+  prefixLength: number;
+  subnet: string | null;
+}
+
 export interface TunnelStatus {
   state:
     | "idle"
@@ -19,6 +27,7 @@ export interface TunnelStatus {
   lastSource: string | null;
   lastDestination: string | null;
   deviceIps: string[];
+  deviceNetworks: DeviceNetworkInfo[];
   error: string | null;
 }
 
@@ -35,6 +44,7 @@ export const emptyTunnelStatus: TunnelStatus = {
   lastSource: null,
   lastDestination: null,
   deviceIps: [],
+  deviceNetworks: [],
   error: null,
 };
 

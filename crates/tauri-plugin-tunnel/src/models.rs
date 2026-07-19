@@ -38,7 +38,18 @@ pub struct TunnelStatus {
     pub last_source: Option<String>,
     pub last_destination: Option<String>,
     pub device_ips: Vec<String>,
+    pub device_networks: Vec<DeviceNetworkInfo>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceNetworkInfo {
+    pub interface_name: String,
+    pub display_name: String,
+    pub address: String,
+    pub prefix_length: i16,
+    pub subnet: Option<String>,
 }
 
 // ── Pairing ──

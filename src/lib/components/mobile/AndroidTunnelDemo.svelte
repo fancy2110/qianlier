@@ -51,6 +51,16 @@
         if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
         return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
     }
+
+    function formatNetworks() {
+        if (status.deviceNetworks.length === 0) return "Detecting";
+        return status.deviceNetworks
+            .map((network) => {
+                const subnet = network.subnet ?? `${network.address}/${network.prefixLength}`;
+                return `${network.interfaceName} ${network.address} (${subnet})`;
+            })
+            .join(", ");
+    }
 </script>
 
 <svelte:head><title>Qianlier Tunnel Demo</title></svelte:head>
@@ -132,10 +142,8 @@
                 <dd>{status.permissionGranted ? "Granted" : "Not granted"}</dd>
             </div>
             <div>
-                <dt>Device IP</dt>
-                <dd>{status.deviceIps.length > 0
-                        ? status.deviceIps.join(", ")
-                        : "Detecting"}</dd>
+                <dt>Network</dt>
+                <dd>{formatNetworks()}</dd>
             </div>
         </dl>
     </section>
