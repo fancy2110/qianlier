@@ -3,6 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { NetworkMode, ServiceStatus } from "$lib/types/traffic";
 import { settingsStore } from "$lib/stores/settingsStore";
+import { startupMark, startupNow } from "$lib/utils/startupPerf";
 
 interface ServiceStore {
   isRunning: boolean;
@@ -122,24 +123,30 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   },
 
   startListening: async () => {
+    const start = startupNow();
     if (!isTauri()) return;
     // Clean up any existing listener
     const { unlisten: previous } = get();
     previous.forEach((stopListening) => stopListening());
 
+    const statusStart = startupNow();
     const statusUnlisten = await listen<unknown>(
       "service-status-changed",
       (event) => {
         set(applyStatusPayload(event.payload));
       },
     );
+    startupMark("service_status_listener_ready", statusStart);
+    const droppedStart = startupNow();
     const droppedUnlisten = await listen<{ count: number }>(
       "traffic-dropped",
       (event) => {
         set({ droppedCount: event.payload.count });
       },
     );
+    startupMark("service_dropped_listener_ready", droppedStart);
 
     set({ unlisten: [statusUnlisten, droppedUnlisten] });
+    startupMark("service_start_listening_complete", start);
   },
 }));

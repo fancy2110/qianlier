@@ -8,6 +8,7 @@ import type {
   TreeHostGroup,
 } from "$lib/types/traffic";
 import { bodyRecordText } from "$lib/utils/bodyContent";
+import { startupMark, startupNow } from "$lib/utils/startupPerf";
 
 // ─── GraphQL detection helpers ───
 
@@ -427,27 +428,57 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
   unlisten: null,
 
   loadRecords: async () => {
+    const loadStart = startupNow();
     if (!isTauri()) {
       get().loadMockData();
+      startupMark("traffic_load_records_mock_complete", loadStart);
       return;
     }
     try {
+      startupMark("traffic_load_records_invoke_start", loadStart);
+      const invokeStart = startupNow();
       const raws: any[] = await invoke("get_traffic_records");
+      startupMark(
+        "traffic_load_records_invoke_complete",
+        invokeStart,
+        `records=${raws.length}`,
+      );
+      const mapStart = startupNow();
       const records = mapRecords(raws);
+      startupMark(
+        "traffic_load_records_map_complete",
+        mapStart,
+        `records=${records.length}`,
+      );
+      const deriveStart = startupNow();
       const filteredRecords = filterRecords(records, get().filter);
+      const treeData = buildTree(filteredRecords);
+      startupMark(
+        "traffic_load_records_derive_complete",
+        deriveStart,
+        `filtered=${filteredRecords.length} hosts=${treeData.length}`,
+      );
+      const setStart = startupNow();
       set((state) => ({
         records,
         filteredRecords,
-        treeData: buildTree(filteredRecords),
+        treeData,
         selectedId: records.some((record) => record.id === state.selectedId)
           ? state.selectedId
           : (records[0]?.id ?? null),
       }));
+      startupMark("traffic_load_records_state_set", setStart);
+      startupMark(
+        "traffic_load_records_complete",
+        loadStart,
+        `records=${records.length}`,
+      );
     } catch (e) {
       console.warn("Failed to load records from backend, using mock data:", e);
       const records = createMockRecords();
       const filteredRecords = filterRecords(records, get().filter);
       set({ records, filteredRecords, treeData: buildTree(filteredRecords) });
+      startupMark("traffic_load_records_fallback_complete", loadStart);
     }
   },
 
@@ -543,14 +574,17 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
   },
 
   startListening: async () => {
+    const start = startupNow();
     if (!isTauri()) {
       get().loadMockData();
+      startupMark("traffic_start_listening_mock_complete", start);
       return;
     }
     // Clean up existing listener
     const { unlisten: prev } = get();
     if (prev) prev();
 
+    const listenStart = startupNow();
     const ul = await listen<any>("traffic-record", (event) => {
       const raw = event.payload;
       const mapped = mapRecords([raw]);
@@ -558,10 +592,12 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
         get().addRecord(mapped[0]);
       }
     });
+    startupMark("traffic_event_listener_ready", listenStart);
 
     set({ unlisten: ul });
 
     // Load existing records from backend
-    get().loadRecords();
+    startupMark("traffic_start_listening_complete", start);
+    void get().loadRecords();
   },
 }));

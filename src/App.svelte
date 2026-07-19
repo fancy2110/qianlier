@@ -15,27 +15,48 @@
         onAppCommand,
         startAppCommandBridge,
     } from "$lib/services/appCommands";
+    import { startupMark, startupNow } from "$lib/utils/startupPerf";
 
     type Mode = "proxy" | "pcap";
     let mode: Mode = $state("proxy");
     let showSettings = $state(false);
     let showDevices = $state(false);
     const isAndroid = /Android/i.test(navigator.userAgent);
+    startupMark("app_module_evaluated");
 
     onMount(() => {
+        const mountStart = startupNow();
+        startupMark("app_on_mount_start", mountStart);
         if (isAndroid) return;
         if (serviceStore.getState().currentMode === "vpn") {
             void serviceStore.getState().setMode("proxy");
         }
-        trafficStore.getState().startListening();
-        serviceStore.getState().startListening();
+        const trafficStart = startupNow();
+        trafficStore
+            .getState()
+            .startListening()
+            .finally(() =>
+                startupMark("traffic_start_listening_returned", trafficStart),
+            );
+        const serviceStart = startupNow();
+        serviceStore
+            .getState()
+            .startListening()
+            .finally(() =>
+                startupMark("service_start_listening_returned", serviceStart),
+            );
         let stopBridge: (() => void) | undefined;
-        startAppCommandBridge().then((stop) => (stopBridge = stop));
+        const bridgeStart = startupNow();
+        startAppCommandBridge().then((stop) => {
+            stopBridge = stop;
+            startupMark("app_command_bridge_ready", bridgeStart);
+        });
         const stopEscape = onAppCommand("escape", () => (showSettings = false));
 
         const stopService = serviceStore.subscribe((s) => {
             mode = s.currentMode === "pcap" ? "pcap" : "proxy";
         });
+        startupMark("app_on_mount_complete", mountStart);
         return () => {
             stopBridge?.();
             stopEscape();

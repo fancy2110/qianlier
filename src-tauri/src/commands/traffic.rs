@@ -1,16 +1,53 @@
 use crate::state::AppState;
 use tauri::State;
 
+fn log_traffic_timing(command: &str, stage: &str, elapsed: std::time::Duration, count: usize) {
+    let elapsed_ms = elapsed.as_millis();
+    tracing::info!(
+        target: "qianlier_startup",
+        command,
+        stage,
+        elapsed_ms,
+        count,
+        "startup.backend.{command}.{stage} elapsed_ms={elapsed_ms} count={count}"
+    );
+    eprintln!("startup.backend.{command}.{stage} elapsed_ms={elapsed_ms} count={count}");
+}
+
 #[tauri::command]
 pub async fn get_traffic_records(
     state: State<'_, AppState>,
 ) -> Result<Vec<crate::model::traffic::TrafficListRecord>, String> {
+    let command_start = std::time::Instant::now();
+    let lock_start = std::time::Instant::now();
     let store = state.traffic_store.lock().await;
-    Ok(store
+    log_traffic_timing(
+        "get_traffic_records",
+        "lock_acquired",
+        lock_start.elapsed(),
+        store.len(),
+    );
+
+    let project_start = std::time::Instant::now();
+    let records = store
         .records()
         .iter()
         .map(|record| crate::model::traffic::TrafficListRecord::from_record(record.as_ref()))
-        .collect())
+        .collect::<Vec<_>>();
+    log_traffic_timing(
+        "get_traffic_records",
+        "summaries_projected",
+        project_start.elapsed(),
+        records.len(),
+    );
+    drop(store);
+    log_traffic_timing(
+        "get_traffic_records",
+        "complete",
+        command_start.elapsed(),
+        records.len(),
+    );
+    Ok(records)
 }
 
 #[tauri::command]
@@ -18,8 +55,23 @@ pub async fn get_traffic_detail(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Option<crate::model::traffic::TrafficRecord>, String> {
+    let command_start = std::time::Instant::now();
+    let lock_start = std::time::Instant::now();
     let store = state.traffic_store.lock().await;
-    Ok(store.get_by_id(&id).map(|r| r.as_ref().clone()))
+    log_traffic_timing(
+        "get_traffic_detail",
+        "lock_acquired",
+        lock_start.elapsed(),
+        store.len(),
+    );
+    let detail = store.get_by_id(&id).map(|r| r.as_ref().clone());
+    log_traffic_timing(
+        "get_traffic_detail",
+        "complete",
+        command_start.elapsed(),
+        usize::from(detail.is_some()),
+    );
+    Ok(detail)
 }
 
 #[tauri::command]
@@ -55,10 +107,40 @@ pub async fn filter_traffic(
     state: State<'_, AppState>,
     filter: crate::model::traffic::TrafficFilter,
 ) -> Result<Vec<crate::model::traffic::TrafficListRecord>, String> {
+    let command_start = std::time::Instant::now();
+    let lock_start = std::time::Instant::now();
     let store = state.traffic_store.lock().await;
+    log_traffic_timing(
+        "filter_traffic",
+        "lock_acquired",
+        lock_start.elapsed(),
+        store.len(),
+    );
+    let filter_start = std::time::Instant::now();
     let filtered = filter.apply_to_records(store.records());
-    Ok(filtered
+    log_traffic_timing(
+        "filter_traffic",
+        "filtered",
+        filter_start.elapsed(),
+        filtered.len(),
+    );
+    let project_start = std::time::Instant::now();
+    let records = filtered
         .into_iter()
         .map(|record| crate::model::traffic::TrafficListRecord::from_record(record.as_ref()))
-        .collect())
+        .collect::<Vec<_>>();
+    log_traffic_timing(
+        "filter_traffic",
+        "projected",
+        project_start.elapsed(),
+        records.len(),
+    );
+    drop(store);
+    log_traffic_timing(
+        "filter_traffic",
+        "complete",
+        command_start.elapsed(),
+        records.len(),
+    );
+    Ok(records)
 }
