@@ -30,11 +30,11 @@ pairing can be fully automatic.
 | `breakpoint_respond` | `{ id: string, decision: BreakpointDecision }` | `()` | `commands/proxy.rs` | Resolves exactly one pending hit; rejects stale or duplicate IDs. Decisions are `forward`, `replace_and_forward`, or `abort`. |
 | `copy_cert_to_downloads` | none | `String` | `commands/proxy.rs` | Returns a user-facing message. |
 | `replay_request` | `{ input: ReplayRequestInput }` | `TrafficRecord` | `commands/proxy.rs` | Replays source defaults or validated method/URL/header/body overrides and records `replay-source:<id>`. Sensitive headers are excluded unless explicitly enabled; Host, Content-Length, and Transfer-Encoding are always regenerated. |
-| `get_traffic_records` | none | `TrafficRecord[]` | `commands/traffic.rs` | Reads persisted/in-memory traffic summaries. |
+| `get_traffic_records` | none | `TrafficListRecord[]` | `commands/traffic.rs` | Reads lightweight persisted/in-memory traffic summaries. Full request/response headers and bodies are intentionally omitted from the list path. |
 | `get_traffic_detail` | `{ id: string }` | `TrafficRecord | null` | `commands/traffic.rs` | Currently proxy-id oriented. |
 | `clear_traffic` | none | `()` | `commands/traffic.rs` | Clears records and selection. |
 | `update_traffic_notes` | `{ id: string, notes: string }` | `()` | `commands/traffic.rs` | Updates active SQLite when available, then the in-memory record and full-persistence store. Rejects missing/non-proxy IDs. |
-| `filter_traffic` | `TrafficFilter` | `TrafficRecord[]` | `commands/traffic.rs` | Applies the request filter to the current in-memory records. |
+| `filter_traffic` | `TrafficFilter` | `TrafficListRecord[]` | `commands/traffic.rs` | Applies the request filter to the current in-memory records and returns lightweight summaries. |
 | `get_settings` | none | `DaoSettings` | `commands/settings.rs` | Loads current in-memory settings. |
 | `update_settings` | `{ newSettings: DaoSettings }` | `{ restart_required: boolean }` | `commands/settings.rs` | Saves settings, syncs runtime persistence mode, and reports when an active proxy must restart before runtime fields take effect. |
 | `set_network_mode` | `{ mode: NetworkMode }` | `()` | `commands/settings.rs` | Rejects mode changes while a service is active, then updates runtime and persisted settings. |
@@ -81,6 +81,16 @@ Policy edits are restart-required while a proxy is active. On startup, the backe
 ### PCAP Records
 
 PCAP `RawTraffic` carries `raw_bytes`, `captured_length`, `truncated`, and ordered `ProtocolLayer[]`. Every layer and field uses byte `offset` and `length` into `raw_bytes`; the protocol tree and Hex selection must use that shared coordinate system. IPC bytes are capped at 16 KiB while `size` retains the original packet length. The first parser tier covers Ethernet, IPv4, IPv6, TCP, UDP, ICMP, and ICMPv6 and labels malformed or unknown packets without indexing beyond captured data.
+
+### Traffic List Records
+
+`get_traffic_records` and `filter_traffic` return `TrafficListRecord`, a
+summary DTO shaped for the session list. Proxy summaries include ID, method,
+URL/path/host, status, TLS flag, duration, response size, source metadata, and
+GraphQL operation label. They must not include full request or response headers,
+body records, timing phase detail, complete metadata, or WebSocket payload
+bytes. The detail inspector loads those fields lazily through
+`get_traffic_detail` for the selected record.
 
 ### Tunnel Gateway DTOs
 

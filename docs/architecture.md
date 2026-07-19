@@ -41,7 +41,7 @@ The `tunnel-validator` binary is a development-only gateway that isolates TCP, T
 ## Backend
 
 - `src-tauri/src/lib.rs` registers all Tauri commands and initializes the app.
-- `src-tauri/src/setup.rs` loads settings, initializes `TrafficStore`, creates `Service`, and installs shared `AppState`.
+- `src-tauri/src/setup.rs` loads settings, initializes `TrafficStore`, creates `Service`, installs shared `AppState`, and starts slow recovery work after state registration so the first window is not blocked by macOS network preference operations.
 - `src-tauri/src/commands/` is the IPC adapter layer. Commands should validate/normalize arguments and return `Result<T, String>`.
 - `src-tauri/src/service/` owns runtime orchestration:
   - `Service` tracks active mode, status, active agent, relay task, traffic sender, and dropped event count.
@@ -51,7 +51,7 @@ The `tunnel-validator` binary is a development-only gateway that isolates TCP, T
   - Rewrite, Breakpoint, Map, Throttle, and No-Cache are converted into one immutable `ProxyPolicyConfig` snapshot when the proxy starts. The active handler does not load same-named rules from independent files; changes require a proxy restart.
   - Breakpoint hits are coordinated by unique IDs. Pending decisions are isolated per request, expire after 60 seconds, and are aborted when the proxy runtime shuts down.
   - System proxy management lives in `service/system_proxy/`. `SystemProxyManager` owns product policy, recovery, conflict detection, and local endpoint readiness checks. `NetworkSetupBackend` is the production writer for macOS HTTP/HTTPS system proxy settings, while the macOS-only `SystemConfigurationBackend` is read-only diagnostics until native write is explicitly enabled behind a rollout gate.
-- `src-tauri/src/model/traffic.rs` owns traffic DTOs, filtering, bounded session storage, and optional full-detail persistence.
+- `src-tauri/src/model/traffic.rs` owns traffic DTOs, filtering, bounded session storage, list-summary projection, and optional full-detail persistence. Startup session lists use lightweight summaries; full headers and bodies are fetched only through detail commands.
 - `src-tauri/src/settings.rs` owns `DaoSettings` load/save.
 
 ## Workspace Boundary

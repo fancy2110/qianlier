@@ -57,13 +57,7 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // NOTE: Gateway no longer auto-starts. User enables via UI.
 
     // 6. 创建 AppState
-    let mut system_proxy = crate::service::system_proxy::SystemProxyManager::new();
-    if let Err(error) = system_proxy.recover_after_unclean_exit() {
-        tracing::warn!(
-            "Failed to recover system proxy from an unclean exit: {}",
-            error
-        );
-    }
+    let system_proxy = crate::service::system_proxy::SystemProxyManager::new();
     let app_state = AppState::new(
         traffic_store,
         service,
@@ -72,11 +66,29 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         system_proxy,
     );
     let traffic_store = app_state.traffic_store.clone();
+    let system_proxy_for_recovery = app_state.system_proxy.clone();
 
     // 7. 注册全局状态
     app.manage(app_state);
     app.manage(session_manager);
     app.manage(tunnel_service);
+
+    if let Err(error) = std::thread::Builder::new()
+        .name("qianlier-system-proxy-recovery".to_string())
+        .spawn(move || match system_proxy_for_recovery.lock() {
+            Ok(mut manager) => {
+                if let Err(error) = manager.recover_after_unclean_exit() {
+                    tracing::warn!(
+                        "Failed to recover system proxy from an unclean exit: {}",
+                        error
+                    );
+                }
+            }
+            Err(error) => tracing::warn!("Failed to lock system proxy for recovery: {}", error),
+        })
+    {
+        tracing::warn!("Failed to spawn system proxy recovery thread: {}", error);
+    }
 
     // 8. 启动 Tauri → 前端 事件中继 (使用 tauri::async_runtime 而非 tokio::spawn)
     let app_handle = app.handle().clone();

@@ -115,6 +115,146 @@ impl TrafficRecord {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficListRecord {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub record_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_size: Option<u64>,
+    pub title: String,
+    pub protocol: String,
+    pub source_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tunnel_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inspection_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graphql_operation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ws_frame: Option<proxy::websocket::WsFrame>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw: Option<RawTraffic>,
+}
+
+impl TrafficListRecord {
+    pub fn from_record(record: &TrafficRecord) -> Self {
+        match record {
+            TrafficRecord::Proxy(record) => Self::from_proxy(record),
+            TrafficRecord::Pcap(raw) => Self::from_raw("Pcap", "pcap", raw),
+            TrafficRecord::Vpn(raw) => Self::from_raw("Vpn", "vpn", raw),
+        }
+    }
+
+    fn from_proxy(record: &proxy::TrafficRecord) -> Self {
+        let source_type = if matches!(record.metadata.source, proxy::TrafficSource::Tunnel)
+            || record.metadata.device_id.is_some()
+        {
+            "tunnel"
+        } else {
+            "proxy"
+        };
+        Self {
+            id: record.id.clone(),
+            record_type: "Proxy".to_string(),
+            method: Some(record.request.method.clone()),
+            path: Some(record.request.path.clone()),
+            url: Some(record.request.uri.clone()),
+            host: record.request.host.clone(),
+            status_code: record
+                .response
+                .as_ref()
+                .map(|response| response.status_code),
+            tls_enabled: Some(record.metadata.tls_enabled),
+            duration_ms: record.timing.total_duration_ms,
+            response_size: record
+                .response
+                .as_ref()
+                .and_then(|response| response.content_length)
+                .or_else(|| {
+                    record
+                        .response
+                        .as_ref()
+                        .and_then(|response| response.body.as_ref().map(|body| body.size as u64))
+                }),
+            title: record
+                .request
+                .host
+                .clone()
+                .unwrap_or_else(|| record.request.path.clone()),
+            protocol: if record.metadata.tls_enabled {
+                "HTTPS".to_string()
+            } else {
+                "HTTP".to_string()
+            },
+            source_type: source_type.to_string(),
+            device_id: record.metadata.device_id.clone(),
+            device_name: record.metadata.device_name.clone(),
+            tunnel_type: record
+                .metadata
+                .tunnel_type
+                .and_then(|value| serde_json::to_value(value).ok())
+                .and_then(|value| value.as_str().map(str::to_string)),
+            inspection_mode: record
+                .metadata
+                .inspection_mode
+                .and_then(|value| serde_json::to_value(value).ok())
+                .and_then(|value| value.as_str().map(str::to_string)),
+            graphql_operation: detect_graphql_operation(record),
+            ws_frame: None,
+            raw: None,
+        }
+    }
+
+    fn from_raw(record_type: &str, source_type: &str, raw: &RawTraffic) -> Self {
+        Self {
+            id: format!("raw_{}", raw.timestamp),
+            record_type: record_type.to_string(),
+            method: None,
+            path: None,
+            url: None,
+            host: None,
+            status_code: None,
+            tls_enabled: None,
+            duration_ms: None,
+            response_size: Some(raw.size),
+            title: if raw.destination.is_empty() {
+                raw.protocol.clone()
+            } else {
+                raw.destination.clone()
+            },
+            protocol: raw.protocol.clone(),
+            source_type: source_type.to_string(),
+            device_id: None,
+            device_name: None,
+            tunnel_type: None,
+            inspection_mode: None,
+            graphql_operation: None,
+            ws_frame: None,
+            raw: Some(raw.clone()),
+        }
+    }
+}
+
 impl fmt::Display for TrafficRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -145,6 +285,41 @@ impl fmt::Display for TrafficRecord {
             }
         }
     }
+}
+
+fn detect_graphql_operation(record: &proxy::TrafficRecord) -> Option<String> {
+    let content_type = record.request.content_type.as_deref().unwrap_or_default();
+    let path = record.request.path.as_str();
+    if !content_type.contains("graphql") && !path.to_ascii_lowercase().contains("graphql") {
+        return None;
+    }
+    let Some(body) = record.request.body.as_ref() else {
+        return Some("GraphQL".to_string());
+    };
+    let proxy::BodyContent::Text(text) = &body.content else {
+        return Some("GraphQL".to_string());
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Some("GraphQL".to_string());
+    };
+    let operation_name = value
+        .get("operationName")
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.is_empty() && *value != "null");
+    let query = value
+        .get("query")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let kind = if query.trim_start().starts_with("mutation") {
+        "Mutation"
+    } else if query.trim_start().starts_with("subscription") {
+        "Subscription"
+    } else {
+        "Query"
+    };
+    operation_name
+        .map(|name| format!("{kind}: {name}"))
+        .or_else(|| Some("GraphQL".to_string()))
 }
 
 /// 流量过滤器，用于按状态码/主机/TLS 等维度过滤记录
@@ -572,6 +747,38 @@ mod tests {
             serialized["response"]["body"]["content"]["data"],
             r#"{"captured":true}"#,
         );
+    }
+
+    #[test]
+    fn traffic_list_record_omits_full_proxy_detail() {
+        let mut record = match proxy_record("GET", "api.example.test", "/payload", 200, true)
+            .as_ref()
+            .clone()
+        {
+            TrafficRecord::Proxy(record) => record,
+            _ => panic!("proxy_record should create a proxy detail"),
+        };
+        let response = record
+            .response
+            .as_mut()
+            .expect("proxy detail should contain a response");
+        response.body = Some(proxy::BodyRecord::new_text(
+            r#"{"large":true}"#.to_string(),
+            false,
+        ));
+        response.content_length = Some(14);
+
+        let summary = TrafficListRecord::from_record(&TrafficRecord::Proxy(Box::new(
+            record.as_ref().clone(),
+        )));
+        let serialized = serde_json::to_value(summary).expect("summary should serialize");
+
+        assert_eq!(serialized["type"], "Proxy");
+        assert_eq!(serialized["statusCode"], 200);
+        assert_eq!(serialized["responseSize"], 14);
+        assert!(serialized.get("request").is_none());
+        assert!(serialized.get("response").is_none());
+        assert!(serialized.get("body").is_none());
     }
 
     #[test]

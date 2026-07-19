@@ -348,6 +348,29 @@ function createMockRecords(): TrafficRecord[] {
 
 function mapRecords(raws: any[]): TrafficRecord[] {
   return raws.map((r: any) => {
+    if ((r.type === "proxy" || r.type === "Proxy") && !r.request) {
+      return {
+        id: r.id || "",
+        type: "Proxy" as const,
+        method: r.method || "",
+        path: r.path || "",
+        url: r.url || "",
+        host: r.host || "",
+        statusCode: r.statusCode,
+        tlsEnabled: r.tlsEnabled || false,
+        durationMs: r.durationMs,
+        responseSize: r.responseSize,
+        title: r.title || r.host || r.path || "",
+        protocol: r.protocol || (r.tlsEnabled ? "HTTPS" : "HTTP"),
+        sourceType: r.sourceType || "proxy",
+        deviceId: r.deviceId ?? undefined,
+        deviceName: r.deviceName ?? undefined,
+        tunnelType: r.tunnelType ?? undefined,
+        inspectionMode: r.inspectionMode ?? undefined,
+        graphqlOperation: r.graphqlOperation ?? undefined,
+        ws_frame: r.wsFrame ?? r.ws_frame ?? undefined,
+      };
+    }
     if (r.type === "proxy" || r.type === "Proxy") {
       const gqlOp = isGraphQLRequest(r)
         ? extractGraphQLOperation(r)
