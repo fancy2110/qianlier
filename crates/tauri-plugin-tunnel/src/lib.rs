@@ -39,6 +39,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::start,
             commands::stop,
             commands::status,
+            commands::network_status,
             commands::pair,
             commands::connect_to_tunnel,
             commands::disconnect,

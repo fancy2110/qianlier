@@ -35,6 +35,12 @@ impl<R: Runtime> Tunnel<R> {
         self.0.run_mobile_plugin("status", ()).map_err(Into::into)
     }
 
+    pub fn network_status(&self) -> crate::Result<NetworkStatus> {
+        self.0
+            .run_mobile_plugin("networkStatus", ())
+            .map_err(Into::into)
+    }
+
     pub fn pair(&self, params: PairParams) -> crate::Result<PairResult> {
         self.0.run_mobile_plugin("pair", params).map_err(Into::into)
     }

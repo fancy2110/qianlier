@@ -1,14 +1,19 @@
 <script lang="ts">
     import { onMount } from "svelte";
     import {
+        emptyNetworkStatus,
         emptyTunnelStatus,
+        getNetworkStatus,
         getTunnelStatus,
+        listenNetworkStatusChanged,
         startTunnel,
         stopTunnel,
+        type NetworkStatus,
         type TunnelStatus,
     } from "$lib/services/tunnelClient";
 
     let status: TunnelStatus = $state({ ...emptyTunnelStatus });
+    let networkStatus: NetworkStatus = $state({ ...emptyNetworkStatus });
     let busy = $state(false);
     let message = $state("");
     const capturing = $derived(
@@ -17,6 +22,15 @@
 
     onMount(() => {
         let active = true;
+        let networkUnlisten: { unregister: () => Promise<void> } | null = null;
+        const refreshNetwork = async () => {
+            try {
+                const next = await getNetworkStatus();
+                if (active) networkStatus = next;
+            } catch (error) {
+                if (active) message = String(error);
+            }
+        };
         const refresh = async () => {
             try {
                 const next = await getTunnelStatus();
@@ -25,11 +39,18 @@
                 if (active) message = String(error);
             }
         };
+        void refreshNetwork();
+        void listenNetworkStatusChanged((next) => {
+            if (active) networkStatus = next;
+        }).then((listener) => {
+            networkUnlisten = listener;
+        });
         void refresh();
         const timer = window.setInterval(refresh, 500);
         return () => {
             active = false;
             window.clearInterval(timer);
+            void networkUnlisten?.unregister();
         };
     });
 
@@ -53,8 +74,8 @@
     }
 
     function formatNetworks() {
-        if (status.deviceNetworks.length === 0) return "Detecting";
-        return status.deviceNetworks
+        if (networkStatus.deviceNetworks.length === 0) return "Detecting";
+        return networkStatus.deviceNetworks
             .map((network) => {
                 const subnet = network.subnet ?? `${network.address}/${network.prefixLength}`;
                 return `${network.interfaceName} ${network.address} (${subnet})`;
@@ -96,6 +117,19 @@
                   ? "Stop capture"
                   : "Authorize and capture"}</button
         >
+    </section>
+
+    <section class="network-card" aria-label="Current network environment">
+        <div class="section-title">
+            <h3>Network environment</h3>
+            <span>{networkStatus.deviceNetworks.length} active</span>
+        </div>
+        <dl>
+            <div>
+                <dt>Current</dt>
+                <dd>{formatNetworks()}</dd>
+            </div>
+        </dl>
     </section>
 
     <section class="metrics" aria-label="Capture metrics">
@@ -140,10 +174,6 @@
             <div>
                 <dt>Permission</dt>
                 <dd>{status.permissionGranted ? "Granted" : "Not granted"}</dd>
-            </div>
-            <div>
-                <dt>Network</dt>
-                <dd>{formatNetworks()}</dd>
             </div>
         </dl>
     </section>
@@ -349,6 +379,7 @@
         font-size: 20px;
         font-weight: 620;
     }
+    .network-card,
     .last-packet {
         margin-top: 18px;
         padding: 18px;

@@ -44,6 +44,13 @@ pub struct TunnelStatus {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NetworkStatus {
+    pub device_ips: Vec<String>,
+    pub device_networks: Vec<DeviceNetworkInfo>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceNetworkInfo {
     pub interface_name: String,
     pub display_name: String,

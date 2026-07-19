@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { addPluginListener, invoke, type PluginListener } from "@tauri-apps/api/core";
 
 export interface DeviceNetworkInfo {
   interfaceName: string;
@@ -31,6 +31,16 @@ export interface TunnelStatus {
   error: string | null;
 }
 
+export interface NetworkStatus {
+  deviceIps: string[];
+  deviceNetworks: DeviceNetworkInfo[];
+}
+
+export const emptyNetworkStatus: NetworkStatus = {
+  deviceIps: [],
+  deviceNetworks: [],
+};
+
 export const emptyTunnelStatus: TunnelStatus = {
   state: "idle",
   permissionGranted: false,
@@ -52,3 +62,15 @@ export const startTunnel = () => invoke<TunnelStatus>("plugin:tunnel|start");
 export const stopTunnel = () => invoke<TunnelStatus>("plugin:tunnel|stop");
 export const getTunnelStatus = () =>
   invoke<TunnelStatus>("plugin:tunnel|status");
+
+export const getNetworkStatus = () =>
+  invoke<NetworkStatus>("plugin:tunnel|network_status");
+
+export const listenNetworkStatusChanged = (
+  handler: (status: NetworkStatus) => void,
+): Promise<PluginListener> =>
+  addPluginListener<NetworkStatus>(
+    "tunnel",
+    "network-status-changed",
+    handler,
+  );

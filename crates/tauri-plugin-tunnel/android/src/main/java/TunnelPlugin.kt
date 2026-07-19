@@ -1,7 +1,12 @@
 package com.fancy2110.tunnel
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import androidx.activity.result.ActivityResult
@@ -16,10 +21,42 @@ import app.tauri.plugin.Plugin
 @TauriPlugin
 class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
     private var pendingStartArgs: StartArgs? = null
+    private val connectivityManager by lazy {
+        activity.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    }
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            emitNetworkStatusChanged()
+        }
+
+        override fun onLost(network: Network) {
+            emitNetworkStatusChanged()
+        }
+
+        override fun onCapabilitiesChanged(
+            network: Network,
+            networkCapabilities: NetworkCapabilities,
+        ) {
+            emitNetworkStatusChanged()
+        }
+    }
+
+    init {
+        runCatching {
+            connectivityManager.registerNetworkCallback(
+                NetworkRequest.Builder().build(),
+                networkCallback,
+            )
+        }.onFailure {
+            android.util.Log.w("TunnelPlugin", "Unable to watch network changes", it)
+        }
+    }
 
     @Command
     fun start(invoke: Invoke) {
-        val args = invoke.parseArgs(StartArgs::class.java) ?: StartArgs.defaults()
+        val args = runCatching {
+            invoke.parseArgs(StartArgs::class.java)
+        }.getOrNull() ?: StartArgs.defaults()
         val permissionIntent = VpnService.prepare(activity)
         if (permissionIntent == null) {
             startService(invoke, args)
@@ -57,12 +94,19 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(TunnelState.toJson())
     }
 
+    @Command
+    fun networkStatus(invoke: Invoke) {
+        invoke.resolve(NetworkEnvironment.toJson())
+    }
+
     // ── Pairing ──
 
     /// Pair this device with a desktop gateway.
     @Command
     fun pair(invoke: Invoke) {
-        val args = invoke.parseArgs(PairArgs::class.java) ?: PairArgs.defaults()
+        val args = runCatching {
+            invoke.parseArgs(PairArgs::class.java)
+        }.getOrNull() ?: PairArgs.defaults()
         // P0: auto-accept; P1: Noise IK handshake
         TunnelState.state = "paired"
         val result = JSObject().apply {
@@ -77,7 +121,9 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
     /// Connect to a desktop gateway and start the tunnel.
     @Command
     fun connect(invoke: Invoke) {
-        val args = invoke.parseArgs(ConnectArgs::class.java) ?: ConnectArgs.defaults()
+        val args = runCatching {
+            invoke.parseArgs(ConnectArgs::class.java)
+        }.getOrNull() ?: ConnectArgs.defaults()
         val startArgs = StartArgs(
             desktopHost = args.desktopHost,
             desktopPort = args.desktopPort,
@@ -171,6 +217,17 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
             TunnelState.error = error.message ?: error.javaClass.simpleName
             android.util.Log.e("TunnelPlugin", "Unable to start VPN service", error)
             invoke.reject("Unable to start VPN service: ${TunnelState.error}")
+        }
+    }
+
+    private fun emitNetworkStatusChanged() {
+        trigger("network-status-changed", NetworkEnvironment.toJson())
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onDestroy() {
+        runCatching {
+            connectivityManager.unregisterNetworkCallback(networkCallback)
         }
     }
 }

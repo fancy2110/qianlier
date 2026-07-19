@@ -1,6 +1,6 @@
 use tauri::{AppHandle, Runtime, command};
 
-use crate::{Result, TunnelExt, TunnelStatus};
+use crate::{NetworkStatus, Result, TunnelExt, TunnelStatus};
 
 // ── Original commands ──
 
@@ -17,6 +17,11 @@ pub(crate) async fn stop<R: Runtime>(app: AppHandle<R>) -> Result<TunnelStatus> 
 #[command]
 pub(crate) async fn status<R: Runtime>(app: AppHandle<R>) -> Result<TunnelStatus> {
     app.tunnel().status()
+}
+
+#[command]
+pub(crate) async fn network_status<R: Runtime>(app: AppHandle<R>) -> Result<NetworkStatus> {
+    app.tunnel().network_status()
 }
 
 // ── New commands for mobile pairing ──

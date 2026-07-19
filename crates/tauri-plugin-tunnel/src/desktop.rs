@@ -26,6 +26,10 @@ impl<R: Runtime> Tunnel<R> {
         Ok(unsupported_status())
     }
 
+    pub fn network_status(&self) -> crate::Result<NetworkStatus> {
+        Ok(NetworkStatus::default())
+    }
+
     pub fn pair(&self, _params: PairParams) -> crate::Result<PairResult> {
         Ok(PairResult {
             success: false,
