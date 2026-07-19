@@ -6,6 +6,7 @@ package com.fancy2110.tunnel
 
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.Socket
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
@@ -119,7 +120,11 @@ class TunnelSession(
         val factory = sslCtx.socketFactory
 
         val raw = Socket()
-        check(protectSocket(raw)) { "Failed to protect the desktop tunnel socket" }
+        if (isLoopbackDesktopHost()) {
+            android.util.Log.d(TAG, "conn: skipping VPN protection for loopback gateway $desktopHost")
+        } else {
+            check(protectSocket(raw)) { "Failed to protect the desktop tunnel socket" }
+        }
         raw.connect(InetSocketAddress(desktopHost, desktopPort), 5000)
         android.util.Log.d(TAG, "conn: tcp connected to $desktopHost:$desktopPort")
         val tlsSocket = factory.createSocket(raw, desktopHost, desktopPort, true) as SSLSocket
@@ -142,6 +147,10 @@ class TunnelSession(
 
         TunnelState.state = "connected"
     }
+
+    private fun isLoopbackDesktopHost(): Boolean =
+        desktopHost.equals("localhost", ignoreCase = true) ||
+            runCatching { InetAddress.getByName(desktopHost).isLoopbackAddress }.getOrDefault(false)
 
     fun disconnect() {
         android.util.Log.i(TAG, "conn: disconnected ($bytesReceived bytes received)")
