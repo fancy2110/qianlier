@@ -1,5 +1,26 @@
 use serde::{Deserialize, Serialize};
 
+// ── Start ──
+
+/// Parameters for the default Android packet tunnel start command.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartParams {
+    pub desktop_host: String,
+    pub desktop_port: u16,
+    pub device_id: Option<String>,
+}
+
+impl Default for StartParams {
+    fn default() -> Self {
+        Self {
+            desktop_host: "127.0.0.1".to_string(),
+            desktop_port: 9843,
+            device_id: None,
+        }
+    }
+}
+
 // ── Status ──
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

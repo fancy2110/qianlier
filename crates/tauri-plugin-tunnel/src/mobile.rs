@@ -22,7 +22,9 @@ pub struct Tunnel<R: Runtime>(PluginHandle<R>);
 
 impl<R: Runtime> Tunnel<R> {
     pub fn start(&self) -> crate::Result<TunnelStatus> {
-        self.0.run_mobile_plugin("start", ()).map_err(Into::into)
+        self.0
+            .run_mobile_plugin("start", StartParams::default())
+            .map_err(Into::into)
     }
 
     pub fn stop(&self) -> crate::Result<TunnelStatus> {

@@ -14,16 +14,17 @@ import app.tauri.plugin.Plugin
 
 @TauriPlugin
 class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
+    private var pendingStartArgs: StartArgs? = null
+
     @Command
     fun start(invoke: Invoke) {
-        // Parse connection params from invoke payload
-        val args = invoke.parseArgs(StartArgs::class.java)
+        val args = invoke.parseArgs(StartArgs::class.java) ?: StartArgs.defaults()
         val permissionIntent = VpnService.prepare(activity)
         if (permissionIntent == null) {
             startService(invoke, args)
         } else {
             TunnelState.state = "authorizing"
-            // Store args for callback
+            pendingStartArgs = args
             startActivityForResult(invoke, permissionIntent, "vpnPermissionResult")
         }
     }
@@ -36,8 +37,9 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("VPN permission was not granted")
             return
         }
-        // Re-parse args (simplified: use defaults for now)
-        startService(invoke, StartArgs.defaults())
+        val args = pendingStartArgs ?: StartArgs.defaults()
+        pendingStartArgs = null
+        startService(invoke, args)
     }
 
     @Command
@@ -59,7 +61,7 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
     /// Pair this device with a desktop gateway.
     @Command
     fun pair(invoke: Invoke) {
-        val args = invoke.parseArgs(PairArgs::class.java)
+        val args = invoke.parseArgs(PairArgs::class.java) ?: PairArgs.defaults()
         // P0: auto-accept; P1: Noise IK handshake
         TunnelState.state = "paired"
         val result = JSObject().apply {
@@ -74,16 +76,18 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
     /// Connect to a desktop gateway and start the tunnel.
     @Command
     fun connect(invoke: Invoke) {
-        val args = invoke.parseArgs(ConnectArgs::class.java)
+        val args = invoke.parseArgs(ConnectArgs::class.java) ?: ConnectArgs.defaults()
+        val startArgs = StartArgs(
+            desktopHost = args.desktopHost,
+            desktopPort = args.desktopPort,
+            deviceId = args.deviceId,
+        )
         val permissionIntent = VpnService.prepare(activity)
         if (permissionIntent == null) {
-            startService(invoke, StartArgs(
-                desktopHost = args.desktopHost,
-                desktopPort = args.desktopPort,
-                deviceId = args.deviceId,
-            ))
+            startService(invoke, startArgs)
         } else {
             TunnelState.state = "authorizing"
+            pendingStartArgs = startArgs
             startActivityForResult(invoke, permissionIntent, "connectPermissionResult")
         }
     }
@@ -96,7 +100,9 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("VPN permission was not granted")
             return
         }
-        startService(invoke, StartArgs.defaults())
+        val args = pendingStartArgs ?: StartArgs.defaults()
+        pendingStartArgs = null
+        startService(invoke, args)
     }
 
     /// Disconnect the tunnel.
@@ -182,11 +188,19 @@ data class PairArgs(
     val gatewayPort: Int = 9843,
     val devicePublicKey: String? = null,
     val deviceId: String? = null,
-)
+) {
+    companion object {
+        fun defaults() = PairArgs()
+    }
+}
 
 data class ConnectArgs(
     val desktopHost: String = "127.0.0.1",
     val desktopPort: Int = 9843,
     val deviceId: String = "android-dev",
     val desktopPublicKey: String? = null,
-)
+) {
+    companion object {
+        fun defaults() = ConnectArgs()
+    }
+}
