@@ -67,18 +67,13 @@ class QianlierVpnService : VpnService() {
             android.util.Log.i(TAG, "startup: connecting to $desktopHost:$desktopPort (device=$deviceId)")
 
             val isDebuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-            val session = TunnelSession(
+            val (selectedHost, session) = connectDesktopSession(
                 desktopHost,
                 desktopPort,
                 deviceId,
                 isDebuggable,
-                protectSocket = { socket -> protect(socket) },
             )
-            val result = session.connect()
-            if (result.isFailure) {
-                error("Failed to connect to desktop: ${result.exceptionOrNull()?.message}")
-            }
-            android.util.Log.i(TAG, "startup: control channel connected")
+            android.util.Log.i(TAG, "startup: control channel connected via $selectedHost:$desktopPort")
             if (!requested.get() || System.currentTimeMillis() > startupEnd) {
                 session.disconnect()
                 return
@@ -131,6 +126,49 @@ class QianlierVpnService : VpnService() {
             starting.set(false)
         }
     }
+
+    private fun connectDesktopSession(
+        desktopHost: String,
+        desktopPort: Int,
+        deviceId: String,
+        isDebuggable: Boolean,
+    ): Pair<String, TunnelSession> {
+        val candidates = desktopHostCandidates(desktopHost)
+        val failures = mutableListOf<String>()
+
+        for (host in candidates) {
+            android.util.Log.i(TAG, "startup: trying desktop gateway $host:$desktopPort")
+            val session = TunnelSession(
+                host,
+                desktopPort,
+                deviceId,
+                isDebuggable,
+                protectSocket = { socket -> protect(socket) },
+            )
+            val result = session.connect()
+            if (result.isSuccess) {
+                return host to session
+            }
+
+            val message = result.exceptionOrNull()?.message ?: "unknown error"
+            failures.add("$host:$desktopPort -> $message")
+            android.util.Log.w(TAG, "startup: desktop gateway $host:$desktopPort failed: $message")
+            session.disconnect()
+        }
+
+        error(
+            "Failed to connect to desktop gateway. Tried ${candidates.joinToString()}. " +
+                "Start the Qianlier tunnel gateway or run the Android tunnel validator; " +
+                "details: ${failures.joinToString("; ")}",
+        )
+    }
+
+    private fun desktopHostCandidates(desktopHost: String): List<String> =
+        if (desktopHost == "10.0.2.2") {
+            listOf("10.0.2.2", "127.0.0.1")
+        } else {
+            listOf(desktopHost)
+        }
 
     private fun stopTunnel() {
         requested.set(false)

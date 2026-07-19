@@ -33,4 +33,6 @@ The script keeps `adb reverse` configured for compatibility with clients that ex
 | `DEVICE_CLAIM` | VPN/TUN parsing did not emit a stream-open frame |
 | `STREAM_OPEN` | Android-to-desktop validation passed |
 
+If Android logs `ECONNREFUSED` for `10.0.2.2:9843`, the emulator reached the host loopback alias but no desktop gateway was listening on port 9843. Start the Devices tunnel gateway or run this validator script, then confirm with `lsof -nP -iTCP:9843`. If the app uses the explicit `127.0.0.1` path, confirm `adb reverse --list` contains `tcp:9843 tcp:9843`.
+
 The Android initial connection has bounded TCP and TLS timeouts. It must leave `Starting` with either `Capturing` or a concrete error instead of running the long reconnect loop on the service main thread.
