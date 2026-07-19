@@ -38,7 +38,9 @@
 </script>
 
 <div class="titlebar" data-tauri-drag-region>
-    <!-- 窗口标题由 Tauri 原生 titleBarStyle Overlay 显示，此处为拖拽区域预留 -->
+    <div class="titlebar-title" data-tauri-drag-region>
+        Qianlier Traffic Inspector
+    </div>
     <div class="title-actions" data-tauri-drag-region="false">
         <button
             class="icon-button"

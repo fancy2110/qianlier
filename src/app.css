@@ -139,6 +139,7 @@ button {
 }
 
 .titlebar {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: flex-end;
@@ -149,6 +150,21 @@ button {
     border-bottom: 1px solid var(--border);
     user-select: none;
     -webkit-user-select: none;
+}
+
+.titlebar-title {
+    position: absolute;
+    top: 5px;
+    right: 96px;
+    bottom: -5px;
+    left: 96px;
+    display: grid;
+    place-items: center;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1;
+    pointer-events: none;
 }
 
 .title-actions {
