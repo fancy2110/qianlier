@@ -1,6 +1,9 @@
 package com.fancy2110.tunnel
 
 import app.tauri.plugin.JSObject
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.NetworkInterface
 import java.util.concurrent.atomic.AtomicLong
 
 internal object TunnelState {
@@ -42,6 +45,27 @@ internal object TunnelState {
         put("lastProtocol", lastProtocol)
         put("lastSource", lastSource)
         put("lastDestination", lastDestination)
+        put("deviceIps", deviceIpAddresses())
         put("error", error)
     }
+
+    private fun deviceIpAddresses(): List<String> =
+        runCatching {
+            val addresses = mutableListOf<String>()
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
+            while (interfaces.hasMoreElements()) {
+                val networkInterface = interfaces.nextElement()
+                if (!networkInterface.isUp || networkInterface.isLoopback) continue
+                val inetAddresses = networkInterface.inetAddresses
+                while (inetAddresses.hasMoreElements()) {
+                    val address = inetAddresses.nextElement()
+                    if (address.isLoopbackAddress || address.isLinkLocalAddress) continue
+                    when (address) {
+                        is Inet4Address -> addresses.add(address.hostAddress)
+                        is Inet6Address -> addresses.add(address.hostAddress.substringBefore('%'))
+                    }
+                }
+            }
+            addresses.distinct()
+        }.getOrDefault(emptyList())
 }

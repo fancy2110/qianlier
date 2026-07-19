@@ -131,6 +131,12 @@
                 <dt>Permission</dt>
                 <dd>{status.permissionGranted ? "Granted" : "Not granted"}</dd>
             </div>
+            <div>
+                <dt>Device IP</dt>
+                <dd>{status.deviceIps.length > 0
+                        ? status.deviceIps.join(", ")
+                        : "Detecting"}</dd>
+            </div>
         </dl>
     </section>
     {#if message || status.error}<p class="error" role="alert">

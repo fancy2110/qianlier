@@ -18,6 +18,7 @@ export interface TunnelStatus {
   lastProtocol: string | null;
   lastSource: string | null;
   lastDestination: string | null;
+  deviceIps: string[];
   error: string | null;
 }
 
@@ -33,6 +34,7 @@ export const emptyTunnelStatus: TunnelStatus = {
   lastProtocol: null,
   lastSource: null,
   lastDestination: null,
+  deviceIps: [],
   error: null,
 };
 
