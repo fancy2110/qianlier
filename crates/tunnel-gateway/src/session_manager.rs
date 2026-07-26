@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use rand::Rng;
 
@@ -115,6 +115,8 @@ impl SessionManager {
 
     /// Add an authorized device.
     pub fn authorize_device(&self, device_id: DeviceId, name: String) {
+        let device_id_for_log = device_id.0.clone();
+        let name_for_log = name.clone();
         {
             let mut auth = self.authorized.write().unwrap();
             let now = chrono::Utc::now();
@@ -130,7 +132,13 @@ impl SessionManager {
             );
         }
         self.save_to_disk();
-        info!("Device authorized");
+        info!(
+            target: "qianlier_tunnel",
+            device_id = %device_id_for_log,
+            device_name = %name_for_log,
+            has_public_key = false,
+            "tunnel.device.authorized"
+        );
     }
 
     /// Authorize a device with a Noise public key.
@@ -153,7 +161,13 @@ impl SessionManager {
             auth.insert(info.device_id.0.clone(), info.clone());
         }
         self.save_to_disk();
-        info!("Device authorized with Noise public key");
+        info!(
+            target: "qianlier_tunnel",
+            device_id = %info.device_id.0,
+            device_name = %info.device_name,
+            has_public_key = true,
+            "tunnel.device.authorized"
+        );
         info
     }
 
@@ -171,7 +185,11 @@ impl SessionManager {
             tokens.retain(|_, t| t.device_id != device_id.0);
             drop(tokens);
             self.save_to_disk();
-            info!("Device revoked: {}", device_id.0);
+            info!(
+                target: "qianlier_tunnel",
+                device_id = %device_id.0,
+                "tunnel.device.revoked"
+            );
         }
     }
 
@@ -199,18 +217,34 @@ impl SessionManager {
 
     /// Register an active session.
     pub fn register(&self, session_id: SessionId, session: TunnelSession) {
+        let device_id = session.device_id.clone();
         self.sessions
             .write()
             .unwrap()
             .insert(session_id.to_string(), session);
+        info!(
+            target: "qianlier_tunnel",
+            session_id = %session_id,
+            device_id = %device_id,
+            "tunnel.session_manager.session_registered"
+        );
     }
 
     /// Remove a session.
     pub fn remove(&self, session_id: &SessionId) {
-        self.sessions
+        let removed = self
+            .sessions
             .write()
             .unwrap()
             .remove(&session_id.to_string());
+        if let Some(session) = removed {
+            info!(
+                target: "qianlier_tunnel",
+                session_id = %session_id,
+                device_id = %session.device_id,
+                "tunnel.session_manager.session_removed"
+            );
+        }
     }
 
     /// Update last-activity timestamp.
@@ -235,10 +269,18 @@ impl SessionManager {
 
     /// Store a reconnect token.
     pub fn store_reconnect_token(&self, token: ReconnectToken) {
+        let session_id = token.session_id.clone();
+        let device_id = token.device_id.clone();
         self.reconnect_tokens
             .write()
             .unwrap()
-            .insert(token.session_id.0.clone(), token);
+            .insert(session_id.0.clone(), token);
+        debug!(
+            target: "qianlier_tunnel",
+            session_id = %session_id,
+            device_id = %device_id,
+            "tunnel.reconnect_token.stored"
+        );
     }
 
     /// Verify and consume a reconnect token.
@@ -247,9 +289,19 @@ impl SessionManager {
         if let Some(token) = tokens.get(&session_id.0) {
             if token.is_valid() && token.verify_secret(secret) {
                 tokens.remove(&session_id.0);
+                debug!(
+                    target: "qianlier_tunnel",
+                    session_id = %session_id,
+                    "tunnel.reconnect_token.consumed"
+                );
                 return true;
             }
         }
+        debug!(
+            target: "qianlier_tunnel",
+            session_id = %session_id,
+            "tunnel.reconnect_token.rejected"
+        );
         false
     }
 
@@ -287,6 +339,11 @@ impl SessionManager {
             .write()
             .unwrap()
             .insert(code, session.clone());
+        info!(
+            target: "qianlier_tunnel",
+            expires_in_secs = 120,
+            "tunnel.pairing.started"
+        );
         session
     }
 
@@ -300,11 +357,21 @@ impl SessionManager {
         public_key_hex: Option<String>,
     ) -> anyhow::Result<DeviceInfo> {
         let mut pairings = self.pairing_sessions.write().unwrap();
-        let session = pairings
-            .get(code)
-            .ok_or_else(|| anyhow::anyhow!("Invalid pairing code"))?;
+        let session = pairings.get(code).ok_or_else(|| {
+            warn!(
+                target: "qianlier_tunnel",
+                device_id = %device_id.0,
+                "tunnel.pairing.invalid_code"
+            );
+            anyhow::anyhow!("Invalid pairing code")
+        })?;
         if Instant::now() > session.expires_at {
             pairings.remove(code);
+            warn!(
+                target: "qianlier_tunnel",
+                device_id = %device_id.0,
+                "tunnel.pairing.expired"
+            );
             anyhow::bail!("Pairing code expired");
         }
         pairings.remove(code);
@@ -323,6 +390,13 @@ impl SessionManager {
                     .ok_or_else(|| anyhow::anyhow!("paired device was not stored"))?
             }
         };
+        info!(
+            target: "qianlier_tunnel",
+            device_id = %info.device_id.0,
+            device_name = %info.device_name,
+            has_public_key = info.public_key_hex.is_some(),
+            "tunnel.pairing.confirmed"
+        );
         Ok(info)
     }
 
@@ -340,10 +414,18 @@ impl SessionManager {
     /// Expire stale pairing sessions. Called periodically or before listing.
     pub fn expire_stale_pairings(&self) {
         let now = Instant::now();
-        self.pairing_sessions
-            .write()
-            .unwrap()
-            .retain(|_, s| now <= s.expires_at);
+        let mut pairings = self.pairing_sessions.write().unwrap();
+        let before = pairings.len();
+        pairings.retain(|_, s| now <= s.expires_at);
+        let expired = before.saturating_sub(pairings.len());
+        if expired > 0 {
+            info!(
+                target: "qianlier_tunnel",
+                expired = expired,
+                remaining = pairings.len(),
+                "tunnel.pairing.expired_stale"
+            );
+        }
     }
 
     // ── Persistence ──
@@ -379,11 +461,26 @@ impl SessionManager {
                             },
                         );
                     }
-                    info!("Loaded {} authorized devices", auth.len());
+                    info!(
+                        target: "qianlier_tunnel",
+                        path = %path.display(),
+                        devices = auth.len(),
+                        "tunnel.devices.loaded"
+                    );
                 }
-                Err(e) => warn!("Failed to parse {}: {}", path.display(), e),
+                Err(e) => warn!(
+                    target: "qianlier_tunnel",
+                    path = %path.display(),
+                    error = %e,
+                    "tunnel.devices.parse_failed"
+                ),
             },
-            Err(e) => warn!("Failed to read {}: {}", path.display(), e),
+            Err(e) => warn!(
+                target: "qianlier_tunnel",
+                path = %path.display(),
+                error = %e,
+                "tunnel.devices.read_failed"
+            ),
         }
     }
 
@@ -410,10 +507,26 @@ impl SessionManager {
         match serde_json::to_string_pretty(&entries) {
             Ok(json) => {
                 if let Err(e) = std::fs::write(&path, &json) {
-                    warn!("Failed to write {}: {}", path.display(), e);
+                    warn!(
+                        target: "qianlier_tunnel",
+                        path = %path.display(),
+                        error = %e,
+                        "tunnel.devices.write_failed"
+                    );
+                } else {
+                    debug!(
+                        target: "qianlier_tunnel",
+                        path = %path.display(),
+                        devices = entries.len(),
+                        "tunnel.devices.saved"
+                    );
                 }
             }
-            Err(e) => warn!("Failed to serialize devices: {}", e),
+            Err(e) => warn!(
+                target: "qianlier_tunnel",
+                error = %e,
+                "tunnel.devices.serialize_failed"
+            ),
         }
     }
 }

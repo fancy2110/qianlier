@@ -26,8 +26,6 @@ export interface TunnelStatus {
   lastProtocol: string | null;
   lastSource: string | null;
   lastDestination: string | null;
-  deviceIps: string[];
-  deviceNetworks: DeviceNetworkInfo[];
   error: string | null;
 }
 
@@ -53,8 +51,6 @@ export const emptyTunnelStatus: TunnelStatus = {
   lastProtocol: null,
   lastSource: null,
   lastDestination: null,
-  deviceIps: [],
-  deviceNetworks: [],
   error: null,
 };
 
@@ -64,7 +60,17 @@ export const getTunnelStatus = () =>
   invoke<TunnelStatus>("plugin:tunnel|status");
 
 export const getNetworkStatus = () =>
-  invoke<NetworkStatus>("plugin:tunnel|network_status");
+  invoke<NetworkStatus>("plugin:tunnel|network_status").then((result) => {
+    console.log(
+      "[tunnelClient] getNetworkStatus:",
+      result.deviceIps.length,
+      "IPs,",
+      result.deviceNetworks.length,
+      "networks",
+      result,
+    );
+    return result;
+  });
 
 export const listenNetworkStatusChanged = (
   handler: (status: NetworkStatus) => void,
@@ -72,5 +78,15 @@ export const listenNetworkStatusChanged = (
   addPluginListener<NetworkStatus>(
     "tunnel",
     "network-status-changed",
-    handler,
+    (event) => {
+      console.log(
+        "[tunnelClient] network-status-changed event:",
+        event.deviceIps?.length ?? 0,
+        "IPs,",
+        event.deviceNetworks?.length ?? 0,
+        "networks",
+        event,
+      );
+      handler(event);
+    },
   );

@@ -1,5 +1,5 @@
 use tauri::State;
-use tracing::debug;
+use tracing::{debug, info, warn};
 
 use crate::state::AppState;
 use base64::Engine;
@@ -148,14 +148,24 @@ fn prepare_replay(
 
 #[tauri::command]
 pub async fn start_proxy(state: State<'_, AppState>) -> Result<(), String> {
+    info!(target: "qianlier_ipc", command = "start_proxy", "ipc.command.start");
     let mut service = state.service.lock().await;
     let settings = state.settings.lock().await;
-    service.connect(&settings).map_err(|e| e.to_string())
+    service.connect(&settings).await.map_err(|e| {
+        warn!(
+            target: "qianlier_ipc",
+            command = "start_proxy",
+            error = %e,
+            "ipc.command.failed"
+        );
+        e.to_string()
+    })
 }
 
 #[tauri::command]
 pub async fn stop_proxy(state: State<'_, AppState>) -> Result<(), String> {
-    state.service.lock().await.disconnect();
+    info!(target: "qianlier_ipc", command = "stop_proxy", "ipc.command.start");
+    state.service.lock().await.disconnect().await;
     state
         .system_proxy
         .lock()
@@ -166,6 +176,7 @@ pub async fn stop_proxy(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn get_proxy_status(state: State<'_, AppState>) -> Result<String, String> {
+    debug!(target: "qianlier_ipc", command = "get_proxy_status", "ipc.command.start");
     let service = state.service.lock().await;
     Ok(format!("{:?}", service.status()))
 }
@@ -176,6 +187,12 @@ pub async fn breakpoint_respond(
     id: String,
     decision: ::proxy::breakpoint::BreakpointDecision,
 ) -> Result<(), String> {
+    info!(
+        target: "qianlier_ipc",
+        command = "breakpoint_respond",
+        hit_id = %id,
+        "ipc.command.start"
+    );
     let service = state.service.lock().await;
     service
         .respond_breakpoint(&id, decision)
@@ -184,16 +201,27 @@ pub async fn breakpoint_respond(
 
 #[tauri::command]
 pub async fn copy_cert_to_downloads(_state: State<'_, AppState>) -> Result<String, String> {
+    info!(target: "qianlier_ipc", command = "copy_cert_to_downloads", "ipc.command.start");
     let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
     let cert_path = home.join(".qianlier").join("ca").join("root-ca.pem");
     let downloads = home.join("Downloads").join("qianlier-ca.pem");
     match std::fs::copy(&cert_path, &downloads) {
         Ok(_) => Ok(format!("CA certificate copied to {}", downloads.display())),
-        Err(e) => Err(format!(
-            "Failed to copy cert: {}. Source: {}",
-            e,
-            cert_path.display()
-        )),
+        Err(e) => {
+            warn!(
+                target: "qianlier_ipc",
+                command = "copy_cert_to_downloads",
+                source = %cert_path.display(),
+                destination = %downloads.display(),
+                error = %e,
+                "ipc.command.failed"
+            );
+            Err(format!(
+                "Failed to copy cert: {}. Source: {}",
+                e,
+                cert_path.display()
+            ))
+        }
     }
 }
 
@@ -202,6 +230,16 @@ pub async fn replay_request(
     state: State<'_, AppState>,
     input: ReplayRequestInput,
 ) -> Result<crate::model::traffic::TrafficRecord, String> {
+    info!(
+        target: "qianlier_ipc",
+        command = "replay_request",
+        source_id = %input.source_id,
+        has_method_override = input.method.is_some(),
+        has_url_override = input.url.is_some(),
+        has_body_override = input.body.is_some(),
+        include_sensitive_headers = input.include_sensitive_headers,
+        "ipc.command.start"
+    );
     let store = state.traffic_store.lock().await;
     let record = store
         .get_by_id(&input.source_id)
@@ -224,7 +262,17 @@ pub async fn replay_request(
         .body(prepared.body.clone());
 
     let start = std::time::Instant::now();
-    let response = request_builder.send().await.map_err(|e| e.to_string())?;
+    let response = request_builder.send().await.map_err(|e| {
+        warn!(
+            target: "qianlier_ipc",
+            command = "replay_request",
+            source_id = %prepared.source_id,
+            url = %prepared.url,
+            error = %e,
+            "ipc.replay.upstream_failed"
+        );
+        e.to_string()
+    })?;
     let duration_ms = start.elapsed().as_millis() as u64;
 
     let status = response.status().as_u16();
@@ -306,6 +354,16 @@ pub async fn replay_request(
             err
         );
     }
+
+    info!(
+        target: "qianlier_ipc",
+        command = "replay_request",
+        source_id = %prepared.source_id,
+        status = status,
+        response_bytes = content_length,
+        duration_ms = duration_ms,
+        "ipc.replay.complete"
+    );
 
     Ok(traffic_record)
 }

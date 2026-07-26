@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::tunnel;
 
@@ -98,6 +98,15 @@ impl HttpMessageHandler {
         server_addr: SocketAddr,
         tls_enabled: bool,
     ) -> ProxyResult<Response<ResponseBody>> {
+        debug!(
+            target: "qianlier_proxy",
+            method = %req.method(),
+            uri = %req.uri(),
+            client = %client_addr,
+            server = %server_addr,
+            tls_enabled = tls_enabled,
+            "proxy.request.received"
+        );
         if req.method() == http::Method::CONNECT {
             return self.handle_connect(req, client_addr, server_addr).await;
         }
@@ -124,6 +133,7 @@ impl HttpMessageHandler {
     ) -> ProxyResult<Response<ResponseBody>> {
         let request_record = RequestRecord::from_request(&req);
         let mut traffic_record = TrafficRecord::new(request_record, client_addr, server_addr);
+        let started_at = std::time::Instant::now();
         traffic_record.set_tls_info(tls_enabled, None);
         traffic_record.set_http_version(&req.version());
 
@@ -148,21 +158,26 @@ impl HttpMessageHandler {
                 crate::metrics::add_upload(upload);
                 crate::metrics::add_download(cl);
 
-                debug!(
-                    "Request handled: {} {} -> {}",
-                    traffic_record.request.method,
-                    traffic_record.request.uri,
-                    traffic_record
-                        .response
-                        .as_ref()
-                        .map(|r| r.status_code)
-                        .unwrap_or(0)
+                info!(
+                    target: "qianlier_proxy",
+                    record_id = %traffic_record.id,
+                    method = %traffic_record.request.method,
+                    uri = %traffic_record.request.uri,
+                    status = traffic_record.response.as_ref().map(|r| r.status_code).unwrap_or(0),
+                    tls_enabled = tls_enabled,
+                    elapsed_ms = started_at.elapsed().as_millis(),
+                    "proxy.request.complete"
                 );
             }
             Err(e) => {
                 error!(
-                    "Request failed: {} {} - {}",
-                    traffic_record.request.method, traffic_record.request.uri, e
+                    target: "qianlier_proxy",
+                    record_id = %traffic_record.id,
+                    method = %traffic_record.request.method,
+                    uri = %traffic_record.request.uri,
+                    error = %e,
+                    elapsed_ms = started_at.elapsed().as_millis(),
+                    "proxy.request.failed"
                 );
                 traffic_record.add_tag("error".to_string());
             }
@@ -185,7 +200,14 @@ impl HttpMessageHandler {
         client_addr: SocketAddr,
         server_addr: SocketAddr,
     ) -> ProxyResult<Response<ResponseBody>> {
+        let authority = req.uri().authority().map(|authority| authority.to_string());
         if let Some(ref cert_cache) = self.cert_cache {
+            info!(
+                target: "qianlier_proxy",
+                authority = ?authority,
+                client = %client_addr,
+                "proxy.connect.mitm.start"
+            );
             let result = tunnel::handle_connect_tunnel(
                 req,
                 client_addr,
@@ -198,6 +220,12 @@ impl HttpMessageHandler {
 
             match result {
                 Ok(response) => {
+                    debug!(
+                        target: "qianlier_proxy",
+                        authority = ?authority,
+                        status = %response.status(),
+                        "proxy.connect.mitm.accepted"
+                    );
                     let (parts, body) = response.into_parts();
                     let bytes = body
                         .collect()
@@ -207,12 +235,26 @@ impl HttpMessageHandler {
                     let resp_body = ResponseBody::from_bytes(bytes);
                     Ok(Response::from_parts(parts, resp_body))
                 }
-                Err(e) => Err(ProxyError::FailedToTlsHandshake(format!(
-                    "CONNECT tunnel error: {}",
-                    e
-                ))),
+                Err(e) => {
+                    error!(
+                        target: "qianlier_proxy",
+                        authority = ?authority,
+                        error = %e,
+                        "proxy.connect.mitm.failed"
+                    );
+                    Err(ProxyError::FailedToTlsHandshake(format!(
+                        "CONNECT tunnel error: {}",
+                        e
+                    )))
+                }
             }
         } else {
+            info!(
+                target: "qianlier_proxy",
+                authority = ?authority,
+                client = %client_addr,
+                "proxy.connect.passthrough.start"
+            );
             let result = tunnel::handle_connect_passthrough(
                 req,
                 client_addr,
@@ -223,6 +265,12 @@ impl HttpMessageHandler {
 
             match result {
                 Ok(response) => {
+                    debug!(
+                        target: "qianlier_proxy",
+                        authority = ?authority,
+                        status = %response.status(),
+                        "proxy.connect.passthrough.accepted"
+                    );
                     let (parts, body) = response.into_parts();
                     let bytes = body
                         .collect()
@@ -232,10 +280,18 @@ impl HttpMessageHandler {
                     let resp_body = ResponseBody::from_bytes(bytes);
                     Ok(Response::from_parts(parts, resp_body))
                 }
-                Err(e) => Err(ProxyError::FailedToUpgrade(format!(
-                    "CONNECT passthrough error: {}",
-                    e
-                ))),
+                Err(e) => {
+                    error!(
+                        target: "qianlier_proxy",
+                        authority = ?authority,
+                        error = %e,
+                        "proxy.connect.passthrough.failed"
+                    );
+                    Err(ProxyError::FailedToUpgrade(format!(
+                        "CONNECT passthrough error: {}",
+                        e
+                    )))
+                }
             }
         }
     }
@@ -280,7 +336,13 @@ impl HttpMessageHandler {
             };
             if let Some(rule_id) = rule_id {
                 traffic_record.add_tag("breakpoint-request".to_string());
-                debug!("Breakpoint hit for request: {} {}", method_str, uri_str);
+                info!(
+                    target: "qianlier_proxy",
+                    rule_id = %rule_id,
+                    method = %method_str,
+                    uri = %uri_str,
+                    "proxy.breakpoint.request_hit"
+                );
                 let decision = self
                     .breakpoint_coordinator
                     .pause(BreakpointHit {
@@ -336,7 +398,14 @@ impl HttpMessageHandler {
             let map_engine = self.map_engine.lock().unwrap();
             if let Some(remote_rule) = map_engine.find_remote(&uri_str) {
                 traffic_record.add_tag(format!("map-remote:{}", remote_rule.name));
-                debug!("Map Remote: {} -> {}", uri_str, remote_rule.target_url);
+                info!(
+                    target: "qianlier_proxy",
+                    rule_id = %remote_rule.id,
+                    rule_name = %remote_rule.name,
+                    from = %uri_str,
+                    to = %remote_rule.target_url,
+                    "proxy.map_remote.applied"
+                );
                 remote_rule.target_url.parse::<Uri>().unwrap_or_else(|_| {
                     self.build_target_uri(&uri, tls_enabled, host_hdr)
                         .unwrap_or(uri.clone())
@@ -352,7 +421,14 @@ impl HttpMessageHandler {
             let map_engine = self.map_engine.lock().unwrap();
             if let Some(local_rule) = map_engine.find_local(&target_uri_str) {
                 traffic_record.add_tag(format!("map-local:{}", local_rule.name));
-                debug!("Map Local: {} -> {}", target_uri_str, local_rule.local_path);
+                info!(
+                    target: "qianlier_proxy",
+                    rule_id = %local_rule.id,
+                    rule_name = %local_rule.name,
+                    uri = %target_uri_str,
+                    local_path = %local_rule.local_path,
+                    "proxy.map_local.applied"
+                );
                 match std::fs::read_to_string(&local_rule.local_path) {
                     Ok(content) => {
                         let content_type = guess_content_type(&local_rule.local_path);
@@ -367,7 +443,13 @@ impl HttpMessageHandler {
                         return Ok(resp);
                     }
                     Err(e) => {
-                        warn!("Map Local: failed to read {}: {}", local_rule.local_path, e);
+                        warn!(
+                            target: "qianlier_proxy",
+                            rule_id = %local_rule.id,
+                            local_path = %local_rule.local_path,
+                            error = %e,
+                            "proxy.map_local.read_failed"
+                        );
                         let resp = Response::builder()
                             .status(StatusCode::NOT_FOUND)
                             .header(http::header::SERVER, RESPONSE_HEADER_SERVER)
@@ -401,7 +483,12 @@ impl HttpMessageHandler {
                     format!("{}://{}{}", scheme, spoofed_ip, path)
                 };
                 traffic_record.add_tag(format!("dns-spoofed:{}", spoofed_ip));
-                debug!("DNS spoofing: {} -> {}", host, spoofed_ip);
+                info!(
+                    target: "qianlier_proxy",
+                    host = %host,
+                    spoofed_ip = %spoofed_ip,
+                    "proxy.dns_spoof.applied"
+                );
                 target_uri = new_uri_str.parse().unwrap_or(target_uri);
             }
         }
@@ -424,7 +511,13 @@ impl HttpMessageHandler {
             }
         }
 
-        debug!("Forwarding request: {} {} -> {}", method, uri, target_uri);
+        debug!(
+            target: "qianlier_proxy",
+            method = %method,
+            uri = %uri,
+            target_uri = %target_uri,
+            "proxy.forward.start"
+        );
 
         let (mut body_data, request_body) = if self.config.capture_body {
             self.capture_request_body(req.into_body()).await?
@@ -448,7 +541,13 @@ impl HttpMessageHandler {
             let matched = engine.find_matching(&method_str, &uri_str);
             if !matched.is_empty() {
                 traffic_record.add_tag("rewritten".to_string());
-                debug!("Rewrite applied for request: {} {}", method_str, uri_str);
+                info!(
+                    target: "qianlier_proxy",
+                    method = %method_str,
+                    uri = %uri_str,
+                    rules = matched.len(),
+                    "proxy.rewrite.request_applied"
+                );
             }
             engine.apply_request(
                 &method_str,
@@ -497,6 +596,11 @@ impl HttpMessageHandler {
             engine.delay_for_upload(content_length)
         };
         if upload_delay > std::time::Duration::ZERO {
+            debug!(
+                target: "qianlier_proxy",
+                delay_ms = upload_delay.as_millis(),
+                "proxy.throttle.upload_delay"
+            );
             tokio::time::sleep(upload_delay).await;
         }
 
@@ -521,6 +625,11 @@ impl HttpMessageHandler {
             engine.delay_for_download(resp_size)
         };
         if download_delay > std::time::Duration::ZERO {
+            debug!(
+                target: "qianlier_proxy",
+                delay_ms = download_delay.as_millis(),
+                "proxy.throttle.download_delay"
+            );
             tokio::time::sleep(download_delay).await;
         }
 
@@ -533,6 +642,12 @@ impl HttpMessageHandler {
                 !engine.find_matching(&method_str, &uri_str).is_empty()
             };
             if has_rewrite {
+                info!(
+                    target: "qianlier_proxy",
+                    method = %method_str,
+                    uri = %uri_str,
+                    "proxy.rewrite.response_applied"
+                );
                 let (parts, body) = response.into_parts();
                 let mut resp_status = parts.status;
                 let mut resp_headers = parts.headers;
@@ -569,7 +684,13 @@ impl HttpMessageHandler {
         };
         if let Some(rule_id) = rule_id {
             traffic_record.add_tag("breakpoint-response".to_string());
-            debug!("Breakpoint hit for response: {} {}", method_str, uri_str);
+            info!(
+                target: "qianlier_proxy",
+                rule_id = %rule_id,
+                method = %method_str,
+                uri = %uri_str,
+                "proxy.breakpoint.response_hit"
+            );
             let (parts, body) = response.into_parts();
             let body = Self::collect_response_body(body).await?;
             let original = BreakpointMessage {
@@ -728,8 +849,21 @@ impl HttpMessageHandler {
     }
 
     fn record_traffic(&self, record: TrafficRecord) {
+        debug!(
+            target: "qianlier_proxy",
+            record_id = %record.id,
+            method = %record.request.method,
+            host = ?record.request.host,
+            status = ?record.response.as_ref().map(|response| response.status_code),
+            tags = ?record.metadata.tags,
+            "proxy.record.send"
+        );
         if let Err(e) = self.traffic_sender.send(record) {
-            warn!("Failed to send traffic record: {}", e);
+            warn!(
+                target: "qianlier_proxy",
+                error = %e,
+                "proxy.record.send_failed"
+            );
         }
     }
 

@@ -37,8 +37,6 @@ pub struct TunnelStatus {
     pub last_protocol: Option<String>,
     pub last_source: Option<String>,
     pub last_destination: Option<String>,
-    pub device_ips: Vec<String>,
-    pub device_networks: Vec<DeviceNetworkInfo>,
     pub error: Option<String>,
 }
 

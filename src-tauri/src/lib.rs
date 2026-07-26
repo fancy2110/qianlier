@@ -1,6 +1,8 @@
 #[cfg(desktop)]
 mod commands;
 #[cfg(desktop)]
+mod logging;
+#[cfg(desktop)]
 mod model;
 #[cfg(desktop)]
 mod service;
@@ -34,6 +36,15 @@ pub fn run() {
 
 #[cfg(desktop)]
 pub fn run() {
+    if let Err(error) = logging::init() {
+        eprintln!("Qianlier logging already initialized or unavailable: {error}");
+    }
+    tracing::info!(
+        target: "qianlier_runtime",
+        version = env!("CARGO_PKG_VERSION"),
+        "runtime.start desktop"
+    );
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_tunnel::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -43,6 +54,7 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
+            tracing::info!(target: "qianlier_runtime", "runtime.setup.start");
             setup::init_app(app)?;
 
             // Set native window title
@@ -163,6 +175,7 @@ pub fn run() {
 
             app.set_menu(menu)?;
 
+            tracing::info!(target: "qianlier_runtime", "runtime.setup.complete");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -207,6 +220,7 @@ pub fn run() {
             event,
             tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
         ) {
+            tracing::info!(target: "qianlier_runtime", "runtime.exit.requested");
             if let Some(state) = app_handle.try_state::<crate::state::AppState>() {
                 match state.system_proxy.lock() {
                     Ok(mut manager) => {

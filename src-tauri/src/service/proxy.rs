@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Result, anyhow};
 use proxy::{ProxyConfig, ProxyOptions, ProxyRuntime};
 use tokio::sync::{broadcast, oneshot};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use crate::model::traffic::TrafficRecord;
 use crate::service::agent::NetAgent;
@@ -160,6 +160,23 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
             no_cache_enabled: settings.no_cache_enabled,
         };
 
+        info!(
+            target: "qianlier_proxy",
+            http_port = http_port,
+            https_port = https_port,
+            ssl_proxying_enabled = settings.ssl_proxying_enabled,
+            capture_body = settings.capture_body,
+            max_body_capture_size = settings.max_body_capture_size,
+            storage_enabled = storage_enabled,
+            rewrite_rules = policy.rewrite_rules.len(),
+            breakpoint_rules = policy.breakpoint_rules.len(),
+            map_local_rules = policy.map_local_rules.len(),
+            map_remote_rules = policy.map_remote_rules.len(),
+            throttle_enabled = policy.throttle_enabled,
+            no_cache_enabled = policy.no_cache_enabled,
+            "proxy.launch_config.ready"
+        );
+
         Ok(Self {
             engine,
             ssl_proxying_enabled: settings.ssl_proxying_enabled,
@@ -210,18 +227,35 @@ impl ProxyService {
 impl NetAgent for ProxyService {
     fn start(&mut self) -> Result<()> {
         if self.running {
-            info!("Proxy is already running, stopping first");
+            info!(target: "qianlier_proxy", "proxy.service.restart_requested");
             self.stop();
         }
+
+        let started_at = std::time::Instant::now();
+        info!(
+            target: "qianlier_proxy",
+            http_port = ?self.config.http_port,
+            https_port = ?self.config.https_port,
+            ssl_proxying_enabled = self.ssl_proxying_enabled,
+            storage_enabled = self.storage_enabled,
+            "proxy.service.start"
+        );
 
         let cert_cache = if self.ssl_proxying_enabled {
             let ca = proxy::ca::RootCa::load_or_create(proxy::ca::CaAlgorithm::EcdsaP256)
                 .map_err(|e| anyhow!("Failed to load/create Root CA: {}", e))?;
             let cert_cache = Arc::new(proxy::ca::CertCache::new(ca, 256));
-            info!("Root CA ready at {:?}", cert_cache.ca().cert_path());
+            info!(
+                target: "qianlier_proxy",
+                cert_path = %cert_cache.ca().cert_path().display(),
+                "proxy.ca.ready"
+            );
             Some(cert_cache)
         } else {
-            info!("SSL proxying disabled; HTTPS CONNECT will use passthrough tunneling");
+            info!(
+                target: "qianlier_proxy",
+                "proxy.ssl_proxying.disabled_passthrough"
+            );
             None
         };
 
@@ -257,6 +291,13 @@ impl NetAgent for ProxyService {
                     let options = ProxyOptions::new(config.clone())
                         .with_storage(storage_enabled)
                         .with_policy(policy);
+                    info!(
+                        target: "qianlier_proxy",
+                        http_port = ?config.http_port,
+                        https_port = ?config.https_port,
+                        storage_enabled = storage_enabled,
+                        "proxy.runtime.create"
+                    );
 
                     let proxy_rt = match ProxyRuntime::new(options, cert_cache).await {
                         Ok(rt) => rt,
@@ -299,8 +340,10 @@ impl NetAgent for ProxyService {
                     }
 
                     info!(
-                        "Proxy server started on ports {:?} / {:?}",
-                        config.http_port, config.https_port
+                        target: "qianlier_proxy",
+                        http_port = ?config.http_port,
+                        https_port = ?config.https_port,
+                        "proxy.runtime.started"
                     );
                     if startup_tx.send(Ok(())).is_err() {
                         debug!("Proxy startup receiver dropped");
@@ -314,6 +357,15 @@ impl NetAgent for ProxyService {
                                 let Some(proxy_record) = record else {
                                     break;
                                 };
+                                debug!(
+                                    target: "qianlier_proxy",
+                                    record_id = %proxy_record.id,
+                                    method = %proxy_record.request.method,
+                                    host = ?proxy_record.request.host,
+                                    status = ?proxy_record.response.as_ref().map(|response| response.status_code),
+                                    source = ?proxy_record.metadata.source,
+                                    "proxy.record.emit"
+                                );
                                 let record = Self::convert_record(proxy_record);
                                 if let Err(err) = traffic_tx.send(record) {
                                     debug!("Proxy traffic relay has no receivers: {}", err);
@@ -321,15 +373,30 @@ impl NetAgent for ProxyService {
                             }
                             hit = breakpoint_rx.recv() => {
                                 match hit {
-                                    Ok(hit) => { let _ = breakpoint_tx.send(hit); }
-                                    Err(broadcast::error::RecvError::Lagged(count)) => debug!("Breakpoint relay lagged by {} hits", count),
+                                    Ok(hit) => {
+                                        debug!(
+                                            target: "qianlier_proxy",
+                                            hit_id = %hit.id,
+                                            rule_id = %hit.rule_id,
+                                            phase = ?hit.phase,
+                                            "proxy.breakpoint.emit"
+                                        );
+                                        if breakpoint_tx.send(hit).is_err() {
+                                            debug!("Breakpoint relay has no subscribers");
+                                        }
+                                    }
+                                    Err(broadcast::error::RecvError::Lagged(count)) => warn!(
+                                        target: "qianlier_proxy",
+                                        dropped = count,
+                                        "proxy.breakpoint.relay_lagged"
+                                    ),
                                     Err(broadcast::error::RecvError::Closed) => break,
                                 }
                             }
                         }
                     }
 
-                    info!("Proxy traffic receiver closed");
+                    info!(target: "qianlier_proxy", "proxy.runtime.relay_stopped");
                     if let Ok(mut guard) = proxy_rt_ref.lock() {
                         if let Some(rt) = guard.take() {
                             rt.shutdown();
@@ -366,7 +433,11 @@ impl NetAgent for ProxyService {
         self.relay_thread = Some(handle);
         self.relay_stop = Some(relay_stop_tx);
         self.running = true;
-        info!("Proxy service started successfully");
+        info!(
+            target: "qianlier_proxy",
+            elapsed_ms = started_at.elapsed().as_millis(),
+            "proxy.service.started"
+        );
 
         Ok(())
     }
@@ -376,7 +447,8 @@ impl NetAgent for ProxyService {
             return;
         }
 
-        info!("Stopping proxy service...");
+        let started_at = std::time::Instant::now();
+        info!(target: "qianlier_proxy", "proxy.service.stop");
 
         if let Some(stop) = self.relay_stop.take() {
             if stop.send(()).is_err() {
@@ -398,7 +470,11 @@ impl NetAgent for ProxyService {
 
         self.running = false;
 
-        info!("Proxy service stopped");
+        info!(
+            target: "qianlier_proxy",
+            elapsed_ms = started_at.elapsed().as_millis(),
+            "proxy.service.stopped"
+        );
     }
 
     fn subscribe(&self) -> broadcast::Receiver<TrafficRecord> {
@@ -423,6 +499,11 @@ impl NetAgent for ProxyService {
     ) -> Result<()> {
         if let Ok(guard) = self.proxy_runtime.lock() {
             if let Some(ref rt) = *guard {
+                debug!(
+                    target: "qianlier_proxy",
+                    hit_id = %id,
+                    "proxy.breakpoint.respond"
+                );
                 return rt.respond_breakpoint(id, decision);
             }
         }

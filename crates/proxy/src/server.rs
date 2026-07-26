@@ -20,7 +20,7 @@ use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, info, trace, warn};
+use tracing::{debug, error, info, warn};
 
 pub struct ProxyServer {
     config: Arc<ProxyConfig>,
@@ -64,9 +64,19 @@ impl ProxyServer {
         &self,
         cancel_token: CancellationToken,
     ) -> ProxyResult<mpsc::UnboundedReceiver<TrafficRecord>> {
-        info!("Starting proxy server...");
+        info!(
+            target: "qianlier_proxy",
+            http_port = ?self.config.http_port,
+            https_port = ?self.config.https_port,
+            listen_sockets = self.config.listen_sockets.len(),
+            max_clients = self.config.max_clients,
+            max_concurrent_streams = self.config.max_concurrent_streams,
+            keepalive = self.config.keepalive,
+            "proxy.server.start"
+        );
 
         let forwarder = Arc::new(create_forwarder(&self.config).await?);
+        debug!(target: "qianlier_proxy", "proxy.server.forwarder_ready");
 
         let (traffic_sender, traffic_receiver) = mpsc::unbounded_channel();
 
@@ -90,6 +100,12 @@ impl ProxyServer {
 
         for socket_addr in &self.config.listen_sockets {
             let listener = Self::bind_tcp_listener(socket_addr).await?;
+            info!(
+                target: "qianlier_proxy",
+                address = %socket_addr,
+                source = "configured_socket",
+                "proxy.server.listener_bound"
+            );
             let handle = self.spawn_listener(
                 listener,
                 *socket_addr,
@@ -111,6 +127,12 @@ impl ProxyServer {
             if !already_listening {
                 let addr = SocketAddr::from(([0, 0, 0, 0], http_port));
                 let listener = Self::bind_tcp_listener(&addr).await?;
+                info!(
+                    target: "qianlier_proxy",
+                    address = %addr,
+                    source = "http_port",
+                    "proxy.server.listener_bound"
+                );
                 let handle = self.spawn_listener(
                     listener,
                     addr,
@@ -133,6 +155,12 @@ impl ProxyServer {
             if !already_listening {
                 let addr = SocketAddr::from(([0, 0, 0, 0], https_port));
                 let listener = Self::bind_tcp_listener(&addr).await?;
+                info!(
+                    target: "qianlier_proxy",
+                    address = %addr,
+                    source = "https_port",
+                    "proxy.server.listener_bound"
+                );
                 let handle = self.spawn_listener(
                     listener,
                     addr,
@@ -148,8 +176,9 @@ impl ProxyServer {
         if join_handles.is_empty() {
             let default_addr = SocketAddr::from(([0, 0, 0, 0], 8080));
             info!(
-                "No listen addresses configured, using default: {}",
-                default_addr
+                target: "qianlier_proxy",
+                address = %default_addr,
+                "proxy.server.default_listener"
             );
             let listener = Self::bind_tcp_listener(&default_addr).await?;
             let handle = self.spawn_listener(
@@ -169,17 +198,25 @@ impl ProxyServer {
 
             for result in results {
                 if let Ok(Err(e)) = result {
-                    error!("Listener error: {}", e);
+                    error!(
+                        target: "qianlier_proxy",
+                        error = %e,
+                        "proxy.server.listener_failed"
+                    );
                 }
             }
 
             if let Some(storage) = storage {
                 if let Err(e) = storage.cleanup_old_records().await {
-                    warn!("Failed to cleanup old records: {}", e);
+                    warn!(
+                        target: "qianlier_proxy",
+                        error = %e,
+                        "proxy.storage.cleanup_failed"
+                    );
                 }
             }
 
-            info!("Proxy server stopped");
+            info!(target: "qianlier_proxy", "proxy.server.stopped");
         });
 
         Ok(traffic_receiver)
@@ -226,9 +263,10 @@ impl ProxyServer {
 
         self.runtime_handle.spawn(async move {
             info!(
-                "Listening on {} (TLS: {})",
-                addr,
-                if tls_enabled { "enabled" } else { "disabled" }
+                target: "qianlier_proxy",
+                address = %addr,
+                tls_enabled = tls_enabled,
+                "proxy.listener.started"
             );
 
             loop {
@@ -239,11 +277,23 @@ impl ProxyServer {
                                 let current_count = request_count.fetch_add(1, Ordering::SeqCst);
                                 if current_count >= config.max_clients {
                                     request_count.fetch_sub(1, Ordering::SeqCst);
-                                    warn!("Max clients exceeded, rejecting connection from {}", peer_addr);
+                                    warn!(
+                                        target: "qianlier_proxy",
+                                        peer = %peer_addr,
+                                        current_connections = current_count,
+                                        max_clients = config.max_clients,
+                                        "proxy.listener.reject_max_clients"
+                                    );
                                     continue;
                                 }
 
-                                trace!("Accepted connection from {} (current: {})", peer_addr, current_count + 1);
+                                debug!(
+                                    target: "qianlier_proxy",
+                                    peer = %peer_addr,
+                                    server = %addr,
+                                    current_connections = current_count + 1,
+                                    "proxy.connection.accepted"
+                                );
 
                                 let handler = handler.clone();
                                 let connection_builder = connection_builder.clone();
@@ -268,27 +318,56 @@ impl ProxyServer {
                                         .serve_connection_with_upgrades(io, service);
 
                                     let result = if let Some(timeout_duration) = config.connection_handling_timeout {
-                                        timeout(timeout_duration, connection).await.ok()
+                                        match timeout(timeout_duration, connection).await {
+                                            Ok(result) => Some(result),
+                                            Err(_) => {
+                                                warn!(
+                                                    target: "qianlier_proxy",
+                                                    peer = %peer_addr,
+                                                    timeout_ms = timeout_duration.as_millis(),
+                                                    "proxy.connection.timeout"
+                                                );
+                                                None
+                                            }
+                                        }
                                     } else {
                                         Some(connection.await)
                                     };
 
                                     if let Some(Err(e)) = result {
-                                        debug!("Connection error from {}: {}", peer_addr, e);
+                                        debug!(
+                                            target: "qianlier_proxy",
+                                            peer = %peer_addr,
+                                            error = %e,
+                                            "proxy.connection.error"
+                                        );
                                     }
 
                                     request_count.fetch_sub(1, Ordering::SeqCst);
                                     crate::metrics::dec_connections();
-                                    trace!("Connection closed from {}", peer_addr);
+                                    debug!(
+                                        target: "qianlier_proxy",
+                                        peer = %peer_addr,
+                                        "proxy.connection.closed"
+                                    );
                                 });
                             }
                             Err(e) => {
-                                error!("Failed to accept connection: {}", e);
+                                error!(
+                                    target: "qianlier_proxy",
+                                    address = %addr,
+                                    error = %e,
+                                    "proxy.listener.accept_failed"
+                                );
                             }
                         }
                     }
                     _ = cancel_token.cancelled() => {
-                        info!("Listener on {} shutting down", addr);
+                        info!(
+                            target: "qianlier_proxy",
+                            address = %addr,
+                            "proxy.listener.stopping"
+                        );
                         break;
                     }
                 }

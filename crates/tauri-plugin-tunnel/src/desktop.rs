@@ -27,7 +27,19 @@ impl<R: Runtime> Tunnel<R> {
     }
 
     pub fn network_status(&self) -> crate::Result<NetworkStatus> {
-        Ok(NetworkStatus::default())
+        tracing::debug!("tunnel: networkStatus on desktop — returning placeholder");
+        // Desktop has no Android network APIs. Return a synthetic entry so the
+        // UI can distinguish "><bold></bold>desktop (no tunnel)" from "no networks detected" on mobile.
+        Ok(NetworkStatus {
+            device_ips: vec![],
+            device_networks: vec![DeviceNetworkInfo {
+                interface_name: "lo".into(),
+                display_name: "Desktop (tunnel unavailable)".into(),
+                address: "127.0.0.1".into(),
+                prefix_length: 8,
+                subnet: Some("127.0.0.0/8".into()),
+            }],
+        })
     }
 
     pub fn pair(&self, _params: PairParams) -> crate::Result<PairResult> {

@@ -41,7 +41,7 @@
     async function startGateway() {
         error = "";
         try {
-            await startTunnelGateway({ host: "127.0.0.1", port: 9843 });
+            await startTunnelGateway({ host: "0.0.0.0", port: 9843 });
             await refresh();
         } catch (cause) {
             error = String(cause);

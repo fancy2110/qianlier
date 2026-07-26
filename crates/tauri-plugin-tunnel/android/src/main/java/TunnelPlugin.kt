@@ -95,7 +95,8 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
-    fun networkStatus(invoke: Invoke) {
+    fun network_status(invoke: Invoke) {
+        android.util.Log.d("TunnelPlugin", "command: networkStatus invoked")
         invoke.resolve(NetworkEnvironment.toJson())
     }
 
@@ -221,6 +222,7 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun emitNetworkStatusChanged() {
+        android.util.Log.d("TunnelPlugin", "event: network-status-changed triggered")
         trigger("network-status-changed", NetworkEnvironment.toJson())
     }
 

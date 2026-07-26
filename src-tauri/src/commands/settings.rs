@@ -2,6 +2,7 @@ use crate::settings::DaoSettings;
 use crate::settings::NetworkMode;
 use crate::state::AppState;
 use tauri::State;
+use tracing::{debug, info};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SettingsUpdateResult {
@@ -10,6 +11,7 @@ pub struct SettingsUpdateResult {
 
 #[tauri::command]
 pub async fn get_settings(state: State<'_, AppState>) -> Result<DaoSettings, String> {
+    debug!(target: "qianlier_ipc", command = "get_settings", "ipc.command.start");
     let s = state.settings.lock().await;
     Ok(s.clone())
 }
@@ -21,6 +23,16 @@ pub async fn update_settings(
 ) -> Result<SettingsUpdateResult, String> {
     let full_persistence = new_settings.full_persistence;
     let saved_settings = new_settings.clone();
+    info!(
+        target: "qianlier_ipc",
+        command = "update_settings",
+        mode = %new_settings.network_mode,
+        full_persistence = new_settings.full_persistence,
+        storage_enabled = new_settings.storage_enabled,
+        ssl_proxying_enabled = new_settings.ssl_proxying_enabled,
+        capture_body = new_settings.capture_body,
+        "ipc.command.start"
+    );
 
     {
         let mut settings = state.settings.lock().await;
@@ -37,11 +49,23 @@ pub async fn update_settings(
         .lock()
         .await
         .proxy_restart_required(&saved_settings);
+    info!(
+        target: "qianlier_ipc",
+        command = "update_settings",
+        restart_required = restart_required,
+        "ipc.command.complete"
+    );
     Ok(SettingsUpdateResult { restart_required })
 }
 
 #[tauri::command]
 pub async fn set_network_mode(state: State<'_, AppState>, mode: NetworkMode) -> Result<(), String> {
+    info!(
+        target: "qianlier_ipc",
+        command = "set_network_mode",
+        mode = %mode,
+        "ipc.command.start"
+    );
     let service_mode = mode;
     state
         .service

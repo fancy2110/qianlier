@@ -21,7 +21,17 @@ pub(crate) async fn status<R: Runtime>(app: AppHandle<R>) -> Result<TunnelStatus
 
 #[command]
 pub(crate) async fn network_status<R: Runtime>(app: AppHandle<R>) -> Result<NetworkStatus> {
-    app.tunnel().network_status()
+    tracing::debug!("tunnel: command network_status received");
+    let result = app.tunnel().network_status();
+    match &result {
+        Ok(status) => tracing::info!(
+            "tunnel: command network_status → {} IPs, {} networks",
+            status.device_ips.len(),
+            status.device_networks.len()
+        ),
+        Err(e) => tracing::error!("tunnel: command network_status failed: {}", e),
+    }
+    result
 }
 
 // ── New commands for mobile pairing ──

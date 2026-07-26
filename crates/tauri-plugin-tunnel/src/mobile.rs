@@ -36,9 +36,21 @@ impl<R: Runtime> Tunnel<R> {
     }
 
     pub fn network_status(&self) -> crate::Result<NetworkStatus> {
+        tracing::debug!("tunnel: invoking mobile plugin networkStatus");
         self.0
             .run_mobile_plugin("networkStatus", ())
-            .map_err(Into::into)
+            .map(|result: NetworkStatus| {
+                tracing::info!(
+                    "tunnel: networkStatus returned {} IPs on {} networks",
+                    result.device_ips.len(),
+                    result.device_networks.len()
+                );
+                result
+            })
+            .map_err(|e| {
+                tracing::error!("tunnel: networkStatus mobile plugin failed: {}", e);
+                e.into()
+            })
     }
 
     pub fn pair(&self, params: PairParams) -> crate::Result<PairResult> {

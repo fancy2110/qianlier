@@ -360,12 +360,12 @@ class TunnelSession(
             // Connection closed
         } finally {
             connected = false
-            // Auto-reconnect if not intentionally disconnected
-            if (state == SessionState.CONNECTED || state == SessionState.RECONNECTING) {
-                state = SessionState.RECONNECTING
-                retryCount.incrementAndGet()
-                connectWithRetry()
-            }
+            // Set disconnected state so VPN service knows the tunnel is down.
+            // Auto-reconnect is handled by the VPN service restarting the full
+            // pipeline (TUN → NetStack → TunnelSession), not by creating a new
+            // TunnelSession that the VPN service doesn't know about.
+            state = SessionState.DISCONNECTED
+            android.util.Log.i(TAG, "conn: reader loop ended, bytes received: ${bytesReceived.get()}")
         }
     }
 }

@@ -9,6 +9,7 @@ import java.net.NetworkInterface
 internal object NetworkEnvironment {
     fun toJson(): JSObject {
         val networks = deviceNetworks()
+        android.util.Log.d("TunnelPlugin", "networkStatus: found ${networks.size} networks")
         return JSObject().apply {
             put("deviceIps", networks.map { it.address })
             put("deviceNetworks", networks.map { it.toMap() })
@@ -17,14 +18,27 @@ internal object NetworkEnvironment {
 
     fun deviceNetworks(): List<DeviceNetworkInfo> =
         runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            if (ifaces == null) {
+                android.util.Log.w("TunnelPlugin", "networkStatus: getNetworkInterfaces() returned null")
+                return@runCatching emptyList()
+            }
             val networks = mutableListOf<DeviceNetworkInfo>()
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
-            while (interfaces.hasMoreElements()) {
-                val networkInterface = interfaces.nextElement()
-                if (!networkInterface.isUp || networkInterface.isLoopback) continue
+            var totalIfaces = 0
+            var skippedDown = 0
+            var skippedLoopback = 0
+            var skippedAddr = 0
+            while (ifaces.hasMoreElements()) {
+                totalIfaces++
+                val networkInterface = ifaces.nextElement()
+                if (!networkInterface.isUp) { skippedDown++; continue }
+                if (networkInterface.isLoopback) { skippedLoopback++; continue }
                 for (interfaceAddress in networkInterface.interfaceAddresses) {
-                    val address = interfaceAddress.address ?: continue
-                    if (address.isLoopbackAddress || address.isLinkLocalAddress) continue
+                    val address = interfaceAddress.address
+                    if (address == null || address.isLoopbackAddress || address.isLinkLocalAddress) {
+                        skippedAddr++
+                        continue
+                    }
                     val addressText = when (address) {
                         is Inet4Address -> address.hostAddress ?: continue
                         is Inet6Address -> address.hostAddress?.substringBefore('%') ?: continue
@@ -42,6 +56,10 @@ internal object NetworkEnvironment {
                     )
                 }
             }
+            android.util.Log.i(
+                "TunnelPlugin",
+                "networkStatus: scanned $totalIfaces interfaces (down=$skippedDown loopback=$skippedLoopback addrSkipped=$skippedAddr) → ${networks.size} addresses"
+            )
             networks.distinctBy { "${it.interfaceName}:${it.address}/${it.prefixLength}" }
         }.getOrDefault(emptyList())
 

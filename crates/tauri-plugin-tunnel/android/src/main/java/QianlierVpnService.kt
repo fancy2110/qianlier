@@ -74,7 +74,14 @@ class QianlierVpnService : VpnService() {
                 isDebuggable,
             )
             android.util.Log.i(TAG, "startup: control channel connected via $selectedHost:$desktopPort")
-            if (!requested.get() || System.currentTimeMillis() > startupEnd) {
+            if (!requested.get()) {
+                session.disconnect()
+                return
+            }
+            if (System.currentTimeMillis() > startupEnd) {
+                android.util.Log.w(TAG, "startup: timed out during control channel setup")
+                TunnelState.state = "failed"
+                TunnelState.error = "startup timeout during control channel setup"
                 session.disconnect()
                 return
             }
@@ -92,7 +99,9 @@ class QianlierVpnService : VpnService() {
                 ?: error("Android did not establish the VPN interface")
 
             if (System.currentTimeMillis() > startupEnd) {
-                android.util.Log.w(TAG, "startup: timed out after TUN establishment, stopping")
+                android.util.Log.w(TAG, "startup: timed out after TUN establishment")
+                TunnelState.state = "failed"
+                TunnelState.error = "startup timeout after TUN establishment"
                 session.disconnect()
                 tunnel?.close()
                 return
@@ -173,11 +182,16 @@ class QianlierVpnService : VpnService() {
     private fun stopTunnel() {
         requested.set(false)
         running.set(false)
+        // Wait for the startup thread to finish before cleaning up shared state,
+        // avoiding races where establishTunnel() holds stale references.
+        while (starting.get()) {
+            Thread.sleep(50)
+        }
         tunReader?.stop()
         tunReader = null
-        tunnelSession?.disconnect()
+        try { tunnelSession?.disconnect() } catch (_: Exception) {}
         tunnelSession = null
-        tunnel?.close()
+        try { tunnel?.close() } catch (_: Exception) {}
         tunnel = null
         netStack = null
         TunnelState.state = "idle"

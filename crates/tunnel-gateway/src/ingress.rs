@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info, trace, warn};
 
 use proxy::TrafficRecord;
 use proxy::TunnelType as ProxyTunnelType;
@@ -204,6 +204,11 @@ impl TransparentIngress {
             .lock()
             .unwrap()
             .insert(device_id.0.clone(), sender);
+        debug!(
+            target: "qianlier_tunnel",
+            device_id = %device_id.0,
+            "tunnel.ingress.frame_sender.registered"
+        );
     }
 
     /// Remove the frame sender when the device disconnects.
@@ -213,6 +218,11 @@ impl TransparentIngress {
         self.streams.remove_all(device_id);
         self.active_conns.remove_all(device_id);
         self.stream_count.lock().unwrap().remove(&device_id.0);
+        debug!(
+            target: "qianlier_tunnel",
+            device_id = %device_id.0,
+            "tunnel.ingress.frame_sender.unregistered"
+        );
     }
 
     /// Try to send a StreamFrame to the device's connection. No-op if the
@@ -226,12 +236,16 @@ impl TransparentIngress {
         if let Some(sender) = guard.get(&device_id.0) {
             if sender.send(frame).is_err() {
                 debug!(
+                    target: "qianlier_tunnel",
+                    device_id = %device_id.0,
                     "Frame sender closed for device {}, dropping frame",
                     device_id.0
                 );
             }
         } else {
             debug!(
+                target: "qianlier_tunnel",
+                device_id = %device_id.0,
                 "No frame sender registered for device {}, dropping frame",
                 device_id.0
             );
@@ -248,9 +262,22 @@ impl TransparentIngress {
         let mut counts = self.stream_count.lock().unwrap();
         let current = counts.entry(device_id.0.clone()).or_insert(0);
         if *current >= MAX_STREAMS_PER_DEVICE {
+            warn!(
+                target: "qianlier_tunnel",
+                device_id = %device_id.0,
+                active_streams = *current,
+                max_streams = MAX_STREAMS_PER_DEVICE,
+                "tunnel.stream.limit_reached"
+            );
             return false;
         }
         *current += 1;
+        debug!(
+            target: "qianlier_tunnel",
+            device_id = %device_id.0,
+            active_streams = *current,
+            "tunnel.stream.registered"
+        );
         true
     }
 
@@ -258,6 +285,12 @@ impl TransparentIngress {
         let mut counts = self.stream_count.lock().unwrap();
         if let Some(c) = counts.get_mut(&device_id.0) {
             *c = c.saturating_sub(1);
+            debug!(
+                target: "qianlier_tunnel",
+                device_id = %device_id.0,
+                active_streams = *c,
+                "tunnel.stream.unregistered"
+            );
         }
     }
 
@@ -278,7 +311,13 @@ impl TransparentIngress {
         } else if sf.flags.contains(StreamFlags::RST) {
             self.handle_stream_rst(sf, device_id).await
         } else {
-            warn!("Unknown stream flags: {:?}", sf.flags);
+            warn!(
+                target: "qianlier_tunnel",
+                device_id = %device_id.0,
+                stream_id = sf.stream_id,
+                flags = ?sf.flags,
+                "tunnel.stream.unknown_flags"
+            );
             Ok(())
         }
     }
@@ -291,6 +330,9 @@ impl TransparentIngress {
     ) -> anyhow::Result<()> {
         let Some(conn) = self.active_conns.get(device_id, sf.stream_id) else {
             debug!(
+                target: "qianlier_tunnel",
+                device_id = %device_id.0,
+                stream_id = sf.stream_id,
                 "DATA on unknown stream {} (device {}), ignoring",
                 sf.stream_id, device_id.0
             );
@@ -300,13 +342,18 @@ impl TransparentIngress {
         let mut guard = conn.lock().await;
         if let Some(ref mut write_half) = *guard {
             write_half.write_all(&sf.payload).await?;
-            debug!(
-                "Relayed {} bytes upstream on stream {}",
-                sf.payload.len(),
-                sf.stream_id
+            trace!(
+                target: "qianlier_tunnel",
+                device_id = %device_id.0,
+                stream_id = sf.stream_id,
+                bytes = sf.payload.len(),
+                "tunnel.stream.data_upstream"
             );
         } else {
             debug!(
+                target: "qianlier_tunnel",
+                device_id = %device_id.0,
+                stream_id = sf.stream_id,
                 "DATA dropped: upstream write half closed for stream {}",
                 sf.stream_id
             );
@@ -320,7 +367,12 @@ impl TransparentIngress {
         sf: &StreamFrame,
         device_id: &DeviceId,
     ) -> anyhow::Result<()> {
-        debug!("RST on stream {} from device {}", sf.stream_id, device_id.0);
+        info!(
+            target: "qianlier_tunnel",
+            device_id = %device_id.0,
+            stream_id = sf.stream_id,
+            "tunnel.stream.rst"
+        );
         self.active_conns.remove(device_id, sf.stream_id);
         self.streams.remove(device_id, sf.stream_id);
         self.unregister_stream(device_id);
@@ -344,9 +396,11 @@ impl TransparentIngress {
         }
 
         debug!(
-            "FIN on stream {} (fully_closed={})",
-            sf.stream_id,
-            self.streams.is_fully_closed(device_id, sf.stream_id)
+            target: "qianlier_tunnel",
+            device_id = %device_id.0,
+            stream_id = sf.stream_id,
+            fully_closed = self.streams.is_fully_closed(device_id, sf.stream_id),
+            "tunnel.stream.fin"
         );
 
         if self.streams.is_fully_closed(device_id, sf.stream_id) {
@@ -368,10 +422,6 @@ impl TransparentIngress {
     ) -> anyhow::Result<()> {
         // Check stream limit
         if !self.register_stream(device_id) {
-            warn!(
-                "Stream limit exceeded for device {} (max {})",
-                device_id.0, MAX_STREAMS_PER_DEVICE
-            );
             let err_frame = StreamFrame::data(
                 sf.stream_id,
                 error_frame_payload(FrameErrorCode::StreamLimit, "max streams exceeded"),
@@ -389,9 +439,15 @@ impl TransparentIngress {
         };
         let target = &open.target;
 
-        debug!(
-            "Stream OPEN: {:?} → {}:{}, device={}",
-            open.stream_type, target.host, target.port, device_id.0
+        info!(
+            target: "qianlier_tunnel",
+            device_id = %device_id.0,
+            session_id = %session_id,
+            stream_id = sf.stream_id,
+            stream_type = ?open.stream_type,
+            target_host = %target.host,
+            target_port = target.port,
+            "tunnel.stream.open"
         );
 
         let result = match open.stream_type {
@@ -424,7 +480,13 @@ impl TransparentIngress {
         let _proxy = match &self.dns_proxy {
             Some(p) => p,
             None => {
-                debug!("DNS query dropped: no DnsProxy configured");
+                debug!(
+                    target: "qianlier_tunnel",
+                    device_id = %device_id.0,
+                    session_id = %session_id,
+                    target_host = %target.host,
+                    "tunnel.dns.drop_no_proxy"
+                );
                 return Ok(());
             }
         };
@@ -439,7 +501,9 @@ impl TransparentIngress {
         record.add_tag("dns-proxy".to_string());
         record.set_response_status(0);
         record.set_end_now();
-        let _ = self.traffic_sender.send(record);
+        if self.traffic_sender.send(record).is_err() {
+            warn!(target: "qianlier_tunnel", "tunnel.dns.record_send_failed");
+        }
 
         Ok(())
     }
@@ -452,9 +516,13 @@ impl TransparentIngress {
         device_id: &DeviceId,
         session_id: &SessionId,
     ) -> anyhow::Result<()> {
-        debug!(
-            "UDP associate for {}:{} from device {} (P1)",
-            target.host, target.port, device_id.0
+        info!(
+            target: "qianlier_tunnel",
+            device_id = %device_id.0,
+            session_id = %session_id,
+            target_host = %target.host,
+            target_port = target.port,
+            "tunnel.udp.associate"
         );
 
         let mut record = TrafficRecord::new_tunneled(
@@ -467,7 +535,9 @@ impl TransparentIngress {
         record.add_tag("udp-relay".to_string());
         record.set_response_status(0);
         record.set_end_now();
-        let _ = self.traffic_sender.send(record);
+        if self.traffic_sender.send(record).is_err() {
+            warn!(target: "qianlier_tunnel", "tunnel.udp.record_send_failed");
+        }
 
         Ok(())
     }
@@ -482,6 +552,7 @@ impl TransparentIngress {
         session_id: &SessionId,
     ) -> anyhow::Result<()> {
         let upstream_addr = format!("{}:{}", target.host, target.port);
+        let connect_started = std::time::Instant::now();
 
         let mut record = TrafficRecord::new_tunneled(
             device_id.0.clone(),
@@ -496,9 +567,19 @@ impl TransparentIngress {
             match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&upstream_addr)).await {
                 Ok(Ok(s)) => s,
                 Ok(Err(e)) => {
-                    warn!("Failed to connect upstream {}: {}", upstream_addr, e);
+                    warn!(
+                        target: "qianlier_tunnel",
+                        device_id = %device_id.0,
+                        session_id = %session_id,
+                        stream_id = stream_id,
+                        target = %upstream_addr,
+                        error = %e,
+                        "tunnel.tcp.connect_failed"
+                    );
                     record.set_error(format!("upstream connect: {}", e));
-                    let _ = self.traffic_sender.send(record);
+                    if self.traffic_sender.send(record).is_err() {
+                        warn!(target: "qianlier_tunnel", "tunnel.tcp.record_send_failed");
+                    }
 
                     let err_frame = StreamFrame::data(
                         stream_id,
@@ -509,9 +590,19 @@ impl TransparentIngress {
                     return Ok(());
                 }
                 Err(_timeout) => {
-                    warn!("Connect timeout to upstream {}", upstream_addr);
+                    warn!(
+                        target: "qianlier_tunnel",
+                        device_id = %device_id.0,
+                        session_id = %session_id,
+                        stream_id = stream_id,
+                        target = %upstream_addr,
+                        timeout_ms = CONNECT_TIMEOUT.as_millis(),
+                        "tunnel.tcp.connect_timeout"
+                    );
                     record.set_error("connect timeout".to_string());
-                    let _ = self.traffic_sender.send(record);
+                    if self.traffic_sender.send(record).is_err() {
+                        warn!(target: "qianlier_tunnel", "tunnel.tcp.record_send_failed");
+                    }
 
                     let err_frame = StreamFrame::data(
                         stream_id,
@@ -535,8 +626,13 @@ impl TransparentIngress {
         }
 
         info!(
-            "Tunnel TCP connected: stream={} device={} target={}",
-            stream_id, device_id.0, upstream_addr
+            target: "qianlier_tunnel",
+            device_id = %device_id.0,
+            session_id = %session_id,
+            stream_id = stream_id,
+            target = %upstream_addr,
+            elapsed_ms = connect_started.elapsed().as_millis(),
+            "tunnel.tcp.connected"
         );
         #[cfg(debug_assertions)]
         eprintln!(
@@ -555,6 +651,10 @@ impl TransparentIngress {
         let dev_clone = device_id.clone();
         let dev_id_str = device_id.0.clone();
 
+        // P1: Store JoinHandle and spawn a watchdog for panic-safe cleanup.
+        // If this reader task panics, stream slots in active_conns/streams are
+        // leaked, eventually exhausting MAX_STREAMS_PER_DEVICE. A JoinSet-based
+        // approach that cleans up on JoinError would prevent this.
         tokio::spawn(async move {
             use tokio::io::AsyncReadExt;
 
@@ -566,7 +666,13 @@ impl TransparentIngress {
                 match tokio::time::timeout(IDLE_TIMEOUT, reader.read(&mut buf)).await {
                     Ok(Ok(0)) => {
                         // EOF — upstream closed
-                        debug!("Upstream EOF on stream {}", stream_id);
+                        debug!(
+                            target: "qianlier_tunnel",
+                            device_id = %dev_clone.0,
+                            stream_id = stream_id,
+                            bytes = total_bytes,
+                            "tunnel.tcp.upstream_eof"
+                        );
                         streams.mark_local_fin(&dev_clone, stream_id);
                         // Send FIN frame back to client
                         let fin = StreamFrame {
@@ -591,9 +697,23 @@ impl TransparentIngress {
                         total_bytes += n as u64;
                         let data_frame = StreamFrame::data(stream_id, buf[..n].to_vec());
                         TransparentIngress::try_send_frame(&frame_senders, &dev_clone, data_frame);
+                        trace!(
+                            target: "qianlier_tunnel",
+                            device_id = %dev_clone.0,
+                            stream_id = stream_id,
+                            bytes = n,
+                            total_bytes = total_bytes,
+                            "tunnel.stream.data_downstream"
+                        );
                     }
                     Ok(Err(e)) => {
-                        error!("Upstream read error on stream {}: {}", stream_id, e);
+                        error!(
+                            target: "qianlier_tunnel",
+                            device_id = %dev_clone.0,
+                            stream_id = stream_id,
+                            error = %e,
+                            "tunnel.tcp.upstream_read_failed"
+                        );
                         let rst = StreamFrame {
                             stream_id,
                             flags: StreamFlags::RST,
@@ -612,9 +732,11 @@ impl TransparentIngress {
                     Err(_timeout) => {
                         // Idle timeout — send RST and clean up
                         warn!(
-                            "Upstream idle timeout on stream {} ({}s)",
-                            stream_id,
-                            IDLE_TIMEOUT.as_secs()
+                            target: "qianlier_tunnel",
+                            device_id = %dev_clone.0,
+                            stream_id = stream_id,
+                            timeout_ms = IDLE_TIMEOUT.as_millis(),
+                            "tunnel.tcp.upstream_idle_timeout"
                         );
                         let rst = StreamFrame {
                             stream_id,
@@ -635,8 +757,11 @@ impl TransparentIngress {
             }
 
             debug!(
-                "Upstream reader for stream {} done ({} bytes total)",
-                stream_id, total_bytes
+                target: "qianlier_tunnel",
+                device_id = %dev_clone.0,
+                stream_id = stream_id,
+                total_bytes = total_bytes,
+                "tunnel.tcp.upstream_reader_done"
             );
         });
 

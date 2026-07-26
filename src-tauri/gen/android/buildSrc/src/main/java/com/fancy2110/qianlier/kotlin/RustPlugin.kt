@@ -1,4 +1,5 @@
 import com.android.build.api.dsl.ApplicationExtension
+import com.fancy2110.qianlier.kotlin.BuildTask
 import org.gradle.api.DefaultTask
 import org.gradle.api.Plugin
 import org.gradle.api.Project

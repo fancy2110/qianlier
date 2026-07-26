@@ -31,7 +31,6 @@ internal object TunnelState {
     }
 
     fun toJson() = JSObject().apply {
-        val networks = NetworkEnvironment.deviceNetworks()
         put("state", state)
         put("permissionGranted", permissionGranted)
         put("packets", packets.get())
@@ -43,8 +42,6 @@ internal object TunnelState {
         put("lastProtocol", lastProtocol)
         put("lastSource", lastSource)
         put("lastDestination", lastDestination)
-        put("deviceIps", networks.map { it.address })
-        put("deviceNetworks", networks.map { it.toMap() })
         put("error", error)
     }
 }

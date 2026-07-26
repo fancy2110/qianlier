@@ -9,6 +9,7 @@ use crate::model::traffic::NetworkMode;
 use crate::model::traffic::TrafficRecord;
 use crate::service::agent::NetAgent;
 use crate::service::pcap::PcapStartOptions;
+use crate::service::tunnel::TunnelService;
 
 pub mod agent;
 pub mod capture_context;
@@ -77,6 +78,7 @@ pub struct Service {
     relay_handle: Option<JoinHandle<()>>,
     pcap_options: Option<PcapStartOptions>,
     active_proxy_settings: Option<crate::settings::DaoSettings>,
+    tunnel_service: Option<Arc<TunnelService>>,
 }
 
 impl Service {
@@ -99,6 +101,7 @@ impl Service {
             relay_handle: None,
             pcap_options: None,
             active_proxy_settings: None,
+            tunnel_service: None,
         }
     }
 
@@ -121,6 +124,12 @@ impl Service {
     }
 
     fn publish_status(&self, status: ServiceStatus) {
+        debug!(
+            target: "qianlier_service",
+            mode = %self.current_mode,
+            status = ?status,
+            "service.status.publish"
+        );
         if let Err(err) = self.status_tx.send(status) {
             debug!("No service status subscribers available: {}", err);
         }
@@ -128,20 +137,42 @@ impl Service {
 
     pub fn set_mode(&mut self, mode: NetworkMode) -> anyhow::Result<()> {
         if self.is_active {
+            info!(
+                target: "qianlier_service",
+                current_mode = %self.current_mode,
+                requested_mode = %mode,
+                "service.mode_change.rejected_active"
+            );
             anyhow::bail!("Stop the active service before changing network mode");
         }
+        let previous = self.current_mode;
         self.current_mode = mode;
         self.dropped_traffic.reset();
         if mode != NetworkMode::Pcap {
             self.pcap_options = None;
         }
+        info!(
+            target: "qianlier_service",
+            previous_mode = %previous,
+            mode = %mode,
+            "service.mode_changed"
+        );
         Ok(())
     }
 
     pub(crate) fn configure_pcap(&mut self, options: PcapStartOptions) -> anyhow::Result<()> {
         if self.is_active {
+            info!(
+                target: "qianlier_service",
+                mode = %self.current_mode,
+                "service.pcap_config.rejected_active"
+            );
             anyhow::bail!("Stop the active service before configuring PCAP capture");
         }
+        info!(
+            target: "qianlier_service",
+            "service.pcap_config.updated"
+        );
         self.pcap_options = Some(options);
         Ok(())
     }
@@ -168,18 +199,31 @@ impl Service {
         }
     }
 
+    pub(crate) fn set_tunnel_service(&mut self, tunnel_service: Arc<TunnelService>) {
+        self.tunnel_service = Some(tunnel_service);
+    }
+
     /// Start capture service. Called from IPC command handlers.
-    pub fn connect(&mut self, settings: &crate::settings::DaoSettings) -> anyhow::Result<()> {
+    pub async fn connect(&mut self, settings: &crate::settings::DaoSettings) -> anyhow::Result<()> {
         if self.is_active {
-            debug!("Service is already active");
+            debug!(
+                target: "qianlier_service",
+                mode = %self.current_mode,
+                "service.connect.already_active"
+            );
             return Ok(());
         }
 
+        let started_at = std::time::Instant::now();
         self.last_error = None;
         self.dropped_traffic.reset();
         self.status = ServiceStatus::Starting;
         self.publish_status(ServiceStatus::Starting);
-        info!("Connecting with network mode: {}", self.current_mode);
+        info!(
+            target: "qianlier_service",
+            mode = %self.current_mode,
+            "service.connect.start"
+        );
 
         // ── Create and start the agent ──
         let agent_result: anyhow::Result<Box<dyn NetAgent>> = match self.current_mode {
@@ -201,6 +245,12 @@ impl Service {
             Ok(agent) => agent,
             Err(error) => {
                 let message = format!("Failed to configure {} agent: {error}", self.current_mode);
+                error!(
+                    target: "qianlier_service",
+                    mode = %self.current_mode,
+                    error = %error,
+                    "service.agent.configure_failed"
+                );
                 self.last_error = Some(message.clone());
                 self.status = ServiceStatus::Failed(message.clone());
                 self.publish_status(self.status.clone());
@@ -210,7 +260,13 @@ impl Service {
 
         agent.start().map_err(|e| {
             let msg = format!("Failed to start {} agent: {}", agent.name(), e);
-            error!("{}", msg);
+            error!(
+                target: "qianlier_service",
+                mode = %self.current_mode,
+                agent = agent.name(),
+                error = %e,
+                "service.agent.start_failed"
+            );
             self.last_error = Some(msg.clone());
             self.status = ServiceStatus::Failed(msg.clone());
             self.publish_status(self.status.clone());
@@ -262,18 +318,58 @@ impl Service {
             (self.current_mode == NetworkMode::Proxy).then(|| settings.clone());
         self.status = ServiceStatus::Running;
         self.publish_status(ServiceStatus::Running);
-        info!("Service connected successfully");
+
+        // ── Auto-start tunnel gateway alongside proxy/pcap ──
+        if let Some(ref tunnel) = self.tunnel_service {
+            match tunnel.ensure_started().await {
+                Ok(true) => info!(
+                    target: "qianlier_service",
+                    "tunnel.gateway.auto_started"
+                ),
+                Ok(false) => debug!(
+                    target: "qianlier_service",
+                    "tunnel.gateway.already_running"
+                ),
+                Err(e) => info!(
+                    target: "qianlier_service",
+                    error = %e,
+                    "tunnel.gateway.auto_start_failed_non_fatal"
+                ),
+            }
+        } else {
+            info!(
+                target: "qianlier_service",
+                "tunnel.gateway.not_configured_skip"
+            );
+        }
+
+        info!(
+            target: "qianlier_service",
+            mode = %self.current_mode,
+            elapsed_ms = started_at.elapsed().as_millis(),
+            "service.connect.complete"
+        );
         Ok(())
     }
 
-    pub fn disconnect(&mut self) {
+    pub async fn disconnect(&mut self) {
         if !self.is_active {
+            debug!(
+                target: "qianlier_service",
+                mode = %self.current_mode,
+                "service.disconnect.ignored_idle"
+            );
             return;
         }
 
+        let started_at = std::time::Instant::now();
         self.status = ServiceStatus::Stopping;
         self.publish_status(ServiceStatus::Stopping);
-        info!("Disconnecting from mode: {}", self.current_mode);
+        info!(
+            target: "qianlier_service",
+            mode = %self.current_mode,
+            "service.disconnect.start"
+        );
 
         // Abort relay task
         if let Some(handle) = self.relay_handle.take() {
@@ -287,9 +383,21 @@ impl Service {
         self.agent = None;
         self.active_proxy_settings = None;
 
+        // Stop tunnel gateway
+        if let Some(ref tunnel) = self.tunnel_service {
+            tunnel.stop().await;
+            info!(target: "qianlier_service", "tunnel.gateway.stopped");
+        }
+
         self.is_active = false;
         self.status = ServiceStatus::Idle;
         self.publish_status(ServiceStatus::Idle);
+        info!(
+            target: "qianlier_service",
+            mode = %self.current_mode,
+            elapsed_ms = started_at.elapsed().as_millis(),
+            "service.disconnect.complete"
+        );
     }
 }
 

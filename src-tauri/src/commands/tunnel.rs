@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::State;
+use tracing::{debug, info, warn};
 use tunnel_core::types::DeviceId;
 use tunnel_gateway::SessionManager;
 
@@ -131,6 +132,7 @@ pub async fn get_tunnel_gateway_status(
     service: State<'_, Arc<TunnelService>>,
     sessions: State<'_, Arc<SessionManager>>,
 ) -> Result<TunnelGatewayStatusDto, String> {
+    debug!(target: "qianlier_tunnel", "ipc.tunnel_gateway.status");
     Ok(build_status_dto(&service, &sessions))
 }
 
@@ -140,6 +142,12 @@ pub async fn start_tunnel_gateway(
     service: State<'_, Arc<TunnelService>>,
     sessions: State<'_, Arc<SessionManager>>,
 ) -> Result<TunnelGatewayStatusDto, String> {
+    info!(
+        target: "qianlier_tunnel",
+        host = %input.host,
+        port = input.port,
+        "ipc.tunnel_gateway.start"
+    );
     let bind_policy = BindPolicy {
         host: input.host.trim().to_string(),
         port: input.port,
@@ -159,6 +167,7 @@ pub async fn stop_tunnel_gateway(
     service: State<'_, Arc<TunnelService>>,
     sessions: State<'_, Arc<SessionManager>>,
 ) -> Result<TunnelGatewayStatusDto, String> {
+    info!(target: "qianlier_tunnel", "ipc.tunnel_gateway.stop");
     service.stop().await;
     Ok(build_status_dto(&service, &sessions))
 }
@@ -168,11 +177,17 @@ pub async fn start_tunnel_pairing(
     service: State<'_, Arc<TunnelService>>,
     sessions: State<'_, Arc<SessionManager>>,
 ) -> Result<PairingSessionDto, String> {
+    info!(target: "qianlier_tunnel", "ipc.tunnel_pairing.start");
     match service.state() {
         TunnelGatewayState::Listening
         | TunnelGatewayState::Pairing
         | TunnelGatewayState::Connected => {}
         state => {
+            warn!(
+                target: "qianlier_tunnel",
+                state = state.as_str(),
+                "ipc.tunnel_pairing.rejected_gateway_not_listening"
+            );
             return Err(format!(
                 "Gateway must be listening before pairing (current: {})",
                 state.as_str()
@@ -184,6 +199,11 @@ pub async fn start_tunnel_pairing(
         .expires_at
         .checked_duration_since(std::time::Instant::now())
         .unwrap_or_default();
+    info!(
+        target: "qianlier_tunnel",
+        expires_in_secs = elapsed.as_secs(),
+        "ipc.tunnel_pairing.created"
+    );
     Ok(PairingSessionDto {
         code: session.code,
         expires_in_secs: elapsed.as_secs(),
@@ -196,6 +216,13 @@ pub async fn confirm_tunnel_pairing(
     input: ConfirmPairingInput,
     sessions: State<'_, Arc<SessionManager>>,
 ) -> Result<TunnelDeviceDto, String> {
+    info!(
+        target: "qianlier_tunnel",
+        device_id = %input.device_id,
+        device_name = %input.device_name,
+        has_public_key = input.public_key_hex.as_ref().is_some_and(|value| !value.is_empty()),
+        "ipc.tunnel_pairing.confirm"
+    );
     let device_id = DeviceId(input.device_id.clone());
     let info = sessions
         .confirm_pairing(
@@ -223,8 +250,14 @@ pub async fn revoke_tunnel_device(
 ) -> Result<(), String> {
     let trimmed = device_id.trim();
     if trimmed.is_empty() {
+        warn!(target: "qianlier_tunnel", "ipc.tunnel_device.revoke.rejected_empty_id");
         return Err("Device ID is required".to_string());
     }
+    info!(
+        target: "qianlier_tunnel",
+        device_id = %trimmed,
+        "ipc.tunnel_device.revoke"
+    );
     sessions.revoke_device(&DeviceId(trimmed.to_string()));
     Ok(())
 }

@@ -38,6 +38,7 @@ android {
         }
         getByName("release") {
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }
                     .plus(getDefaultProguardFile("proguard-android-optimize.txt"))
@@ -56,6 +57,8 @@ android {
 rust {
     rootDirRel = "../../../"
 }
+
+
 
 dependencies {
     implementation("androidx.webkit:webkit:1.14.0")

@@ -1,6 +1,6 @@
 use tauri::{App, Emitter, Manager};
 use tokio::sync::broadcast;
-use tracing::info;
+use tracing::{debug, info, warn};
 
 use crate::service::ServiceStatus;
 use crate::service::tunnel::TunnelService;
@@ -39,11 +39,17 @@ impl StartupTrace {
 
 pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let mut startup = StartupTrace::new();
-    info!("Initializing Qianlier Tauri app...");
+    info!(target: "qianlier_runtime", "app.init.start");
 
     // 1. 加载/初始化配置
     let dao_settings = DaoSettings::load_from_file();
-    info!("Loaded DaoSettings: {:?}", dao_settings.network_mode);
+    info!(
+        target: "qianlier_runtime",
+        mode = %dao_settings.network_mode,
+        full_persistence = dao_settings.full_persistence,
+        storage_enabled = dao_settings.storage_enabled,
+        "settings.loaded"
+    );
     startup.mark("settings_loaded");
 
     // 2. 初始化 TrafficStore
@@ -53,17 +59,30 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     if traffic_store.len() == 0 {
         traffic_store.load_mock_data();
     }
+    info!(
+        target: "qianlier_runtime",
+        records = traffic_store.len(),
+        full_persistence = dao_settings.full_persistence,
+        "traffic_store.ready"
+    );
     startup.mark("traffic_store_ready");
 
     // 3. 创建通道
     let (traffic_tx, _traffic_rx) =
         broadcast::channel::<crate::model::traffic::TrafficRecord>(1024);
     let (status_tx, _status_rx) = broadcast::channel::<ServiceStatus>(64);
+    debug!(
+        target: "qianlier_runtime",
+        traffic_capacity = 1024,
+        status_capacity = 64,
+        "event_channels.ready"
+    );
     startup.mark("channels_ready");
 
     // 4. 初始化 Service (with channels)
     let network_mode = dao_settings.network_mode;
-    let service = crate::service::Service::new(network_mode, traffic_tx.clone(), status_tx.clone());
+    let mut service =
+        crate::service::Service::new(network_mode, traffic_tx.clone(), status_tx.clone());
     let dropped_traffic = service.dropped_traffic();
     let mut breakpoint_rx = service.subscribe_breakpoints();
     startup.mark("service_ready");
@@ -74,7 +93,7 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             host: "0.0.0.0".to_string(),
             port: 9843,
         },
-        cert_path: None, // P0: self-signed dev cert
+        cert_path: None,
         key_path: None,
     };
     let tunnel_service = std::sync::Arc::new(TunnelService::new(
@@ -89,7 +108,16 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         "Android Demo".to_string(),
     );
 
-    // NOTE: Gateway no longer auto-starts. User enables via UI.
+    // Wire tunnel service into service so proxy+tunnel start together
+    service.set_tunnel_service(tunnel_service.clone());
+    info!(target: "qianlier_service", "tunnel.wired_into_service");
+
+    info!(
+        target: "qianlier_tunnel",
+        host = %tunnel_config.bind_policy.host,
+        port = tunnel_config.bind_policy.port,
+        "tunnel.gateway.configured"
+    );
     startup.mark("tunnel_ready");
 
     // 6. 创建 AppState
@@ -117,7 +145,7 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             Ok(mut manager) => {
                 let recovery_start = std::time::Instant::now();
                 if let Err(error) = manager.recover_after_unclean_exit() {
-                    tracing::warn!(
+                    warn!(
                         "Failed to recover system proxy from an unclean exit: {}",
                         error
                     );
@@ -130,10 +158,10 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 );
                 eprintln!("startup.backend.system_proxy_recovery_complete step_ms={elapsed_ms}");
             }
-            Err(error) => tracing::warn!("Failed to lock system proxy for recovery: {}", error),
+            Err(error) => warn!("Failed to lock system proxy for recovery: {}", error),
         })
     {
-        tracing::warn!("Failed to spawn system proxy recovery thread: {}", error);
+        warn!("Failed to spawn system proxy recovery thread: {}", error);
     }
     startup.mark("system_proxy_recovery_spawned");
 
@@ -142,6 +170,8 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let dropped_from_traffic_relay = dropped_traffic.clone();
     let mut traffic_rx = traffic_tx.subscribe();
     tauri::async_runtime::spawn(async move {
+        info!(target: "qianlier_runtime", "traffic_event_relay.started");
+        let mut relayed = 0u64;
         loop {
             match traffic_rx.recv().await {
                 Ok(record) => {
@@ -149,6 +179,7 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                         .lock()
                         .await
                         .add_traffic_record(record.clone());
+                    relayed += 1;
                     if let Err(e) = app_handle.emit("traffic-record", record) {
                         tracing::debug!("Emit traffic-record failed (no listeners): {}", e);
                     }
@@ -160,11 +191,17 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
+        info!(
+            target: "qianlier_runtime",
+            records = relayed,
+            "traffic_event_relay.stopped"
+        );
     });
     startup.mark("traffic_relay_spawned");
 
     let breakpoint_app_handle = app.handle().clone();
     tauri::async_runtime::spawn(async move {
+        info!(target: "qianlier_runtime", "breakpoint_event_relay.started");
         loop {
             match breakpoint_rx.recv().await {
                 Ok(hit) => {
@@ -178,12 +215,14 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
+        info!(target: "qianlier_runtime", "breakpoint_event_relay.stopped");
     });
     startup.mark("breakpoint_relay_spawned");
 
     let mut dropped_rx = dropped_traffic.subscribe();
     let dropped_app_handle = app.handle().clone();
     tauri::async_runtime::spawn(async move {
+        info!(target: "qianlier_runtime", "traffic_dropped_relay.started");
         loop {
             match dropped_rx.recv().await {
                 Ok(update) => {
@@ -195,6 +234,7 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
+        info!(target: "qianlier_runtime", "traffic_dropped_relay.stopped");
     });
     startup.mark("dropped_relay_spawned");
 
@@ -202,19 +242,23 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let mut status_rx = status_tx.subscribe();
     let app_handle2 = app.handle().clone();
     tauri::async_runtime::spawn(async move {
+        info!(target: "qianlier_runtime", "service_status_relay.started");
         loop {
             match status_rx.recv().await {
                 Ok(status) => {
-                    app_handle2.emit("service-status-changed", status).ok();
+                    if let Err(error) = app_handle2.emit("service-status-changed", status) {
+                        debug!("Emit service-status-changed failed: {}", error);
+                    }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
+        info!(target: "qianlier_runtime", "service_status_relay.stopped");
     });
     startup.mark("status_relay_spawned");
 
-    info!("Qianlier Tauri app initialized successfully");
+    info!(target: "qianlier_runtime", "app.init.complete");
     startup.mark("init_app_complete");
     Ok(())
 }

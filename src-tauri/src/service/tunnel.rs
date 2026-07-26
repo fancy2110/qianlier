@@ -8,7 +8,7 @@ use std::sync::{Arc, RwLock};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio_rustls::TlsAcceptor;
-use tracing::{error, info};
+use tracing::{debug, error, info, warn};
 
 use tunnel_gateway::{SessionManager, TransparentIngress, TunnelAcceptor};
 
@@ -169,10 +169,23 @@ impl TunnelService {
     pub fn set_bind_policy(&self, bind_policy: BindPolicy) -> anyhow::Result<()> {
         let current = self.state();
         if current != TunnelGatewayState::Idle && current != TunnelGatewayState::Failed {
+            info!(
+                target: "qianlier_tunnel",
+                current_state = current.as_str(),
+                requested_host = %bind_policy.host,
+                requested_port = bind_policy.port,
+                "tunnel.gateway.bind_policy.rejected_active"
+            );
             anyhow::bail!("gateway must be idle before changing bind address");
         }
         bind_policy.validate()?;
         let mut config = self.config.write().unwrap();
+        info!(
+            target: "qianlier_tunnel",
+            host = %bind_policy.host,
+            port = bind_policy.port,
+            "tunnel.gateway.bind_policy.updated"
+        );
         config.bind_policy = bind_policy;
         Ok(())
     }
@@ -183,7 +196,12 @@ impl TunnelService {
         let old = *s;
         *s = new;
         if old != new {
-            info!("Tunnel gateway state: {} → {}", old.as_str(), new.as_str());
+            info!(
+                target: "qianlier_tunnel",
+                previous = old.as_str(),
+                state = new.as_str(),
+                "tunnel.gateway.state_changed"
+            );
         }
     }
 
@@ -200,11 +218,19 @@ impl TunnelService {
         }
 
         self.set_state(TunnelGatewayState::Starting);
+        let started_at = std::time::Instant::now();
         let _ = self.cancel_tx.send(false);
         let config = self.config.read().unwrap().clone();
 
         // Validate bind policy
         if let Err(e) = config.bind_policy.validate() {
+            error!(
+                target: "qianlier_tunnel",
+                host = %config.bind_policy.host,
+                port = config.bind_policy.port,
+                error = %e,
+                "tunnel.gateway.bind_validation_failed"
+            );
             self.set_state(TunnelGatewayState::Failed);
             return Err(e);
         }
@@ -212,6 +238,13 @@ impl TunnelService {
         let bind_addr = match config.bind_policy.to_socket_addr() {
             Ok(a) => a,
             Err(e) => {
+                error!(
+                    target: "qianlier_tunnel",
+                    host = %config.bind_policy.host,
+                    port = config.bind_policy.port,
+                    error = %e,
+                    "tunnel.gateway.bind_address_invalid"
+                );
                 self.set_state(TunnelGatewayState::Failed);
                 return Err(e);
             }
@@ -221,6 +254,11 @@ impl TunnelService {
         let tls_config = match build_tls_config(&config) {
             Ok(cfg) => cfg,
             Err(e) => {
+                error!(
+                    target: "qianlier_tunnel",
+                    error = %e,
+                    "tunnel.gateway.tls_config_failed"
+                );
                 self.set_state(TunnelGatewayState::Failed);
                 return Err(e);
             }
@@ -244,7 +282,18 @@ impl TunnelService {
         // Relay: tunnel records → app broadcast channel
         let traffic_tx = self.traffic_tx.clone();
         tokio::spawn(async move {
+            info!(target: "qianlier_tunnel", "tunnel.gateway.traffic_relay.started");
+            let mut count = 0u64;
             while let Some(record) = tunnel_rx.recv().await {
+                count += 1;
+                debug!(
+                    target: "qianlier_tunnel",
+                    record_id = %record.id,
+                    device_id = ?record.metadata.device_id,
+                    connection_id = ?record.metadata.connection_id,
+                    tunnel_type = ?record.metadata.tunnel_type,
+                    "tunnel.gateway.record.emit"
+                );
                 if traffic_tx
                     .send(TrafficRecord::Proxy(Box::new(record)))
                     .is_err()
@@ -252,6 +301,11 @@ impl TunnelService {
                     break;
                 }
             }
+            info!(
+                target: "qianlier_tunnel",
+                records = count,
+                "tunnel.gateway.traffic_relay.stopped"
+            );
         });
 
         // Cancel mechanism
@@ -268,24 +322,60 @@ impl TunnelService {
                 }
             });
             if let Err(e) = acceptor.serve(cancel_token).await {
-                error!("Tunnel gateway server error: {}", e);
+                error!(
+                    target: "qianlier_tunnel",
+                    error = %e,
+                    "tunnel.gateway.acceptor_failed"
+                );
             }
         });
 
-        info!("Tunnel gateway listening on {}", bind_addr);
+        info!(
+            target: "qianlier_tunnel",
+            address = %bind_addr,
+            elapsed_ms = started_at.elapsed().as_millis(),
+            "tunnel.gateway.started"
+        );
         self.set_state(TunnelGatewayState::Listening);
         Ok(())
+    }
+
+    /// Start the gateway when it is idle or recovering from a failed state.
+    ///
+    /// Returns `true` when this call started a listener and `false` when a
+    /// usable listener/session was already active.
+    pub async fn ensure_started(&self) -> anyhow::Result<bool> {
+        match self.state() {
+            TunnelGatewayState::Idle | TunnelGatewayState::Failed => {
+                self.start().await?;
+                Ok(true)
+            }
+            TunnelGatewayState::Listening
+            | TunnelGatewayState::Pairing
+            | TunnelGatewayState::Connected => Ok(false),
+            TunnelGatewayState::Starting | TunnelGatewayState::Stopping => {
+                anyhow::bail!("gateway is currently {}", self.state().as_str())
+            }
+        }
     }
 
     /// Stop the tunnel gateway.
     pub async fn stop(&self) {
         if self.state() == TunnelGatewayState::Idle {
+            debug!(target: "qianlier_tunnel", "tunnel.gateway.stop.ignored_idle");
             return;
         }
+        let started_at = std::time::Instant::now();
         self.set_state(TunnelGatewayState::Stopping);
-        let _ = self.cancel_tx.send(true);
-        info!("Tunnel gateway stopped");
+        if self.cancel_tx.send(true).is_err() {
+            warn!(target: "qianlier_tunnel", "tunnel.gateway.stop.cancel_channel_closed");
+        }
         self.set_state(TunnelGatewayState::Idle);
+        info!(
+            target: "qianlier_tunnel",
+            elapsed_ms = started_at.elapsed().as_millis(),
+            "tunnel.gateway.stopped"
+        );
     }
 }
 
@@ -294,8 +384,20 @@ impl TunnelService {
 // ---------------------------------------------------------------------------
 
 fn build_tls_config(config: &TunnelConfig) -> anyhow::Result<rustls::ServerConfig> {
+    // Ensure a crypto provider is installed before building TLS config.
+    // This is idempotent — only installs if none is already installed.
+    let _ = rustls::crypto::CryptoProvider::install_default(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    );
+
     match (&config.cert_path, &config.key_path) {
         (Some(cert_path), Some(key_path)) => {
+            info!(
+                target: "qianlier_tunnel",
+                cert_path = %cert_path,
+                key_path = %key_path,
+                "tunnel.gateway.tls_config.load_files"
+            );
             let mut cert_reader = BufReader::new(std::fs::File::open(cert_path)?);
             let certs = rustls_pemfile::certs(&mut cert_reader).collect::<Result<Vec<_>, _>>()?;
             let mut key_reader = BufReader::new(std::fs::File::open(key_path)?);
@@ -308,6 +410,10 @@ fn build_tls_config(config: &TunnelConfig) -> anyhow::Result<rustls::ServerConfi
             Ok(cfg)
         }
         _ => {
+            info!(
+                target: "qianlier_tunnel",
+                "tunnel.gateway.tls_config.generate_self_signed"
+            );
             let cert_key = rcgen::generate_simple_self_signed(vec!["qianlier.local".into()])?;
             let cert_pem_str = cert_key.cert.pem();
             let key_pem_str = cert_key.key_pair.serialize_pem();

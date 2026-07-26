@@ -54,6 +54,11 @@ impl TunnelAcceptor {
                 result = listener.accept() => {
                     match result {
                         Ok((stream, addr)) => {
+                            debug!(
+                                target: "qianlier_tunnel",
+                                peer = %addr,
+                                "tunnel.acceptor.tcp_accept"
+                            );
                             let ingress = self.ingress.clone();
                             let tls = self.tls_acceptor.clone();
                             let sessions = self.session_manager.clone();
@@ -83,10 +88,21 @@ async fn handle_connection(
     ingress: Arc<TransparentIngress>,
     sessions: Arc<SessionManager>,
 ) -> anyhow::Result<()> {
-    debug!("New tunnel connection from {}", peer_addr);
+    let connection_started = std::time::Instant::now();
+    debug!(
+        target: "qianlier_tunnel",
+        peer = %peer_addr,
+        "tunnel.connection.start"
+    );
 
     // ── Step 1: TLS handshake ──
     let tls_stream = tls_acceptor.accept(stream).await?;
+    info!(
+        target: "qianlier_tunnel",
+        peer = %peer_addr,
+        elapsed_ms = connection_started.elapsed().as_millis(),
+        "tunnel.connection.tls_ok"
+    );
     let (mut reader, mut writer) = tokio::io::split(tls_stream);
 
     // ── Step 2: Read initial device claim ──
@@ -113,7 +129,12 @@ async fn handle_connection(
         DeviceId(raw_id)
     };
 
-    info!("Device {} connected from {}", device_id.0, peer_addr);
+    info!(
+        target: "qianlier_tunnel",
+        device_id = %device_id.0,
+        peer = %peer_addr,
+        "tunnel.device.claimed"
+    );
 
     // ── Step 3: Create frame-writer channel ──
     // StreamFrames produced by the ingress are sent through this channel and
@@ -125,18 +146,41 @@ async fn handle_connection(
     // writes them to the TLS write half.
     let mut write_seq: u16 = 0;
     tokio::spawn(async move {
+        debug!(
+            target: "qianlier_tunnel",
+            peer = %peer_addr,
+            "tunnel.frame_writer.started"
+        );
+        let mut frames_written = 0u64;
         while let Some(frame) = frame_rx.recv().await {
             if let Err(e) = write_stream_frame(&mut writer, &frame, &mut write_seq).await {
-                debug!("Frame writer for device {} closed: {}", peer_addr, e);
+                debug!(
+                    target: "qianlier_tunnel",
+                    peer = %peer_addr,
+                    error = %e,
+                    frames_written = frames_written,
+                    "tunnel.frame_writer.closed"
+                );
                 break;
             }
+            frames_written += 1;
         }
-        debug!("Frame writer for device {} ended", peer_addr);
+        debug!(
+            target: "qianlier_tunnel",
+            peer = %peer_addr,
+            frames_written = frames_written,
+            "tunnel.frame_writer.ended"
+        );
     });
 
     // ── Step 4: Device authorization ──
     if !sessions.is_device_authorized(&device_id) {
-        warn!("Unauthorized device {} rejected", device_id.0);
+        warn!(
+            target: "qianlier_tunnel",
+            device_id = %device_id.0,
+            peer = %peer_addr,
+            "tunnel.device.rejected_unauthorized"
+        );
         ingress.unregister_frame_sender(&device_id);
         anyhow::bail!("device not authorized");
     }
@@ -146,9 +190,18 @@ async fn handle_connection(
     session.state = SessionState::Active;
     let session_id = session.session_id.clone();
     sessions.register(session_id.clone(), session);
+    info!(
+        target: "qianlier_tunnel",
+        device_id = %device_id.0,
+        session_id = %session_id,
+        peer = %peer_addr,
+        "tunnel.session.registered"
+    );
 
     // ── Step 6: Frame read loop ──
     let mut seq: u16 = 0;
+    let mut stream_frames = 0u64;
+    let mut control_frames = 0u64;
     loop {
         let result = read_frame(&mut reader).await;
         match result {
@@ -165,6 +218,7 @@ async fn handle_connection(
 
                 match hdr.frame_type {
                     FrameType::Stream => {
+                        stream_frames += 1;
                         let sf = StreamFrame::decode(payload)
                             .ok_or_else(|| anyhow::anyhow!("truncated stream frame"))?;
 
@@ -182,7 +236,11 @@ async fn handle_connection(
                         });
                     }
                     FrameType::Control => {
+                        control_frames += 1;
                         debug!(
+                            target: "qianlier_tunnel",
+                            device_id = %device_id.0,
+                            session_id = %session_id,
                             "Control frame from {}: {} bytes",
                             device_id.0, hdr.payload_length
                         );
@@ -193,11 +251,27 @@ async fn handle_connection(
                 }
             }
             Ok(None) => {
-                debug!("Tunnel connection from {} closed cleanly", device_id.0);
+                info!(
+                    target: "qianlier_tunnel",
+                    device_id = %device_id.0,
+                    session_id = %session_id,
+                    stream_frames = stream_frames,
+                    control_frames = control_frames,
+                    elapsed_ms = connection_started.elapsed().as_millis(),
+                    "tunnel.connection.closed_cleanly"
+                );
                 break;
             }
             Err(e) => {
-                warn!("Tunnel read error from {}: {}", device_id.0, e);
+                warn!(
+                    target: "qianlier_tunnel",
+                    device_id = %device_id.0,
+                    session_id = %session_id,
+                    error = %e,
+                    stream_frames = stream_frames,
+                    control_frames = control_frames,
+                    "tunnel.connection.read_error"
+                );
                 break;
             }
         }
@@ -205,7 +279,13 @@ async fn handle_connection(
 
     sessions.remove(&session_id);
     ingress.unregister_frame_sender(&device_id);
-    info!("Tunnel session {} ended", session_id);
+    info!(
+        target: "qianlier_tunnel",
+        device_id = %device_id.0,
+        session_id = %session_id,
+        elapsed_ms = connection_started.elapsed().as_millis(),
+        "tunnel.session.ended"
+    );
     Ok(())
 }
 
