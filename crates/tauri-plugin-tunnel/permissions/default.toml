@@ -1,3 +1,13 @@
 [default]
 description = "Default permissions for the plugin"
-permissions = ["allow-start", "allow-stop", "allow-status"]
+permissions = [
+  "allow-start",
+  "allow-stop",
+  "allow-status",
+  "allow-network-status",
+  "allow-pair",
+  "allow-connect-to-tunnel",
+  "allow-disconnect",
+  "allow-list-devices",
+  "allow-list-sessions",
+]

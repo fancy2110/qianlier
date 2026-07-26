@@ -2193,10 +2193,46 @@
           "markdownDescription": "Denies the unminimize command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-start`\n- `allow-stop`\n- `allow-status`",
+          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-start`\n- `allow-stop`\n- `allow-status`\n- `allow-network-status`\n- `allow-pair`\n- `allow-connect-to-tunnel`\n- `allow-disconnect`\n- `allow-list-devices`\n- `allow-list-sessions`",
           "type": "string",
           "const": "tunnel:default",
-          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-start`\n- `allow-stop`\n- `allow-status`"
+          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-start`\n- `allow-stop`\n- `allow-status`\n- `allow-network-status`\n- `allow-pair`\n- `allow-connect-to-tunnel`\n- `allow-disconnect`\n- `allow-list-devices`\n- `allow-list-sessions`"
+        },
+        {
+          "description": "Enables the connect_to_tunnel command without any pre-configured scope.",
+          "type": "string",
+          "const": "tunnel:allow-connect-to-tunnel",
+          "markdownDescription": "Enables the connect_to_tunnel command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the disconnect command without any pre-configured scope.",
+          "type": "string",
+          "const": "tunnel:allow-disconnect",
+          "markdownDescription": "Enables the disconnect command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_devices command without any pre-configured scope.",
+          "type": "string",
+          "const": "tunnel:allow-list-devices",
+          "markdownDescription": "Enables the list_devices command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_sessions command without any pre-configured scope.",
+          "type": "string",
+          "const": "tunnel:allow-list-sessions",
+          "markdownDescription": "Enables the list_sessions command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the network_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "tunnel:allow-network-status",
+          "markdownDescription": "Enables the network_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the pair command without any pre-configured scope.",
+          "type": "string",
+          "const": "tunnel:allow-pair",
+          "markdownDescription": "Enables the pair command without any pre-configured scope."
         },
         {
           "description": "Enables the start command without any pre-configured scope.",
@@ -2215,6 +2251,42 @@
           "type": "string",
           "const": "tunnel:allow-stop",
           "markdownDescription": "Enables the stop command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the connect_to_tunnel command without any pre-configured scope.",
+          "type": "string",
+          "const": "tunnel:deny-connect-to-tunnel",
+          "markdownDescription": "Denies the connect_to_tunnel command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the disconnect command without any pre-configured scope.",
+          "type": "string",
+          "const": "tunnel:deny-disconnect",
+          "markdownDescription": "Denies the disconnect command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_devices command without any pre-configured scope.",
+          "type": "string",
+          "const": "tunnel:deny-list-devices",
+          "markdownDescription": "Denies the list_devices command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_sessions command without any pre-configured scope.",
+          "type": "string",
+          "const": "tunnel:deny-list-sessions",
+          "markdownDescription": "Denies the list_sessions command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the network_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "tunnel:deny-network-status",
+          "markdownDescription": "Denies the network_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pair command without any pre-configured scope.",
+          "type": "string",
+          "const": "tunnel:deny-pair",
+          "markdownDescription": "Denies the pair command without any pre-configured scope."
         },
         {
           "description": "Denies the start command without any pre-configured scope.",
