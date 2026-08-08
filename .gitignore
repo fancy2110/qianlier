@@ -26,3 +26,4 @@ node_modules/
 .pnpm-store/
 dist/
 .svelte-kit/
+.worktrees/

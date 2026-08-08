@@ -189,10 +189,7 @@ async fn spawn_tcp_echo_server() -> SocketAddr {
             };
             tokio::spawn(async move {
                 let mut buffer = [0_u8; 1024];
-                loop {
-                    let Ok(bytes_read) = stream.read(&mut buffer).await else {
-                        break;
-                    };
+                while let Ok(bytes_read) = stream.read(&mut buffer).await {
                     if bytes_read == 0 {
                         break;
                     }

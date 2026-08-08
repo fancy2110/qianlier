@@ -1,0 +1,418 @@
+[
+  {
+    "key": "http-json-200",
+    "intent": "plain HTTP JSON response is captured with a decoded text body",
+    "ingress": "http_proxy",
+    "method": "GET",
+    "host": "api.example.com",
+    "path": "/v1/users?page=1",
+    "status": 200,
+    "body": {
+      "kind": "text",
+      "content_type": "application/json",
+      "text": "{\"users\":[{\"id\":1,\"name\":\"Ada\",\"roles\":[\"admin\"]},{\"id\":2,\"name\":\"Linus\",\"roles\":[\"dev\"]}],\"page\":{\"total\":2,\"next\":null}}"
+    },
+    "response_headers": [
+      [
+        "cache-control",
+        "no-store"
+      ]
+    ],
+    "tags": [
+      "fixture",
+      "format-json"
+    ],
+    "tls": false,
+    "duration_ms": 54
+  },
+  {
+    "key": "http-graphql-200",
+    "intent": "GraphQL POST keeps its operation payload for the GraphQL inspector",
+    "ingress": "http_proxy",
+    "method": "POST",
+    "host": "api.example.com",
+    "path": "/graphql",
+    "status": 200,
+    "body": {
+      "kind": "text",
+      "content_type": "application/json",
+      "text": "{\"data\":{\"viewer\":{\"login\":\"qianlier\",\"repositories\":{\"totalCount\":3}}}}"
+    },
+    "response_headers": [],
+    "tags": [
+      "fixture",
+      "format-json",
+      "graphql"
+    ],
+    "tls": false,
+    "duration_ms": 88
+  },
+  {
+    "key": "http-xml-200",
+    "intent": "XML responses keep their MIME type and text body",
+    "ingress": "http_proxy",
+    "method": "GET",
+    "host": "cdn.example.com",
+    "path": "/feed.xml",
+    "status": 200,
+    "body": {
+      "kind": "text",
+      "content_type": "application/xml",
+      "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><catalog><item id=\"1\"><title>Qianlier</title></item></catalog>"
+    },
+    "response_headers": [],
+    "tags": [
+      "fixture",
+      "format-xml"
+    ],
+    "tls": false,
+    "duration_ms": 61
+  },
+  {
+    "key": "http-html-200",
+    "intent": "HTML documents render in the body viewer",
+    "ingress": "http_proxy",
+    "method": "GET",
+    "host": "example.com",
+    "path": "/",
+    "status": 200,
+    "body": {
+      "kind": "text",
+      "content_type": "text/html; charset=utf-8",
+      "text": "<!doctype html><html><head><title>Qianlier</title></head><body><h1>ok</h1></body></html>"
+    },
+    "response_headers": [],
+    "tags": [
+      "fixture",
+      "format-html"
+    ],
+    "tls": false,
+    "duration_ms": 45
+  },
+  {
+    "key": "http-css-200",
+    "intent": "CSS bodies stay pretty-printable text, not binary",
+    "ingress": "http_proxy",
+    "method": "GET",
+    "host": "cdn.example.com",
+    "path": "/assets/app.css",
+    "status": 200,
+    "body": {
+      "kind": "text",
+      "content_type": "text/css",
+      "text": ":root{--accent:#4f8cff}body{margin:0;font-family:system-ui}"
+    },
+    "response_headers": [],
+    "tags": [
+      "fixture",
+      "format-css"
+    ],
+    "tls": false,
+    "duration_ms": 22
+  },
+  {
+    "key": "http-text-200",
+    "intent": "plain text bodies are captured verbatim",
+    "ingress": "http_proxy",
+    "method": "GET",
+    "host": "example.com",
+    "path": "/robots.txt",
+    "status": 200,
+    "body": {
+      "kind": "text",
+      "content_type": "text/plain",
+      "text": "User-agent: *\nDisallow: /private\nAllow: /\n"
+    },
+    "response_headers": [],
+    "tags": [
+      "fixture",
+      "format-text"
+    ],
+    "tls": false,
+    "duration_ms": 18
+  },
+  {
+    "key": "http-png-200",
+    "intent": "binary image bodies survive capture without UTF-8 corruption",
+    "ingress": "http_proxy",
+    "method": "GET",
+    "host": "cdn.example.com",
+    "path": "/logo.png",
+    "status": 200,
+    "body": {
+      "kind": "binary",
+      "content_type": "image/png",
+      "pattern": [
+        137,
+        80,
+        78,
+        71,
+        13,
+        10,
+        26,
+        10
+      ],
+      "size": 512
+    },
+    "response_headers": [],
+    "tags": [
+      "fixture",
+      "format-image"
+    ],
+    "tls": false,
+    "duration_ms": 72
+  },
+  {
+    "key": "http-octet-200",
+    "intent": "octet-stream downloads are recorded as binary",
+    "ingress": "http_proxy",
+    "method": "GET",
+    "host": "cdn.example.com",
+    "path": "/download/blob.bin",
+    "status": 200,
+    "body": {
+      "kind": "binary",
+      "content_type": "application/octet-stream",
+      "pattern": [
+        0,
+        1,
+        2,
+        253,
+        254,
+        255
+      ],
+      "size": 1024
+    },
+    "response_headers": [
+      [
+        "content-disposition",
+        "attachment; filename=blob.bin"
+      ]
+    ],
+    "tags": [
+      "fixture",
+      "format-binary"
+    ],
+    "tls": false,
+    "duration_ms": 130
+  },
+  {
+    "key": "http-empty-204",
+    "intent": "bodyless responses do not fabricate an empty body record",
+    "ingress": "http_proxy",
+    "method": "DELETE",
+    "host": "api.example.com",
+    "path": "/v1/users/2",
+    "status": 204,
+    "body": {
+      "kind": "empty"
+    },
+    "response_headers": [],
+    "tags": [
+      "fixture",
+      "status-2xx"
+    ],
+    "tls": false,
+    "duration_ms": 31
+  },
+  {
+    "key": "http-redirect-302",
+    "intent": "redirects are recorded without following them upstream",
+    "ingress": "http_proxy",
+    "method": "GET",
+    "host": "example.com",
+    "path": "/old-path",
+    "status": 302,
+    "body": {
+      "kind": "empty"
+    },
+    "response_headers": [
+      [
+        "location",
+        "http://example.com/new-path"
+      ]
+    ],
+    "tags": [
+      "fixture",
+      "status-3xx"
+    ],
+    "tls": false,
+    "duration_ms": 27
+  },
+  {
+    "key": "http-notmodified-304",
+    "intent": "conditional requests keep 304 semantics for the cache inspector",
+    "ingress": "http_proxy",
+    "method": "GET",
+    "host": "cdn.example.com",
+    "path": "/assets/app.js",
+    "status": 304,
+    "body": {
+      "kind": "empty"
+    },
+    "response_headers": [
+      [
+        "etag",
+        "\"v3\""
+      ]
+    ],
+    "tags": [
+      "fixture",
+      "status-3xx",
+      "cache-hit"
+    ],
+    "tls": false,
+    "duration_ms": 12
+  },
+  {
+    "key": "http-unauthorized-401",
+    "intent": "auth failures surface the error body for debugging",
+    "ingress": "http_proxy",
+    "method": "GET",
+    "host": "api.example.com",
+    "path": "/v1/me",
+    "status": 401,
+    "body": {
+      "kind": "text",
+      "content_type": "application/json",
+      "text": "{\"error\":\"unauthorized\"}"
+    },
+    "response_headers": [
+      [
+        "www-authenticate",
+        "Bearer"
+      ]
+    ],
+    "tags": [
+      "fixture",
+      "status-4xx"
+    ],
+    "tls": false,
+    "duration_ms": 40
+  },
+  {
+    "key": "http-ratelimited-429",
+    "intent": "rate limiting keeps retry metadata visible",
+    "ingress": "http_proxy",
+    "method": "POST",
+    "host": "api.example.com",
+    "path": "/v1/search",
+    "status": 429,
+    "body": {
+      "kind": "text",
+      "content_type": "application/json",
+      "text": "{\"error\":{\"code\":\"rate_limited\",\"message\":\"too many requests\"}}"
+    },
+    "response_headers": [
+      [
+        "retry-after",
+        "30"
+      ]
+    ],
+    "tags": [
+      "fixture",
+      "status-4xx"
+    ],
+    "tls": false,
+    "duration_ms": 35
+  },
+  {
+    "key": "http-servererror-500",
+    "intent": "upstream failures are recorded as 5xx rather than dropped",
+    "ingress": "http_proxy",
+    "method": "GET",
+    "host": "api.example.com",
+    "path": "/v1/reports",
+    "status": 500,
+    "body": {
+      "kind": "text",
+      "content_type": "text/plain",
+      "text": "internal server error"
+    },
+    "response_headers": [],
+    "tags": [
+      "fixture",
+      "status-5xx"
+    ],
+    "tls": false,
+    "duration_ms": 210
+  },
+  {
+    "key": "connect-passthrough",
+    "intent": "CONNECT relays bytes untouched and records metadata only",
+    "ingress": "connect_passthrough",
+    "method": "CONNECT",
+    "host": "secure.example.com",
+    "path": "/",
+    "status": 200,
+    "body": {
+      "kind": "text",
+      "content_type": "application/octet-stream",
+      "text": "ping-through-connect"
+    },
+    "response_headers": [],
+    "tags": [
+      "fixture",
+      "connect",
+      "passthrough"
+    ],
+    "tls": true,
+    "duration_ms": 65
+  },
+  {
+    "key": "tunnel-http-200",
+    "intent": "tunnel HTTP traffic keeps device attribution and full capture",
+    "ingress": {
+      "tunnel": {
+        "device_id": "device-pixel-8",
+        "device_name": "Pixel 8",
+        "tunnel_type": "lan_direct",
+        "inspection_mode": "http"
+      }
+    },
+    "method": "GET",
+    "host": "mobile-api.example.com",
+    "path": "/v1/feed",
+    "status": 200,
+    "body": {
+      "kind": "text",
+      "content_type": "application/json",
+      "text": "{\"items\":[{\"id\":\"a\"},{\"id\":\"b\"}]}"
+    },
+    "response_headers": [],
+    "tags": [
+      "fixture",
+      "tunnel",
+      "format-json"
+    ],
+    "tls": false,
+    "duration_ms": 96
+  },
+  {
+    "key": "tunnel-tls-passthrough",
+    "intent": "pinned TLS from a device degrades to passthrough metadata, not a fake body",
+    "ingress": {
+      "tunnel": {
+        "device_id": "device-pixel-8",
+        "device_name": "Pixel 8",
+        "tunnel_type": "lan_direct",
+        "inspection_mode": "tls_passthrough"
+      }
+    },
+    "method": "CONNECT",
+    "host": "pinned.example.com",
+    "path": "/",
+    "status": 200,
+    "body": {
+      "kind": "empty"
+    },
+    "response_headers": [],
+    "tags": [
+      "fixture",
+      "tunnel",
+      "passthrough"
+    ],
+    "tls": true,
+    "duration_ms": 58
+  }
+]

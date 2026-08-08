@@ -198,7 +198,7 @@ mod tests {
         hdr.encode(&mut buf);
         assert_eq!(buf.len(), FRAME_HEADER_SIZE);
 
-        let decoded = FrameHeader::decode(&mut buf.freeze().into()).expect("decode");
+        let decoded = FrameHeader::decode(&mut buf.freeze()).expect("decode");
         assert_eq!(decoded.frame_type, FrameType::Stream);
         assert_eq!(decoded.sequence, 42);
         assert_eq!(decoded.payload_length, 1024);

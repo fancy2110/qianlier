@@ -11,6 +11,7 @@ This directory contains current product documentation. Code and tests win when a
 | [Persistence Policy](persistence-policy.md) | session data lifecycle | storage format, retention, or privacy changes |
 | [Settings Capability Matrix](settings-capabilities.md) | settings truthfulness | setting visibility or runtime ownership changes |
 | [HTTPS MITM Design](https-mitm-design.md) | proxy/TLS behavior | CONNECT, certificate, TLS, or body capture changes |
+| [Verification Workflow](verification-workflow.md) | test/fixture strategy | verification tiers, scenario corpus, or fixture generation changes |
 
 ## Operations
 

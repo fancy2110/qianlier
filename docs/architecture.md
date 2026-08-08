@@ -59,8 +59,14 @@ The `tunnel-validator` binary is a development-only gateway that isolates TCP, T
 The Rust workspace contains the active desktop app and its dependency closure:
 `qianlier`, `proxy`, `tunnel-core`, `tunnel-gateway`,
 `tauri-plugin-tunnel`, `paths`, `util`, `collections`, `util_macros`, and
-`perf`. New crates must represent a real ownership boundary and be referenced
-by an active workspace member.
+`perf`. `trafficgen` is a development-only offline traffic driver used by the
+verification loop; it depends on `proxy` and never ships in the app. New crates
+must represent a real ownership boundary and be referenced by an active workspace
+member.
+
+Deterministic traffic fixtures live in `crates/proxy/src/fixtures.rs` and are the
+single source for offline replay, debug UI seeding, and the generated frontend
+mock export. See `verification-workflow.md`.
 
 ## Security Boundary
 

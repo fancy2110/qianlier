@@ -43,4 +43,17 @@ pnpm build
 pnpm check:layout
 ```
 
-Proxy runtime changes also require focused proxy tests and, when a running app is available, `./scripts/verify_proxy.sh 8080 8443`.
+Or run the layered offline suite in one shot:
+
+```bash
+./scripts/verify_all.sh
+```
+
+Proxy runtime changes also require focused proxy tests and offline traffic replay
+via `cargo run -p trafficgen -- verify`; when a running app is available, also run
+`./scripts/verify_proxy.sh 8080 8443`.
+
+Deterministic traffic lives in one place: `crates/proxy/src/fixtures.rs`. Add
+scenarios there, then run `./scripts/verify_fixtures.sh --write` to regenerate the
+frontend export. Never hand-write mock traffic in `mock.rs` or the Svelte stores.
+See `docs/verification-workflow.md`.

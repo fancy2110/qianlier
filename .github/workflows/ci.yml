@@ -49,3 +49,25 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
+
+  fixtures:
+    name: fixture drift gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The frontend consumes a generated copy of the Rust scenario corpus.
+      # Fail the build when the two drift apart.
+      - run: ./scripts/verify_fixtures.sh
+
+  traffic:
+    name: offline traffic replay
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Replays every fixture scenario through a real in-process proxy and
+      # asserts the captured records. Needs no app, device, or network.
+      - run: cargo run -q -p trafficgen -- verify

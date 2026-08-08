@@ -9,6 +9,8 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "check:layout": "node scripts/verify-ui-layout.mjs",
+    "check:fixtures": "./scripts/verify_fixtures.sh",
+    "verify": "./scripts/verify_all.sh",
     "tauri": "tauri"
   },
   "dependencies": {

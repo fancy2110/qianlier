@@ -405,14 +405,15 @@ impl Service {
 mod tests {
     use super::*;
 
-    #[test]
-    fn vpn_connect_reports_unsupported_instead_of_running() {
+    #[tokio::test]
+    async fn vpn_connect_reports_unsupported_instead_of_running() {
         let (traffic_tx, _) = broadcast::channel(4);
         let (status_tx, mut status_rx) = broadcast::channel(4);
         let mut service = Service::new(NetworkMode::Vpn, traffic_tx, status_tx);
 
         let error = service
             .connect(&crate::settings::DaoSettings::default())
+            .await
             .expect_err("VPN capture must not report success without an agent");
 
         assert!(error.to_string().contains("read-only"));

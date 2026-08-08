@@ -11,6 +11,7 @@ members = [
     "crates/util",
     "crates/util_macros",
     "tooling/perf",
+    "tooling/trafficgen",
 ]
 resolver = "2"
 

@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn test_rewrite_action_types() {
-        let actions = vec![
+        let actions = [
             RewriteAction::SetHeader {
                 name: "X-Custom".to_string(),
                 value: "1".to_string(),

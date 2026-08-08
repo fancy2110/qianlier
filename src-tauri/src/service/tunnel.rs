@@ -18,10 +18,11 @@ use crate::model::traffic::TrafficRecord;
 // Gateway lifecycle state
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TunnelGatewayState {
     /// Not started.
+    #[default]
     Idle,
     /// Building TLS config, binding listener.
     Starting,
@@ -35,12 +36,6 @@ pub enum TunnelGatewayState {
     Stopping,
     /// A fatal error occurred. The payload is a human-readable message.
     Failed,
-}
-
-impl Default for TunnelGatewayState {
-    fn default() -> Self {
-        Self::Idle
-    }
 }
 
 impl TunnelGatewayState {
@@ -109,21 +104,11 @@ impl BindPolicy {
 // ---------------------------------------------------------------------------
 
 /// Configuration for the tunnel gateway.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TunnelConfig {
     pub bind_policy: BindPolicy,
     pub cert_path: Option<String>,
     pub key_path: Option<String>,
-}
-
-impl Default for TunnelConfig {
-    fn default() -> Self {
-        Self {
-            bind_policy: BindPolicy::default(),
-            cert_path: None,
-            key_path: None,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------

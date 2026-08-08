@@ -504,7 +504,7 @@ pub enum TunnelType {
 }
 
 /// How tunnel traffic was inspected by the proxy engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InspectionMode {
     /// Plain HTTP — full request/response recorded.
@@ -514,15 +514,10 @@ pub enum InspectionMode {
     /// TLS traffic passed through without decryption.
     TlsPassthrough,
     /// Raw TCP relay (no protocol detection).
+    #[default]
     RawTcp,
     /// UDP/QUIC — unsupported, diagnostic only.
     UdpUnsupported,
-}
-
-impl Default for InspectionMode {
-    fn default() -> Self {
-        Self::RawTcp
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

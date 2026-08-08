@@ -8,6 +8,10 @@ import type {
   TreeHostGroup,
 } from "$lib/types/traffic";
 import { bodyRecordText } from "$lib/utils/bodyContent";
+import {
+  createFixtureRecords,
+  firstFixtureRecordId,
+} from "$lib/fixtures/scenarios";
 import { startupMark, startupNow } from "$lib/utils/startupPerf";
 
 // ─── GraphQL detection helpers ───
@@ -170,183 +174,6 @@ function filterRecords(
   });
 }
 
-// ─── Mock data for dev fallback ───
-function createMockRecords(): TrafficRecord[] {
-  return [
-    {
-      id: "1",
-      type: "Proxy",
-      method: "GET",
-      path: "/json",
-      host: "httpbingo.org",
-      statusCode: 200,
-      tlsEnabled: true,
-      durationMs: 54,
-      responseSize: 118,
-      title: "httpbingo.org",
-      protocol: "HTTPS",
-      sourceType: "proxy",
-    },
-    {
-      id: "2",
-      type: "Proxy",
-      method: "GET",
-      path: "/xml",
-      host: "httpbingo.org",
-      statusCode: 200,
-      tlsEnabled: true,
-      durationMs: 61,
-      responseSize: 134,
-      title: "httpbingo.org",
-      protocol: "HTTPS",
-      sourceType: "proxy",
-    },
-    {
-      id: "3",
-      type: "Proxy",
-      method: "GET",
-      path: "/image/png",
-      host: "httpbingo.org",
-      statusCode: 200,
-      tlsEnabled: true,
-      durationMs: 72,
-      responseSize: 68,
-      title: "httpbingo.org",
-      protocol: "HTTPS",
-      sourceType: "proxy",
-    },
-    {
-      id: "4",
-      type: "Proxy",
-      method: "GET",
-      path: "/robots.txt",
-      host: "httpbingo.org",
-      statusCode: 200,
-      tlsEnabled: true,
-      durationMs: 39,
-      responseSize: 31,
-      title: "httpbingo.org",
-      protocol: "HTTPS",
-      sourceType: "proxy",
-    },
-    {
-      id: "5",
-      type: "Proxy",
-      method: "GET",
-      path: "/bytes/64?seed=42",
-      host: "httpbingo.org",
-      statusCode: 200,
-      tlsEnabled: true,
-      durationMs: 68,
-      responseSize: 64,
-      title: "httpbingo.org",
-      protocol: "HTTPS",
-      sourceType: "proxy",
-    },
-    {
-      id: "6",
-      type: "Proxy",
-      method: "GET",
-      path: "/styles/app.css",
-      host: "static.example.com",
-      statusCode: 200,
-      tlsEnabled: true,
-      durationMs: 28,
-      responseSize: 158,
-      title: "static.example.com",
-      protocol: "HTTPS",
-      sourceType: "proxy",
-    },
-    {
-      id: "7",
-      type: "Proxy",
-      method: "GET",
-      path: "/v2/admin/users",
-      host: "api.example.com",
-      statusCode: 401,
-      tlsEnabled: true,
-      durationMs: 8,
-      responseSize: 600,
-      title: "api.example.com",
-      protocol: "HTTPS",
-      sourceType: "proxy",
-    },
-    {
-      id: "8",
-      type: "Proxy",
-      method: "GET",
-      path: "/v2/health",
-      host: "api.example.com",
-      statusCode: 500,
-      tlsEnabled: false,
-      durationMs: 5000,
-      responseSize: 500,
-      title: "api.example.com",
-      protocol: "HTTP",
-      sourceType: "proxy",
-    },
-    {
-      id: "9",
-      type: "Proxy",
-      method: "POST",
-      path: "/graphql",
-      host: "api.example.com",
-      statusCode: 200,
-      tlsEnabled: true,
-      durationMs: 67,
-      responseSize: 3200,
-      title: "api.example.com",
-      protocol: "HTTPS",
-      sourceType: "proxy",
-      graphqlOperation: "Query: getUsers",
-    },
-    {
-      id: "10",
-      type: "Proxy",
-      method: "DELETE",
-      path: "/v2/sessions/abc123",
-      host: "api.example.com",
-      statusCode: 204,
-      tlsEnabled: true,
-      durationMs: 34,
-      responseSize: 0,
-      title: "api.example.com",
-      protocol: "HTTPS",
-      sourceType: "proxy",
-    },
-    {
-      id: "11",
-      type: "Proxy",
-      method: "POST",
-      path: "/graphql",
-      host: "api.example.com",
-      statusCode: 200,
-      tlsEnabled: true,
-      durationMs: 45,
-      responseSize: 1800,
-      title: "api.example.com",
-      protocol: "HTTPS",
-      sourceType: "proxy",
-      graphqlOperation: "Mutation: updateUser",
-    },
-    {
-      id: "12",
-      type: "Proxy",
-      method: "POST",
-      path: "/graphql",
-      host: "api.example.com",
-      statusCode: 200,
-      tlsEnabled: true,
-      durationMs: 120,
-      responseSize: 5600,
-      title: "api.example.com",
-      protocol: "HTTPS",
-      sourceType: "proxy",
-      graphqlOperation: "Query: getUsers",
-    },
-  ];
-}
-
 function mapRecords(raws: any[]): TrafficRecord[] {
   return raws.map((r: any) => {
     if ((r.type === "proxy" || r.type === "Proxy") && !r.request) {
@@ -415,12 +242,12 @@ function mapRecords(raws: any[]): TrafficRecord[] {
   });
 }
 
-const initialRecords = createMockRecords();
+const initialRecords = createFixtureRecords();
 
 export const trafficStore = createStore<TrafficStore>((set, get) => ({
   records: initialRecords,
   filteredRecords: initialRecords,
-  selectedId: "1",
+  selectedId: firstFixtureRecordId,
   diffIds: null,
   filter: {},
   viewMode: "tree",
@@ -475,7 +302,7 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
       );
     } catch (e) {
       console.warn("Failed to load records from backend, using mock data:", e);
-      const records = createMockRecords();
+      const records = createFixtureRecords();
       const filteredRecords = filterRecords(records, get().filter);
       set({ records, filteredRecords, treeData: buildTree(filteredRecords) });
       startupMark("traffic_load_records_fallback_complete", loadStart);
@@ -483,13 +310,13 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
   },
 
   loadMockData: () => {
-    const records = createMockRecords();
+    const records = createFixtureRecords();
     const filteredRecords = filterRecords(records, get().filter);
     set({
       records,
       filteredRecords,
       treeData: buildTree(filteredRecords),
-      selectedId: "1",
+      selectedId: firstFixtureRecordId,
     });
   },
 
