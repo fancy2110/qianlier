@@ -21,8 +21,8 @@ edition = "2024"
 authors = ["Fancy2110"]
 license = "MIT"
 readme = "./README.md"
-homepage = "https://github.com/fancy2110/"
-repository = "git@codeup.aliyun.com:61deb6da7f5aa2b43a098cd1/proxy/qianlier.git"
+homepage = "https://github.com/fancy2110/qianlier"
+repository = "https://github.com/fancy2110/qianlier"
 
 [workspace.dependencies]
 # Internal crates
