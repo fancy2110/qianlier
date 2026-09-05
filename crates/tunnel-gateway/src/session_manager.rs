@@ -2,12 +2,21 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
+
+/// How many failed pairing confirmations are tolerated within
+/// [`PAIRING_ATTEMPT_WINDOW`] before further attempts are rejected. Pairing
+/// codes are six decimal digits, so unthrottled guessing makes brute force
+/// feasible inside the 120-second pairing window.
+const PAIRING_MAX_FAILED_ATTEMPTS: usize = 20;
+const PAIRING_ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
 use tracing::{debug, info, warn};
 
 use rand::Rng;
 
 use tunnel_core::session::{ReconnectToken, SessionId, TunnelSession};
 use tunnel_core::types::DeviceId;
+
+use crate::sync;
 
 // ---------------------------------------------------------------------------
 // Device persistence file
@@ -85,6 +94,8 @@ pub struct SessionManager {
     reconnect_tokens: RwLock<HashMap<String, ReconnectToken>>,
     /// Time-limited pairing sessions keyed by pairing code.
     pairing_sessions: RwLock<HashMap<String, PairingSession>>,
+    /// Recent failed pairing confirmations, used to throttle code guessing.
+    pairing_failures: RwLock<Vec<Instant>>,
     data_dir: Option<PathBuf>,
 }
 
@@ -100,6 +111,7 @@ impl SessionManager {
             sessions: RwLock::new(HashMap::new()),
             reconnect_tokens: RwLock::new(HashMap::new()),
             pairing_sessions: RwLock::new(HashMap::new()),
+            pairing_failures: RwLock::new(Vec::new()),
             data_dir: Some(data_dir.clone()),
         };
         mgr.load_from_disk(&data_dir);
@@ -110,7 +122,7 @@ impl SessionManager {
 
     /// Check if a device is authorized to connect.
     pub fn is_device_authorized(&self, device_id: &DeviceId) -> bool {
-        self.authorized.read().unwrap().contains_key(&device_id.0)
+        sync::read(&self.authorized, "authorized_devices").contains_key(&device_id.0)
     }
 
     /// Add an authorized device.
@@ -118,7 +130,7 @@ impl SessionManager {
         let device_id_for_log = device_id.0.clone();
         let name_for_log = name.clone();
         {
-            let mut auth = self.authorized.write().unwrap();
+            let mut auth = sync::write(&self.authorized, "authorized_devices");
             let now = chrono::Utc::now();
             auth.insert(
                 device_id.0.clone(),
@@ -157,7 +169,7 @@ impl SessionManager {
             last_seen: now,
         };
         {
-            let mut auth = self.authorized.write().unwrap();
+            let mut auth = sync::write(&self.authorized, "authorized_devices");
             auth.insert(info.device_id.0.clone(), info.clone());
         }
         self.save_to_disk();
@@ -174,14 +186,14 @@ impl SessionManager {
     /// Revoke a device authorization.
     pub fn revoke_device(&self, device_id: &DeviceId) {
         let removed = {
-            let mut auth = self.authorized.write().unwrap();
+            let mut auth = sync::write(&self.authorized, "authorized_devices");
             auth.remove(&device_id.0).is_some()
         };
         if removed {
-            let mut sessions = self.sessions.write().unwrap();
+            let mut sessions = sync::write(&self.sessions, "tunnel_sessions");
             sessions.retain(|_, s| s.device_id != device_id.0);
             drop(sessions);
-            let mut tokens = self.reconnect_tokens.write().unwrap();
+            let mut tokens = sync::write(&self.reconnect_tokens, "reconnect_tokens");
             tokens.retain(|_, t| t.device_id != device_id.0);
             drop(tokens);
             self.save_to_disk();
@@ -195,19 +207,22 @@ impl SessionManager {
 
     /// List authorized devices.
     pub fn authorized_devices(&self) -> Vec<DeviceInfo> {
-        self.authorized.read().unwrap().values().cloned().collect()
+        sync::read(&self.authorized, "authorized_devices")
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// Get device info by ID.
     pub fn device_info(&self, device_id: &DeviceId) -> Option<DeviceInfo> {
-        self.authorized.read().unwrap().get(&device_id.0).cloned()
+        sync::read(&self.authorized, "authorized_devices")
+            .get(&device_id.0)
+            .cloned()
     }
 
     /// Get the Noise public key for a device.
     pub fn device_public_key(&self, device_id: &DeviceId) -> Option<Vec<u8>> {
-        self.authorized
-            .read()
-            .unwrap()
+        sync::read(&self.authorized, "authorized_devices")
             .get(&device_id.0)
             .and_then(|d| d.public_key_hex.as_ref())
             .and_then(|hex| hex::decode(hex).ok())
@@ -218,10 +233,7 @@ impl SessionManager {
     /// Register an active session.
     pub fn register(&self, session_id: SessionId, session: TunnelSession) {
         let device_id = session.device_id.clone();
-        self.sessions
-            .write()
-            .unwrap()
-            .insert(session_id.to_string(), session);
+        sync::write(&self.sessions, "tunnel_sessions").insert(session_id.to_string(), session);
         info!(
             target: "qianlier_tunnel",
             session_id = %session_id,
@@ -232,11 +244,8 @@ impl SessionManager {
 
     /// Remove a session.
     pub fn remove(&self, session_id: &SessionId) {
-        let removed = self
-            .sessions
-            .write()
-            .unwrap()
-            .remove(&session_id.to_string());
+        let removed =
+            sync::write(&self.sessions, "tunnel_sessions").remove(&session_id.to_string());
         if let Some(session) = removed {
             info!(
                 target: "qianlier_tunnel",
@@ -249,11 +258,8 @@ impl SessionManager {
 
     /// Update last-activity timestamp.
     pub fn touch(&self, session_id: &SessionId) {
-        if let Some(s) = self
-            .sessions
-            .write()
-            .unwrap()
-            .get_mut(&session_id.to_string())
+        if let Some(s) =
+            sync::write(&self.sessions, "tunnel_sessions").get_mut(&session_id.to_string())
         {
             s.touch();
         }
@@ -261,7 +267,7 @@ impl SessionManager {
 
     /// Find a session by reconnect token.
     pub fn find_by_reconnect_token(&self, token: &ReconnectToken) -> Option<TunnelSession> {
-        let sessions = self.sessions.read().unwrap();
+        let sessions = sync::read(&self.sessions, "tunnel_sessions");
         sessions.get(&token.session_id.0).cloned()
     }
 
@@ -271,10 +277,7 @@ impl SessionManager {
     pub fn store_reconnect_token(&self, token: ReconnectToken) {
         let session_id = token.session_id.clone();
         let device_id = token.device_id.clone();
-        self.reconnect_tokens
-            .write()
-            .unwrap()
-            .insert(session_id.0.clone(), token);
+        sync::write(&self.reconnect_tokens, "reconnect_tokens").insert(session_id.0.clone(), token);
         debug!(
             target: "qianlier_tunnel",
             session_id = %session_id,
@@ -285,7 +288,7 @@ impl SessionManager {
 
     /// Verify and consume a reconnect token.
     pub fn verify_reconnect_token(&self, session_id: &SessionId, secret: &[u8]) -> bool {
-        let mut tokens = self.reconnect_tokens.write().unwrap();
+        let mut tokens = sync::write(&self.reconnect_tokens, "reconnect_tokens");
         if let Some(token) = tokens.get(&session_id.0) {
             if token.is_valid() && token.verify_secret(secret) {
                 tokens.remove(&session_id.0);
@@ -307,9 +310,7 @@ impl SessionManager {
 
     /// List active session summaries.
     pub fn active_sessions(&self) -> Vec<SessionInfo> {
-        self.sessions
-            .read()
-            .unwrap()
+        sync::read(&self.sessions, "tunnel_sessions")
             .values()
             .map(|s| SessionInfo {
                 session_id: s.session_id.clone(),
@@ -335,10 +336,7 @@ impl SessionManager {
             expires_at: Instant::now() + Duration::from_secs(120),
             device_name: None,
         };
-        self.pairing_sessions
-            .write()
-            .unwrap()
-            .insert(code, session.clone());
+        sync::write(&self.pairing_sessions, "pairing_sessions").insert(code, session.clone());
         info!(
             target: "qianlier_tunnel",
             expires_in_secs = 120,
@@ -356,8 +354,26 @@ impl SessionManager {
         device_name: String,
         public_key_hex: Option<String>,
     ) -> anyhow::Result<DeviceInfo> {
-        let mut pairings = self.pairing_sessions.write().unwrap();
+        // Brute-force gate: prune timestamps outside the window and reject
+        // while too many failed attempts remain.
+        {
+            let now = Instant::now();
+            let mut failures = sync::write(&self.pairing_failures, "pairing_failures");
+            failures.retain(|t| now.duration_since(*t) < PAIRING_ATTEMPT_WINDOW);
+            if failures.len() >= PAIRING_MAX_FAILED_ATTEMPTS {
+                warn!(
+                    target: "qianlier_tunnel",
+                    device_id = %device_id.0,
+                    recent_failures = failures.len(),
+                    "tunnel.pairing.rate_limited"
+                );
+                anyhow::bail!("Too many pairing attempts; wait a moment and retry");
+            }
+        }
+
+        let mut pairings = sync::write(&self.pairing_sessions, "pairing_sessions");
         let session = pairings.get(code).ok_or_else(|| {
+            self.record_pairing_failure();
             warn!(
                 target: "qianlier_tunnel",
                 device_id = %device_id.0,
@@ -367,6 +383,7 @@ impl SessionManager {
         })?;
         if Instant::now() > session.expires_at {
             pairings.remove(code);
+            self.record_pairing_failure();
             warn!(
                 target: "qianlier_tunnel",
                 device_id = %device_id.0,
@@ -400,12 +417,21 @@ impl SessionManager {
         Ok(info)
     }
 
+    /// Record one failed pairing attempt for rate limiting.
+    fn record_pairing_failure(&self) {
+        let mut failures = sync::write(&self.pairing_failures, "pairing_failures");
+        failures.push(Instant::now());
+        // Keep the buffer bounded; old entries are pruned on the next confirm.
+        if failures.len() > PAIRING_MAX_FAILED_ATTEMPTS * 4 {
+            let drain_to = failures.len() - PAIRING_MAX_FAILED_ATTEMPTS * 2;
+            failures.drain(..drain_to);
+        }
+    }
+
     /// List currently active (non-expired) pairing sessions.
     pub fn active_pairings(&self) -> Vec<PairingSession> {
         self.expire_stale_pairings();
-        self.pairing_sessions
-            .read()
-            .unwrap()
+        sync::read(&self.pairing_sessions, "pairing_sessions")
             .values()
             .cloned()
             .collect()
@@ -414,7 +440,7 @@ impl SessionManager {
     /// Expire stale pairing sessions. Called periodically or before listing.
     pub fn expire_stale_pairings(&self) {
         let now = Instant::now();
-        let mut pairings = self.pairing_sessions.write().unwrap();
+        let mut pairings = sync::write(&self.pairing_sessions, "pairing_sessions");
         let before = pairings.len();
         pairings.retain(|_, s| now <= s.expires_at);
         let expired = before.saturating_sub(pairings.len());
@@ -442,7 +468,7 @@ impl SessionManager {
         match std::fs::read_to_string(&path) {
             Ok(json) => match serde_json::from_str::<Vec<PersistedDeviceEntry>>(&json) {
                 Ok(entries) => {
-                    let mut auth = self.authorized.write().unwrap();
+                    let mut auth = sync::write(&self.authorized, "authorized_devices");
                     for e in entries {
                         let paired_at = chrono::DateTime::parse_from_rfc3339(&e.paired_at)
                             .map(|d| d.with_timezone(&chrono::Utc))
@@ -490,10 +516,7 @@ impl SessionManager {
             None => return,
         };
         let path = self.devices_path(&data_dir);
-        let entries: Vec<PersistedDeviceEntry> = self
-            .authorized
-            .read()
-            .unwrap()
+        let entries: Vec<PersistedDeviceEntry> = sync::read(&self.authorized, "authorized_devices")
             .values()
             .map(|d| PersistedDeviceEntry {
                 device_id: d.device_id.0.clone(),
@@ -538,6 +561,7 @@ impl Default for SessionManager {
             sessions: RwLock::new(HashMap::new()),
             reconnect_tokens: RwLock::new(HashMap::new()),
             pairing_sessions: RwLock::new(HashMap::new()),
+            pairing_failures: RwLock::new(Vec::new()),
             data_dir: None,
         }
     }
@@ -682,5 +706,26 @@ mod tests {
         mgr.start_pairing();
         let result = mgr.confirm_pairing("999999", DeviceId("x".into()), "x".into(), None);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn pairing_brute_force_is_rate_limited() {
+        let mgr = SessionManager::new();
+        mgr.start_pairing();
+        // Burn attempts on malformed (7-digit) codes that can never match a
+        // real 6-digit code, so the test never depends on the random draw.
+        for _ in 0..PAIRING_MAX_FAILED_ATTEMPTS {
+            let r = mgr.confirm_pairing("0000000", DeviceId("x".into()), "x".into(), None);
+            assert!(r.is_err());
+        }
+        // Even a plausibly valid attempt is now rejected by the throttle.
+        let throttled = mgr.confirm_pairing("123456", DeviceId("y".into()), "y".into(), None);
+        assert!(throttled.is_err());
+        assert!(
+            throttled
+                .unwrap_err()
+                .to_string()
+                .contains("Too many pairing attempts")
+        );
     }
 }

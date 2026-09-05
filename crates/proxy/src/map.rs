@@ -1,3 +1,5 @@
+use crate::rewrite::pattern_matches;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::persistence;
@@ -25,7 +27,7 @@ impl MapLocalRule {
     }
 
     pub fn matches(&self, url: &str) -> bool {
-        self.enabled && (self.url_pattern.is_empty() || url.contains(&self.url_pattern))
+        self.enabled && pattern_matches(&self.url_pattern, url)
     }
 }
 
@@ -50,7 +52,7 @@ impl MapRemoteRule {
     }
 
     pub fn matches(&self, url: &str) -> bool {
-        self.enabled && (self.url_pattern.is_empty() || url.contains(&self.url_pattern))
+        self.enabled && pattern_matches(&self.url_pattern, url)
     }
 }
 

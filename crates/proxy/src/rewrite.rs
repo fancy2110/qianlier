@@ -1,8 +1,51 @@
+use regex::Regex;
 use http::uri::Uri;
 use http::{HeaderMap, HeaderValue, StatusCode};
 use serde::{Deserialize, Serialize};
 
 use crate::persistence;
+
+/// Pattern matching utilities supporting wildcards and exact matching.
+/// 
+/// Matching rules:
+/// - `*foo` → matches URLs ending with "foo"
+/// - `foo*` → matches URLs starting with "foo"
+/// - `*foo*` → matches URLs containing "foo" (same as just "foo")
+/// - `^https?://example.com$` → exact regex match
+/// - default: substring contains (backward compatible)
+pub fn pattern_matches(pattern: &str, url: &str) -> bool {
+    if pattern.is_empty() {
+        return true;
+    }
+    
+    // Check for exact match with regex (pattern starts with ^ and ends with $)
+    if pattern.starts_with('^') && pattern.ends_with('$') {
+        if let Ok(re) = Regex::new(pattern) {
+            return re.is_match(url);
+        }
+        // Fallback to literal matching if regex compilation fails
+        return *url == pattern[1..pattern.len() - 1];
+    }
+    
+    // Check for wildcard patterns
+    if pattern.starts_with('*') && pattern.ends_with('*') {
+        let middle = &pattern[1..pattern.len() - 1];
+        return url.contains(middle);
+    }
+    
+    if pattern.starts_with('*') {
+        let suffix = &pattern[1..];
+        return url.ends_with(suffix);
+    }
+    
+    if pattern.ends_with('*') {
+        let prefix = &pattern[0..pattern.len() - 1];
+        return url.starts_with(prefix);
+    }
+    
+    // Default: substring contains (backward compatible)
+    return url.contains(pattern);
+}
 
 const REWRITE_RULES_FILE: &str = "rewrite_rules.json";
 
@@ -40,7 +83,7 @@ impl RewriteRule {
         if self.url_pattern.is_empty() {
             return true;
         }
-        url.contains(&self.url_pattern)
+        pattern_matches(&self.url_pattern, url)
     }
 }
 

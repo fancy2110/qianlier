@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+
+use crate::sync;
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
@@ -57,50 +59,35 @@ struct StreamRegistry {
 
 impl StreamRegistry {
     fn mark_local_fin(&self, device_id: &DeviceId, stream_id: u16) {
-        self.half_closed_local
-            .lock()
-            .unwrap()
+        sync::lock(&self.half_closed_local, "half_closed_local")
             .insert((device_id.0.clone(), stream_id), true);
     }
 
     fn mark_remote_fin(&self, device_id: &DeviceId, stream_id: u16) {
-        self.half_closed_remote
-            .lock()
-            .unwrap()
+        sync::lock(&self.half_closed_remote, "half_closed_remote")
             .insert((device_id.0.clone(), stream_id), true);
     }
 
     fn is_fully_closed(&self, device_id: &DeviceId, stream_id: u16) -> bool {
         let key = (device_id.0.clone(), stream_id);
-        *self
-            .half_closed_local
-            .lock()
-            .unwrap()
+        *sync::lock(&self.half_closed_local, "half_closed_local")
             .get(&key)
             .unwrap_or(&false)
-            && *self
-                .half_closed_remote
-                .lock()
-                .unwrap()
+            && *sync::lock(&self.half_closed_remote, "half_closed_remote")
                 .get(&key)
                 .unwrap_or(&false)
     }
 
     fn remove(&self, device_id: &DeviceId, stream_id: u16) {
         let key = (device_id.0.clone(), stream_id);
-        self.half_closed_local.lock().unwrap().remove(&key);
-        self.half_closed_remote.lock().unwrap().remove(&key);
+        sync::lock(&self.half_closed_local, "half_closed_local").remove(&key);
+        sync::lock(&self.half_closed_remote, "half_closed_remote").remove(&key);
     }
 
     /// Remove all streams for a device (on disconnect).
     fn remove_all(&self, device_id: &DeviceId) {
-        self.half_closed_local
-            .lock()
-            .unwrap()
-            .retain(|k, _| k.0 != device_id.0);
-        self.half_closed_remote
-            .lock()
-            .unwrap()
+        sync::lock(&self.half_closed_local, "half_closed_local").retain(|k, _| k.0 != device_id.0);
+        sync::lock(&self.half_closed_remote, "half_closed_remote")
             .retain(|k, _| k.0 != device_id.0);
     }
 }
@@ -120,17 +107,14 @@ struct ActiveConnections {
 
 impl ActiveConnections {
     fn insert(&self, device_id: &DeviceId, stream_id: u16, write_half: TcpWriteHalf) {
-        self.conns.lock().unwrap().insert(
+        sync::lock(&self.conns, "active_conns").insert(
             (device_id.0.clone(), stream_id),
             Arc::new(tokio::sync::Mutex::new(Some(write_half))),
         );
     }
 
     fn remove(&self, device_id: &DeviceId, stream_id: u16) {
-        self.conns
-            .lock()
-            .unwrap()
-            .remove(&(device_id.0.clone(), stream_id));
+        sync::lock(&self.conns, "active_conns").remove(&(device_id.0.clone(), stream_id));
     }
 
     fn get(
@@ -138,16 +122,14 @@ impl ActiveConnections {
         device_id: &DeviceId,
         stream_id: u16,
     ) -> Option<Arc<tokio::sync::Mutex<Option<TcpWriteHalf>>>> {
-        self.conns
-            .lock()
-            .unwrap()
+        sync::lock(&self.conns, "active_conns")
             .get(&(device_id.0.clone(), stream_id))
             .cloned()
     }
 
     /// Remove all connections for a device (on disconnect).
     fn remove_all(&self, device_id: &DeviceId) {
-        self.conns.lock().unwrap().retain(|k, _| k.0 != device_id.0);
+        sync::lock(&self.conns, "active_conns").retain(|k, _| k.0 != device_id.0);
     }
 }
 
@@ -200,10 +182,7 @@ impl TransparentIngress {
         device_id: &DeviceId,
         sender: mpsc::UnboundedSender<StreamFrame>,
     ) {
-        self.frame_senders
-            .lock()
-            .unwrap()
-            .insert(device_id.0.clone(), sender);
+        sync::lock(&self.frame_senders, "frame_senders").insert(device_id.0.clone(), sender);
         debug!(
             target: "qianlier_tunnel",
             device_id = %device_id.0,
@@ -213,11 +192,11 @@ impl TransparentIngress {
 
     /// Remove the frame sender when the device disconnects.
     pub fn unregister_frame_sender(&self, device_id: &DeviceId) {
-        self.frame_senders.lock().unwrap().remove(&device_id.0);
+        sync::lock(&self.frame_senders, "frame_senders").remove(&device_id.0);
         // Clean up all streams and connections for this device
         self.streams.remove_all(device_id);
         self.active_conns.remove_all(device_id);
-        self.stream_count.lock().unwrap().remove(&device_id.0);
+        sync::lock(&self.stream_count, "stream_count").remove(&device_id.0);
         debug!(
             target: "qianlier_tunnel",
             device_id = %device_id.0,
@@ -232,7 +211,7 @@ impl TransparentIngress {
         device_id: &DeviceId,
         frame: StreamFrame,
     ) {
-        let guard = senders.lock().unwrap();
+        let guard = sync::lock(senders, "frame_senders");
         if let Some(sender) = guard.get(&device_id.0) {
             if sender.send(frame).is_err() {
                 debug!(
@@ -259,7 +238,7 @@ impl TransparentIngress {
     // ── Per-device stream count ──
 
     fn register_stream(&self, device_id: &DeviceId) -> bool {
-        let mut counts = self.stream_count.lock().unwrap();
+        let mut counts = sync::lock(&self.stream_count, "stream_count");
         let current = counts.entry(device_id.0.clone()).or_insert(0);
         if *current >= MAX_STREAMS_PER_DEVICE {
             warn!(
@@ -282,7 +261,7 @@ impl TransparentIngress {
     }
 
     fn unregister_stream(&self, device_id: &DeviceId) {
-        let mut counts = self.stream_count.lock().unwrap();
+        let mut counts = sync::lock(&self.stream_count, "stream_count");
         if let Some(c) = counts.get_mut(&device_id.0) {
             *c = c.saturating_sub(1);
             debug!(
@@ -685,9 +664,7 @@ impl TransparentIngress {
                         if streams.is_fully_closed(&dev_clone, stream_id) {
                             streams.remove(&dev_clone, stream_id);
                             active_conns.remove(&dev_clone, stream_id);
-                            stream_count
-                                .lock()
-                                .unwrap()
+                            sync::lock(&stream_count, "stream_count")
                                 .entry(dev_id_str.clone())
                                 .and_modify(|c| *c = c.saturating_sub(1));
                         }
@@ -722,9 +699,7 @@ impl TransparentIngress {
                         TransparentIngress::try_send_frame(&frame_senders, &dev_clone, rst);
                         active_conns.remove(&dev_clone, stream_id);
                         streams.remove(&dev_clone, stream_id);
-                        stream_count
-                            .lock()
-                            .unwrap()
+                        sync::lock(&stream_count, "stream_count")
                             .entry(dev_id_str.clone())
                             .and_modify(|c| *c = c.saturating_sub(1));
                         break;
@@ -746,9 +721,7 @@ impl TransparentIngress {
                         TransparentIngress::try_send_frame(&frame_senders, &dev_clone, rst);
                         active_conns.remove(&dev_clone, stream_id);
                         streams.remove(&dev_clone, stream_id);
-                        stream_count
-                            .lock()
-                            .unwrap()
+                        sync::lock(&stream_count, "stream_count")
                             .entry(dev_id_str.clone())
                             .and_modify(|c| *c = c.saturating_sub(1));
                         break;

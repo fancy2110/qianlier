@@ -1,6 +1,6 @@
 # Qianlier Agent Rules
 
-Qianlier is a macOS-first Tauri 2 traffic inspector. The active product is `src/` + `src-tauri/`; `app/qianlier/` is outside the workspace and must not be used as an implementation source.
+Qianlier is a macOS-first Tauri 2 traffic inspector. The active product is `src/` + `src-tauri/`. A pre-migration legacy `app/` tree was removed from the repository; do not reintroduce or depend on it.
 
 ## Source Of Truth
 
@@ -9,22 +9,25 @@ Qianlier is a macOS-first Tauri 2 traffic inspector. The active product is `src/
 3. Normative documents indexed by `docs/README.md`
 4. `design-preview.html` for visual intent only
 
-Do not treat dated plans, screenshots, or the legacy `app/` tree as current architecture.
+Do not treat dated plans or screenshots as current architecture.
 
 ## Boundaries
 
 - `src/`: Svelte 5 UI, Zustand vanilla stores, TypeScript IPC mirrors.
 - `src-tauri/`: Tauri commands, application state, service orchestration, native integrations.
 - `crates/proxy/`: reusable HTTP/HTTPS proxy engine with no Tauri dependency.
-- `crates/{paths,util,collections,util_macros}` and `tooling/perf`: shared support for active workspace members.
+- `crates/{util,collections,util_macros}` and `tooling/perf`: shared support for active workspace members. Per-user filesystem locations are resolved by `crate::settings::config_dir()` in `src-tauri` (`dirs::config_dir()/qianlier`).
 
 Keep IPC commands thin. Put application lifecycle behavior in `src-tauri/src/service`, traffic DTO/session behavior in `src-tauri/src/model`, and protocol behavior in `crates/proxy`.
 
 ## General Rules
 
-- Preserve unrelated worktree changes. Do not edit `app/qianlier/` unless the user explicitly requests migration cleanup there.
+- Preserve unrelated worktree changes.
 - Avoid `unwrap()`, `expect()`, `unsafe`, and silently discarded fallible results in production Rust.
-- Keep Rust and TypeScript IPC types synchronized in the same change.
+- Keep Rust and TypeScript IPC types synchronized in the same change. New
+  command/event DTOs derive `ts_rs::TS` into `src/lib/types/generated/` (see
+  `docs/ipc-protocol.md` → TypeScript bindings); hand-write only the front-end
+  aliases that consume them. Drift is gated by `scripts/verify_ts_bindings.sh`.
 - Use store actions instead of component-level `setState()`.
 - Delete obsolete code instead of retaining commented implementations or compatibility shims without an active caller.
 - Update the owning normative document when an architecture, IPC, persistence, or security contract changes.
@@ -57,3 +60,19 @@ Deterministic traffic lives in one place: `crates/proxy/src/fixtures.rs`. Add
 scenarios there, then run `./scripts/verify_fixtures.sh --write` to regenerate the
 frontend export. Never hand-write mock traffic in `mock.rs` or the Svelte stores.
 See `docs/verification-workflow.md`.
+
+## Task Routing
+
+| Task area | Owning code | Fastest verification |
+|---|---|---|
+| Proxy protocol (CONNECT, TLS, rewrite, map, breakpoint) | `crates/proxy/` | `cargo test -p proxy`; fixtures + `cargo run -p trafficgen -- verify` |
+| Deterministic mock scenario | `crates/proxy/src/fixtures.rs` | `./scripts/verify_fixtures.sh --write` |
+| Tunnel gateway / pairing / relay | `crates/tunnel-gateway/`, `crates/tunnel-core/` | `cargo test -p tunnel-gateway -p tunnel-core`; `./scripts/verify_tunnel.sh` (needs app) |
+| Android tunnel | `crates/tauri-plugin-tunnel/` | `./scripts/verify_android_tunnel.sh` (needs device) |
+| Tauri commands / services / persistence | `src-tauri/src/` | `cargo test -p qianlier` |
+| Svelte UI / stores | `src/` | `pnpm check`, `pnpm test` (vitest), `pnpm check:layout`; screenshot at desktop + narrow width |
+| All of the above offline | — | `./scripts/verify_all.sh` |
+
+Frontend store pure logic has unit tests under `src/lib/**/*.test.ts` (vitest,
+`pnpm test`); the store modules import Tauri APIs at module scope, so export pure
+helpers rather than importing the live store in tests.

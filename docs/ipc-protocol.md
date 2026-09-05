@@ -24,6 +24,23 @@ pairing can be fully automatic.
 - Commands may call `Service`, `TrafficStore`, or `DaoSettings`; business behavior belongs in those modules.
 - Frontend callers should treat command failures as user-visible errors.
 
+### TypeScript bindings
+
+Command/event DTOs are mirrored to TypeScript. New DTOs **must** be generated,
+not hand-written:
+
+- Derive `ts_rs::TS` on the Rust struct/enum (with `serde(rename_all =
+  "camelCase")` matching the wire format) and annotate `#[ts(export,
+  export_to = "../../src/lib/types/generated/<area>.ts")]`.
+- Integer fields that travel as JSON numbers need `#[ts(type = "number")]`
+  (ts-rs maps `u64` to `bigint`, which does not match Tauri's JSON IPC).
+- Generated files are committed under `src/lib/types/generated/`; frontends
+  import from there (see `src/lib/services/deviceGateway.ts`).
+- `./scripts/verify_ts_bindings.sh` regenerates and fails on drift; CI runs
+  the same gate. The tunnel command DTOs are the reference pilot covering
+  `TunnelDeviceDto`, `TunnelGatewayStatusDto`, `PairingSessionDto`,
+  `StartTunnelGatewayInput`, and `ConfirmPairingInput`.
+
 ## Commands
 
 | Command | Request | Response | Owner | Notes |

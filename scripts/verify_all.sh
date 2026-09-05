@@ -48,6 +48,10 @@ svelte_check() {
     CI=true ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json
 }
 
+vitest_run() {
+    ./node_modules/.bin/vitest run
+}
+
 # ── Tier 1: static ──
 if [ "$MAX_TIER" -ge 1 ]; then
     printf "%b=== Tier 1: format and static analysis ===%b\n" "${YELLOW}" "${NC}"
@@ -60,6 +64,8 @@ fi
 if [ "$MAX_TIER" -ge 2 ]; then
     printf "\n%b=== Tier 2: automated tests ===%b\n" "${YELLOW}" "${NC}"
     run_step "cargo test" cargo test --workspace
+    run_step "TS IPC bindings drift" ./scripts/verify_ts_bindings.sh
+    run_step "vitest (store logic)" vitest_run
     run_step "UI layout contract" node scripts/verify-ui-layout.mjs
 fi
 

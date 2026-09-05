@@ -6,6 +6,7 @@ The canonical AI instructions are `AGENTS.md`, the nearest nested `AGENTS.md`, a
 - Reusable proxy engine: `crates/proxy/`
 - Architecture and contracts: `docs/README.md`
 - Visual reference: `design-preview.html`
-- Legacy, non-workspace code: `app/qianlier/`
+
+The pre-migration legacy `app/` tree has been removed.
 
 Never use removed GPUI/Vue plans or old `.trae/skills` as implementation guidance.

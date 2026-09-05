@@ -38,6 +38,7 @@ pub mod ingress;
 pub mod proxy_adapter;
 pub mod session_manager;
 pub mod socks5;
+pub(crate) mod sync;
 
 pub use acceptor::TunnelAcceptor;
 pub use dns_proxy::{DnsCache, DnsProxy};

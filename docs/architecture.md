@@ -1,6 +1,6 @@
 # Qianlier Architecture
 
-Qianlier is a Tauri 2 desktop application with a Svelte 5 webview frontend and a Rust backend. The active application lives in `src/` and `src-tauri/`. `app/qianlier/` is temporarily retained only because it contains an uncommitted migration reference; it is not part of the workspace.
+Qianlier is a Tauri 2 desktop application with a Svelte 5 webview frontend and a Rust backend. The active application lives in `src/` and `src-tauri/`.
 
 ## Runtime Shape
 
@@ -58,7 +58,7 @@ The `tunnel-validator` binary is a development-only gateway that isolates TCP, T
 
 The Rust workspace contains the active desktop app and its dependency closure:
 `qianlier`, `proxy`, `tunnel-core`, `tunnel-gateway`,
-`tauri-plugin-tunnel`, `paths`, `util`, `collections`, `util_macros`, and
+`tauri-plugin-tunnel`, `util`, `collections`, `util_macros`, and
 `perf`. `trafficgen` is a development-only offline traffic driver used by the
 verification loop; it depends on `proxy` and never ships in the app. New crates
 must represent a real ownership boundary and be referenced by an active workspace

@@ -23,9 +23,8 @@ tests, `AGENTS.md`, or documents indexed by `docs/README.md`, those sources win.
 4. `.agents/skills/` task workflows and references.
 5. `.trae/` compatibility files and historical task pools.
 
-Do not infer current behavior from the legacy `app/qianlier/` tree or dated
-plans. Use `docs/model-context-inventory.md` before relying on any historical
-context file.
+Do not infer current behavior from dated plans. Use
+`docs/model-context-inventory.md` before relying on any historical context file.
 
 ## Current Runtime Facts
 

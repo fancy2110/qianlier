@@ -3,7 +3,6 @@ default-members = ["src-tauri"]
 members = [
     "src-tauri",
     "crates/collections",
-    "crates/paths",
     "crates/proxy",
     "crates/tauri-plugin-tunnel",
     "crates/tunnel-core",
@@ -28,7 +27,6 @@ repository = "git@codeup.aliyun.com:61deb6da7f5aa2b43a098cd1/proxy/qianlier.git"
 [workspace.dependencies]
 # Internal crates
 collections = { path = "crates/collections", version = "0.1.0" }
-paths = { path = "crates/paths", default-features = false }
 perf = { path = "tooling/perf" }
 proxy = { path = "crates/proxy", default-features = false }
 util = { path = "crates/util", default-features = false }

@@ -130,7 +130,9 @@ impl TunnelService {
         Self {
             config: RwLock::new(config),
             state: RwLock::new(TunnelGatewayState::Idle),
-            session_manager: Arc::new(SessionManager::new()),
+            // Persist paired devices under the shared Qianlier data directory
+            // so pairings survive app restarts.
+            session_manager: Arc::new(SessionManager::with_data_dir(crate::settings::config_dir())),
             cancel_tx,
             traffic_tx,
         }

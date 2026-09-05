@@ -15,6 +15,8 @@ use std::time::Instant;
 use tokio::net::UdpSocket;
 use tracing::debug;
 
+use crate::sync;
+
 /// A lightweight DNS proxy that forwards tunneled DNS queries to
 /// the system-configured upstream resolver.
 pub struct DnsProxy {
@@ -64,7 +66,7 @@ impl DnsCache {
     }
 
     pub fn get(&self, query: &[u8]) -> Option<Vec<u8>> {
-        let entries = self.entries.lock().unwrap();
+        let entries = sync::lock(&self.entries, "dns_cache");
         if let Some((response, cached_at)) = entries.get(query) {
             if cached_at.elapsed() < Self::TTL {
                 return Some(response.clone());
@@ -74,7 +76,7 @@ impl DnsCache {
     }
 
     pub fn set(&self, query: Vec<u8>, response: Vec<u8>) {
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = sync::lock(&self.entries, "dns_cache");
         entries.insert(query, (response, Instant::now()));
         // Evict stale entries periodically
         if entries.len() > 256 {
@@ -102,7 +104,7 @@ mod tests {
         let query = b"test-query".to_vec();
         cache.set(query.clone(), vec![1, 2, 3]);
         {
-            let mut entries = cache.entries.lock().unwrap();
+            let mut entries = sync::lock(&cache.entries, "dns_cache");
             if let Some((_, t)) = entries.get_mut(&query) {
                 *t = Instant::now() - std::time::Duration::from_secs(120);
             }

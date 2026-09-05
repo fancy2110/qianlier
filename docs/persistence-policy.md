@@ -12,8 +12,15 @@ Traffic details can contain credentials, personal data, and binary payloads. Qia
 
 When `full_persistence` is enabled:
 
-- Proxy records are written to `session_store.json` under the platform Qianlier config directory.
-- When traffic storage is also enabled, the active proxy engine writes its queryable `proxy_traffic.db` under the same config directory. Both stores are disabled for disk writes unless full persistence is enabled.
+- All persisted state lives under a single per-user directory resolved by `crate::settings::config_dir()`, following each platform's native convention:
+  - macOS: `~/Library/Application Support/qianlier` (`dirs::data_dir()`)
+  - Linux/other Unix: `$XDG_CONFIG_HOME/qianlier` or `~/.config/qianlier` (`dirs::config_dir()`)
+  - Windows: `%APPDATA%/qianlier` (`dirs::config_dir()`)
+  Nothing is written relative to the process working directory.
+- Proxy records are written to `session_store.json` in that directory.
+- When traffic storage is also enabled, the active proxy engine writes its queryable `proxy_traffic.db` under the same directory. Both stores are disabled for disk writes unless full persistence is enabled.
+- Tunnel gateway state (paired devices, `devices.json`) is also persisted in this directory via `SessionManager::with_data_dir(...)`.
+- One-time migration on first startup moves files from older locations into the current directory, never overwriting existing files: the macOS XDG location (`~/.config/qianlier`) and the earliest vendored-Zed location (`~/.config/zed/session_store.json`).
 - Each record retains its complete serialized request, response, timing, and metadata detail.
 - Writes occur when a record is added or the store is cleared.
 - Startup restores only records with complete detail, preventing summary-only sessions from opening an empty inspector.

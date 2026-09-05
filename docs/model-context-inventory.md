@@ -26,7 +26,6 @@ agents. It exists to keep durable context small, current, and explicit.
 | `docs/ui-layout-review.md` | Design backlog | Still useful for layout principles, but implementation details must be re-measured against current UI. |
 | `docs/tunnel-gateway-implementation-plan.md` | Active design backlog under change | Contains phased tunnel work and may be edited by ongoing tunnel tasks. Verify against current tunnel crates and dirty worktree changes. |
 | `design-preview.html` | Visual reference only | Do not copy implementation details or treat it as architecture. |
-| `app/qianlier/` | Legacy outside active product | Do not use as implementation source unless a user explicitly asks for migration cleanup. |
 
 ## Information Already Superseded
 

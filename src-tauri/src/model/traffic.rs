@@ -391,7 +391,8 @@ struct PersistedRecord {
     detail: Option<proxy::TrafficRecord>,
 }
 
-const STORE_FILE: &str = "session_store.json";
+pub(crate) const SESSION_STORE_FILE: &str = "session_store.json";
+const STORE_FILE: &str = SESSION_STORE_FILE;
 const MAX_RECORDS: usize = 5000;
 
 pub struct TrafficStore {
@@ -402,10 +403,13 @@ pub struct TrafficStore {
 
 impl TrafficStore {
     fn settings_path() -> std::path::PathBuf {
-        paths::config_dir().join(STORE_FILE)
+        crate::settings::config_dir().join(STORE_FILE)
     }
 
     pub fn new_with_persistence(full_persistence: bool) -> Self {
+        // config_dir() performs one-time migration of state written by earlier
+        // builds (XDG location on macOS, and the original vendored Zed
+        // location) on first access.
         let path = Self::settings_path();
         // Summary-only sessions cannot provide headers or bodies in the detail
         // inspector. Only restore sessions when full persistence is requested.

@@ -2,6 +2,7 @@
 name = "tauri-plugin-tunnel"
 version = "0.1.0"
 authors = [ "Fancy2110" ]
+license.workspace = true
 description = "Qianlier native packet tunnel bridge"
 edition = "2024"
 rust-version = "1.85.0"

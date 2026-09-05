@@ -11,50 +11,66 @@ use crate::service::tunnel::{BindPolicy, TunnelGatewayState, TunnelService};
 // DTOs
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/lib/types/generated/tunnel.ts")]
 pub struct TunnelDeviceDto {
     device_id: String,
     device_name: String,
     connected: bool,
+    // IPC serializes integers as JSON numbers (safe for byte/stream counts
+    // well below 2^53); match the handwritten mirror's `number` type.
+    #[ts(type = "number")]
     bytes_received: u64,
+    #[ts(type = "number")]
     bytes_sent: u64,
+    #[ts(type = "number")]
     active_streams: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/lib/types/generated/tunnel.ts")]
 pub struct TunnelGatewayStatusDto {
     state: String,
     host: String,
     port: u16,
     devices: Vec<TunnelDeviceDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     error: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/lib/types/generated/tunnel.ts")]
 pub struct PairingSessionDto {
     code: String,
+    #[ts(type = "number")]
     expires_in_secs: u64,
+    #[ts(optional)]
     device_name: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ts_rs::TS)]
+#[ts(export, export_to = "../../src/lib/types/generated/tunnel.ts")]
 pub struct StartTunnelGatewayInput {
     host: String,
     port: u16,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ts_rs::TS)]
+#[ts(export, export_to = "../../src/lib/types/generated/tunnel.ts")]
 pub struct ConfirmPairingInput {
     code: String,
     #[serde(rename = "deviceId")]
+    #[ts(rename = "deviceId")]
     device_id: String,
     #[serde(rename = "deviceName")]
+    #[ts(rename = "deviceName")]
     device_name: String,
     #[serde(rename = "publicKeyHex")]
+    #[ts(rename = "publicKeyHex", optional)]
     public_key_hex: Option<String>,
 }
 

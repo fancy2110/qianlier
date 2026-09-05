@@ -1,3 +1,4 @@
+use crate::rewrite::pattern_matches;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -38,7 +39,7 @@ impl BreakpointRule {
         if self.url_pattern.is_empty() {
             return true;
         }
-        url.contains(&self.url_pattern)
+        pattern_matches(&self.url_pattern, url)
     }
 }
 

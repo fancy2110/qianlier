@@ -199,8 +199,12 @@ pub struct StorageConfig {
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
-            storage_path: PathBuf::from("."),
+            // Disk storage is opt-in. A default-enabled store would create
+            // `proxy_traffic.db` next to whatever working directory the
+            // embedding process happened to launch from; callers that want
+            // persistence must set `enabled(true)` and an explicit path.
+            enabled: false,
+            storage_path: std::env::temp_dir(),
             retention_days: STORAGE_DEFAULT_RETENTION_DAYS,
             max_records: STORAGE_MAX_RECORDS,
         }

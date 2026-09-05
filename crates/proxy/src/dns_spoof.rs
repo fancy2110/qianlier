@@ -1,3 +1,4 @@
+use crate::rewrite::pattern_matches;
 use serde::{Deserialize, Serialize};
 
 use crate::persistence;
@@ -25,7 +26,7 @@ impl DnsSpoofRule {
     }
 
     pub fn matches(&self, host: &str) -> bool {
-        self.enabled && (self.host_pattern.is_empty() || host.contains(&self.host_pattern))
+        self.enabled && (self.host_pattern.is_empty() || pattern_matches(&self.host_pattern, host))
     }
 }
 

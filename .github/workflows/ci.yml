@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace
+      - run: cargo check --workspace --all-targets
 
   clippy:
     name: cargo clippy
@@ -29,7 +29,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace -- -D warnings
+      # Mirrors scripts/verify_all.sh: lint tests and examples too, so CI and
+      # the local ladder cannot disagree.
+      - run: cargo clippy --workspace --all-targets -- -D warnings
 
   fmt:
     name: cargo fmt
@@ -41,6 +43,15 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all -- --check
 
+  deny:
+    name: cargo deny (advisories, licenses, bans)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
   test:
     name: cargo test
     runs-on: ubuntu-latest
@@ -49,6 +60,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
+
+  frontend:
+    name: frontend typecheck / build / layout contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm check:layout
 
   fixtures:
     name: fixture drift gate
@@ -60,6 +87,17 @@ jobs:
       # The frontend consumes a generated copy of the Rust scenario corpus.
       # Fail the build when the two drift apart.
       - run: ./scripts/verify_fixtures.sh
+
+  ts-bindings:
+    name: TypeScript IPC bindings drift gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # ts-rs regenerates src/lib/types/generated/ from #[ts(export)] DTOs;
+      # the script fails when tracked generated files change.
+      - run: ./scripts/verify_ts_bindings.sh
 
   traffic:
     name: offline traffic replay

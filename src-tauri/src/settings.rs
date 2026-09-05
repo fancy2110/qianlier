@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{error, info, warn};
@@ -7,6 +7,124 @@ use tracing::{error, info, warn};
 pub use crate::model::traffic::NetworkMode;
 
 const DAO_SETTINGS_FILE: &str = "dao_settings.json";
+
+/// Application-wide per-user data directory for all persisted state —
+/// settings, session store, proxy database, paired devices, and the system
+/// proxy recovery marker. Nothing is ever written next to the working
+/// directory the app happened to launch from.
+///
+/// Locations follow each platform's native convention:
+/// - macOS: `~/Library/Application Support/qianlier`
+/// - Linux/other Unix: `$XDG_CONFIG_HOME/qianlier` (or `~/.config/qianlier`)
+/// - Windows: `%APPDATA%/qianlier`
+pub(crate) fn config_dir() -> PathBuf {
+    use std::sync::OnceLock;
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = platform_config_dir();
+        migrate_legacy_dirs(&dir);
+        dir
+    })
+    .clone()
+}
+
+/// Migrate `session_store.json` from the legacy vendored-Zed location into
+/// `new_dir`. Exposed for testing with an injected legacy path; production
+/// callers use [`config_dir`], which discovers the real legacy location.
+pub(crate) fn migrate_zed_session_store(new_dir: &Path, legacy_file: &Path) {
+    let target = new_dir.join(crate::model::traffic::SESSION_STORE_FILE);
+    if !legacy_file.exists() || target.exists() {
+        return;
+    }
+    if let Some(parent) = new_dir.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::create_dir_all(new_dir).is_err() {
+        return;
+    }
+    match std::fs::rename(legacy_file, &target) {
+        Ok(()) => info!("Migrated legacy session store from {:?}", legacy_file),
+        Err(e) => warn!(
+            "Failed to migrate legacy session store {:?}: {}",
+            legacy_file, e
+        ),
+    }
+}
+
+fn platform_config_dir() -> PathBuf {
+    let base = if cfg!(target_os = "macos") {
+        // Native macOS application data location, used by Tauri and by
+        // notarized/sandboxed builds.
+        dirs::data_dir().unwrap_or_else(|| PathBuf::from("."))
+    } else {
+        dirs::config_dir().unwrap_or_else(|| PathBuf::from("."))
+    };
+    base.join("qianlier")
+}
+
+/// One-time migration of state written by earlier builds.
+///
+/// Early builds wrote to the XDG config location on every platform
+/// (`~/.config/qianlier`; on macOS that is non-native), and the very first
+/// builds wrote the session store under the vendored Zed crate's directory
+/// (`~/.config/zed/session_store.json`). Files are moved individually so a
+/// partial new directory does not block the move.
+fn migrate_legacy_dirs(new_dir: &Path) {
+    if std::fs::create_dir_all(new_dir).is_err() {
+        return;
+    }
+
+    // Whole-directory legacy locations: move any file not already present.
+    let legacy_dirs: Vec<PathBuf> = if cfg!(target_os = "macos") {
+        [
+            dirs::config_dir(),
+            dirs::home_dir().map(|h| h.join(".config")),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|d| d.join("qianlier"))
+        .collect()
+    } else {
+        Vec::new()
+    };
+    for legacy in &legacy_dirs {
+        if !legacy.exists() || legacy == new_dir {
+            continue;
+        }
+        move_dir_contents(legacy, new_dir);
+        // Remove the legacy directory once emptied (best effort).
+        let _ = std::fs::remove_dir(legacy);
+    }
+
+    // First-build location: session_store.json alone under ~/.config/zed.
+    if let Some(legacy_file) = dirs::config_dir().map(|d| {
+        d.join("zed")
+            .join(crate::model::traffic::SESSION_STORE_FILE)
+    }) {
+        migrate_zed_session_store(new_dir, &legacy_file);
+    }
+}
+
+fn move_dir_contents(from: &Path, to: &Path) {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let src = entry.path();
+        let Some(name) = src.file_name() else {
+            continue;
+        };
+        let dst = to.join(name);
+        if dst.exists() {
+            continue;
+        }
+        if let Err(e) = std::fs::rename(&src, &dst) {
+            warn!("Failed to migrate {:?} -> {:?}: {}", src, dst, e);
+        } else {
+            info!("Migrated persisted file from {:?} to {:?}", src, dst);
+        }
+    }
+}
 
 static RULE_ID_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -184,8 +302,7 @@ impl Default for DaoSettings {
 
 impl DaoSettings {
     pub(crate) fn config_dir() -> PathBuf {
-        let config_dir = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-        config_dir.join("qianlier")
+        config_dir()
     }
 
     fn settings_path() -> PathBuf {
@@ -277,6 +394,45 @@ impl DaoSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_zed_session_store_is_migrated_once() {
+        let tmp = std::env::temp_dir().join(format!(
+            "qianlier-migrate-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        ));
+        let legacy_dir = tmp.join("zed");
+        std::fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+        let legacy_file = legacy_dir.join(crate::model::traffic::SESSION_STORE_FILE);
+        std::fs::write(&legacy_file, b"{\"hello\":true}").expect("write legacy store");
+        let new_dir = tmp.join("new");
+
+        migrate_zed_session_store(&new_dir, &legacy_file);
+
+        let moved = new_dir.join(crate::model::traffic::SESSION_STORE_FILE);
+        assert!(
+            moved.exists(),
+            "session store should be migrated into new dir"
+        );
+        assert!(
+            !legacy_file.exists(),
+            "legacy file should be moved, not copied"
+        );
+
+        // Re-running must not panic even when the target already exists.
+        std::fs::write(&legacy_file, b"second").expect("recreate legacy");
+        migrate_zed_session_store(&new_dir, &legacy_file);
+        let content = std::fs::read(&moved).expect("read migrated store");
+        assert_eq!(
+            content, b"{\"hello\":true}",
+            "existing target must not be overwritten"
+        );
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
 
     #[test]
     fn test_default_values() {

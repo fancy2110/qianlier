@@ -122,7 +122,7 @@ interface TrafficStore {
 }
 
 // ─── Tree builder ───
-function buildTree(records: TrafficRecord[]): TreeHostGroup[] {
+export function buildTree(records: TrafficRecord[]): TreeHostGroup[] {
   const hostMap = new Map<string, TrafficRecord[]>();
   for (const r of records) {
     const host = r.host || r.title || "unknown";
@@ -148,7 +148,44 @@ function buildTree(records: TrafficRecord[]): TreeHostGroup[] {
   });
 }
 
-function filterRecords(
+// ─── Pattern matching utilities matching the Rust backend ───
+export function patternMatches(pattern: string, url: string): boolean {
+  if (pattern.length === 0) {
+    return true;
+  }
+
+  // Check for exact regex match (starts with ^ and ends with $)
+  if (pattern.startsWith('^') && pattern.endsWith('$')) {
+    try {
+      const re = new RegExp(pattern);
+      return re.test(url);
+    } catch {
+      // Fallback to literal matching if regex is invalid
+      return url === pattern.slice(1, -1);
+    }
+  }
+
+  // Check for wildcard patterns
+  if (pattern.startsWith('*') && pattern.endsWith('*')) {
+    const middle = pattern.slice(1, -1);
+    return url.includes(middle);
+  }
+
+  if (pattern.startsWith('*')) {
+    const suffix = pattern.slice(1);
+    return url.endsWith(suffix);
+  }
+
+  if (pattern.endsWith('*')) {
+    const prefix = pattern.slice(0, -1);
+    return url.startsWith(prefix);
+  }
+
+  // Default: substring contains (backward compatible)
+  return url.includes(pattern);
+}
+
+export function filterRecords(
   records: TrafficRecord[],
   filter: TrafficFilter,
 ): TrafficRecord[] {
@@ -167,7 +204,7 @@ function filterRecords(
         record.host,
         record.statusCode?.toString(),
       ];
-      if (!fields.some((value) => value?.toLowerCase().includes(query)))
+      if (!fields.some((value) => value && patternMatches(query, value.toLowerCase())))
         return false;
     }
     return true;
