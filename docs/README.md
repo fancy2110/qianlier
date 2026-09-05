@@ -22,6 +22,7 @@ This directory contains current product documentation. Code and tests win when a
 | [Android Tunnel Validation](android-tunnel-validation.md) | lightweight Android-to-desktop transport verification |
 | [Runtime Logging](runtime-logging.md) | tracing targets, key runtime events, and stability/performance diagnosis workflow |
 | [Startup Performance](startup-performance.md) | startup timing log prefixes, phases, and diagnosis workflow |
+| [Solo Workflow](workflow-solo.md) | trunk-based solo process: git hooks gates, changelog discipline, AI session rituals |
 
 ## Design Backlog
 

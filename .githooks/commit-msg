@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Enforce Conventional Commits: `type(scope): subject`.
+# Bypass: git commit --no-verify
+set -euo pipefail
+msg_file="$1"
+msg="$(grep -v '^#' "${msg_file}" | head -1)"
+
+if ! echo "${msg}" | grep -qE '^(feat|fix|refactor|test|docs|chore|perf|build|ci|style|revert)(\([a-z0-9-]+\))?!?: .+'; then
+    cat <<USAGE
+commit-msg: subject must match Conventional Commits:
+  type(scope): subject
+  types: feat fix refactor test docs chore perf build ci style revert
+  example: fix(proxy): persist paired devices in app data dir
+USAGE
+    exit 1
+fi

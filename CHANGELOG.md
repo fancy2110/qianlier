@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to Qianlier are documented here. Format follows
+[Keep a Changelog](https://keepachangelog.com/); versions are tagged on `main`.
+
+## [Unreleased]
+
+### Added
+
+- Pairing brute-force protection: the tunnel gateway rejects pairing
+  confirmation after 20 failed attempts within a 60-second window.
+- Frontend unit tests with vitest covering traffic-store filtering, pattern
+  matching, and tree grouping (`pnpm test`); wired into CI and the
+  verification ladder.
+- CI frontend job (type-check, tests, build, layout contract) and a cargo-deny
+  security/license gate.
+- `ts-rs` auto-generation of TypeScript IPC bindings: tunnel command DTOs now
+  generate `src/lib/types/generated/tunnel.ts`, with a drift gate
+  (`scripts/verify_ts_bindings.sh`) enforced in CI.
+- Local git hooks under `.githooks/` (pre-commit fast gates, commit-msg
+  Conventional Commits, pre-push full ladder) and `docs/workflow-solo.md`
+  describing the trunk-based solo workflow.
+
+### Changed
+
+- All persisted state now uses each platform's native data directory:
+  `~/Library/Application Support/qianlier` on macOS, `~/.config/qianlier` on
+  Linux, `%APPDATA%/qianlier` on Windows. State from older locations is
+  migrated once on startup.
+- Paired tunnel devices are now persisted (`devices.json` in the app data
+  directory); previously the session manager kept them only in memory.
+- The proxy engine's default storage no longer writes a database relative to
+  the process working directory; disk storage is opt-in with an explicit path.
+
+### Fixed
+
+- The session store was initially written under `~/.config/zed/` (a vendored
+  Zed crate's directory); it now resolves and migrates into the Qianlier data
+  directory, and the vendored `crates/paths` crate (GPL-3.0) is removed.
+- ~46 `std::sync` lock `unwrap()` calls in the tunnel gateway now recover from
+  poison with a warning instead of propagating panics.
+
+### Removed
+
+- The pre-migration legacy `app/` tree (GPUI-era sources) and the unused
+  vendored `crates/paths` crate.

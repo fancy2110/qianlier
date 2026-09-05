@@ -32,6 +32,22 @@ Keep IPC commands thin. Put application lifecycle behavior in `src-tauri/src/ser
 - Delete obsolete code instead of retaining commented implementations or compatibility shims without an active caller.
 - Update the owning normative document when an architecture, IPC, persistence, or security contract changes.
 
+## Solo Development Workflow
+
+This is a one-developer trunk-based project: commit directly to `main` as
+small, single-purpose Conventional Commits (no feature branches). The working
+tree must never accumulate unrelated multi-task changes — see
+`docs/workflow-solo.md`.
+
+- Gates are enforced by git hooks in `.githooks/` (`git config core.hooksPath
+  .githooks`): pre-commit runs fast whitespace/fmt checks, commit-msg enforces
+  Conventional Commits, pre-push runs the full verification ladder.
+- Update `CHANGELOG.md` (Unreleased section) in the same commit for any
+  user- or architecture-visible change.
+- AI sessions follow the `/start` and `/stop` prompt rituals: report
+  `git status` first, never stage files outside the task, and end with either
+  a commit or an explicit list of leftover WIP files.
+
 ## Verification
 
 Choose the smallest relevant checks, then broaden for cross-boundary changes:
