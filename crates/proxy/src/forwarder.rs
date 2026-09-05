@@ -7,7 +7,9 @@ use http::{Request, Response, Version};
 use hyper::body::{Body, Incoming};
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use std::sync::Arc;
-use tracing::{info, warn};
+#[cfg(feature = "rustls-backend")]
+use tracing::info;
+use tracing::warn;
 
 #[async_trait]
 pub trait ForwardRequest<B1, B2> {
