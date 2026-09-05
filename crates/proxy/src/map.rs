@@ -1,5 +1,4 @@
 use crate::rewrite::pattern_matches;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::persistence;
