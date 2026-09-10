@@ -126,43 +126,27 @@ Qianlier（千里耳）是 **macOS 优先的 Tauri 2 流量检查工具**，三�
 
 ### 批次 B：把引擎能力接出来（高价值、低成本）P1
 
-#### B1. DNS 欺骗 / 指定上游 IP（dns_spoof）
-- **目标**：像 Whistle 一样把某 host 指到指定 IP，用于测试环境切换。
-- **现状证据**：引擎 `crates/proxy/src/dns_spoof.rs` 已存在且被内部引用，
-  但**无 IPC 命令、无 UI**。
-- **范围**：
-  - 定义规则 DTO（host → ip，启用开关），走 settings 持久化 + 运行时注入
-    （参照 rewrite/map 的既有模式）。
-  - `ts-rs` 生成绑定；前端规则编辑（可先做简单列表）。
-- **验收**：配置 `example.com → 127.0.0.1` 后，经代理请求命中指定 IP。
-- **验证**：proxy 集成测试 + `verify_proxy.sh`；`verify_ts_bindings.sh`。
-- **预估**：1.5 天。
+#### B1. DNS 欺骗 / 指定上游 IP（dns_spoof）— ✅ 已完成
+- **结果**：规则 DTO 已走 `DaoSettings.dns_spoof_rules` 持久化，经
+  `ProxyPolicyConfig` 注入 handler 连接上游时生效；Settings &rarr; DNS 提供
+  规则编辑（名称/host 模式/目标 IP/启用）。详见 `docs/settings-capabilities.md`。
+- **剩余验证**：真机 `verify_proxy.sh` 断言 `example.com → 127.0.0.1` 命中。
 
-#### B2. HAR 批量导出与导入
-- **目标**：导出整个会话为标准 HAR；支持导入 HAR 回放/查看。
-- **现状证据**：前端仅单条导出（`ContextMenu.svelte:84` 手写 HAR）；
-  引擎有 `har.rs`。
-- **范围**：后端用引擎 `har.rs` 做批量导出命令 + 导入解析为只读记录；
-  替换前端单条手写为后端标准实现（保证字段一致）。
-- **验收**：导出的 HAR 能被 Charles/Proxman/浏览器打开；导入后详情可见。
-- **验证**：proxy 单测（HAR round-trip）+ 人工用第三方工具打开。
-- **预估**：1.5 天。
+#### B2. HAR 批量导出与导入 — ✅ 已完成
+- **结果**：新增 `export_traffic_har`（支持 ids 白名单、跳过非 HTTP 记录）与
+  `import_traffic_har`（解析并追加进 store，返回导入数），Toolbar 提供导出/导入入口，
+  后端用引擎 `har.rs` 标准实现。
+- **剩余验证**：人工用 Charles/Proxyman/浏览器打开导出文件确认兼容。
 
-#### B3. 断点交互闭环打磨（FG-09 收尾）
-- **目标**：断点命中后可修改请求/响应并 Continue，或 Abort；体验对齐 Proxman。
-- **现状证据**：后端 `breakpoint_respond` + `BreakpointDialog.svelte` 已有；
-  需核验编辑结果是否完整回传、Abort 协议、超时行为。
-- **范围**：先补端到端测试（命中→编辑→放行→上游收到改写）；再补 UI 缺口。
-- **验收**：改 header/body 后上游实际收到改写值；Abort 返回客户端错误。
-- **验证**：proxy 集成测试（断点命中/编辑/中止三态）。
-- **预估**：1.5 天。
+#### B3. 断点交互闭环（FG-09）— ✅ 已完成
+- **结果**：请求侧（`handler.rs` 替换/Abort）与响应侧均消费 `BreakpointDecision`；
+  `BreakpointDialog.svelte` 提供 Abort / Forward / Edit & Forward，可编辑
+  method/url/status/headers/body；超时与重复/陈旧 id 均安全回退 Abort。
 
-#### B4. 收敛重复 CacheConfig（FG-15）
-- **目标**：删除 `config.rs` 与 `cache.rs` 的重复定义，单一事实源。
-- **现状证据**：两处 `struct CacheConfig`。
-- **范围**：纯重构 + 调用点统一；无行为变化。
-- **验收**：`cargo test -p proxy` 全绿，clippy 无重复定义警告。
-- **预估**：0.5 天。
+#### B4. 收敛重复 CacheConfig（FG-15）— ✅ 已完成
+- **结果**：磁盘缓存 feature 编译已损坏且无工作区成员启用，已删除该 opt-in
+  feature、`config.rs` 里重复的磁盘 `CacheConfig`/builder/常量及未引用的
+  `infra` 模块；保留正在使用的内存缓存并统一为单一实现，工作区编译/clippy 全绿。
 
 ---
 
