@@ -10,7 +10,13 @@ pub const DEFAULT_HTTP_PORT: u16 = 8080;
 pub const DEFAULT_HTTPS_PORT: u16 = 8443;
 pub const DEFAULT_H3_PORT: u16 = 443;
 
-pub const MAX_BODY_CAPTURE_SIZE: usize = 10 * 1024 * 1024;
+pub const MAX_BODY_CAPTURE_SIZE: usize = 2 * 1024 * 1024;
+
+/// Hard ceiling on how much of a single in-flight request/response body the
+/// proxy will buffer in memory for inspection/rewriting. Bodies larger than
+/// this are forwarded streaming and only their prefix (up to
+/// `MAX_BODY_CAPTURE_SIZE`) is recorded, bounding per-connection peak memory.
+pub const MAX_BUFFERED_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 pub const STORAGE_DB_NAME: &str = "proxy_traffic.db";
 pub const STORAGE_DEFAULT_RETENTION_DAYS: u32 = 7;

@@ -375,6 +375,7 @@ pub async fn replay_request(
             )),
             content_type,
             content_length: Some(content_length),
+            body_omitted: false,
         }),
         timing: proxy::TimingRecord {
             start_time: now_ms,

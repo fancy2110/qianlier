@@ -291,6 +291,7 @@ fn send_connect_record(
         body: None,
         content_type: None,
         content_length: None,
+        body_omitted: false,
     };
     let mut traffic = TrafficRecord::new(request_record, client_addr, server_addr);
     traffic.set_response(response_record);

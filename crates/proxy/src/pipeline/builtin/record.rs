@@ -62,6 +62,7 @@ impl Middleware for RecordMiddleware {
                 body: None,
                 content_type: None,
                 content_length: None,
+                body_omitted: false,
             });
         } else {
             record.add_tag("error".to_string());

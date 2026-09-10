@@ -176,6 +176,16 @@
                         </div>
                     </header>
                     <section class="bm-section-content">
+                        {#if response?.body_omitted}
+                            <div class="body-omitted">
+                                This response exceeded the in-memory buffering
+                                limit and was forwarded without capturing its
+                                body{response?.content_length != null
+                                    ? ` (declared ${response.content_length} bytes)`
+                                    : ""}. The request completed normally; only
+                                inspection of the body was skipped.
+                            </div>
+                        {/if}
                         <BodyViewer
                             {body}
                             contentType={response?.content_type ?? null}
@@ -196,6 +206,16 @@
     }
     .status-code {
         font-weight: 800;
+    }
+    .body-omitted {
+        margin: 0 0 10px;
+        padding: 8px 10px;
+        border: 1px solid var(--border);
+        border-left: 3px solid var(--amber);
+        border-radius: 6px;
+        color: var(--amber);
+        font-size: 12px;
+        line-height: 1.5;
     }
     .status-ok {
         color: var(--green);

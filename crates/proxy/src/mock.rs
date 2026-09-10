@@ -114,6 +114,7 @@ pub fn scenario_to_record(scenario: &TrafficScenario, index: usize) -> TrafficRe
         body,
         content_type: scenario.body.content_type().map(String::from),
         content_length,
+        body_omitted: false,
     });
 
     apply_timing(&mut record, scenario, index);

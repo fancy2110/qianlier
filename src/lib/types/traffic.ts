@@ -147,6 +147,8 @@ export interface ResponseRecord {
   body: BodyRecord | null;
   content_type: string | null;
   content_length: number | null;
+  /** True when the body exceeded the buffering cap and was not captured. */
+  body_omitted?: boolean;
 }
 
 export interface TimingRecord {

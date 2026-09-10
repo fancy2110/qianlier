@@ -266,11 +266,50 @@ impl TrafficRecord {
                 body: None,
                 content_type: None,
                 content_length: None,
+                body_omitted: false,
             });
         }
     }
 
     /// Mark the request as completed now.
+    /// Approximate retained heap cost of the whole record, including request
+    /// and response bodies, headers, WS frame payloads and owned strings. This
+    /// drives the TrafficStore byte budget; it intentionally avoids
+    /// serialization and counts the dominant byte containers plus a per-record
+    /// constant for fixed/string overhead.
+    pub fn retained_memory_bytes(&self) -> usize {
+        const PER_RECORD_OVERHEAD: usize = 2048;
+        let mut total = PER_RECORD_OVERHEAD;
+
+        total += self.id.len();
+        total += header_bytes(&self.request.headers);
+        total += self.request.method.len()
+            + self.request.uri.len()
+            + self.request.path.len()
+            + self.request.host.as_deref().map(str::len).unwrap_or(0);
+        if let Some(body) = self.request.body.as_ref() {
+            total += body.retained_bytes();
+        }
+
+        if let Some(response) = self.response.as_ref() {
+            total += response.status_text.len();
+            total += header_bytes(&response.headers);
+            if let Some(body) = response.body.as_ref() {
+                total += body.retained_bytes();
+            }
+        }
+
+        for frame in &self.ws_frames {
+            total +=
+                frame.payload_bytes.len() + frame.payload_preview.len() + frame.opcode_label.len();
+        }
+        if let Some(frame) = self.ws_frame.as_ref() {
+            total += frame.payload_bytes.len() + frame.payload_preview.len();
+        }
+
+        total
+    }
+
     pub fn set_end_now(&mut self) {
         let now = current_timestamp_millis();
         self.timing.end_time = Some(now);
@@ -352,6 +391,11 @@ pub struct ResponseRecord {
     pub body: Option<BodyRecord>,
     pub content_type: Option<String>,
     pub content_length: Option<u64>,
+    /// True when the body exceeded the in-memory buffering cap and was
+    /// forwarded streaming without being captured. Lets the UI explain why a
+    /// large response has no inspectable body.
+    #[serde(default)]
+    pub body_omitted: bool,
 }
 
 impl ResponseRecord {
@@ -377,6 +421,7 @@ impl ResponseRecord {
             body: None,
             content_type,
             content_length,
+            body_omitted: false,
         }
     }
 
@@ -432,6 +477,26 @@ impl BodyRecord {
             content: BodyContent::Empty,
             truncated: false,
             encoding: None,
+        }
+    }
+
+    /// Approximate retained heap cost of this body in bytes. Uses the actual
+    /// original `size` for non-truncated bodies and the stored payload length
+    /// (plus base64 overhead) for truncated/encoded variants. This is a
+    /// retention-budget estimate, not an exact allocator measurement.
+    pub fn retained_bytes(&self) -> usize {
+        let payload = match &self.content {
+            BodyContent::Text(text) => text.len(),
+            BodyContent::Binary(data) => data.len(),
+            // Base64 stores ~4/3 of the original bytes.
+            BodyContent::Base64(encoded) => encoded.len() * 3 / 4,
+            BodyContent::Empty => 0,
+        };
+        // When truncated we only kept a prefix; `size` would overstate memory.
+        if self.truncated {
+            payload
+        } else {
+            self.size.max(payload)
         }
     }
 
@@ -769,6 +834,13 @@ fn extract_headers(headers: &http::HeaderMap) -> HashMap<String, Vec<String>> {
         result.entry(name_str).or_default().push(value_str);
     }
     result
+}
+
+fn header_bytes(headers: &std::collections::HashMap<String, Vec<String>>) -> usize {
+    headers
+        .iter()
+        .map(|(name, values)| name.len() + values.iter().map(String::len).sum::<usize>())
+        .sum()
 }
 
 fn is_text_content_type(content_type: &str) -> bool {

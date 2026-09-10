@@ -20,7 +20,7 @@ use crate::throttle::ThrottleEngine;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode, Uri};
 use http_body_util::BodyExt;
-use hyper::body::Incoming;
+use hyper::body::{Body as _, Incoming};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -776,6 +776,20 @@ impl HttpMessageHandler {
         &self,
         body: Incoming,
     ) -> ProxyResult<(Option<Vec<u8>>, RequestBody)> {
+        // Avoid buffering an unbounded/oversize upload into memory. If the
+        // advertised size is over the forwarding cap, pass the request
+        // through streaming and skip body inspection for that request.
+        let max_buffered = crate::constants::MAX_BUFFERED_BODY_BYTES as u64;
+        let advertised = body.size_hint().exact();
+        if advertised.is_some_and(|size| size > max_buffered) {
+            warn!(
+                target: "qianlier_proxy",
+                max = crate::constants::MAX_BUFFERED_BODY_BYTES,
+                "proxy.request.body.too_large.streaming_unbuffered"
+            );
+            return Ok((None, RequestBody::incoming(body)));
+        }
+
         let collected = body
             .collect()
             .await
@@ -810,6 +824,26 @@ impl HttpMessageHandler {
 
         let body_bytes = match body {
             ResponseBody::Incoming(incoming) => {
+                let max_buffered = crate::constants::MAX_BUFFERED_BODY_BYTES as u64;
+                if incoming
+                    .size_hint()
+                    .exact()
+                    .is_some_and(|size| size > max_buffered)
+                {
+                    // Too large to buffer: forward streaming and record the
+                    // response metadata without a body to cap peak memory.
+                    warn!(
+                        target: "qianlier_proxy",
+                        max = crate::constants::MAX_BUFFERED_BODY_BYTES,
+                        "proxy.response.body.too_large.streaming_unbuffered"
+                    );
+                    response_record.body_omitted = true;
+                    traffic_record.set_response(response_record);
+                    return Ok(Response::from_parts(
+                        parts,
+                        ResponseBody::Incoming(incoming),
+                    ));
+                }
                 let collected = incoming
                     .collect()
                     .await

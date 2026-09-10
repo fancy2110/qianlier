@@ -357,6 +357,7 @@ pub fn import_har(json: &str) -> Result<Vec<TrafficRecord>, anyhow::Error> {
                 } else {
                     None
                 },
+                body_omitted: false,
             };
 
             TrafficRecord {

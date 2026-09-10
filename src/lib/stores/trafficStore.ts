@@ -8,6 +8,14 @@ import type {
   TreeHostGroup,
 } from "$lib/types/traffic";
 import { bodyRecordText } from "$lib/utils/bodyContent";
+
+/**
+ * Frontend list window. The backend `TrafficStore` is the authoritative
+ * byte-bounded source and projects body-less summaries; this cap only keeps a
+ * runaway/imported list from growing the JS heap without limit. Keep in sync
+ * with `MAX_RECORDS` in src-tauri/src/model/traffic.rs.
+ */
+const MAX_FRONTEND_RECORDS = 5000;
 import {
   createFixtureRecords,
   firstFixtureRecordId,
@@ -310,7 +318,7 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
         `records=${raws.length}`,
       );
       const mapStart = startupNow();
-      const records = mapRecords(raws);
+      const records = mapRecords(raws).slice(0, MAX_FRONTEND_RECORDS);
       startupMark(
         "traffic_load_records_map_complete",
         mapStart,
@@ -465,9 +473,10 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
   addRecord: (record) => {
     const { records, filter } = get();
     const updated = [record, ...records];
-    const filteredRecords = filterRecords(updated, filter);
+    const bounded = updated.slice(0, MAX_FRONTEND_RECORDS);
+    const filteredRecords = filterRecords(bounded, filter);
     set({
-      records: updated,
+      records: bounded,
       filteredRecords,
       treeData: buildTree(filteredRecords),
     });

@@ -284,7 +284,8 @@ impl Default for DaoSettings {
             upstream_idle_timeout_secs: 20,
             sni_consistency: true,
             capture_body: true,
-            max_body_capture_size: 10 * 1024 * 1024,
+            // Keep in sync with proxy::constants::MAX_BODY_CAPTURE_SIZE.
+            max_body_capture_size: 2 * 1024 * 1024,
             url_allowlist: Vec::new(),
             url_blocklist: Vec::new(),
             host_allowlist: Vec::new(),
