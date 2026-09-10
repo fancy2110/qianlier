@@ -13,7 +13,6 @@ version.workspace = true
 path = "src/proxy.rs"
 
 [features]
-cache = ["sha2"]
 default = ["rustls-backend"]
 native-tls-backend = ["hyper-tls"]
 rustls-backend = ["hyper-rustls"]
@@ -73,9 +72,8 @@ regex.workspace = true
 util.workspace = true
 uuid = {workspace = true, features = ["v4"]}
 
-# Cache
+# Cert cache
 lru.workspace = true
-sha2 = {workspace = true, optional = true}
 
 [dev-dependencies]
 tempfile.workspace = true

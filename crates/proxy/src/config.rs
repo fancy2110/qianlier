@@ -44,89 +44,6 @@ impl Default for ReverseProxyConfig {
     }
 }
 
-#[cfg(feature = "cache")]
-#[derive(Debug, Clone)]
-pub struct CacheConfig {
-    pub cache_enabled: bool,
-    pub cache_dir: Option<PathBuf>,
-    pub cache_max_entry: usize,
-    pub cache_max_each_size: usize,
-    pub cache_max_each_size_on_memory: usize,
-}
-
-#[cfg(feature = "cache")]
-impl Default for CacheConfig {
-    fn default() -> Self {
-        Self {
-            cache_enabled: false,
-            cache_dir: None,
-            cache_max_entry: MAX_CACHE_ENTRY,
-            cache_max_each_size: MAX_CACHE_EACH_SIZE,
-            cache_max_each_size_on_memory: MAX_CACHE_EACH_SIZE_ON_MEMORY,
-        }
-    }
-}
-
-#[cfg(feature = "cache")]
-impl CacheConfig {
-    pub fn builder() -> CacheConfigBuilder {
-        CacheConfigBuilder::default()
-    }
-}
-
-#[cfg(feature = "cache")]
-#[derive(Default)]
-pub struct CacheConfigBuilder {
-    cache_enabled: Option<bool>,
-    cache_dir: Option<PathBuf>,
-    cache_max_entry: Option<usize>,
-    cache_max_each_size: Option<usize>,
-    cache_max_each_size_on_memory: Option<usize>,
-}
-
-#[cfg(feature = "cache")]
-impl CacheConfigBuilder {
-    pub fn cache_enabled(mut self, enabled: bool) -> Self {
-        self.cache_enabled = Some(enabled);
-        self
-    }
-
-    pub fn cache_dir(mut self, path: PathBuf) -> Self {
-        self.cache_dir = Some(path);
-        self
-    }
-
-    pub fn cache_max_entry(mut self, max: usize) -> Self {
-        self.cache_max_entry = Some(max);
-        self
-    }
-
-    pub fn cache_max_each_size(mut self, size: usize) -> Self {
-        self.cache_max_each_size = Some(size);
-        self
-    }
-
-    pub fn cache_max_each_size_on_memory(mut self, size: usize) -> Self {
-        self.cache_max_each_size_on_memory = Some(size);
-        self
-    }
-
-    pub fn build(self) -> CacheConfig {
-        let default = CacheConfig::default();
-        CacheConfig {
-            cache_enabled: self.cache_enabled.unwrap_or(default.cache_enabled),
-            cache_dir: self.cache_dir.or(default.cache_dir),
-            cache_max_entry: self.cache_max_entry.unwrap_or(default.cache_max_entry),
-            cache_max_each_size: self
-                .cache_max_each_size
-                .unwrap_or(default.cache_max_each_size),
-            cache_max_each_size_on_memory: self
-                .cache_max_each_size_on_memory
-                .unwrap_or(default.cache_max_each_size_on_memory),
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct ProxyConfig {
     pub listen_sockets: Vec<SocketAddr>,
@@ -148,9 +65,6 @@ pub struct ProxyConfig {
     pub max_body_capture_size: usize,
 
     pub storage_config: StorageConfig,
-
-    #[cfg(feature = "cache")]
-    pub cache_config: CacheConfig,
 }
 
 impl Default for ProxyConfig {
@@ -175,9 +89,6 @@ impl Default for ProxyConfig {
             max_body_capture_size: MAX_BODY_CAPTURE_SIZE,
 
             storage_config: StorageConfig::default(),
-
-            #[cfg(feature = "cache")]
-            cache_config: CacheConfig::default(),
         }
     }
 }
@@ -228,9 +139,6 @@ pub struct ProxyConfigBuilder {
     capture_body: Option<bool>,
     max_body_capture_size: Option<usize>,
     storage_config: Option<StorageConfig>,
-
-    #[cfg(feature = "cache")]
-    cache_config: Option<CacheConfig>,
 }
 
 impl ProxyConfigBuilder {
@@ -311,12 +219,6 @@ impl ProxyConfigBuilder {
         self
     }
 
-    #[cfg(feature = "cache")]
-    pub fn cache_config(mut self, config: CacheConfig) -> Self {
-        self.cache_config = Some(config);
-        self
-    }
-
     pub fn build(self) -> ProxyConfig {
         let default = ProxyConfig::default();
         ProxyConfig {
@@ -348,9 +250,6 @@ impl ProxyConfigBuilder {
                 .max_body_capture_size
                 .unwrap_or(default.max_body_capture_size),
             storage_config: self.storage_config.unwrap_or(default.storage_config),
-
-            #[cfg(feature = "cache")]
-            cache_config: self.cache_config.unwrap_or(default.cache_config),
         }
     }
 }

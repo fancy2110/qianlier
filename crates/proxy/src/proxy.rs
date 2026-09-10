@@ -18,7 +18,6 @@ mod forwarder;
 mod h3_server;
 mod handler;
 pub mod har;
-mod infra;
 pub mod ingress;
 mod load_balance;
 mod map;

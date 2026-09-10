@@ -5,9 +5,6 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use http::{Request, Response};
 
-#[cfg(feature = "cache")]
-use lru::LruCache;
-
 #[derive(Debug, Clone)]
 pub struct CacheEntry {
     pub status: http::StatusCode,
@@ -44,30 +41,15 @@ impl Default for CacheConfig {
 
 #[derive(Debug, Clone, Default)]
 pub struct InMemoryCache {
-    #[cfg(feature = "cache")]
-    inner: Arc<Mutex<LruCache<String, CacheEntry>>>,
-    #[cfg(not(feature = "cache"))]
     inner: Arc<Mutex<HashMap<String, CacheEntry>>>,
     config: CacheConfig,
 }
 
 impl InMemoryCache {
     pub fn new(config: CacheConfig) -> Self {
-        #[cfg(feature = "cache")]
-        {
-            Self {
-                inner: Arc::new(Mutex::new(LruCache::new(
-                    NonZeroUsize::new(config.max_entries.max(1)).unwrap(),
-                ))),
-                config,
-            }
-        }
-        #[cfg(not(feature = "cache"))]
-        {
-            Self {
-                inner: Arc::new(Mutex::new(HashMap::new())),
-                config,
-            }
+        Self {
+            inner: Arc::new(Mutex::new(HashMap::new())),
+            config,
         }
     }
 
@@ -83,17 +65,12 @@ impl InMemoryCache {
 
     pub fn put(&self, key: &str, entry: CacheEntry) {
         if let Ok(mut lock) = self.inner.lock() {
-            #[cfg(feature = "cache")]
-            lock.put(key.to_string(), entry);
-            #[cfg(not(feature = "cache"))]
-            {
-                if lock.len() >= self.config.max_entries {
-                    if let Some(oldest_key) = lock.keys().next().cloned() {
-                        lock.remove(&oldest_key);
-                    }
+            if lock.len() >= self.config.max_entries {
+                if let Some(oldest_key) = lock.keys().next().cloned() {
+                    lock.remove(&oldest_key);
                 }
-                lock.insert(key.to_string(), entry);
             }
+            lock.insert(key.to_string(), entry);
         }
     }
 
