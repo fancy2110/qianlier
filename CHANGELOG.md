@@ -22,6 +22,14 @@ All notable changes to Qianlier are documented here. Format follows
   per-connection frame timeline. Wiring the tracker into the live upgraded
   relay still requires intercepting the post-101 byte stream and is tracked
   in the roadmap.
+- Mobile pairing QR code: the device dialog renders a QR encoding the LAN
+  host, gateway port, and pairing code.
+- One-click CA trust on macOS: `install_ca_trust` adds and trusts the MITM
+  root CA in the System keychain (admin prompt), surfaced as "Trust in
+  Keychain" in Settings; other platforms get manual guidance.
+- macOS release packaging: hardened-runtime entitlements, Info.plist, DMG
+  bundle config, and a tag-triggered signed/notarized GitHub release workflow
+  that falls back to an unsigned draft build without Apple secrets.
 - Pairing brute-force protection: the tunnel gateway rejects pairing
   confirmation after 20 failed attempts within a 60-second window.
 - Frontend unit tests with vitest covering traffic-store filtering, pattern

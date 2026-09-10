@@ -50,21 +50,21 @@
     "macOS": {
       "minimumSystemVersion": "10.15",
       "entitlements": "entitlements.plist",
-      "infoPath": "Info.plist"
-    },
-    "dmg": {
-      "appPosition": {
-        "x": 130,
-        "y": 220
+      "dmg": {
+        "appPosition": {
+          "x": 130,
+          "y": 220
+        },
+        "applicationFolderPosition": {
+          "x": 410,
+          "y": 220
+        },
+        "windowSize": {
+          "width": 540,
+          "height": 380
+        }
       },
-      "applicationFolderPosition": {
-        "x": 410,
-        "y": 220
-      },
-      "windowSize": {
-        "width": 540,
-        "height": 380
-      }
+      "infoPlist": "Info.plist"
     }
   }
 }

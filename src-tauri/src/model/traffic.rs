@@ -152,6 +152,8 @@ pub struct TrafficListRecord {
     pub graphql_operation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ws_frame: Option<proxy::websocket::WsFrame>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub ws_frames: Vec<proxy::websocket::WsFrame>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<RawTraffic>,
 }
@@ -220,7 +222,8 @@ impl TrafficListRecord {
                 .and_then(|value| serde_json::to_value(value).ok())
                 .and_then(|value| value.as_str().map(str::to_string)),
             graphql_operation: detect_graphql_operation(record),
-            ws_frame: None,
+            ws_frame: record.ws_frame.clone(),
+            ws_frames: record.ws_frames.clone(),
             raw: None,
         }
     }
@@ -250,6 +253,7 @@ impl TrafficListRecord {
             inspection_mode: None,
             graphql_operation: None,
             ws_frame: None,
+            ws_frames: Vec::new(),
             raw: Some(raw.clone()),
         }
     }
@@ -632,6 +636,7 @@ mod tests {
                 inspection_mode: None,
             },
             ws_frame: None,
+            ws_frames: Vec::new(),
         })))
     }
 

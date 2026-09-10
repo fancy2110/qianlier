@@ -43,6 +43,7 @@
 
     // ─── Download CA Certificate ───
     let certStatus = $state("");
+    let trustingCa = $state(false);
 
     async function downloadCert() {
         certStatus = "Copying...";
@@ -51,6 +52,19 @@
             certStatus = msg;
         } catch (e) {
             certStatus = `Error: ${e}`;
+        }
+    }
+
+    async function trustCa() {
+        trustingCa = true;
+        certStatus = "Requesting keychain authorization...";
+        try {
+            const msg: string = await invoke("install_ca_trust");
+            certStatus = msg;
+        } catch (e) {
+            certStatus = `Error: ${e}`;
+        } finally {
+            trustingCa = false;
         }
     }
 
@@ -527,11 +541,20 @@
                         </div>{/if}
                     <div class="setting-row">
                         <strong>CA Certificate</strong>
-                        <button
-                            class="btn btn-sm primary"
-                            onclick={downloadCert}
-                            >Download CA Certificate</button
-                        >
+                        <span class="ca-actions">
+                            <button
+                                class="btn btn-sm primary"
+                                onclick={downloadCert}
+                                >Download CA Certificate</button
+                            >
+                            <button
+                                class="btn btn-sm"
+                                onclick={trustCa}
+                                disabled={trustingCa}
+                                title="Add and trust the CA in the macOS System keychain (prompts for admin password)"
+                                >Trust in Keychain</button
+                            >
+                        </span>
                     </div>
                     {#if certStatus}
                         <div class="setting-row">
@@ -1180,6 +1203,10 @@
 </div>
 
 <style>
+    .ca-actions {
+        display: inline-flex;
+        gap: 8px;
+    }
     .guide-toggle {
         display: flex;
         align-items: center;

@@ -50,6 +50,7 @@ not hand-written:
 | `get_proxy_status` | none | `String` | `commands/proxy.rs` | Temporary debug shape; should become typed status DTO. |
 | `breakpoint_respond` | `{ id: string, decision: BreakpointDecision }` | `()` | `commands/proxy.rs` | Resolves exactly one pending hit; rejects stale or duplicate IDs. Decisions are `forward`, `replace_and_forward`, or `abort`. |
 | `copy_cert_to_downloads` | none | `String` | `commands/proxy.rs` | Returns a user-facing message. |
+| `install_ca_trust` | none | `String` | `commands/proxy.rs` | macOS: adds and trusts the MITM root CA in the System keychain (prompts for admin password). Rejects when the CA does not exist yet, and returns manual guidance on non-macOS platforms. |
 | `replay_request` | `{ input: ReplayRequestInput }` | `TrafficRecord` | `commands/proxy.rs` | Replays source defaults or validated method/URL/header/body overrides and records `replay-source:<id>`. Sensitive headers are excluded unless explicitly enabled; Host, Content-Length, and Transfer-Encoding are always regenerated. |
 | `get_traffic_records` | none | `TrafficListRecord[]` | `commands/traffic.rs` | Reads lightweight persisted/in-memory traffic summaries. Full request/response headers and bodies are intentionally omitted from the list path. |
 | `get_traffic_detail` | `{ id: string }` | `TrafficRecord | null` | `commands/traffic.rs` | Currently proxy-id oriented. |
