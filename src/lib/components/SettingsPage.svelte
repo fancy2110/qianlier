@@ -450,7 +450,7 @@
                                 update(
                                     "max_body_capture_size",
                                     parseInt(e.currentTarget.value) ||
-                                        10_485_760,
+                                        2_097_152,
                                 )}
                         />
                     </div>
