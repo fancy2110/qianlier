@@ -6,6 +6,12 @@ export type AppCommand =
   | "clear-search"
   | "replay-selected"
   | "clear-sessions"
+  | "export-har"
+  | "toggle-tree"
+  | "mode-proxy"
+  | "mode-pcap"
+  | "tray-action-start"
+  | "tray-action-stop"
   | "escape";
 
 const listeners = new Map<AppCommand, Set<() => void>>();
@@ -34,7 +40,9 @@ export function dispatchAppCommand(
 ) {
   if (
     isEditableTarget(target) &&
-    ["replay-selected", "clear-sessions"].includes(command)
+    ["replay-selected", "clear-sessions", "export-har", "toggle-tree"].includes(
+      command,
+    )
   )
     return;
   listeners.get(command)?.forEach((listener) => listener());
@@ -43,9 +51,28 @@ export function dispatchAppCommand(
 export async function startAppCommandBridge(): Promise<() => void> {
   const keydown = (event: KeyboardEvent) => {
     const commandModifier = event.metaKey || event.ctrlKey;
-    if (commandModifier && event.key.toLowerCase() === "f") {
+    const key = event.key.toLowerCase();
+    if (commandModifier && key === "f") {
       event.preventDefault();
       dispatchAppCommand("focus-search");
+    } else if (commandModifier && key === "l") {
+      event.preventDefault();
+      dispatchAppCommand("clear-sessions", event.target);
+    } else if (commandModifier && key === "s") {
+      event.preventDefault();
+      dispatchAppCommand("export-har", event.target);
+    } else if (commandModifier && key === "r") {
+      event.preventDefault();
+      dispatchAppCommand("replay-selected", event.target);
+    } else if (commandModifier && key === "k") {
+      event.preventDefault();
+      dispatchAppCommand("clear-search");
+    } else if (commandModifier && key === "t") {
+      event.preventDefault();
+      dispatchAppCommand("toggle-tree", event.target);
+    } else if (commandModifier && ["1", "2"].includes(key)) {
+      event.preventDefault();
+      dispatchAppCommand(key === "1" ? "mode-proxy" : "mode-pcap");
     } else if (event.key === "Escape") {
       dispatchAppCommand("escape", event.target);
     }

@@ -53,6 +53,21 @@
         });
         const stopEscape = onAppCommand("escape", () => (showSettings = false));
 
+        const stopModeProxy = onAppCommand("mode-proxy", () =>
+            serviceStore.getState().setMode("proxy"),
+        );
+        const stopModePcap = onAppCommand("mode-pcap", () =>
+            serviceStore.getState().setMode("pcap"),
+        );
+        const stopStart = onAppCommand("tray-action-start", () => {
+            if (!serviceStore.getState().isRunning)
+                void serviceStore.getState().start();
+        });
+        const stopStop = onAppCommand("tray-action-stop", () => {
+            if (serviceStore.getState().isRunning)
+                void serviceStore.getState().stop();
+        });
+
         const stopService = serviceStore.subscribe((s) => {
             mode = s.currentMode === "pcap" ? "pcap" : "proxy";
         });
@@ -60,6 +75,10 @@
         return () => {
             stopBridge?.();
             stopEscape();
+            stopModeProxy();
+            stopModePcap();
+            stopStart();
+            stopStop();
             stopService();
         };
     });

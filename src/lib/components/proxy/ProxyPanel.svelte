@@ -7,6 +7,7 @@
     import RecordHeader from "./RecordHeader.svelte";
     import { trafficStore } from "$lib/stores/trafficStore";
     import { onAppCommand } from "$lib/services/appCommands";
+    import type { ViewMode } from "$lib/types/traffic";
 
     const SIDEBAR_MIN = 240;
     const SIDEBAR_MAX = 480;
@@ -28,10 +29,20 @@
     const stopClearSessions = onAppCommand("clear-sessions", () =>
         trafficStore.getState().clearAll(),
     );
+    const stopExportHar = onAppCommand("export-har", () => {
+        trafficStore.getState().exportHar().catch((e) => console.error(e));
+    });
+    const stopToggleTree = onAppCommand("toggle-tree", () => {
+        const next: ViewMode =
+            trafficStore.getState().viewMode === "tree" ? "list" : "tree";
+        trafficStore.getState().setViewMode(next);
+    });
     const stopEscape = onAppCommand("escape", () => (mobileDetailOpen = false));
     onDestroy(() => {
         unsubscribe();
         stopClearSessions();
+        stopExportHar();
+        stopToggleTree();
         stopEscape();
     });
 

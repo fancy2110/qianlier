@@ -18,7 +18,7 @@ use tauri::Emitter;
 #[cfg(desktop)]
 use tauri::Manager;
 #[cfg(desktop)]
-use tauri::menu::{MenuBuilder, SubmenuBuilder};
+use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 #[cfg(desktop)]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
@@ -137,33 +137,71 @@ pub fn run() {
                 .build(app)?;
 
             // ── Native Window Menu ──
+            // Menu items carry accelerators and forward an `app-command` event
+            // (or a mode/start/stop action) to the frontend; the frontend already
+            // listens for `app-command` via the appCommands bridge.
+            let file_clear = MenuItemBuilder::with_id("menu_clear", "Clear Sessions")
+                .accelerator("CmdOrCtrl+L")
+                .build(app)?;
+            let file_import_pcap =
+                MenuItemBuilder::with_id("menu_import_pcap", "Import PCAP…").build(app)?;
+            let file_export_har = MenuItemBuilder::with_id("menu_export_har", "Export HAR…")
+                .accelerator("CmdOrCtrl+S")
+                .build(app)?;
             let file_menu = SubmenuBuilder::new(app, "File")
-                .text("clear", "Clear Sessions")
+                .item(&file_clear)
                 .separator()
-                .text("import_pcap", "Import PCAP…")
-                .text("export_har", "Export HAR…")
+                .item(&file_import_pcap)
+                .item(&file_export_har)
                 .separator()
                 .quit()
                 .build()?;
 
+            let capture_start = MenuItemBuilder::with_id("menu_start", "Start")
+                .accelerator("CmdOrCtrl+Return")
+                .build(app)?;
+            let capture_stop = MenuItemBuilder::with_id("menu_stop", "Stop")
+                .accelerator("CmdOrCtrl+.")
+                .build(app)?;
+            let mode_proxy = MenuItemBuilder::with_id("menu_mode_proxy", "Mode: Proxy")
+                .accelerator("CmdOrCtrl+1")
+                .build(app)?;
+            let mode_pcap = MenuItemBuilder::with_id("menu_mode_pcap", "Mode: PCAP")
+                .accelerator("CmdOrCtrl+2")
+                .build(app)?;
             let capture_menu = SubmenuBuilder::new(app, "Capture")
-                .text("start", "Start")
-                .text("stop", "Stop")
+                .item(&capture_start)
+                .item(&capture_stop)
                 .separator()
-                .text("mode_proxy", "Mode: Proxy")
-                .text("mode_pcap", "Mode: PCAP")
-                .text("mode_vpn", "Mode: VPN")
+                .item(&mode_proxy)
+                .item(&mode_pcap)
                 .build()?;
 
+            let view_search = MenuItemBuilder::with_id("menu_search", "Search…")
+                .accelerator("CmdOrCtrl+F")
+                .build(app)?;
+            let view_toggle_tree = MenuItemBuilder::with_id("menu_toggle_tree", "Toggle Tree/List")
+                .accelerator("CmdOrCtrl+T")
+                .build(app)?;
+            let view_clear_search = MenuItemBuilder::with_id("menu_clear_search", "Clear Search")
+                .accelerator("CmdOrCtrl+K")
+                .build(app)?;
+            let view_replay = MenuItemBuilder::with_id("menu_replay", "Replay Selected")
+                .accelerator("CmdOrCtrl+R")
+                .build(app)?;
             let view_menu = SubmenuBuilder::new(app, "View")
-                .text("search", "Search…")
-                .text("toggle_tree", "Toggle Tree/List")
-                .text("clear_search", "Clear Search")
+                .item(&view_search)
+                .item(&view_clear_search)
+                .item(&view_toggle_tree)
+                .item(&view_replay)
                 .build()?;
 
+            let cert_guide =
+                MenuItemBuilder::with_id("menu_cert_guide", "Certificate Guide").build(app)?;
+            let open_logs = MenuItemBuilder::with_id("menu_open_logs", "Open Logs").build(app)?;
             let help_menu = SubmenuBuilder::new(app, "Help")
-                .text("cert_guide", "Certificate Guide")
-                .text("open_logs", "Open Logs")
+                .item(&cert_guide)
+                .item(&open_logs)
                 .build()?;
 
             let menu = MenuBuilder::new(app)
@@ -174,6 +212,29 @@ pub fn run() {
                 .build()?;
 
             app.set_menu(menu)?;
+
+            // Forward native menu activations to the frontend as events.
+            app.on_menu_event(|app, event| {
+                let id = event.id().as_ref();
+                let emit = |payload: &str| {
+                    if let Err(e) = app.emit("app-command", payload) {
+                        tracing::debug!("Failed to emit app-command {payload}: {e}");
+                    }
+                };
+                match id {
+                    "menu_clear" => emit("clear-sessions"),
+                    "menu_export_har" => emit("export-har"),
+                    "menu_search" => emit("focus-search"),
+                    "menu_clear_search" => emit("clear-search"),
+                    "menu_toggle_tree" => emit("toggle-tree"),
+                    "menu_replay" => emit("replay-selected"),
+                    "menu_start" => emit("tray-action-start"),
+                    "menu_stop" => emit("tray-action-stop"),
+                    "menu_mode_proxy" => emit("mode-proxy"),
+                    "menu_mode_pcap" => emit("mode-pcap"),
+                    _ => {}
+                }
+            });
 
             tracing::info!(target: "qianlier_runtime", "runtime.setup.complete");
             Ok(())

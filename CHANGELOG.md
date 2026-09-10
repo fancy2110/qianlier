@@ -30,6 +30,10 @@ All notable changes to Qianlier are documented here. Format follows
 - macOS release packaging: hardened-runtime entitlements, Info.plist, DMG
   bundle config, and a tag-triggered signed/notarized GitHub release workflow
   that falls back to an unsigned draft build without Apple secrets.
+- Working native menu + window shortcuts: the File/Capture/View menus now carry
+  accelerators and forward events to the frontend (focus/clear search, clear
+  sessions, export HAR, toggle tree/list, replay, start/stop, switch proxy/PCAP
+  mode); the in-app keyboard bridge handles the same keys.
 - Pairing brute-force protection: the tunnel gateway rejects pairing
   confirmation after 20 failed attempts within a 60-second window.
 - Frontend unit tests with vitest covering traffic-store filtering, pattern

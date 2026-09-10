@@ -185,21 +185,23 @@ Qianlier（千里耳）是 **macOS 优先的 Tauri 2 流量检查工具**，三�
 
 ### 批次 D：工程与发布 P2
 
-#### D1. 首次发布打包与签名
-- **目标**：产出可分发的 macOS `.app`/`.dmg`（签名 + 公证），配 GitHub Release。
-- **范围**：Tauri bundle 配置、entitlements（系统代理/网络扩展）、CI 产物上传。
-- **验收**：干净机器上可安装运行，代理/抓包/系统代理开关可用。
-- **预估**：2–3 天（含苹果证书/公证踩坑）。
+#### D1. 首次发布打包与签名 — 配置/CI 已完成（真实签名待证书）
+- **结果**：`bundle.macOS`（最低 10.15、hardened runtime entitlements、Info.plist、
+  DMG 布局）、tag 触发的 `.github/workflows/release.yml`（有 Apple secrets 时
+  tauri-action 签名+公证+发 Release，缺 secrets 时产出未签名 draft DMG）。
+  详见 `docs/release-macos.md`。
+- **剩余**：配置 6 个 Apple secrets 并在干净机器实测安装；需要付费开发者证书。
 
-#### D2. 证书信任引导
-- **目标**：首次启用 HTTPS 解密时，引导用户把 Qianlier CA 加入钥匙串并信任。
-- **现状**：`copy_cert_to_downloads` 已有；缺「打开钥匙串/一键安装」引导。
-- **预估**：1 天。
+#### D2. 证书信任引导 — ✅ 已完成
+- **结果**：新增 `install_ca_trust`（macOS `security add-trusted-cert` 入 System
+  keychain，管理员授权；CA 未生成/非 macOS 有明确回退指引），Settings CA 区新增
+  「Trust in Keychain」按钮，保留下载与既有安装引导。
 
-#### D3. 应用内快捷键层（FG-14 收尾）
-- **目标**：搜索聚焦、清除、重放、切换模式等用窗口级快捷键 + 菜单 accelerator。
-- **现状**：仅 ContextMenu/appCommands 部分。
-- **预估**：1 天。
+#### D3. 应用内快捷键层（FG-14 收尾）— ✅ 已完成
+- **结果**：File/Capture/View 原生菜单此前只有静态 `.text()`（无 accelerator、
+  不响应）。现补齐 accelerator 并转发前端：⌘F 搜索、⌘K 清搜索、⌘L 清会话、⌘S 导
+  HAR、⌘T 切树/列表、⌘R 重放、⌘Enter/⌘. 启停、⌘1/⌘2 切 Proxy/PCAP；前端键盘桥
+  同步支持同一组按键。
 
 ---
 
