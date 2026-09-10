@@ -61,6 +61,7 @@ export interface DaoSettings {
   storage_enabled: boolean;
   storage_retention_days: number;
   storage_max_records: number;
+  body_spill_enabled: boolean;
   reverse_proxy_enabled: boolean;
   upstream_servers: string[];
   load_balance_strategy: string;

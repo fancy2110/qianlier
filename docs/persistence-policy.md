@@ -6,7 +6,22 @@ Traffic details can contain credentials, personal data, and binary payloads. Qia
 
 - `DaoSettings.full_persistence` defaults to `false`.
 - Sessions, request bodies, response bodies, and PCAP/VPN payloads are not restored on the next launch.
-- Runtime session count is bounded by `TrafficStore::MAX_RECORDS`.
+- Runtime hot session is bounded by `TrafficStore::MAX_RECORDS` (5000) and a
+  256 MiB retained-byte budget; older records move to the disk body cache.
+
+## Disk Body Cache (cold tier)
+
+Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
+`true` and controls a session-level disk cache:
+
+- Records leaving the hot window keep a body-less summary in memory; the full
+  record (including bodies) is written to `body_spill.db` in the config
+  directory. Opening an old record pages that single row back.
+- It is a cache, not a durable capture log: rows are pruned by a 50,000-row
+  cap and 7-day retention, cleared by “clear traffic” and by turning the option
+  off, and are **not restored** as sessions on next launch.
+- PCAP/VPN records are never spilled; they stay hot-only.
+- See `docs/memory-budget.md` for the hot/cold contract.
 
 ## Full Persistence
 

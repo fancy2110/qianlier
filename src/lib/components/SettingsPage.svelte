@@ -741,6 +741,24 @@
                                 )}
                         /></label
                     >
+                    <label class="setting-row"
+                        ><strong>Disk body cache (long sessions)</strong
+                        ><input
+                            type="checkbox"
+                            checked={settings.body_spill_enabled}
+                            onchange={(e) =>
+                                update(
+                                    "body_spill_enabled",
+                                    (e.target as HTMLInputElement).checked,
+                                )}
+                        />
+                        <small>
+                            Keep older records browsable past the 256 MiB
+                            in-memory window: summaries stay in memory and full
+                            bodies are cached on disk (7-day retention), loaded
+                            on demand when you open a record.
+                        </small></label
+                    >
                     <div class="setting-row">
                         <strong>Retention Days</strong><input
                             type="number"

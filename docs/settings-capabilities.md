@@ -23,6 +23,7 @@ This matrix governs which persisted `DaoSettings` fields may appear as editable 
 | `proxy_idle_timeout_secs`, `upstream_idle_timeout_secs`, `sni_consistency` | proxy transport config |
 | `capture_body`, `max_body_capture_size` | handler capture config |
 | `storage_enabled`, `storage_retention_days`, `storage_max_records`, `full_persistence` | proxy traffic storage; `full_persistence` also updates the application store immediately |
+| `body_spill_enabled` | application `TrafficStore` cold tier: spill evicted full records to `body_spill.db` while keeping summaries in memory |
 | `ssl_proxying_enabled` | CONNECT/MITM startup mode |
 | `rewrite_rules`, `breakpoints_enabled`, `breakpoint_rules`, `map_rules` | `ProxyPolicyConfig` engines |
 | `throttle_enabled`, `throttle_profile`, `no_cache_enabled` | `ProxyPolicyConfig` handler behavior |

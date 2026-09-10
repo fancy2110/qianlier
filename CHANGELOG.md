@@ -7,17 +7,23 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Changed
 
-- Capture memory is now byte-bounded for long sessions: `TrafficStore` evicts
-  the oldest records against both a 5000-count cap and a 256 MiB retained-byte
-  budget (see `docs/memory-budget.md`), the per-body capture limit dropped from
-  10 MiB to 2 MiB, and in-flight request/response bodies larger than 16 MiB are
-  forwarded streaming instead of being fully buffered (`ResponseRecord.body_omitted`
-  surfaces this in the UI).
+- Capture memory is now byte-bounded for long sessions: the authoritative
+  `TrafficStore` is split into a hot tier (full records, 5000-count **and**
+  256 MiB retained-byte budget) and a cold tier of body-less summaries; the
+  per-body capture limit dropped from 10 MiB to 2 MiB, and in-flight
+  request/response bodies larger than 16 MiB are forwarded streaming instead
+  of being fully buffered (`ResponseRecord.body_omitted` surfaces this in the
+  UI). See `docs/memory-budget.md`.
+- New **disk body cache** (`body_spill_enabled`, default on): records leaving
+  the hot window keep a cold summary in memory while their full payload (incl.
+  bodies) is spilled to `body_spill.db` in the app config directory; opening an
+  old record pages that single row back on demand. Disk rows are pruned by a
+  50k cap and 7-day retention and cleared when the option is turned off.
 - When disk storage is disabled the proxy no longer builds an in-memory SQLite
   database or serializes/inserts every record on the hot path; `TrafficStorage`
   carries no connection and short-circuits all reads/writes.
 - Frontend list keeps a defensive 5000-row window of body-less summaries,
-  matching the backend cap; detail bodies remain on-demand only.
+  matching the backend hot cap; detail bodies remain on-demand only.
 
 ### Added
 

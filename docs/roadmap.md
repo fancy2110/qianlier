@@ -214,8 +214,10 @@ Qianlier（千里耳）是 **macOS 优先的 Tauri 2 流量检查工具**，三�
   超大响应通过 `ResponseRecord.body_omitted` 在 UI 说明，转发不中断。
 - ✅ **E5 前端窗口裁剪**：前端列表只保留无 body 摘要，防御性 5000 行上限，详情
   仍按需 `get_traffic_detail`。
-- ⏳ **E6（后续，需要再开发）**：超过内存窗口的旧 body 外溢磁盘（摘要常驻、body
-  分页读回）；`full_persistence` 改为增量/防抖落盘（当前每条 insert 全量重写 JSON）。
+- ✅ **E6（冷热分层 + body spill）**：超过热窗口的旧记录在内存只留无 body 摘要，完整
+  数据外溢 `body_spill.db`（50k 行 / 7 天保留），详情按需单行读回；由
+  `body_spill_enabled`（默认开）控制。剩余：`full_persistence` 改增量/防抖落盘（当前
+  每条 insert 仍全量重写 JSON）。
 
 ---
 

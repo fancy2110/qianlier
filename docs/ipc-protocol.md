@@ -53,14 +53,14 @@ not hand-written:
 | `install_ca_trust` | none | `String` | `commands/proxy.rs` | macOS: adds and trusts the MITM root CA in the System keychain (prompts for admin password). Rejects when the CA does not exist yet, and returns manual guidance on non-macOS platforms. |
 | `replay_request` | `{ input: ReplayRequestInput }` | `TrafficRecord` | `commands/proxy.rs` | Replays source defaults or validated method/URL/header/body overrides and records `replay-source:<id>`. Sensitive headers are excluded unless explicitly enabled; Host, Content-Length, and Transfer-Encoding are always regenerated. |
 | `get_traffic_records` | none | `TrafficListRecord[]` | `commands/traffic.rs` | Reads lightweight persisted/in-memory traffic summaries. Full request/response headers and bodies are intentionally omitted from the list path. |
-| `get_traffic_detail` | `{ id: string }` | `TrafficRecord | null` | `commands/traffic.rs` | Currently proxy-id oriented. |
+| `get_traffic_detail` | `{ id: string }` | `TrafficRecord | null` | `commands/traffic.rs` | Proxy-id oriented; pages a cold (evicted) record back from `body_spill.db` when it is no longer resident in the hot tier. |
 | `clear_traffic` | none | `()` | `commands/traffic.rs` | Clears records and selection. |
 | `update_traffic_notes` | `{ id: string, notes: string }` | `()` | `commands/traffic.rs` | Updates active SQLite when available, then the in-memory record and full-persistence store. Rejects missing/non-proxy IDs. |
 | `filter_traffic` | `TrafficFilter` | `TrafficListRecord[]` | `commands/traffic.rs` | Applies the request filter to the current in-memory records and returns lightweight summaries. |
 | `export_traffic_har` | `{ ids?: string[] \| null }` | `String` (HAR 1.2 JSON) | `commands/traffic.rs` | Serializes proxy records (optionally restricted to `ids`) to HAR; PCAP/VPN records are skipped. |
 | `import_traffic_har` | `{ content: string }` | `number` | `commands/traffic.rs` | Parses a HAR document, appends its entries to the store, and returns the imported count. |
 | `get_settings` | none | `DaoSettings` | `commands/settings.rs` | Loads current in-memory settings. |
-| `update_settings` | `{ newSettings: DaoSettings }` | `{ restart_required: boolean }` | `commands/settings.rs` | Saves settings, syncs runtime persistence mode, and reports when an active proxy must restart before runtime fields take effect. |
+| `update_settings` | `{ newSettings: DaoSettings }` | `{ restart_required: boolean }` | `commands/settings.rs` | Saves settings, syncs full-persistence and the `body_spill_enabled` cold tier at runtime, and reports when an active proxy must restart before runtime fields take effect. |
 | `set_network_mode` | `{ mode: NetworkMode }` | `()` | `commands/settings.rs` | Rejects mode changes while a service is active, then updates runtime and persisted settings. |
 | `start_capture` | `{ device: string, filter?: string \| null }` | `()` | `commands/pcap.rs` | Validates the device, applies the optional BPF expression, and starts live capture with a 65535-byte snaplen. Invalid devices and filters are returned as visible errors. |
 | `stop_capture` | none | `()` | `commands/pcap.rs` | Disconnects current service. |
