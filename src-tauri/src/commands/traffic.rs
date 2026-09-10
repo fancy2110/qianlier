@@ -29,11 +29,7 @@ pub async fn get_traffic_records(
     );
 
     let project_start = std::time::Instant::now();
-    let records = store
-        .records()
-        .iter()
-        .map(|record| crate::model::traffic::TrafficListRecord::from_record(record.as_ref()))
-        .collect::<Vec<_>>();
+    let records = store.list_records();
     log_traffic_timing(
         "get_traffic_records",
         "summaries_projected",
@@ -64,7 +60,7 @@ pub async fn get_traffic_detail(
         lock_start.elapsed(),
         store.len(),
     );
-    let detail = store.get_by_id(&id).map(|r| r.as_ref().clone());
+    let detail = store.get_by_id(&id);
     log_traffic_timing(
         "get_traffic_detail",
         "complete",
@@ -85,8 +81,8 @@ pub async fn export_traffic_har(
     ids: Option<Vec<String>>,
 ) -> Result<String, String> {
     let store = state.traffic_store.lock().await;
-    let proxy_records: Vec<&proxy::TrafficRecord> = store
-        .records()
+    let hot_matched: Vec<&proxy::TrafficRecord> = store
+        .hot_records()
         .iter()
         .filter_map(|record| {
             let proxy_record = record.as_proxy()?;
@@ -96,7 +92,34 @@ pub async fn export_traffic_har(
             }
         })
         .collect();
-    proxy::har::export_har(&proxy_records).map_err(|error| error.to_string())
+
+    // A full export only serializes the resident hot window so a long history
+    // is never read entirely off disk into memory. An explicit selection may
+    // include cold records, which are paged back one row at a time.
+    match &ids {
+        Some(wanted) => {
+            let hot_ids: std::collections::HashSet<&str> = hot_matched
+                .iter()
+                .map(|record| record.id.as_str())
+                .collect();
+            let mut paged: Vec<proxy::TrafficRecord> = Vec::new();
+            for id in wanted {
+                if hot_ids.contains(id.as_str()) {
+                    continue;
+                }
+                if let Some(record) = store.get_by_id(id) {
+                    if let Some(proxy_record) = record.as_proxy() {
+                        paged.push(proxy_record.clone());
+                    }
+                }
+            }
+            let paged_refs: Vec<&proxy::TrafficRecord> = paged.iter().collect();
+            let combined: Vec<&proxy::TrafficRecord> =
+                hot_matched.into_iter().chain(paged_refs).collect();
+            proxy::har::export_har(&combined).map_err(|error| error.to_string())
+        }
+        None => proxy::har::export_har(&hot_matched).map_err(|error| error.to_string()),
+    }
 }
 
 /// Import a HAR 1.2 document and append its entries to the store as proxy
@@ -160,7 +183,13 @@ pub async fn filter_traffic(
         store.len(),
     );
     let filter_start = std::time::Instant::now();
-    let filtered = filter.apply_to_records(store.records());
+    let filtered: Vec<crate::model::traffic::TrafficListRecord> = {
+        // Cold rows are already body-less summaries; build a combined slice
+        // (hot projected first, then cold) and filter at the summary level.
+        let mut summaries = store.list_records();
+        summaries.retain(|record| filter.matches_summary(record));
+        summaries
+    };
     log_traffic_timing(
         "filter_traffic",
         "filtered",
@@ -168,10 +197,7 @@ pub async fn filter_traffic(
         filtered.len(),
     );
     let project_start = std::time::Instant::now();
-    let records = filtered
-        .into_iter()
-        .map(|record| crate::model::traffic::TrafficListRecord::from_record(record.as_ref()))
-        .collect::<Vec<_>>();
+    let records = filtered;
     log_traffic_timing(
         "filter_traffic",
         "projected",

@@ -79,37 +79,9 @@ pub enum TrafficRecord {
 }
 
 impl TrafficRecord {
-    pub fn status_code(&self) -> Option<u16> {
-        match self {
-            TrafficRecord::Proxy(record) => record.response.as_ref().map(|r| r.status_code),
-            _ => None,
-        }
-    }
-
-    pub fn method(&self) -> &str {
-        match self {
-            TrafficRecord::Proxy(record) => &record.request.method,
-            _ => "",
-        }
-    }
-
-    pub fn path(&self) -> &str {
-        match self {
-            TrafficRecord::Proxy(record) => &record.request.path,
-            _ => "",
-        }
-    }
-
     pub fn as_proxy(&self) -> Option<&proxy::TrafficRecord> {
         match self {
             TrafficRecord::Proxy(record) => Some(record.as_ref()),
-            _ => None,
-        }
-    }
-
-    pub fn host(&self) -> Option<&str> {
-        match self {
-            TrafficRecord::Proxy(record) => record.request.host.as_deref(),
             _ => None,
         }
     }
@@ -335,50 +307,41 @@ pub struct TrafficFilter {
 }
 
 impl TrafficFilter {
-    pub fn matches(&self, record: &TrafficRecord) -> bool {
+    /// Filter at the list-summary level, used when combining hot full records
+    /// with cold paged-out rows. Only fields carried by the summary
+    /// (method/path/host/status/title/tls) participate.
+    pub fn matches_summary(&self, record: &TrafficListRecord) -> bool {
         if let Some(code) = self.status_filter {
             if !record
-                .status_code()
-                .map_or(false, |s| s / 100 == code / 100)
+                .status_code
+                .map_or(false, |status| status / 100 == code / 100)
             {
                 return false;
             }
         }
-        if self.tls_filter == Some(true) {
-            if !record.as_proxy().map_or(false, |p| p.metadata.tls_enabled) {
-                return false;
-            }
+        if self.tls_filter == Some(true) && record.tls_enabled != Some(true) {
+            return false;
         }
-        if let Some(ref search) = self.search {
+        if let Some(search) = &self.search {
             let needle = search.trim().to_lowercase();
-            if !needle.is_empty() && !Self::record_matches_search(record, &needle) {
-                return false;
+            if needle.is_empty() {
+                return true;
             }
+            let method = record.method.as_deref().unwrap_or("").to_lowercase();
+            let path = record.path.as_deref().unwrap_or("").to_lowercase();
+            let host = record.host.as_deref().unwrap_or("").to_lowercase();
+            let title = record.title.to_lowercase();
+            let status = record
+                .status_code
+                .map(|code| code.to_string())
+                .unwrap_or_default();
+            return method.contains(&needle)
+                || path.contains(&needle)
+                || host.contains(&needle)
+                || title.contains(&needle)
+                || status.contains(&needle);
         }
         true
-    }
-
-    pub fn apply_to_records(&self, records: &[Arc<TrafficRecord>]) -> Vec<Arc<TrafficRecord>> {
-        records
-            .iter()
-            .filter(|record| self.matches(record))
-            .cloned()
-            .collect()
-    }
-
-    fn record_matches_search(record: &TrafficRecord, needle: &str) -> bool {
-        let method = record.method().to_lowercase();
-        let path = record.path().to_lowercase();
-        let status = record
-            .status_code()
-            .map(|code| code.to_string())
-            .unwrap_or_default();
-        let host = record.host().unwrap_or("").to_lowercase();
-
-        method.contains(needle)
-            || path.contains(needle)
-            || status.contains(needle)
-            || host.contains(needle)
     }
 }
 
@@ -398,16 +361,25 @@ struct PersistedRecord {
 pub(crate) const SESSION_STORE_FILE: &str = "session_store.json";
 const STORE_FILE: &str = SESSION_STORE_FILE;
 const MAX_RECORDS: usize = 5000;
-/// Retained byte budget for the in-memory capture window (256 MiB). Count
+/// Retained byte budget for the hot in-memory capture window (256 MiB). Count
 /// alone cannot bound memory when a few responses are multi-megabyte, so the
 /// store evicts on whichever limit is reached first. See docs/memory-budget.md.
 const MAX_TRAFFIC_MEMORY_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum number of cold-tier summary rows retained in memory. Each is a
+/// body-less [`TrafficListRecord`] (~hundreds of bytes), so this bounds the
+/// cold summary list while the full records live on disk.
+const MAX_COLD_RECORDS: usize = 50_000;
 
 pub struct TrafficStore {
-    records: Vec<Arc<TrafficRecord>>,
-    /// Rolling approximate retained bytes of `records`; kept in sync on insert
-    /// and eviction so trimming needs no re-serialization or full rescan.
-    retained_bytes: usize,
+    /// Hot tier: full records, newest first, byte+count bounded.
+    hot: Vec<Arc<TrafficRecord>>,
+    /// Rolling approximate retained bytes of `hot`.
+    hot_bytes: usize,
+    /// Cold tier: body-less summaries, newest first, for records whose full
+    /// payload (including bodies) has been spilled to disk.
+    cold: Vec<TrafficListRecord>,
+    /// Disk store for full cold records; `None` when body spill is disabled.
+    spill: Option<super::spill::BodySpillStore>,
     persist_path: std::path::PathBuf,
     full_persistence: bool,
 }
@@ -417,40 +389,115 @@ impl TrafficStore {
         crate::settings::config_dir().join(STORE_FILE)
     }
 
-    pub fn new_with_persistence(full_persistence: bool) -> Self {
+    /// Construct the store. When `body_spill` is enabled, records leaving the
+    /// hot window keep a cold summary in memory and their full payload is
+    /// paged out to a local SQLite cache, extending history without growing
+    /// resident memory.
+    pub fn new(full_persistence: bool, body_spill: bool) -> Self {
         // config_dir() performs one-time migration of state written by earlier
         // builds (XDG location on macOS, and the original vendored Zed
         // location) on first access.
         let path = Self::settings_path();
         // Summary-only sessions cannot provide headers or bodies in the detail
         // inspector. Only restore sessions when full persistence is requested.
-        let records = if full_persistence {
+        let hot = if full_persistence {
             Self::load_persisted(&path)
         } else {
             Vec::new()
         };
-        let retained_bytes = records
+        let hot_bytes = hot
             .iter()
             .map(|record| record_memory_estimate(record.as_ref()))
             .sum();
 
+        // Body spill is a session-level disk cache living in the app config
+        // directory. A failure to open it degrades to hot-only behavior rather
+        // than breaking capture.
+        let spill = if body_spill {
+            match super::spill::BodySpillStore::open(
+                &crate::settings::config_dir(),
+                MAX_COLD_RECORDS,
+                super::spill::DEFAULT_RETENTION_DAYS,
+            ) {
+                Ok(store) => Some(store),
+                Err(error) => {
+                    warn!("Failed to open body spill store, running hot-only: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let store = Self {
-            records,
-            retained_bytes,
+            hot,
+            hot_bytes,
+            cold: Vec::new(),
+            spill,
             persist_path: path,
             full_persistence,
         };
 
         info!(
-            "TrafficStore initialized with {} records (~{} bytes retained)",
-            store.records.len(),
-            store.retained_bytes
+            "TrafficStore initialized with {} hot records (~{} bytes retained), body_spill={}",
+            store.hot.len(),
+            store.hot_bytes,
+            store.spill.is_some()
         );
         store
     }
 
     pub fn set_full_persistence(&mut self, full_persistence: bool) {
         self.full_persistence = full_persistence;
+    }
+
+    /// Enable or disable body spill at runtime (Settings toggle). Enabling
+    /// lazily opens the disk cache; disabling drops the cold tier and clears
+    /// the spilled rows so no on-disk data remains behind.
+    pub fn set_body_spill(&mut self, enabled: bool) {
+        if enabled == self.spill.is_some() {
+            return;
+        }
+        if enabled {
+            match super::spill::BodySpillStore::open(
+                &crate::settings::config_dir(),
+                MAX_COLD_RECORDS,
+                super::spill::DEFAULT_RETENTION_DAYS,
+            ) {
+                Ok(store) => self.spill = Some(store),
+                Err(error) => {
+                    warn!("Failed to enable body spill, staying hot-only: {error}");
+                }
+            }
+        } else {
+            if let Some(spill) = &self.spill {
+                if let Err(error) = spill.clear() {
+                    warn!("Failed to clear body spill on disable: {error}");
+                }
+            }
+            self.spill = None;
+            self.cold.clear();
+        }
+    }
+
+    /// Test-only: build a spilling store backed by an explicit directory
+    /// instead of the real app config directory.
+    #[cfg(test)]
+    fn new_with_spill_dir(dir: &std::path::Path) -> Self {
+        let spill = super::spill::BodySpillStore::open(
+            dir,
+            MAX_COLD_RECORDS,
+            super::spill::DEFAULT_RETENTION_DAYS,
+        )
+        .expect("open test spill store");
+        Self {
+            hot: Vec::new(),
+            hot_bytes: 0,
+            cold: Vec::new(),
+            spill: Some(spill),
+            persist_path: dir.join(STORE_FILE),
+            full_persistence: false,
+        }
     }
 
     fn load_persisted(path: &std::path::Path) -> Vec<Arc<TrafficRecord>> {
@@ -483,7 +530,7 @@ impl TrafficStore {
 
     pub fn persist(&self) {
         let records: Vec<PersistedRecord> = self
-            .records
+            .hot
             .iter()
             .filter_map(|r| match r.as_ref() {
                 TrafficRecord::Proxy(record) => Some(PersistedRecord {
@@ -520,10 +567,11 @@ impl TrafficStore {
     }
 
     pub fn add_traffic_record(&mut self, record: TrafficRecord) {
-        self.retained_bytes = self
-            .retained_bytes
-            .saturating_add(record_memory_estimate(&record));
-        self.records.insert(0, Arc::new(record));
+        // Estimate before moving the record into the `Arc`, otherwise the
+        // moved value reads as the empty/default enum and counts as zero.
+        let record_bytes = record_memory_estimate(&record);
+        self.hot_bytes = self.hot_bytes.saturating_add(record_bytes);
+        self.hot.insert(0, Arc::new(record));
 
         self.enforce_retention_limits();
 
@@ -531,75 +579,180 @@ impl TrafficStore {
             self.persist();
         }
 
-        if tracing::enabled!(tracing::Level::DEBUG) && self.records.len() % 256 == 0 {
+        if tracing::enabled!(tracing::Level::DEBUG) && self.hot.len() % 256 == 0 {
             debug!(
-                "TrafficStore: {} records (~{} bytes retained)",
-                self.records.len(),
-                self.retained_bytes
+                "TrafficStore: {} hot / {} cold records (~{} hot bytes retained)",
+                self.hot.len(),
+                self.cold.len(),
+                self.hot_bytes
             );
         }
     }
 
-    /// Drop oldest records (from the tail) until both the count cap and the
-    /// retained-byte budget are satisfied. A single oversize record is always
-    /// retained at the front so the newest event stays visible; the budget is
-    /// therefore a window target rather than a hard per-insert ceiling.
+    /// Bound the hot window on both count and retained bytes. Records leaving
+    /// the tail move to the cold tier: a body-less summary stays resident and
+    /// the full payload is spilled to disk when available. Proxy records spill;
+    /// PCAP/VPN raw packets stay hot-only and are dropped on eviction.
     fn enforce_retention_limits(&mut self) {
-        while self.records.len() > MAX_RECORDS || self.retained_bytes > MAX_TRAFFIC_MEMORY_BYTES {
-            // Never evict the single newest record.
-            if self.records.len() <= 1 {
+        while self.hot.len() > MAX_RECORDS || self.hot_bytes > MAX_TRAFFIC_MEMORY_BYTES {
+            // Keep at least the single newest record in the hot window.
+            if self.hot.len() <= 1 {
                 break;
             }
-            let Some(evicted) = self.records.pop() else {
+            let Some(evicted) = self.hot.pop() else {
                 break;
             };
-            self.retained_bytes = self
-                .retained_bytes
+            self.hot_bytes = self
+                .hot_bytes
                 .saturating_sub(record_memory_estimate(evicted.as_ref()));
+
+            if let Some(summary) = super::spill::cold_summary(evicted.as_ref()) {
+                if let Some(spill) = &self.spill {
+                    if let TrafficRecord::Proxy(proxy) = evicted.as_ref() {
+                        if let Err(error) = spill.put(proxy) {
+                            warn!("Failed to spill record {}: {error}", proxy.id);
+                            // The body did not reach disk, so keep no cold
+                            // summary promising a detail we cannot page back.
+                            continue;
+                        }
+                    }
+                    // Spill persisted (or record kind needs no disk row); keep
+                    // the resident summary. Insert newest-first and cap it.
+                    self.cold.insert(0, summary);
+                    self.enforce_cold_limit();
+                }
+                // Without a spill store the evicted record is dropped
+                // outright (hot-only mode); never keep a body-less cold
+                // summary that cannot be paged back.
+            }
         }
     }
 
-    pub fn records(&self) -> &[Arc<TrafficRecord>] {
-        &self.records
+    /// Bound the resident cold summary list. Dropping a cold summary also
+    /// removes its spilled payload so no orphan disk rows remain.
+    fn enforce_cold_limit(&mut self) {
+        while self.cold.len() > MAX_COLD_RECORDS {
+            let Some(oldest) = self.cold.pop() else {
+                break;
+            };
+            if let Some(spill) = &self.spill {
+                if let Err(error) = spill.delete(&oldest.id) {
+                    warn!("Failed to prune spilled record {}: {error}", oldest.id);
+                }
+            }
+        }
+    }
+
+    /// All visible records as list projections: hot full records followed by
+    /// cold summaries, newest first.
+    pub fn list_records(&self) -> Vec<TrafficListRecord> {
+        let mut records = Vec::with_capacity(self.hot.len() + self.cold.len());
+        records.extend(
+            self.hot
+                .iter()
+                .map(|record| TrafficListRecord::from_record(record.as_ref())),
+        );
+        records.extend(self.cold.iter().cloned());
+        records
+    }
+
+    /// Hot full records (cold summaries have no bodies). Used by HAR export.
+    pub fn hot_records(&self) -> &[Arc<TrafficRecord>] {
+        &self.hot
+    }
+
+    /// Cold summaries whose full records were spilled to disk.
+    #[allow(dead_code)]
+    pub fn cold_summaries(&self) -> &[TrafficListRecord] {
+        &self.cold
     }
 
     pub fn len(&self) -> usize {
-        self.records.len()
+        self.hot.len() + self.cold.len()
     }
 
-    /// Approximate retained heap cost of the in-memory window in bytes. Exposed
-    /// for tests and future memory/observability endpoints.
+    /// Number of full records resident in the hot window.
+    #[allow(dead_code)]
+    pub fn hot_len(&self) -> usize {
+        self.hot.len()
+    }
+
+    /// Approximate retained heap cost of the hot window in bytes.
     #[allow(dead_code)]
     pub fn retained_bytes(&self) -> usize {
-        self.retained_bytes
+        self.hot_bytes
     }
 
-    pub fn get_by_id(&self, id: &str) -> Option<&Arc<TrafficRecord>> {
-        self.records.iter().find(|r| match r.as_ref() {
-            TrafficRecord::Proxy(p) => p.id == id,
-            _ => false,
-        })
+    #[allow(dead_code)]
+    pub fn is_empty(&self) -> bool {
+        self.hot.is_empty() && self.cold.is_empty()
+    }
+
+    /// Resolve a record by id, paging a cold record back from disk if needed.
+    /// The disk lookup is synchronous and bounded to one primary-key read.
+    pub fn get_by_id(&self, id: &str) -> Option<TrafficRecord> {
+        if let Some(record) = self
+            .hot
+            .iter()
+            .find(|record| record_id(record.as_ref()) == Some(id))
+        {
+            return Some(record.as_ref().clone());
+        }
+        let spill = self.spill.as_ref()?;
+        match spill.get(id) {
+            Ok(record) => record,
+            Err(error) => {
+                warn!("Failed to read spilled record {id}: {error}");
+                None
+            }
+        }
     }
 
     pub fn update_notes(&mut self, id: &str, notes: String) -> anyhow::Result<()> {
-        let record = self
-            .records
+        if let Some(record) = self
+            .hot
             .iter_mut()
-            .find(|record| matches!(record.as_ref(), TrafficRecord::Proxy(proxy) if proxy.id == id))
-            .ok_or_else(|| anyhow::anyhow!("Proxy traffic record not found: {id}"))?;
-        let TrafficRecord::Proxy(proxy) = Arc::make_mut(record) else {
-            anyhow::bail!("Traffic notes are only supported for proxy records");
-        };
-        proxy.metadata.notes = (!notes.is_empty()).then_some(notes);
-        if self.full_persistence {
-            self.persist();
+            .find(|record| record_id(record.as_ref()) == Some(id))
+        {
+            let TrafficRecord::Proxy(proxy) = Arc::make_mut(record) else {
+                anyhow::bail!("Traffic notes are only supported for proxy records");
+            };
+            proxy.metadata.notes = (!notes.is_empty()).then_some(notes);
+            if self.full_persistence {
+                self.persist();
+            }
+            return Ok(());
         }
-        Ok(())
+
+        // Cold record: read the spilled payload, mutate the note, re-write it.
+        // Notes never appear in the list projection, so the cold summary is
+        // unchanged.
+        if let Some(spill) = &self.spill {
+            let mut record = spill
+                .get(id)
+                .map_err(|error| anyhow::anyhow!("read cold record: {error}"))?
+                .ok_or_else(|| anyhow::anyhow!("Proxy traffic record not found: {id}"))?;
+            if let TrafficRecord::Proxy(proxy) = &mut record {
+                proxy.metadata.notes = (!notes.is_empty()).then_some(notes);
+                spill
+                    .put(proxy)
+                    .map_err(|error| anyhow::anyhow!("update cold record: {error}"))?;
+            }
+            return Ok(());
+        }
+
+        anyhow::bail!("Proxy traffic record not found: {id}")
     }
 
     pub fn clear(&mut self) {
-        self.records.clear();
-        self.retained_bytes = 0;
+        self.hot.clear();
+        self.hot_bytes = 0;
+        self.cold.clear();
+        if let Some(spill) = &self.spill {
+            if let Err(error) = spill.clear() {
+                warn!("Failed to clear body spill store: {error}");
+            }
+        }
         if self.full_persistence {
             self.persist();
         }
@@ -613,13 +766,17 @@ impl TrafficStore {
             records.len()
         );
         for record in records {
-            let record = TrafficRecord::Proxy(Box::new(record));
-            self.retained_bytes = self
-                .retained_bytes
-                .saturating_add(record_memory_estimate(&record));
-            self.records.push(Arc::new(record));
+            self.add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
         }
-        self.enforce_retention_limits();
+    }
+}
+
+/// Identifier for a stored record, or `None` for packet kinds without a proxy
+/// id. Notes/detail/spill are proxy-only.
+fn record_id(record: &TrafficRecord) -> Option<&str> {
+    match record {
+        TrafficRecord::Proxy(proxy) => Some(proxy.id.as_str()),
+        TrafficRecord::Pcap(_) | TrafficRecord::Vpn(_) => None,
     }
 }
 
@@ -715,11 +872,16 @@ mod tests {
 
     #[test]
     fn traffic_filter_matches_status_families() {
-        let records = vec![
+        let records = [
             proxy_record("GET", "api.example.test", "/ok", 200, true),
             proxy_record("POST", "api.example.test", "/missing", 404, true),
             proxy_record("GET", "api.example.test", "/error", 503, false),
         ];
+
+        let summaries: Vec<_> = records
+            .iter()
+            .map(|record| TrafficListRecord::from_record(record))
+            .collect();
 
         let filter = TrafficFilter {
             status_filter: Some(400),
@@ -727,17 +889,25 @@ mod tests {
             tls_filter: None,
         };
 
-        let matched = filter.apply_to_records(&records);
+        let matched: Vec<_> = summaries
+            .iter()
+            .filter(|record| filter.matches_summary(record))
+            .collect();
         assert_eq!(matched.len(), 1);
-        assert_eq!(matched[0].status_code(), Some(404));
+        assert_eq!(matched[0].status_code, Some(404));
     }
 
     #[test]
     fn traffic_filter_matches_https_records() {
-        let records = vec![
+        let records = [
             proxy_record("GET", "secure.example.test", "/ok", 200, true),
             proxy_record("GET", "plain.example.test", "/ok", 200, false),
         ];
+
+        let summaries: Vec<_> = records
+            .iter()
+            .map(|record| TrafficListRecord::from_record(record))
+            .collect();
 
         let filter = TrafficFilter {
             status_filter: None,
@@ -745,14 +915,17 @@ mod tests {
             tls_filter: Some(true),
         };
 
-        let matched = filter.apply_to_records(&records);
+        let matched: Vec<_> = summaries
+            .iter()
+            .filter(|record| filter.matches_summary(record))
+            .collect();
         assert_eq!(matched.len(), 1);
-        assert_eq!(matched[0].host(), Some("secure.example.test"));
+        assert_eq!(matched[0].host.as_deref(), Some("secure.example.test"));
     }
 
     #[test]
     fn traffic_filter_search_is_case_insensitive_across_core_fields() {
-        let records = vec![
+        let records = [
             proxy_record("PATCH", "api.example.test", "/Users/Profile", 204, true),
             proxy_record("GET", "cdn.example.test", "/assets/app.js", 304, true),
             proxy_record("DELETE", "admin.example.test", "/sessions", 401, true),
@@ -779,18 +952,47 @@ mod tests {
             tls_filter: None,
         };
 
-        assert_eq!(host_filter.apply_to_records(&records).len(), 1);
-        assert_eq!(path_filter.apply_to_records(&records).len(), 1);
-        assert_eq!(method_filter.apply_to_records(&records).len(), 1);
-        assert_eq!(status_filter.apply_to_records(&records).len(), 1);
+        let summaries: Vec<_> = records
+            .iter()
+            .map(|record| TrafficListRecord::from_record(record))
+            .collect();
+
+        assert_eq!(
+            summaries
+                .iter()
+                .filter(|record| host_filter.matches_summary(record))
+                .count(),
+            1
+        );
+        assert_eq!(
+            summaries
+                .iter()
+                .filter(|record| path_filter.matches_summary(record))
+                .count(),
+            1
+        );
+        assert_eq!(
+            summaries
+                .iter()
+                .filter(|record| method_filter.matches_summary(record))
+                .count(),
+            1
+        );
+        assert_eq!(
+            summaries
+                .iter()
+                .filter(|record| status_filter.matches_summary(record))
+                .count(),
+            1
+        );
     }
 
     #[test]
     fn traffic_store_uses_configured_persistence_mode() {
-        let ephemeral_store = TrafficStore::new_with_persistence(false);
+        let ephemeral_store = TrafficStore::new(false, false);
         assert_eq!(ephemeral_store.len(), 0);
 
-        let mut store = TrafficStore::new_with_persistence(true);
+        let mut store = TrafficStore::new(true, false);
         assert!(store.full_persistence);
 
         store.set_full_persistence(false);
@@ -817,12 +1019,12 @@ mod tests {
         ));
         let id = record.id.clone();
 
-        let mut store = TrafficStore::new_with_persistence(false);
+        let mut store = TrafficStore::new(false, false);
         store.add_traffic_record(TrafficRecord::Proxy(record));
         let detail = store
             .get_by_id(&id)
             .expect("detail should be addressable by id");
-        let serialized = serde_json::to_value(detail.as_ref()).expect("detail should serialize");
+        let serialized = serde_json::to_value(&detail).expect("detail should serialize");
 
         assert_eq!(serialized["response"]["body"]["content"]["type"], "Text");
         assert_eq!(
@@ -870,18 +1072,20 @@ mod tests {
             TrafficRecord::Proxy(record) => record.id.clone(),
             _ => unreachable!(),
         };
-        let mut store = TrafficStore::new_with_persistence(false);
+        let mut store = TrafficStore::new(false, false);
         store.add_traffic_record(record.as_ref().clone());
 
         store
             .update_notes(&id, "Investigate caching".to_string())
             .expect("save notes");
 
-        let notes = store
+        let detail = store
             .get_by_id(&id)
-            .and_then(|record| record.as_proxy())
-            .and_then(|record| record.metadata.notes.as_deref());
-        assert_eq!(notes, Some("Investigate caching"));
+            .expect("note update resolves the record");
+        let notes = detail
+            .as_proxy()
+            .and_then(|record| record.metadata.notes.clone());
+        assert_eq!(notes.as_deref(), Some("Investigate caching"));
         assert!(store.update_notes("missing", "note".to_string()).is_err());
     }
 
@@ -907,7 +1111,8 @@ mod tests {
 
     #[test]
     fn store_evicts_oldest_when_byte_budget_exceeded() {
-        let mut store = TrafficStore::new_with_persistence(false);
+        // Hot-only store: eviction drops records outright.
+        let mut store = TrafficStore::new(false, false);
         // Each record carries ~64 MiB; two of them exceed the 256 MiB budget
         // only after the fourth, so the window must shrink well before the
         // 5000-record count cap matters.
@@ -925,8 +1130,38 @@ mod tests {
     }
 
     #[test]
+    fn store_spills_evicted_records_and_pages_body_back() {
+        let dir = std::env::temp_dir().join(format!(
+            "qianlier-cold-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = TrafficStore::new_with_spill_dir(&dir);
+        let chunk = 64 * 1024 * 1024;
+        for index in 0..8 {
+            store.add_traffic_record(owned_proxy_record(&format!("s{index}"), chunk));
+        }
+        // All eight stay visible (hot newest + cold summaries), but only the
+        // last few remain fully resident.
+        assert_eq!(store.len(), 8);
+        assert!(store.hot_len() < 8);
+        // Newest is hot; oldest paged to cold+disk.
+        assert!(store.get_by_id("s7").is_some());
+        let oldest = store
+            .get_by_id("s0")
+            .expect("spilled record pages back by id");
+        let body = oldest
+            .as_proxy()
+            .and_then(|proxy| proxy.response.as_ref())
+            .and_then(|response| response.body.as_ref())
+            .expect("spilled body restored");
+        assert_eq!(body.size, chunk);
+    }
+
+    #[test]
     fn store_always_keeps_newest_oversize_record() {
-        let mut store = TrafficStore::new_with_persistence(false);
+        let mut store = TrafficStore::new(false, false);
         // A single record larger than the whole budget stays visible rather
         // than producing an empty list.
         store.add_traffic_record(owned_proxy_record("huge", 300 * 1024 * 1024));
@@ -936,11 +1171,77 @@ mod tests {
 
     #[test]
     fn store_clear_resets_retained_bytes() {
-        let mut store = TrafficStore::new_with_persistence(false);
+        let mut store = TrafficStore::new(false, false);
         store.add_traffic_record(owned_proxy_record("r0", 1024));
         assert!(store.retained_bytes() > 0);
         store.clear();
         assert_eq!(store.len(), 0);
         assert_eq!(store.retained_bytes(), 0);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+    use proxy::BodyRecord;
+
+    /// Build an owned proxy record with a fixed id and a binary response body
+    /// of the requested size. Test-only helper shared with the spill tests.
+    pub fn proxy_record_with_body(id: &str, response_body_len: usize) -> TrafficRecord {
+        let now = chrono::Utc::now().timestamp_millis() as u64;
+        let record = proxy::TrafficRecord {
+            id: id.to_string(),
+            request: proxy::RequestRecord {
+                method: "GET".to_string(),
+                uri: format!("https://big.example.test/{id}"),
+                scheme: Some("https".to_string()),
+                host: Some("big.example.test".to_string()),
+                path: "/".to_string(),
+                query: None,
+                headers: std::collections::HashMap::new(),
+                body: None,
+                content_type: None,
+                content_length: None,
+            },
+            response: Some(proxy::ResponseRecord {
+                status_code: 200,
+                status_text: "OK".to_string(),
+                headers: std::collections::HashMap::new(),
+                body: Some(BodyRecord::new_binary(vec![0u8; response_body_len], false)),
+                content_type: Some("application/octet-stream".to_string()),
+                content_length: Some(response_body_len as u64),
+                body_omitted: false,
+            }),
+            timing: proxy::TimingRecord {
+                start_time: now,
+                dns_end: None,
+                connect_end: None,
+                tls_end: None,
+                request_time: None,
+                ttfb: None,
+                response_time: None,
+                end_time: None,
+                total_duration_ms: None,
+            },
+            metadata: proxy::MetadataRecord {
+                source: proxy::TrafficSource::Proxy,
+                client_addr: String::new(),
+                server_addr: String::new(),
+                tls_enabled: true,
+                tls_version: None,
+                cipher_suite: None,
+                http_version: "HTTP/1.1".to_string(),
+                tags: Vec::new(),
+                notes: None,
+                device_id: None,
+                device_name: None,
+                connection_id: None,
+                tunnel_type: None,
+                inspection_mode: None,
+            },
+            ws_frame: None,
+            ws_frames: Vec::new(),
+        };
+        TrafficRecord::Proxy(Box::new(record))
     }
 }

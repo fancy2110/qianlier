@@ -33,6 +33,7 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 chrono.workspace = true
 pcap = "2.3.0"
+rusqlite = { version = "0.33", features = ["bundled"] }
 dirs = "5.0"
 base64.workspace = true
 reqwest.workspace = true

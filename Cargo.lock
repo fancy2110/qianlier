@@ -4156,6 +4156,7 @@ dependencies = [
  "pcap",
  "proxy",
  "rcgen",
+ "rusqlite",
  "rustls",
  "rustls-pemfile",
  "serde",

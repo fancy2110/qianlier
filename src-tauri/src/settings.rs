@@ -227,6 +227,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_body_spill_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaoSettings {
     pub http_port: Option<u16>,
@@ -247,6 +251,10 @@ pub struct DaoSettings {
     pub storage_enabled: bool,
     pub storage_retention_days: u32,
     pub storage_max_records: usize,
+    /// Keep cold (evicted-from-hot) records browsable by spilling full bodies
+    /// to a local disk cache while only summaries stay resident. Default on.
+    #[serde(default = "default_body_spill_enabled")]
+    pub body_spill_enabled: bool,
     pub reverse_proxy_enabled: bool,
     pub upstream_servers: Vec<String>,
     pub load_balance_strategy: String,
@@ -293,6 +301,7 @@ impl Default for DaoSettings {
             storage_enabled: true,
             storage_retention_days: 7,
             storage_max_records: 100_000,
+            body_spill_enabled: true,
             reverse_proxy_enabled: false,
             upstream_servers: Vec::new(),
             load_balance_strategy: "round_robin".to_string(),
@@ -340,6 +349,7 @@ impl DaoSettings {
             || self.capture_body != other.capture_body
             || self.max_body_capture_size != other.max_body_capture_size
             || self.storage_enabled != other.storage_enabled
+            || self.body_spill_enabled != other.body_spill_enabled
             || self.storage_retention_days != other.storage_retention_days
             || self.storage_max_records != other.storage_max_records
             || self.full_persistence != other.full_persistence

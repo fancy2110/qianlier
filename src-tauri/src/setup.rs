@@ -47,14 +47,17 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         target: "qianlier_runtime",
         mode = %dao_settings.network_mode,
         full_persistence = dao_settings.full_persistence,
-        storage_enabled = dao_settings.storage_enabled,
+        body_spill_enabled = dao_settings.body_spill_enabled,
         "settings.loaded"
     );
     startup.mark("settings_loaded");
 
-    // 2. 初始化 TrafficStore
-    let mut traffic_store =
-        crate::model::traffic::TrafficStore::new_with_persistence(dao_settings.full_persistence);
+    // 2. 初始化 TrafficStore。body_spill_enabled 打开冷热分层：超出热窗口的
+    // 记录仅保留无 body 摘要，完整数据外溢本地 SQLite，详情按需读回。
+    let mut traffic_store = crate::model::traffic::TrafficStore::new(
+        dao_settings.full_persistence,
+        dao_settings.body_spill_enabled,
+    );
     #[cfg(debug_assertions)]
     if traffic_store.len() == 0 {
         traffic_store.load_mock_data();

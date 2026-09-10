@@ -22,6 +22,7 @@ pub async fn update_settings(
     new_settings: DaoSettings,
 ) -> Result<SettingsUpdateResult, String> {
     let full_persistence = new_settings.full_persistence;
+    let body_spill = new_settings.body_spill_enabled;
     let saved_settings = new_settings.clone();
     info!(
         target: "qianlier_ipc",
@@ -42,6 +43,7 @@ pub async fn update_settings(
 
     let mut traffic_store = state.traffic_store.lock().await;
     traffic_store.set_full_persistence(full_persistence);
+    traffic_store.set_body_spill(body_spill);
     drop(traffic_store);
 
     let restart_required = state
