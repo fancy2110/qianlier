@@ -25,6 +25,7 @@ This directory contains current product documentation. Code and tests win when a
 | [Startup Performance](startup-performance.md) | startup timing log prefixes, phases, and diagnosis workflow |
 | [Solo Workflow](workflow-solo.md) | trunk-based solo process: git hooks gates, changelog discipline, AI session rituals |
 | [Roadmap](roadmap.md) | execution plan: industry feature matrix, verified current state, prioritized work batches |
+| [macOS Release](release-macos.md) | DMG bundling, hardened-runtime entitlements, signing/notarization secrets, release tagging (D1) |
 
 ## Design Backlog
 
