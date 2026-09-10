@@ -203,6 +203,20 @@ Qianlier（千里耳）是 **macOS 优先的 Tauri 2 流量检查工具**，三�
   HAR、⌘T 切树/列表、⌘R 重放、⌘Enter/⌘. 启停、⌘1/⌘2 切 Proxy/PCAP；前端键盘桥
   同步支持同一组按键。
 
+### 批次 E：长时运行内存治理（P0，目标稳态 ≤ 512MB / 硬顶 1GB）— 核心已完成
+规范见 `docs/memory-budget.md`。
+- ✅ **E1 会话存储字节预算**：`TrafficStore` 从只按 5000 条数裁剪改为条数 +
+  256MiB 保留字节双上限，滚动计数、尾部淘汰，单条超大记录仍保留最新一条。
+- ✅ **E2 body 上限下调**：录制上限 10MiB→2MiB（常量 + DaoSettings 默认）。
+- ✅ **E3 热路径无意义持久化**：storage 关闭时不再建内存 SQLite、不再每条记录
+  做 JSON 序列化 + INSERT，`TrafficStorage` 无连接并短路全部读写。
+- ✅ **E4 转发缓冲封顶**：请求/响应体超过 16MiB 时改流式透传、不整包 `collect()`，
+  超大响应通过 `ResponseRecord.body_omitted` 在 UI 说明，转发不中断。
+- ✅ **E5 前端窗口裁剪**：前端列表只保留无 body 摘要，防御性 5000 行上限，详情
+  仍按需 `get_traffic_detail`。
+- ⏳ **E6（后续，需要再开发）**：超过内存窗口的旧 body 外溢磁盘（摘要常驻、body
+  分页读回）；`full_persistence` 改为增量/防抖落盘（当前每条 insert 全量重写 JSON）。
+
 ---
 
 ## 5. 建议推进顺序

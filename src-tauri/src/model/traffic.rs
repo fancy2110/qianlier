@@ -398,9 +398,16 @@ struct PersistedRecord {
 pub(crate) const SESSION_STORE_FILE: &str = "session_store.json";
 const STORE_FILE: &str = SESSION_STORE_FILE;
 const MAX_RECORDS: usize = 5000;
+/// Retained byte budget for the in-memory capture window (256 MiB). Count
+/// alone cannot bound memory when a few responses are multi-megabyte, so the
+/// store evicts on whichever limit is reached first. See docs/memory-budget.md.
+const MAX_TRAFFIC_MEMORY_BYTES: usize = 256 * 1024 * 1024;
 
 pub struct TrafficStore {
     records: Vec<Arc<TrafficRecord>>,
+    /// Rolling approximate retained bytes of `records`; kept in sync on insert
+    /// and eviction so trimming needs no re-serialization or full rescan.
+    retained_bytes: usize,
     persist_path: std::path::PathBuf,
     full_persistence: bool,
 }
@@ -422,16 +429,22 @@ impl TrafficStore {
         } else {
             Vec::new()
         };
+        let retained_bytes = records
+            .iter()
+            .map(|record| record_memory_estimate(record.as_ref()))
+            .sum();
 
         let store = Self {
             records,
+            retained_bytes,
             persist_path: path,
             full_persistence,
         };
 
         info!(
-            "TrafficStore initialized with {} records",
-            store.records.len()
+            "TrafficStore initialized with {} records (~{} bytes retained)",
+            store.records.len(),
+            store.retained_bytes
         );
         store
     }
@@ -507,20 +520,43 @@ impl TrafficStore {
     }
 
     pub fn add_traffic_record(&mut self, record: TrafficRecord) {
+        self.retained_bytes = self
+            .retained_bytes
+            .saturating_add(record_memory_estimate(&record));
         self.records.insert(0, Arc::new(record));
 
-        if self.records.len() > MAX_RECORDS {
-            self.records.truncate(MAX_RECORDS);
-        }
+        self.enforce_retention_limits();
 
         if self.full_persistence {
             self.persist();
         }
 
-        debug!(
-            "TrafficStore: {} records (added new record)",
-            self.records.len()
-        );
+        if tracing::enabled!(tracing::Level::DEBUG) && self.records.len() % 256 == 0 {
+            debug!(
+                "TrafficStore: {} records (~{} bytes retained)",
+                self.records.len(),
+                self.retained_bytes
+            );
+        }
+    }
+
+    /// Drop oldest records (from the tail) until both the count cap and the
+    /// retained-byte budget are satisfied. A single oversize record is always
+    /// retained at the front so the newest event stays visible; the budget is
+    /// therefore a window target rather than a hard per-insert ceiling.
+    fn enforce_retention_limits(&mut self) {
+        while self.records.len() > MAX_RECORDS || self.retained_bytes > MAX_TRAFFIC_MEMORY_BYTES {
+            // Never evict the single newest record.
+            if self.records.len() <= 1 {
+                break;
+            }
+            let Some(evicted) = self.records.pop() else {
+                break;
+            };
+            self.retained_bytes = self
+                .retained_bytes
+                .saturating_sub(record_memory_estimate(evicted.as_ref()));
+        }
     }
 
     pub fn records(&self) -> &[Arc<TrafficRecord>] {
@@ -529,6 +565,13 @@ impl TrafficStore {
 
     pub fn len(&self) -> usize {
         self.records.len()
+    }
+
+    /// Approximate retained heap cost of the in-memory window in bytes. Exposed
+    /// for tests and future memory/observability endpoints.
+    #[allow(dead_code)]
+    pub fn retained_bytes(&self) -> usize {
+        self.retained_bytes
     }
 
     pub fn get_by_id(&self, id: &str) -> Option<&Arc<TrafficRecord>> {
@@ -556,6 +599,7 @@ impl TrafficStore {
 
     pub fn clear(&mut self) {
         self.records.clear();
+        self.retained_bytes = 0;
         if self.full_persistence {
             self.persist();
         }
@@ -569,8 +613,36 @@ impl TrafficStore {
             records.len()
         );
         for record in records {
-            self.records
-                .push(Arc::new(TrafficRecord::Proxy(Box::new(record))));
+            let record = TrafficRecord::Proxy(Box::new(record));
+            self.retained_bytes = self
+                .retained_bytes
+                .saturating_add(record_memory_estimate(&record));
+            self.records.push(Arc::new(record));
+        }
+        self.enforce_retention_limits();
+    }
+}
+
+/// Approximate retained heap cost of either record kind. Proxy records use the
+/// engine body/header accounting; raw packet records count their captured
+/// bytes, layers and metadata. Used by the store byte budget only.
+fn record_memory_estimate(record: &TrafficRecord) -> usize {
+    match record {
+        TrafficRecord::Proxy(proxy) => proxy.retained_memory_bytes(),
+        TrafficRecord::Pcap(raw) | TrafficRecord::Vpn(raw) => {
+            const PER_PACKET_OVERHEAD: usize = 1024;
+            let mut total = PER_PACKET_OVERHEAD + raw.raw_bytes.capacity();
+            total += raw.source.len() + raw.destination.len() + raw.protocol.len();
+            for (key, value) in &raw.metadata {
+                total += key.len() + value.len();
+            }
+            for layer in &raw.layers {
+                total += layer.name.len() + layer.summary.len();
+                for field in &layer.fields {
+                    total += field.name.len() + field.value.len();
+                }
+            }
+            total
         }
     }
 }
@@ -607,6 +679,7 @@ mod tests {
                 body: None,
                 content_type: None,
                 content_length: None,
+                body_omitted: false,
             }),
             timing: proxy::TimingRecord {
                 start_time: 0,
@@ -810,5 +883,64 @@ mod tests {
             .and_then(|record| record.metadata.notes.as_deref());
         assert_eq!(notes, Some("Investigate caching"));
         assert!(store.update_notes("missing", "note".to_string()).is_err());
+    }
+
+    fn owned_proxy_record(id: &str, response_body_len: usize) -> TrafficRecord {
+        let mut record = match proxy_record("GET", "big.example.test", "/", 200, true)
+            .as_ref()
+            .clone()
+        {
+            TrafficRecord::Proxy(boxed) => *boxed,
+            TrafficRecord::Pcap(_) | TrafficRecord::Vpn(_) => unreachable!(),
+        };
+        record.id = id.to_string();
+        if response_body_len > 0 {
+            if let Some(response) = record.response.as_mut() {
+                response.body = Some(proxy::BodyRecord::new_binary(
+                    vec![0u8; response_body_len],
+                    false,
+                ));
+            }
+        }
+        TrafficRecord::Proxy(Box::new(record))
+    }
+
+    #[test]
+    fn store_evicts_oldest_when_byte_budget_exceeded() {
+        let mut store = TrafficStore::new_with_persistence(false);
+        // Each record carries ~64 MiB; two of them exceed the 256 MiB budget
+        // only after the fourth, so the window must shrink well before the
+        // 5000-record count cap matters.
+        let chunk = 64 * 1024 * 1024;
+        for index in 0..8 {
+            store.add_traffic_record(owned_proxy_record(&format!("r{index}"), chunk));
+        }
+        // 4 * 64 MiB = 256 MiB is the boundary; newest record is always kept.
+        assert!(store.len() <= 4, "len={}", store.len());
+        assert!(store.len() >= 2);
+        // Newest record survives; oldest was evicted.
+        assert!(store.get_by_id("r7").is_some());
+        assert!(store.get_by_id("r0").is_none());
+        assert!(store.retained_bytes() <= MAX_TRAFFIC_MEMORY_BYTES + chunk);
+    }
+
+    #[test]
+    fn store_always_keeps_newest_oversize_record() {
+        let mut store = TrafficStore::new_with_persistence(false);
+        // A single record larger than the whole budget stays visible rather
+        // than producing an empty list.
+        store.add_traffic_record(owned_proxy_record("huge", 300 * 1024 * 1024));
+        assert_eq!(store.len(), 1);
+        assert!(store.get_by_id("huge").is_some());
+    }
+
+    #[test]
+    fn store_clear_resets_retained_bytes() {
+        let mut store = TrafficStore::new_with_persistence(false);
+        store.add_traffic_record(owned_proxy_record("r0", 1024));
+        assert!(store.retained_bytes() > 0);
+        store.clear();
+        assert_eq!(store.len(), 0);
+        assert_eq!(store.retained_bytes(), 0);
     }
 }

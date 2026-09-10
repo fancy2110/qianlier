@@ -7,12 +7,17 @@ use tokio::sync::Mutex;
 
 pub struct TrafficStorage {
     config: StorageConfig,
-    connection: Arc<Mutex<rusqlite::Connection>>,
+    // `None` when storage is disabled: every write/read short-circuits and the
+    // hot path does no JSON serialization or SQLite work (see memory-budget.md).
+    connection: Option<Arc<Mutex<rusqlite::Connection>>>,
 }
 
 impl TrafficStorage {
     pub async fn update_notes(&self, id: &str, notes: Option<&str>) -> ProxyResult<()> {
-        let connection = self.connection.lock().await;
+        let Some(connection) = self.connection.as_ref() else {
+            return Ok(());
+        };
+        let connection = connection.lock().await;
         connection
             .execute(
                 "UPDATE traffic_records SET notes = ?1 WHERE id = ?2",
@@ -22,29 +27,28 @@ impl TrafficStorage {
         Ok(())
     }
     pub async fn new(config: StorageConfig) -> ProxyResult<Self> {
+        if !config.enabled {
+            return Ok(Self {
+                config,
+                connection: None,
+            });
+        }
         let db_path = config.storage_path.join(crate::constants::STORAGE_DB_NAME);
         let connection = Self::open_connection(&db_path)?;
 
         let storage = Self {
             config,
-            connection: Arc::new(Mutex::new(connection)),
+            connection: Some(Arc::new(Mutex::new(connection))),
         };
 
         storage.initialize_schema().await?;
         Ok(storage)
     }
 
+    /// A disabled placeholder retained for API compatibility. Prefer
+    /// `TrafficStorage::new(StorageConfig::default())`; both skip all work.
     pub async fn new_in_memory() -> ProxyResult<Self> {
-        let connection = rusqlite::Connection::open_in_memory()
-            .map_err(|e| ProxyError::StorageError(e.to_string()))?;
-
-        let storage = Self {
-            config: StorageConfig::default(),
-            connection: Arc::new(Mutex::new(connection)),
-        };
-
-        storage.initialize_schema().await?;
-        Ok(storage)
+        Self::new(StorageConfig::default()).await
     }
 
     fn open_connection(path: &Path) -> ProxyResult<rusqlite::Connection> {
@@ -56,7 +60,10 @@ impl TrafficStorage {
     }
 
     async fn initialize_schema(&self) -> ProxyResult<()> {
-        let conn = self.connection.lock().await;
+        let Some(connection) = self.connection.as_ref() else {
+            return Ok(());
+        };
+        let conn = connection.lock().await;
 
         conn.execute_batch(
             r#"
@@ -122,7 +129,10 @@ impl TrafficStorage {
     }
 
     pub async fn save(&self, record: &TrafficRecord) -> ProxyResult<()> {
-        let conn = self.connection.lock().await;
+        let Some(conn) = self.connection.as_ref() else {
+            return Ok(());
+        };
+        let conn = conn.lock().await;
 
         let request_headers = serde_json::to_string(&record.request.headers)
             .map_err(|e| ProxyError::SerializationError(e.to_string()))?;
@@ -227,7 +237,10 @@ impl TrafficStorage {
     }
 
     pub async fn get(&self, id: &str) -> ProxyResult<Option<TrafficRecord>> {
-        let conn = self.connection.lock().await;
+        let Some(conn) = self.connection.as_ref() else {
+            return Ok(None);
+        };
+        let conn = conn.lock().await;
 
         let mut stmt = conn
             .prepare(
@@ -256,7 +269,14 @@ impl TrafficStorage {
     }
 
     pub async fn query(&self, query: &TrafficQuery) -> ProxyResult<QueryResult> {
-        let conn = self.connection.lock().await;
+        let Some(conn) = self.connection.as_ref() else {
+            return Ok(QueryResult {
+                records: Vec::new(),
+                total_count: 0,
+                query: query.clone(),
+            });
+        };
+        let conn = conn.lock().await;
 
         let (where_clause, params) = Self::build_where_clause(query);
         let order_clause = Self::build_order_clause(query);
@@ -316,7 +336,10 @@ impl TrafficStorage {
     }
 
     pub async fn delete(&self, id: &str) -> ProxyResult<bool> {
-        let conn = self.connection.lock().await;
+        let Some(conn) = self.connection.as_ref() else {
+            return Ok(false);
+        };
+        let conn = conn.lock().await;
 
         let affected = conn
             .execute("DELETE FROM traffic_records WHERE id = ?1", [id])
@@ -326,7 +349,10 @@ impl TrafficStorage {
     }
 
     pub async fn delete_before(&self, timestamp: u64) -> ProxyResult<usize> {
-        let conn = self.connection.lock().await;
+        let Some(conn) = self.connection.as_ref() else {
+            return Ok(0);
+        };
+        let conn = conn.lock().await;
 
         let affected = conn
             .execute(
@@ -350,7 +376,10 @@ impl TrafficStorage {
     }
 
     pub async fn count(&self) -> ProxyResult<usize> {
-        let conn = self.connection.lock().await;
+        let Some(conn) = self.connection.as_ref() else {
+            return Ok(0);
+        };
+        let conn = conn.lock().await;
 
         let count: usize = conn
             .query_row("SELECT COUNT(*) FROM traffic_records", [], |row| row.get(0))
@@ -360,7 +389,10 @@ impl TrafficStorage {
     }
 
     pub async fn clear(&self) -> ProxyResult<()> {
-        let conn = self.connection.lock().await;
+        let Some(conn) = self.connection.as_ref() else {
+            return Ok(());
+        };
+        let conn = conn.lock().await;
 
         conn.execute("DELETE FROM traffic_records", [])
             .map_err(|e| ProxyError::StorageError(e.to_string()))?;
@@ -519,6 +551,7 @@ impl TrafficStorage {
                 body: response_body,
                 content_type,
                 content_length: response_content_length.map(|v| v as u64),
+                body_omitted: false,
             }
         });
 
@@ -606,7 +639,21 @@ mod tests {
     use std::collections::HashMap;
 
     async fn create_test_storage() -> TrafficStorage {
-        TrafficStorage::new_in_memory()
+        // Tests exercise the real SQLite path, so storage must be enabled with
+        // an isolated temp directory (the default config is disabled).
+        let dir = std::env::temp_dir().join(format!(
+            "qianlier-storage-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = StorageConfig {
+            enabled: true,
+            storage_path: dir,
+            retention_days: 7,
+            max_records: 10_000,
+        };
+        TrafficStorage::new(config)
             .await
             .expect("storage creation should succeed")
     }

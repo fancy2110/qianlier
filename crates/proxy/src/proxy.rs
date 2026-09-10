@@ -160,11 +160,10 @@ impl ProxyRuntime {
     ) -> ProxyResult<Self> {
         ensure_crypto_provider();
 
-        let storage = if options.storage_enabled {
-            Arc::new(TrafficStorage::new(options.config.storage_config.clone()).await?)
-        } else {
-            Arc::new(TrafficStorage::new_in_memory().await?)
-        };
+        // When storage is disabled, TrafficStorage carries no connection and
+        // short-circuits every write, so the capture hot path does zero
+        // persistence work (no in-memory SQLite, no per-record JSON).
+        let storage = Arc::new(TrafficStorage::new(options.config.storage_config.clone()).await?);
 
         let mut builder = ProxyServerBuilder::new()
             .config(options.config)
