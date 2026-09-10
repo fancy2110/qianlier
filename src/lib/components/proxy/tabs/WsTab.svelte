@@ -1,11 +1,30 @@
 <script lang="ts">
     import type { WsFramePayload } from "$lib/types/traffic";
 
-    let { ws_frame }: { ws_frame: WsFramePayload } = $props();
+    let {
+        ws_frame,
+        ws_frames,
+    }: { ws_frame: WsFramePayload; ws_frames?: WsFramePayload[] } =
+        $props();
 
-    let direction = $derived(ws_frame.from_client ? "→ sent" : "← received");
+    // Connection-level frame stream when present; otherwise single frame.
+    let frames = $derived(
+        ws_frames && ws_frames.length > 0 ? ws_frames : [ws_frame],
+    );
+    let selectedSeq = $state<number | null>(null);
+    let active = $derived(
+        frames.find((f) => f.sequence === selectedSeq) ??
+            frames[frames.length - 1] ??
+            ws_frame,
+    );
+
+    function selectFrame(frame: WsFramePayload) {
+        selectedSeq = frame.sequence;
+    }
+
+    let direction = $derived(active.from_client ? "→ sent" : "← received");
     let directionClass = $derived(
-        ws_frame.from_client ? "dir-sent" : "dir-recv",
+        active.from_client ? "dir-sent" : "dir-recv",
     );
 
     /**
@@ -13,7 +32,7 @@
      * Each row: offset (8 hex digits), 16 hex bytes, 16 ASCII chars.
      */
     let hexRows = $derived(() => {
-        const bytes = ws_frame.payload_bytes;
+        const bytes = active.payload_bytes;
         if (!bytes || bytes.length === 0) return [];
         const rows: { offset: string; hex: string; ascii: string }[] = [];
         const max = Math.min(bytes.length, 512);
@@ -33,8 +52,8 @@
         return rows;
     });
 
-    let opcodeColor = $derived(() => {
-        switch (ws_frame.opcode) {
+    function opcodeColor(opcode: number): string {
+        switch (opcode) {
             case 1:
                 return "var(--green)";
             case 2:
@@ -48,17 +67,51 @@
             default:
                 return "var(--text-muted)";
         }
-    });
+    }
 </script>
 
 <div class="ws-tab">
+    {#if frames.length > 1}
+        <!-- Connection-level frame timeline -->
+        <section class="card">
+            <h3 class="card-title">
+                Frames
+                <span class="text-dim">({frames.length} on this connection)</span>
+            </h3>
+            <div class="ws-frame-list">
+                {#each frames as frame (frame.sequence)}
+                    <button
+                        class="ws-frame-row {frame.from_client
+                            ? "dir-sent"
+                            : "dir-recv"}"
+                        class:active={frame.sequence === active.sequence}
+                        onclick={() => selectFrame(frame)}
+                    >
+                        <span class="ws-frame-seq">#{frame.sequence}</span>
+                        <span
+                            class="ws-frame-op"
+                            style="color:{opcodeColor(frame.opcode)}"
+                            >{frame.opcode_label}</span
+                        >
+                        <span class="ws-frame-dir">
+                            {frame.from_client ? "→" : "←"}
+                        </span>
+                        <span class="ws-frame-size">
+                            {frame.payload_bytes.length} B
+                        </span>
+                    </button>
+                {/each}
+            </div>
+        </section>
+    {/if}
+
     <!-- Frame info card -->
     <section class="card">
-        <h3 class="card-title">Frame #{ws_frame.sequence}</h3>
+        <h3 class="card-title">Frame #{active.sequence}</h3>
         <div class="kv-row">
             <span class="kv-key">Opcode</span>
-            <span class="kv-val" style="color:{opcodeColor}"
-                >{ws_frame.opcode_label} (0x{ws_frame.opcode
+            <span class="kv-val" style="color:{opcodeColor(active.opcode)}"
+                >{active.opcode_label} (0x{active.opcode
                     .toString(16)
                     .padStart(2, "0")})</span
             >
@@ -70,12 +123,12 @@
         <div class="kv-row">
             <span class="kv-key">FIN</span>
             <span class="kv-val"
-                >{ws_frame.is_final ? "✓ Final" : "✗ Fragment"}</span
+                >{active.is_final ? "✓ Final" : "✗ Fragment"}</span
             >
         </div>
         <div class="kv-row">
             <span class="kv-key">Masked</span>
-            <span class="kv-val">{ws_frame.is_masked ? "✓ Yes" : "✗ No"}</span>
+            <span class="kv-val">{active.is_masked ? "✓ Yes" : "✗ No"}</span>
         </div>
     </section>
 
@@ -83,14 +136,8 @@
     <section class="card">
         <h3 class="card-title">
             Payload
-            <span class="text-dim">({ws_frame.payload_bytes.length} bytes)</span
-            >
+            <span class="text-dim">({active.payload_bytes.length} bytes)</span>
         </h3>
-        {#if ws_frame.opcode === 1 || ws_frame.opcode === 2}
-            <div class="view-toggles">
-                <button class="view-toggle active">Hex</button>
-            </div>
-        {/if}
         {#if hexRows().length > 0}
             <div class="hex-dump">
                 {#each hexRows() as row}
@@ -100,9 +147,9 @@
                         <span class="hex-ascii">{row.ascii}</span>
                     </div>
                 {/each}
-                {#if ws_frame.payload_bytes.length > 512}
+                {#if active.payload_bytes.length > 512}
                     <div class="hex-truncated">
-                        … truncated (showing first 512 of {ws_frame
+                        … truncated (showing first 512 of {active
                             .payload_bytes.length} bytes)
                     </div>
                 {/if}
@@ -113,10 +160,10 @@
     </section>
 
     <!-- Text preview for text frames -->
-    {#if ws_frame.opcode === 1}
+    {#if active.opcode === 1}
         <section class="card">
             <h3 class="card-title">Text Preview</h3>
-            <pre class="body-content"><code>{ws_frame.payload_preview}</code
+            <pre class="body-content"><code>{active.payload_preview}</code
                 ></pre>
         </section>
     {/if}
@@ -145,24 +192,44 @@
         font-size: 11px;
     }
 
-    .view-toggles {
+    .ws-frame-list {
         display: flex;
-        gap: 4px;
-        margin-bottom: 8px;
+        flex-direction: column;
+        gap: 2px;
+        max-height: 260px;
+        overflow: auto;
     }
-    .view-toggle {
-        padding: 2px 10px;
-        border: 1px solid var(--border);
+    .ws-frame-row {
+        display: grid;
+        grid-template-columns: 56px minmax(0, 1fr) 24px 64px;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 8px;
+        border: 1px solid transparent;
         border-radius: var(--radius-sm);
-        background: var(--panel-raised);
-        color: var(--text-muted);
+        background: var(--panel-soft);
+        font-family: var(--mono);
         font-size: 11px;
+        text-align: left;
         cursor: pointer;
     }
-    .view-toggle.active {
+    .ws-frame-row:hover {
+        border-color: var(--border);
+    }
+    .ws-frame-row.active {
         border-color: var(--blue);
-        color: var(--blue);
+        background: var(--panel-raised);
+    }
+    .ws-frame-seq {
+        color: var(--text-dim);
+    }
+    .ws-frame-dir {
+        text-align: center;
         font-weight: 700;
+    }
+    .ws-frame-size {
+        text-align: right;
+        color: var(--text-dim);
     }
 
     .hex-dump {

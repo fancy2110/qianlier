@@ -560,6 +560,7 @@ impl TrafficStorage {
             timing,
             metadata,
             ws_frame: None,
+            ws_frames: Vec::new(),
         })
     }
 

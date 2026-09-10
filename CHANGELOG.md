@@ -16,6 +16,12 @@ All notable changes to Qianlier are documented here. Format follows
   traffic as a HAR file and import HAR files back into the session via new
   `export_traffic_har` / `import_traffic_har` commands backed by the proxy
   HAR engine.
+- Connection-level WebSocket model: `TrafficRecord` now carries an ordered
+  `ws_frames` stream (in addition to the single representative `ws_frame`),
+  aggregated by a new `WsConnectionTracker`, and the WebSocket tab renders a
+  per-connection frame timeline. Wiring the tracker into the live upgraded
+  relay still requires intercepting the post-101 byte stream and is tracked
+  in the roadmap.
 - Pairing brute-force protection: the tunnel gateway rejects pairing
   confirmation after 20 failed attempts within a 60-second window.
 - Frontend unit tests with vitest covering traffic-store filtering, pattern

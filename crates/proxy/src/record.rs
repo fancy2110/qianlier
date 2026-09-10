@@ -24,6 +24,11 @@ pub struct TrafficRecord {
     pub timing: TimingRecord,
     pub metadata: MetadataRecord,
     pub ws_frame: Option<WsFrame>,
+    /// Connection-level ordered frame stream (present for an aggregated
+    /// WebSocket session). `ws_frame` mirrors the first/representative frame
+    /// for list views that only understand single frames.
+    #[serde(default)]
+    pub ws_frames: Vec<WsFrame>,
 }
 
 impl TrafficRecord {
@@ -63,6 +68,7 @@ impl TrafficRecord {
                 inspection_mode: None,
             },
             ws_frame: None,
+            ws_frames: Vec::new(),
         }
     }
 
@@ -123,6 +129,7 @@ impl TrafficRecord {
                 inspection_mode: None,
             },
             ws_frame: None,
+            ws_frames: Vec::new(),
         }
     }
 
@@ -170,6 +177,40 @@ impl TrafficRecord {
 
     pub fn set_ws_frame(&mut self, frame: WsFrame) {
         self.ws_frame = Some(frame);
+    }
+
+    /// Append a frame to this record's connection-level frame stream and keep
+    /// `ws_frame` pointing at the latest frame for single-frame list views.
+    pub fn push_ws_frame(&mut self, frame: WsFrame) {
+        self.ws_frame = Some(frame.clone());
+        self.ws_frames.push(frame);
+    }
+
+    /// Build an aggregated WebSocket session record carrying every frame
+    /// observed on one connection, ordered by sequence number.
+    pub fn from_ws_frames(
+        mut frames: Vec<WsFrame>,
+        client_addr: SocketAddr,
+        server_addr: SocketAddr,
+        host: &str,
+    ) -> Self {
+        frames.sort_by_key(|frame| frame.sequence);
+        let from_client = frames
+            .first()
+            .map(|frame| frame.from_client)
+            .unwrap_or(true);
+        let first = frames.first().cloned();
+        let mut record = Self::from_ws_frame(
+            first.unwrap_or_else(|| WsFrame::empty(from_client)),
+            client_addr,
+            server_addr,
+            host,
+        );
+        record.ws_frames = frames.clone();
+        if let Some(latest) = frames.last() {
+            record.ws_frame = Some(latest.clone());
+        }
+        record
     }
 
     pub fn from_ws_frame(

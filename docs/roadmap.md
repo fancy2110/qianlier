@@ -110,15 +110,17 @@ Qianlier（千里耳）是 **macOS 优先的 Tauri 2 流量检查工具**，三�
 - **验证**：`pnpm test`（新增纯函数测试）+ `pnpm check:layout`。
 - **预估**：1 天。
 
-#### A4. WebSocket 连接级帧流
+#### A4. WebSocket 连接级帧流（模型/UI 已完成；数据面接线待真机）
 - **目标**：选中一条 WS 连接，看到该连接上的完整双向帧序列（方向/类型/时间/载荷）。
-- **现状证据**：`TrafficRecord` 仅携带单个 `ws_frame`（`types/traffic.ts:52`）。
-- **范围**：引擎 `websocket.rs` 聚合连接帧 → record/会话关联；前端帧时间线视图。
-  需要定义连接聚合键与帧缓冲上限。
-- **验收**：WS 握手后多条消息按序展示，含方向与文本/二进制标记。
-- **验收（离线）**：在 `crates/proxy/src/fixtures.rs` 增加 WS 多帧场景，
-  `verify_fixtures.sh --write` 同步，trafficgen 回放断言。
-- **预估**：2 天。
+- **现状证据**：`TrafficRecord` 新增有序 `ws_frames` 帧流（`record.rs`），
+  `WsConnectionTracker` 按连接聚合为一条记录（`tunnel.rs`，含单元测试），
+  前端 `WsTab.svelte` 渲染连接级帧时间线。**未完成**：`mitm_relay` 目前用
+  hyper 解析 HTTP，未接管 101 升级后的双向字节流，因此 tracker 尚未挂到
+  生产数据面（原 `sniff_ws_frames` 也仅测试调用）。
+- **剩余范围**：在 101 升级路径拦截双向 IO 流，逐块 `tracker.observe` 并在连接
+  结束时 `finish`；定义帧缓冲上限。需要真实 WS 客户端/服务器验证，不能离线回放。
+- **验收（真机）**：WS 握手后多条消息按序展示，含方向与文本/二进制标记。
+- **预估（剩余）**：1.5 天（需真机调试）。
 
 ---
 

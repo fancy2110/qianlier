@@ -35,6 +35,24 @@ pub struct WsFrame {
     pub sequence: u64,
 }
 
+impl WsFrame {
+    /// Empty placeholder used when a WebSocket session record has no frame.
+    pub fn empty(from_client: bool) -> Self {
+        Self {
+            is_final: true,
+            opcode: 0,
+            opcode_label: "Continuation".to_string(),
+            is_masked: from_client,
+            payload_len: 0,
+            payload_preview: String::new(),
+            payload_bytes: Vec::new(),
+            from_client,
+            timestamp: SystemTime::now(),
+            sequence: 0,
+        }
+    }
+}
+
 /// A WebSocket connection summary.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WsConnection {

@@ -381,6 +381,7 @@ pub fn import_har(json: &str) -> Result<Vec<TrafficRecord>, anyhow::Error> {
                     inspection_mode: None,
                 },
                 ws_frame: None,
+                ws_frames: Vec::new(),
             }
         })
         .collect();

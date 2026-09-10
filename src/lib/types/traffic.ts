@@ -50,6 +50,8 @@ export interface TrafficRecord {
   graphqlOperation?: string;
   /** Non-null when this is a WebSocket frame record */
   ws_frame?: WsFramePayload;
+  /** Connection-level ordered frame stream for an aggregated WebSocket session */
+  ws_frames?: WsFramePayload[];
 }
 
 export interface WsFramePayload {

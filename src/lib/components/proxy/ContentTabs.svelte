@@ -22,7 +22,9 @@
     onDestroy(unsubscribe);
 
     let record = $derived(records.find((r) => r.id === selectedId));
-    let isWsFrame = $derived(!!record?.ws_frame);
+    let isWsFrame = $derived(
+        !!record?.ws_frame || (record?.ws_frames?.length ?? 0) > 0,
+    );
     let isGraphQL = $derived(!!record?.graphqlOperation);
 
     const httpTabs = ["Overview", "Request", "Response", "Timing", "Notes"];
@@ -45,7 +47,10 @@
             >
         </div>
         <div class="tab-content" role="tabpanel">
-            <WsTab ws_frame={record!.ws_frame!} />
+            <WsTab
+                ws_frame={record!.ws_frame ?? record!.ws_frames![0]}
+                ws_frames={record!.ws_frames}
+            />
         </div>
     </div>
 {:else if isGraphQL}

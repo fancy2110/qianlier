@@ -300,6 +300,86 @@ fn send_connect_record(
     }
 }
 
+/// Connection-level WebSocket frame aggregator.
+///
+/// Collects every frame sniffed on one tunnel connection and emits a single
+/// `TrafficRecord` whose `ws_frames` holds the ordered frame stream. The
+/// record is flushed on `finish` (connection close) or immediately when a
+/// Close frame is observed.
+pub struct WsConnectionTracker {
+    frames: Vec<WsFrame>,
+    sequence: u64,
+    hostname: String,
+    client_addr: SocketAddr,
+    server_addr: SocketAddr,
+    finished: bool,
+}
+
+impl WsConnectionTracker {
+    pub fn new(hostname: String, client_addr: SocketAddr, server_addr: SocketAddr) -> Self {
+        Self {
+            frames: Vec::new(),
+            sequence: 0,
+            hostname,
+            client_addr,
+            server_addr,
+            finished: false,
+        }
+    }
+
+    /// Inspect one data chunk for a leading WebSocket frame and collect it.
+    /// Returns true when a Close frame ends the connection.
+    pub fn observe(&mut self, data: &[u8], from_client: bool) -> bool {
+        if self.finished || data.len() < 2 {
+            return self.finished;
+        }
+        // Probe offsets 0..=3 to tolerate limited frame misalignment.
+        for offset in 0..=3 {
+            if offset >= data.len() || data.len() - offset < 2 {
+                break;
+            }
+            let first_byte = data[offset];
+            let opcode = first_byte & 0x0F;
+            let is_fin = (first_byte & 0x80) != 0;
+            if !is_fin || !matches!(opcode, 1 | 2 | 8 | 9 | 10) {
+                continue;
+            }
+            if let Some(frame) = WsFrame::parse(&data[offset..], from_client, self.sequence) {
+                let is_close = opcode == 8;
+                self.sequence += 1;
+                self.frames.push(frame);
+                if is_close {
+                    self.finished = true;
+                }
+                break;
+            }
+        }
+        self.finished
+    }
+
+    /// Number of frames collected so far.
+    pub fn frame_count(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Flush one aggregated record carrying every collected frame. No record
+    /// is emitted when the connection carried no recognizable frames.
+    pub fn finish(self, traffic_sender: &mpsc::UnboundedSender<TrafficRecord>) {
+        if self.frames.is_empty() {
+            return;
+        }
+        let record = TrafficRecord::from_ws_frames(
+            self.frames,
+            self.client_addr,
+            self.server_addr,
+            &self.hostname,
+        );
+        if traffic_sender.send(record).is_err() {
+            debug!("WS frame traffic sender closed for {}", self.hostname);
+        }
+    }
+}
+
 /// Side-channel WebSocket frame detection.
 ///
 /// Scans a data chunk for valid WebSocket frames and sends them through
@@ -522,6 +602,44 @@ mod tests {
         assert_eq!(rx.len(), 1);
         let record = rx.try_recv().unwrap();
         assert_eq!(record.ws_frame.as_ref().unwrap().payload_bytes, b"Hello");
+    }
+
+    #[test]
+    fn test_ws_connection_tracker_aggregates_frames() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut tracker =
+            WsConnectionTracker::new("ws.example.com".to_string(), test_addr(), test_addr());
+
+        // Client text frame (masked, payload "Hello").
+        tracker.observe(b"\x81\x85\x37\xFA\x21\x3D\x7F\x9F\x4D\x51\x58", true);
+        // Server unmasked text frame "Hi".
+        let closed = tracker.observe(b"\x81\x02Hi", false);
+        assert!(!closed);
+        assert_eq!(tracker.frame_count(), 2);
+
+        // Nothing emitted until finish.
+        assert!(rx.try_recv().is_err());
+
+        tracker.finish(&tx);
+        let record = rx.try_recv().unwrap();
+        assert_eq!(record.ws_frames.len(), 2);
+        assert_eq!(record.ws_frames[0].sequence, 0);
+        assert_eq!(record.ws_frames[1].sequence, 1);
+        assert!(record.ws_frames[0].from_client);
+        assert!(!record.ws_frames[1].from_client);
+        // Representative frame points at the latest.
+        assert_eq!(record.ws_frame.unwrap().sequence, 1);
+    }
+
+    #[test]
+    fn test_ws_connection_tracker_finishes_on_close() {
+        let mut tracker =
+            WsConnectionTracker::new("ws.example.com".to_string(), test_addr(), test_addr());
+        let closed = tracker.observe(b"\x88\x00", false);
+        assert!(closed);
+        // Further frames are ignored after close.
+        tracker.observe(b"\x81\x02Hi", false);
+        assert_eq!(tracker.frame_count(), 1);
     }
 
     #[test]
