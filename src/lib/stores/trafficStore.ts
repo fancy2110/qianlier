@@ -117,6 +117,8 @@ interface TrafficStore {
   setViewMode: (mode: ViewMode) => void;
   updateNote: (id: string, note: string) => Promise<void>;
   clearAll: () => Promise<void>;
+  exportHar: (ids?: string[]) => Promise<number>;
+  importHar: (content: string) => Promise<number>;
   startListening: () => Promise<void>;
   addRecord: (record: TrafficRecord) => void;
 }
@@ -424,6 +426,40 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
     } catch (e) {
       console.warn("Failed to clear traffic on backend:", e);
     }
+  },
+
+  exportHar: async (ids?: string[]) => {
+    if (!isTauri()) return 0;
+    const har: string = await invoke("export_traffic_har", {
+      ids: ids && ids.length > 0 ? ids : null,
+    });
+    const blobUrl = URL.createObjectURL(
+      new Blob([har], { type: "application/json" }),
+    );
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = `qianlier-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.har`;
+    link.click();
+    URL.revokeObjectURL(blobUrl);
+    try {
+      return (JSON.parse(har)?.log?.entries?.length as number) ?? 0;
+    } catch {
+      return 0;
+    }
+  },
+
+  importHar: async (content: string) => {
+    if (!isTauri()) return 0;
+    const count: number = await invoke("import_traffic_har", { content });
+    const raws: any[] = await invoke("get_traffic_records");
+    const records = mapRecords(raws);
+    const { filter } = get();
+    set({
+      records,
+      filteredRecords: filterRecords(records, filter),
+      treeData: buildTree(filterRecords(records, filter)),
+    });
+    return count;
   },
 
   addRecord: (record) => {

@@ -190,6 +190,8 @@ pub fn run() {
             commands::traffic::clear_traffic,
             commands::traffic::update_traffic_notes,
             commands::traffic::filter_traffic,
+            commands::traffic::export_traffic_har,
+            commands::traffic::import_traffic_har,
             commands::settings::get_settings,
             commands::settings::update_settings,
             commands::settings::set_network_mode,

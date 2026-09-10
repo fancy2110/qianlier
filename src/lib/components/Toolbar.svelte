@@ -53,6 +53,42 @@
             serviceStore.getState().start();
         }
     }
+
+    let harBusy = $state(false);
+    let fileInput = $state<HTMLInputElement | null>(null);
+
+    async function exportHar() {
+        if (harBusy) return;
+        harBusy = true;
+        try {
+            await trafficStore.getState().exportHar();
+        } catch (e) {
+            console.error("Failed to export HAR:", e);
+        } finally {
+            harBusy = false;
+        }
+    }
+
+    function triggerImport() {
+        fileInput?.click();
+    }
+
+    async function onImportFile(event: Event) {
+        const input = event.currentTarget as HTMLInputElement;
+        const file = input.files?.[0];
+        input.value = "";
+        if (!file) return;
+        harBusy = true;
+        try {
+            const content = await file.text();
+            const count = await trafficStore.getState().importHar(content);
+            console.info(`Imported ${count} HAR entries`);
+        } catch (e) {
+            console.error("Failed to import HAR:", e);
+        } finally {
+            harBusy = false;
+        }
+    }
 </script>
 
 <div class="toolbar">
@@ -78,6 +114,31 @@
         Devices
     </button>
     <div class="toolbar-actions">
+        <button
+            class="btn"
+            onclick={exportHar}
+            disabled={harBusy}
+            title="Export all proxy traffic as a HAR 1.2 file"
+        >
+            <span aria-hidden="true">↓</span>
+            HAR
+        </button>
+        <button
+            class="btn"
+            onclick={triggerImport}
+            disabled={harBusy}
+            title="Import traffic from a HAR file"
+        >
+            <span aria-hidden="true">↑</span>
+            Import
+        </button>
+        <input
+            bind:this={fileInput}
+            type="file"
+            accept=".har,application/json"
+            style="display:none"
+            onchange={onImportFile}
+        />
         <button
             class="btn"
             class:primary={!isRunning}

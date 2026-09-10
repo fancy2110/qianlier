@@ -12,6 +12,10 @@ All notable changes to Qianlier are documented here. Format follows
   `ProxyPolicyConfig.dns_spoof_rules`, and applied by the proxy handler when
   connecting upstream (previously the engine only loaded a standalone JSON
   file with no UI).
+- HAR 1.2 session export/import: the Toolbar can export the current proxy
+  traffic as a HAR file and import HAR files back into the session via new
+  `export_traffic_har` / `import_traffic_har` commands backed by the proxy
+  HAR engine.
 - Pairing brute-force protection: the tunnel gateway rejects pairing
   confirmation after 20 failed attempts within a 60-second window.
 - Frontend unit tests with vitest covering traffic-store filtering, pattern

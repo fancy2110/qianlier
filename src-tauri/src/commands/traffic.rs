@@ -74,6 +74,49 @@ pub async fn get_traffic_detail(
     Ok(detail)
 }
 
+/// Export the current proxy traffic records as a HAR 1.2 document.
+///
+/// `ids` optionally restricts the export to a specific set of record ids; when
+/// empty, every proxy record in the store is exported. PCAP/VPN records are
+/// skipped because HAR only models HTTP transactions.
+#[tauri::command]
+pub async fn export_traffic_har(
+    state: State<'_, AppState>,
+    ids: Option<Vec<String>>,
+) -> Result<String, String> {
+    let store = state.traffic_store.lock().await;
+    let proxy_records: Vec<&proxy::TrafficRecord> = store
+        .records()
+        .iter()
+        .filter_map(|record| {
+            let proxy_record = record.as_proxy()?;
+            match &ids {
+                Some(wanted) if !wanted.contains(&proxy_record.id) => None,
+                _ => Some(proxy_record),
+            }
+        })
+        .collect();
+    proxy::har::export_har(&proxy_records).map_err(|error| error.to_string())
+}
+
+/// Import a HAR 1.2 document and append its entries to the store as proxy
+/// records. Returns the number of records imported.
+#[tauri::command]
+pub async fn import_traffic_har(
+    state: State<'_, AppState>,
+    content: String,
+) -> Result<usize, String> {
+    let imported = proxy::har::import_har(&content).map_err(|error| error.to_string())?;
+    let count = imported.len();
+    let mut store = state.traffic_store.lock().await;
+    for record in imported {
+        store.add_traffic_record(crate::model::traffic::TrafficRecord::Proxy(Box::new(
+            record,
+        )));
+    }
+    Ok(count)
+}
+
 #[tauri::command]
 pub async fn clear_traffic(state: State<'_, AppState>) -> Result<(), String> {
     let mut store = state.traffic_store.lock().await;

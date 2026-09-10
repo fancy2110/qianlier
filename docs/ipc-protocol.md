@@ -56,6 +56,8 @@ not hand-written:
 | `clear_traffic` | none | `()` | `commands/traffic.rs` | Clears records and selection. |
 | `update_traffic_notes` | `{ id: string, notes: string }` | `()` | `commands/traffic.rs` | Updates active SQLite when available, then the in-memory record and full-persistence store. Rejects missing/non-proxy IDs. |
 | `filter_traffic` | `TrafficFilter` | `TrafficListRecord[]` | `commands/traffic.rs` | Applies the request filter to the current in-memory records and returns lightweight summaries. |
+| `export_traffic_har` | `{ ids?: string[] \| null }` | `String` (HAR 1.2 JSON) | `commands/traffic.rs` | Serializes proxy records (optionally restricted to `ids`) to HAR; PCAP/VPN records are skipped. |
+| `import_traffic_har` | `{ content: string }` | `number` | `commands/traffic.rs` | Parses a HAR document, appends its entries to the store, and returns the imported count. |
 | `get_settings` | none | `DaoSettings` | `commands/settings.rs` | Loads current in-memory settings. |
 | `update_settings` | `{ newSettings: DaoSettings }` | `{ restart_required: boolean }` | `commands/settings.rs` | Saves settings, syncs runtime persistence mode, and reports when an active proxy must restart before runtime fields take effect. |
 | `set_network_mode` | `{ mode: NetworkMode }` | `()` | `commands/settings.rs` | Rejects mode changes while a service is active, then updates runtime and persisted settings. |
