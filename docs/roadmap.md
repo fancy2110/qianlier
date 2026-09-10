@@ -170,18 +170,16 @@ Qianlier（千里耳）是 **macOS 优先的 Tauri 2 流量检查工具**，三�
 - **验证**：真机/模拟器 + `./scripts/verify_android_tunnel.sh`；离线 fixture 保持。
 - **预估**：3–5 天（含真机调试，不确定性最高）。
 
-#### C2. 配对与设备管理体验
-- **目标**：桌面显示二维码/配对码，手机扫码完成配对与证书安装。
-- **现状证据**：配对码流程已有（`start_tunnel_pairing`/`confirm_tunnel_pairing`），
-  设备持久化已修复；`DeviceConnectionDialog.svelte` 已有基础 UI。
-- **范围**：二维码承载网关地址+配对码；设备列表显示在线状态/流量/流数（DTO 已生成）。
-- **验收**：新设备从扫码到出流量 < 1 分钟，无需手动填 IP。
-- **预估**：2 天（依赖 C1）。
+#### C2. 配对与设备管理体验 — 二维码已完成（设备状态/真机待 C1）
+- **结果**：配对区现显示二维码（编码 LAN host + port + code，纯前端 `qrcode` 生成），
+  同时保留手动码/端点输入；扫码无需手填 IP。
+- **剩余（依赖 C1 真机）**：设备列表在线状态/流量/流数展示的真机联调。
 
-#### C3. iOS 隧道插件评估（P2，先调研）
-- **目标**：评估 iOS Network Extension / PacketTunnelProvider 的可行性与签名约束。
-- **范围**：仅调研 + 文档结论，不写实现（iOS 需要开发者账号与特殊能力）。
-- **预估**：1 天调研，产出 `docs/` 结论。
+#### C3. iOS 隧道插件评估（P2）— ✅ 调研完成
+- **结果**：见 `docs/ios-tunnel-feasibility.md`。结论：iOS 无 Android `VpnService`
+  式的低门槛全设备抓包；`NEPacketTunnelProvider` 等需付费账号 + Apple 逐项审批的
+  Network Extension entitlement，模拟器不支持 NE。推荐先做 Phase 0（系统代理 +
+  CA 信任引导，零 entitlement），拿到授权后再做 PacketTunnelProvider；桌面侧无需改动。
 
 ---
 

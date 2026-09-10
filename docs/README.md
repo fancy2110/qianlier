@@ -20,6 +20,7 @@ This directory contains current product documentation. Code and tests win when a
 | [Model Context Inventory](model-context-inventory.md) | AI/model context entry points, stale context warnings, and maintenance rules |
 | [Proxy Test Endpoints](proxy-test-endpoints.md) | external response-format verification matrix |
 | [Android Tunnel Validation](android-tunnel-validation.md) | lightweight Android-to-desktop transport verification |
+| [iOS Tunnel Feasibility](ios-tunnel-feasibility.md) | iOS Network Extension feasibility, entitlements, and phased plan (C3 research) |
 | [Runtime Logging](runtime-logging.md) | tracing targets, key runtime events, and stability/performance diagnosis workflow |
 | [Startup Performance](startup-performance.md) | startup timing log prefixes, phases, and diagnosis workflow |
 | [Solo Workflow](workflow-solo.md) | trunk-based solo process: git hooks gates, changelog discipline, AI session rituals |
