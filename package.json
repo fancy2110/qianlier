@@ -24,12 +24,14 @@
     "@tauri-apps/plugin-notification": "^2",
     "@tauri-apps/plugin-opener": "^2",
     "@tauri-apps/plugin-shell": "^2",
+    "qrcode": "^1.5.4",
     "zustand": "^5"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5",
     "@tailwindcss/vite": "^4",
     "@tsconfig/svelte": "^5.0.8",
+    "@types/qrcode": "^1.5.6",
     "svelte": "^5",
     "svelte-check": "^4",
     "tailwindcss": "^4",

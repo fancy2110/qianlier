@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onDestroy, onMount } from "svelte";
+    import QRCode from "qrcode";
     import {
         getTunnelGatewayStatus,
         startTunnelGateway,
@@ -24,6 +25,36 @@
     let timer: number | undefined;
     let countdown = $state(0);
     let countdownTimer: number | undefined;
+    let qrUrl = $state("");
+
+    // Render the pairing payload (LAN host + port + code) as a QR image.
+    $effect(() => {
+        if (!pairing || !gateway) {
+            qrUrl = "";
+            return;
+        }
+        const host =
+            gateway.host && gateway.host !== "0.0.0.0"
+                ? gateway.host
+                : window.location.hostname;
+        const payload = JSON.stringify({
+            v: 1,
+            host,
+            port: gateway.port,
+            code: pairing.code,
+        });
+        QRCode.toDataURL(payload, {
+            width: 180,
+            margin: 1,
+            color: { dark: "#16181d", light: "#ffffff" },
+        })
+            .then((value) => {
+                qrUrl = value;
+            })
+            .catch(() => {
+                qrUrl = "";
+            });
+    });
 
     const POLL_INTERVAL_MS = 2000;
 
@@ -218,15 +249,34 @@
             {#if pairing}
                 <section class="pairing-section">
                     <h3>Pairing Code</h3>
-                    <div class="pairing-code">{pairing.code}</div>
-                    <p class="pairing-timer">
-                        Expires in {countdown}s
-                    </p>
-                    <p class="pairing-endpoint">
-                        Manual endpoint: <code
-                            >{gateway.host}:{gateway.port}</code
-                        >
-                    </p>
+                    <div class="pairing-code-row">
+                        {#if qrUrl}
+                            <img
+                                class="pairing-qr"
+                                src={qrUrl}
+                                width="180"
+                                height="180"
+                                alt="Pairing QR code"
+                            />
+                        {/if}
+                        <div>
+                            <div class="pairing-code">{pairing.code}</div>
+                            <p class="pairing-timer">
+                                Expires in {countdown}s
+                            </p>
+                            <p class="pairing-endpoint">
+                                Manual endpoint: <code
+                                    >{gateway.host === "0.0.0.0"
+                                        ? window.location.hostname
+                                        : gateway.host}:{gateway.port}</code
+                                >
+                            </p>
+                            <p class="pairing-hint">
+                                Scan with the mobile app, or enter the code and
+                                endpoint manually.
+                            </p>
+                        </div>
+                    </div>
                     <div class="pairing-form">
                         <label>
                             <span>Device ID</span>
@@ -465,6 +515,25 @@
         letter-spacing: 6px;
         color: var(--accent, #3574f0);
         margin-bottom: 8px;
+    }
+    .pairing-code-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 20px;
+        margin: 12px 0;
+    }
+    .pairing-qr {
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: #fff;
+        padding: 6px;
+        flex-shrink: 0;
+    }
+    .pairing-hint {
+        font-size: 11px;
+        color: var(--text-muted);
+        max-width: 260px;
+        line-height: 1.5;
     }
     .pairing-timer {
         font-size: 12px;
