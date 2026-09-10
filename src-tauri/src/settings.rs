@@ -212,6 +212,22 @@ pub enum MapType {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DnsSpoofRule {
+    #[serde(default = "new_rule_id")]
+    pub id: String,
+    #[serde(default = "default_rule_name")]
+    pub name: String,
+    pub host_pattern: String,
+    pub target_ip: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaoSettings {
     pub http_port: Option<u16>,
     pub https_port: Option<u16>,
@@ -252,6 +268,7 @@ pub struct DaoSettings {
     pub rewrite_rules: Vec<RewriteRule>,
     pub breakpoint_rules: Vec<BreakpointRule>,
     pub map_rules: Vec<MapRule>,
+    pub dns_spoof_rules: Vec<DnsSpoofRule>,
 }
 
 impl Default for DaoSettings {
@@ -296,6 +313,7 @@ impl Default for DaoSettings {
             rewrite_rules: Vec::new(),
             breakpoint_rules: Vec::new(),
             map_rules: Vec::new(),
+            dns_spoof_rules: Vec::new(),
         }
     }
 }

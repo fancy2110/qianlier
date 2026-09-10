@@ -34,6 +34,14 @@ export interface MapRule {
   enabled: boolean;
 }
 
+export interface DnsSpoofRule {
+  id: string;
+  name: string;
+  host_pattern: string;
+  target_ip: string;
+  enabled: boolean;
+}
+
 export interface DaoSettings {
   http_port?: number;
   https_port?: number;
@@ -74,6 +82,7 @@ export interface DaoSettings {
   rewrite_rules: RewriteRule[];
   breakpoint_rules: BreakpointRule[];
   map_rules: MapRule[];
+  dns_spoof_rules: DnsSpoofRule[];
 }
 
 export interface SettingsUpdateResult {

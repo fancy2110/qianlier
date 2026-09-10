@@ -155,6 +155,17 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
                     enabled: rule.enabled,
                 })
                 .collect(),
+            dns_spoof_rules: settings
+                .dns_spoof_rules
+                .iter()
+                .map(|rule| proxy::dns_spoof::DnsSpoofRule {
+                    id: rule.id.clone(),
+                    name: rule.name.clone(),
+                    host_pattern: rule.host_pattern.clone(),
+                    target_ip: rule.target_ip.clone(),
+                    enabled: rule.enabled,
+                })
+                .collect(),
             throttle_enabled: settings.throttle_enabled,
             throttle_profile: settings.throttle_profile.clone(),
             no_cache_enabled: settings.no_cache_enabled,
@@ -172,6 +183,7 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
             breakpoint_rules = policy.breakpoint_rules.len(),
             map_local_rules = policy.map_local_rules.len(),
             map_remote_rules = policy.map_remote_rules.len(),
+            dns_spoof_rules = policy.dns_spoof_rules.len(),
             throttle_enabled = policy.throttle_enabled,
             no_cache_enabled = policy.no_cache_enabled,
             "proxy.launch_config.ready"

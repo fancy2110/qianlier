@@ -4,6 +4,7 @@
     import type {
         BreakpointRule,
         DaoSettings,
+        DnsSpoofRule,
         MapRule,
         RewriteAction,
         RewriteRule,
@@ -30,6 +31,7 @@
         "rewrite",
         "breakpoint",
         "map",
+        "dns",
         "about",
     ];
 
@@ -114,6 +116,7 @@
     let rewriteRules = $derived(settings.rewrite_rules);
     let breakpointRules = $derived(settings.breakpoint_rules);
     let mapRules = $derived(settings.map_rules);
+    let dnsRules = $derived(settings.dns_spoof_rules);
 
     function ruleId(prefix: string) {
         return `${prefix}-${crypto.randomUUID()}`;
@@ -229,6 +232,37 @@
     function removeMapRule(index: number) {
         const updated = mapRules.filter((_, i) => i !== index);
         settingsStore.getState().updateSettings({ map_rules: updated });
+    }
+
+    function addDnsRule() {
+        const updated: DnsSpoofRule[] = [
+            ...dnsRules,
+            {
+                id: ruleId("dns"),
+                name: "New DNS rule",
+                host_pattern: "api.example.com",
+                target_ip: "127.0.0.1",
+                enabled: true,
+            },
+        ];
+        settingsStore
+            .getState()
+            .updateSettings({ dns_spoof_rules: updated });
+    }
+    function updateDnsRule(index: number, patch: Partial<DnsSpoofRule>) {
+        settingsStore
+            .getState()
+            .updateSettings({
+                dns_spoof_rules: dnsRules.map((rule, i) =>
+                    i === index ? { ...rule, ...patch } : rule,
+                ),
+            });
+    }
+    function removeDnsRule(index: number) {
+        const updated = dnsRules.filter((_, i) => i !== index);
+        settingsStore
+            .getState()
+            .updateSettings({ dns_spoof_rules: updated });
     }
 
     onMount(() => {
@@ -1059,6 +1093,70 @@
                         </div>
                     {/if}
                     <button class="btn btn-sm add-rule" onclick={addMapRule}
+                        >+ Add Rule</button
+                    >
+                {:else if activeSection === "dns"}
+                    <h3 class="settings-heading">DNS Spoofing</h3>
+                    <p class="settings-description">
+                        Resolve matching hosts to a fixed IP address (supports
+                        *, ^...$ and substring patterns). Applies to requests
+                        going through the proxy.
+                    </p>
+                    {#each dnsRules as rule, i}
+                        <div class="settings-rule-editor map-rule">
+                            <input
+                                class="field rule-name"
+                                aria-label="Rule name"
+                                value={rule.name}
+                                onchange={(e) =>
+                                    updateDnsRule(i, {
+                                        name: e.currentTarget.value,
+                                    })}
+                            />
+                            <input
+                                class="field rule-pattern"
+                                aria-label="Host pattern"
+                                placeholder="host pattern"
+                                value={rule.host_pattern}
+                                onchange={(e) =>
+                                    updateDnsRule(i, {
+                                        host_pattern: e.currentTarget.value,
+                                    })}
+                            />
+                            <input
+                                class="field rule-target"
+                                aria-label="Target IP"
+                                placeholder="target IP"
+                                value={rule.target_ip}
+                                onchange={(e) =>
+                                    updateDnsRule(i, {
+                                        target_ip: e.currentTarget.value,
+                                    })}
+                            />
+                            <label class="rule-enabled"
+                                ><input
+                                    type="checkbox"
+                                    checked={rule.enabled}
+                                    onchange={(e) =>
+                                        updateDnsRule(i, {
+                                            enabled: e.currentTarget.checked,
+                                        })}
+                                /> Enabled</label
+                            >
+                            <button
+                                class="small-icon-button danger"
+                                aria-label="Remove DNS rule"
+                                title="Remove rule"
+                                onclick={() => removeDnsRule(i)}>×</button
+                            >
+                        </div>
+                    {/each}
+                    {#if dnsRules.length === 0}
+                        <div class="settings-empty">
+                            No DNS spoofing rules configured.
+                        </div>
+                    {/if}
+                    <button class="btn btn-sm add-rule" onclick={addDnsRule}
                         >+ Add Rule</button
                     >
                 {:else if activeSection === "about"}

@@ -52,6 +52,7 @@ const DEFAULTS: DaoSettings = {
   rewrite_rules: [],
   breakpoint_rules: [],
   map_rules: [],
+  dns_spoof_rules: [],
 };
 
 // Normalize backend response to match frontend type
@@ -96,6 +97,7 @@ function normalize(raw: any): DaoSettings {
     rewrite_rules: raw.rewrite_rules ?? [],
     breakpoint_rules: raw.breakpoint_rules ?? [],
     map_rules: raw.map_rules ?? [],
+    dns_spoof_rules: raw.dns_spoof_rules ?? [],
   };
 }
 

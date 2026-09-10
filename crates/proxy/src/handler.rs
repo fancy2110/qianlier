@@ -972,6 +972,7 @@ struct PolicyRuntime {
     breakpoint: BreakpointEngine,
     rewrite: RewriteEngine,
     map: MapEngine,
+    dns: DnsSpoofEngine,
     throttle: ThrottleEngine,
     no_cache: bool,
 }
@@ -986,6 +987,9 @@ impl From<ProxyPolicyConfig> for PolicyRuntime {
             local_rules: policy.map_local_rules,
             remote_rules: policy.map_remote_rules,
         };
+        let dns = DnsSpoofEngine {
+            rules: policy.dns_spoof_rules,
+        };
         let mut throttle = ThrottleEngine::new();
         throttle.set_enabled(policy.throttle_enabled);
         if let Some(profile) = crate::throttle::PRESET_PROFILES
@@ -998,6 +1002,7 @@ impl From<ProxyPolicyConfig> for PolicyRuntime {
             breakpoint,
             rewrite,
             map,
+            dns,
             throttle,
             no_cache: policy.no_cache_enabled,
         }
@@ -1067,6 +1072,7 @@ impl HttpMessageHandlerBuilder {
             breakpoint,
             rewrite,
             map,
+            dns,
             throttle,
             no_cache,
         } = PolicyRuntime::from(self.policy);
@@ -1085,7 +1091,7 @@ impl HttpMessageHandlerBuilder {
             )),
             rewrite_engine: Arc::new(std::sync::Mutex::new(rewrite)),
             throttle_engine,
-            dns_engine: Arc::new(std::sync::Mutex::new(DnsSpoofEngine::load())),
+            dns_engine: Arc::new(std::sync::Mutex::new(dns)),
             map_engine: Arc::new(std::sync::Mutex::new(map)),
             no_cache_enabled: no_cache,
         })

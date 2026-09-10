@@ -26,6 +26,7 @@ This matrix governs which persisted `DaoSettings` fields may appear as editable 
 | `ssl_proxying_enabled` | CONNECT/MITM startup mode |
 | `rewrite_rules`, `breakpoints_enabled`, `breakpoint_rules`, `map_rules` | `ProxyPolicyConfig` engines |
 | `throttle_enabled`, `throttle_profile`, `no_cache_enabled` | `ProxyPolicyConfig` handler behavior |
+| `dns_spoof_rules` | `ProxyPolicyConfig` DNS spoof engine; rewrites the outbound connect target for matching hosts |
 
 ## Planned And Hidden
 

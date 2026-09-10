@@ -53,6 +53,10 @@ impl DnsSpoofEngine {
         self.rules.push(rule);
     }
 
+    pub fn set_rules(&mut self, rules: Vec<DnsSpoofRule>) {
+        self.rules = rules;
+    }
+
     pub fn remove_rule(&mut self, id: &str) {
         self.rules.retain(|r| r.id != id);
     }

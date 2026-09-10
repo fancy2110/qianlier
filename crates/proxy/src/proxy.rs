@@ -111,6 +111,7 @@ pub struct ProxyPolicyConfig {
     pub breakpoint_rules: Vec<breakpoint::BreakpointRule>,
     pub map_local_rules: Vec<MapLocalRule>,
     pub map_remote_rules: Vec<MapRemoteRule>,
+    pub dns_spoof_rules: Vec<dns_spoof::DnsSpoofRule>,
     pub throttle_enabled: bool,
     pub throttle_profile: String,
     pub no_cache_enabled: bool,
