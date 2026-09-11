@@ -69,7 +69,7 @@ not hand-written:
 | `stop_vpn` | none | error | `commands/vpn.rs` | Compatibility command; there is no VPN capture agent to stop. |
 | `get_vpn_status` | none | `VpnStatus` | `commands/vpn.rs` | Read-only macOS system tunnel scan. It does not claim packet capture or measured throughput. |
 | `get_system_proxy_status` | none | `SystemProxyStatus` | `commands/system_proxy.rs` | Lists enabled macOS network services, the currently Qianlier-managed proxy state, and backend diagnostics. |
-| `enable_system_proxy` | `{ service: string }` | `SystemProxyStatus` | `commands/system_proxy.rs` | Verifies local proxy ports, rejects competing PAC/SOCKS modes, snapshots state, and sets Web/Secure Web Proxy for one explicitly selected service. |
+| `enable_system_proxy` | `{ service: string }` | `SystemProxyStatus` | `commands/system_proxy.rs` | Verifies local proxy ports, rejects competing PAC/SOCKS modes, snapshots state, and sets Web/Secure Web Proxy for one explicitly selected service. Preserves the user's bypass domains and adds loopback entries (`127.0.0.1`, `localhost`, `::1`, `*.local`, `169.254/16`). |
 | `disable_system_proxy` | none | `()` | `commands/system_proxy.rs` | Conflict-checks and restores the saved proxy snapshot. |
 | `get_tunnel_gateway_status` | none | `TunnelGatewayStatus` | `commands/tunnel.rs` | Returns derived gateway state, reachable endpoint, and paired device summaries. |
 | `start_tunnel_gateway` | `{ input: { host: string, port: number } }` | `TunnelGatewayStatus` | `commands/tunnel.rs` | Applies the requested bind policy while idle, starts the desktop gateway, and returns an error on invalid bind or startup failure. |

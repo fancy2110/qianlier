@@ -5,6 +5,15 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Enabling the macOS system proxy now keeps local development traffic from
+  looping back through the proxy: the user's existing proxy bypass domains are
+  preserved and merged with loopback entries (`127.0.0.1`, `localhost`, `::1`,
+  `*.local`, `169.254/16`), and the original list is restored verbatim on
+  disable/exit. The bypass merge is applied while building the recovery
+  snapshot so the restore consistency check still matches.
+
 ### Changed
 
 - Capture memory is now byte-bounded for long sessions: the authoritative
