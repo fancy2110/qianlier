@@ -149,17 +149,48 @@ fn prepare_replay(
 #[tauri::command]
 pub async fn start_proxy(state: State<'_, AppState>) -> Result<(), String> {
     info!(target: "qianlier_ipc", command = "start_proxy", "ipc.command.start");
-    let mut service = state.service.lock().await;
-    let settings = state.settings.lock().await;
-    service.connect(&settings).await.map_err(|e| {
-        warn!(
-            target: "qianlier_ipc",
-            command = "start_proxy",
-            error = %e,
-            "ipc.command.failed"
-        );
-        e.to_string()
-    })
+    let (auto_system_proxy, http_port, https_port) = {
+        let mut service = state.service.lock().await;
+        let settings = state.settings.lock().await;
+        service.connect(&settings).await.map_err(|e| {
+            warn!(
+                target: "qianlier_ipc",
+                command = "start_proxy",
+                error = %e,
+                "ipc.command.failed"
+            );
+            e.to_string()
+        })?;
+        (
+            settings.auto_set_system_proxy,
+            settings.http_port.unwrap_or(8080),
+            settings.https_port.unwrap_or(8443),
+        )
+    };
+
+    if auto_system_proxy {
+        match state
+            .system_proxy
+            .lock()
+            .map_err(|error| error.to_string())?
+            .auto_enable("127.0.0.1", http_port, https_port)
+        {
+            Ok(Some(service)) => info!(
+                target: "qianlier_ipc",
+                command = "start_proxy",
+                service = %service,
+                "system_proxy.auto_enabled"
+            ),
+            Ok(None) => {}
+            Err(error) => warn!(
+                target: "qianlier_ipc",
+                command = "start_proxy",
+                error = %error,
+                "system_proxy.auto_enable_failed"
+            ),
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
