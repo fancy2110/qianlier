@@ -27,6 +27,12 @@ pub struct ProxyEnvironmentState {
     pub bypass_domains: Vec<String>,
 }
 
+/// Loopback/local hosts Qianlier always bypasses so enabling the system proxy
+/// does not loop local development traffic back through the proxy. Existing
+/// user bypass entries are preserved and de-duplicated.
+pub const DEFAULT_BYPASS_ENTRIES: &[&str] =
+    &["127.0.0.1", "localhost", "::1", "*.local", "169.254/16"];
+
 impl ProxyEnvironmentState {
     pub fn clean() -> Self {
         Self {
@@ -39,6 +45,29 @@ impl ProxyEnvironmentState {
 
     pub fn has_competing_proxy(&self) -> bool {
         self.socks_enabled || self.pac_enabled
+    }
+
+    /// Returns a copy with Qianlier's loopback bypass entries merged into the
+    /// user's existing list (preserved, trimmed, and case-insensitively
+    /// de-duplicated).
+    pub fn with_managed_bypass(&self) -> Self {
+        let mut merged: Vec<String> = self
+            .bypass_domains
+            .iter()
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| entry.trim().to_string())
+            .collect();
+        for required in DEFAULT_BYPASS_ENTRIES {
+            let already_present = merged
+                .iter()
+                .any(|entry| entry.eq_ignore_ascii_case(required));
+            if !already_present {
+                merged.push((*required).to_string());
+            }
+        }
+        let mut copy = self.clone();
+        copy.bypass_domains = merged;
+        copy
     }
 }
 

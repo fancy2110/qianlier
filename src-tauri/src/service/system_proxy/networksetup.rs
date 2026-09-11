@@ -96,6 +96,18 @@ impl NetworkSetupBackend {
         ])?;
         Ok(())
     }
+
+    fn apply_bypass(&self, service: &str, domains: &[String]) -> anyhow::Result<()> {
+        let mut args = vec!["-setproxybypassdomains".to_string(), service.to_string()];
+        if domains.is_empty() {
+            // networksetup treats "Empty" as the literal empty list.
+            args.push("Empty".to_string());
+        } else {
+            args.extend(domains.iter().cloned());
+        }
+        self.runner.run(&args)?;
+        Ok(())
+    }
 }
 
 impl SystemProxyBackend for NetworkSetupBackend {
@@ -119,7 +131,9 @@ impl SystemProxyBackend for NetworkSetupBackend {
 
     fn apply_state(&self, state: &NetworkServiceProxyState) -> anyhow::Result<()> {
         self.apply_endpoint("web", &state.service, &state.web)?;
-        self.apply_endpoint("secureweb", &state.service, &state.secure_web)
+        self.apply_endpoint("secureweb", &state.service, &state.secure_web)?;
+        self.apply_bypass(&state.service, &state.environment.bypass_domains)?;
+        Ok(())
     }
 }
 
@@ -225,7 +239,12 @@ mod tests {
         assert!(parse_enabled("Proxy Auto Discovery: On\n"));
         assert_eq!(
             parse_bypass_domains("Exceptions List:\n*.local\n127.0.0.1\n"),
-            vec!["*.local", "127.0.0.1"]
+            vec!["*.local".to_string(), "127.0.0.1".to_string()]
         );
+    }
+
+    #[test]
+    fn parses_empty_bypass_list() {
+        assert!(parse_bypass_domains("There aren't any bypass domains set.\n").is_empty());
     }
 }

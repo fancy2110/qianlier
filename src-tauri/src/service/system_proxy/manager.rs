@@ -158,7 +158,10 @@ impl SystemProxyManager {
                 port: request.endpoint.https_port,
                 authenticated: false,
             },
-            environment: original.environment.clone(),
+            // Merge loopback bypass now so the persisted snapshot matches what
+            // the backend actually writes; otherwise restore's consistency
+            // check would reject the externally-visible state.
+            environment: original.environment.with_managed_bypass(),
         };
         self.backend.apply_state(&applied).inspect_err(|_| {
             let _ = self.backend.apply_state(&original);
@@ -380,5 +383,61 @@ mod tests {
     fn rejects_unreachable_local_endpoint() {
         let error = check_port_ready("127.0.0.1", 9).expect_err("discard port should be closed");
         assert!(error.to_string().contains("not reachable"));
+    }
+
+    #[test]
+    fn enabling_adds_loopback_bypass_and_still_restores() {
+        let mut original = original_state();
+        original.environment.bypass_domains = vec!["*.local".to_string()];
+        let state = Arc::new(Mutex::new(original));
+        let path = recovery_path("bypass");
+        let mut manager = manager_with_state(state.clone(), path.clone());
+
+        // Port readiness check would fail against a fake backend; exercise the
+        // validated path directly.
+        manager
+            .enable_validated(EnableSystemProxyRequest {
+                service: "Wi-Fi".to_string(),
+                endpoint: AppliedProxyEndpoint {
+                    host: "127.0.0.1".to_string(),
+                    http_port: 8080,
+                    https_port: 8443,
+                },
+            })
+            .expect("enable");
+
+        let applied = state.lock().expect("state").clone();
+        assert!(
+            applied
+                .environment
+                .bypass_domains
+                .iter()
+                .any(|entry| entry == "127.0.0.1")
+        );
+        assert!(
+            applied
+                .environment
+                .bypass_domains
+                .iter()
+                .any(|entry| entry == "localhost")
+        );
+        // User's pre-existing entry is retained.
+        assert!(
+            applied
+                .environment
+                .bypass_domains
+                .iter()
+                .any(|entry| entry == "*.local")
+        );
+
+        manager
+            .restore()
+            .expect("snapshot still matches and restores");
+        let restored = state.lock().expect("state").clone();
+        assert_eq!(
+            restored.environment.bypass_domains,
+            vec!["*.local".to_string()]
+        );
+        let _ = std::fs::remove_file(path);
     }
 }
