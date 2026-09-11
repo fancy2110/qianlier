@@ -5,6 +5,15 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- Optional **Auto-manage with proxy** for the macOS system proxy
+  (`auto_set_system_proxy`, default off): starting capture best-effort sets the
+  primary network service's (Wi-Fi/Ethernet) HTTP/HTTPS proxy to the local
+  listener, and stopping capture or quitting the app restores the prior state.
+  Auto-enable failure only warns and never blocks capture; the explicit
+  enable/restore controls remain independent.
+
 ### Fixed
 
 - Enabling the macOS system proxy now keeps local development traffic from

@@ -45,8 +45,8 @@ not hand-written:
 
 | Command | Request | Response | Owner | Notes |
 |---|---|---|---|---|
-| `start_proxy` | none | `()` | `commands/proxy.rs` | Starts current service mode using loaded settings. |
-| `stop_proxy` | none | `()` | `commands/proxy.rs` | Disconnects current service. |
+| `start_proxy` | none | `()` | `commands/proxy.rs` | Starts current service mode using loaded settings; when `auto_set_system_proxy` is enabled on macOS it best-effort points the primary network service (Wi-Fi/Ethernet) HTTP/HTTPS proxy at the local listener. Auto-enable failure only logs a warning and never blocks capture. |
+| `stop_proxy` | none | `()` | `commands/proxy.rs` | Disconnects current service and restores a Qianlier-managed macOS system proxy snapshot. |
 | `get_proxy_status` | none | `String` | `commands/proxy.rs` | Temporary debug shape; should become typed status DTO. |
 | `breakpoint_respond` | `{ id: string, decision: BreakpointDecision }` | `()` | `commands/proxy.rs` | Resolves exactly one pending hit; rejects stale or duplicate IDs. Decisions are `forward`, `replace_and_forward`, or `abort`. |
 | `copy_cert_to_downloads` | none | `String` | `commands/proxy.rs` | Returns a user-facing message. |

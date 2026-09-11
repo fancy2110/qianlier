@@ -533,6 +533,23 @@
                             </span>
                         {/if}
                     </div>
+                    <label class="setting-row"
+                        ><strong>Auto-manage with proxy</strong>
+                        <input
+                            type="checkbox"
+                            checked={settings.auto_set_system_proxy}
+                            onchange={(e) =>
+                                update(
+                                    "auto_set_system_proxy",
+                                    (e.target as HTMLInputElement).checked,
+                                )}
+                        /></label
+                    >
+                    <p class="setting-hint">
+                        When on, starting capture sets the macOS HTTP/HTTPS proxy
+                        for the primary network service (Wi-Fi/Ethernet) and
+                        stopping restores it.
+                    </p>
                     {#if systemProxyError}<div
                             class="settings-notice error"
                             role="alert"
