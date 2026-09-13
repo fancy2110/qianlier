@@ -5,6 +5,29 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Workbench layout stacked vertically**: the workspace grid in
+  `WorkbenchRoute` used `clamp(MIN, var(--sessions-w), MAX)` where `MIN/MAX`
+  are JS constants unknown to CSS, so the declaration was dropped and the
+  sessions list and detail pane collapsed into a single column. It now uses
+  literal bounds (`clamp(240px, …, 480px)`), restoring the designed horizontal
+  sessions | divider | detail layout.
+- **Duplicate window controls in the title bar**: the prototype's decorative
+  macOS traffic lights were rendered on top of the native ones (Tauri
+  `titleBarStyle: Overlay`). They are now hidden under `html.tauri`, which also
+  reserves left padding for the native controls; browser preview keeps them.
+- **Overlapping/double-bordered inputs in Settings (and route modals)**: the
+  legacy `app.css` styled `.field` itself as a 30px bordered box while the new
+  base styles put the border on the inner `input`, producing nested frames and
+  clipped text. `.field` is now a neutral borderless wrapper with a single
+  30px bordered control inside.
+- **Visible flash when switching sessions**: every detail tab reset to a
+  "Loading…" placeholder before re-resolving the (often already local)
+  detail. A bounded session detail cache (`getCachedTrafficDetail`,
+  `invalidateTrafficDetail`) now renders revisited records synchronously; only
+  the first open shows the loading state. Note edits invalidate the cache.
+
 ### Added
 
 - **PCAP and Settings routes redesign (Phase 2 finish)**: the packet-capture

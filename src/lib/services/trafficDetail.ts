@@ -153,16 +153,52 @@ function createPreviewDetail(record: TrafficRecord): ProxyTrafficDetail {
   };
 }
 
+// ── Session detail cache ────────────────────────────────────────────────
+// Switching sessions previously reset every detail tab to a "Loading…"
+// placeholder before the (usually already-local) detail resolved, producing
+// a visible flash. Keep a small bounded cache so revisiting a record renders
+// synchronously; only the first open shows the loading state.
+const DETAIL_CACHE_MAX = 200;
+const detailCache = new Map<string, TrafficDetail | null>();
+
+function cacheSet(id: string, detail: TrafficDetail | null): void {
+  if (detailCache.has(id)) detailCache.delete(id);
+  detailCache.set(id, detail);
+  if (detailCache.size > DETAIL_CACHE_MAX) {
+    const oldest = detailCache.keys().next().value;
+    if (oldest !== undefined) detailCache.delete(oldest);
+  }
+}
+
+/** Synchronously return a previously loaded detail, if any (no flash). */
+export function getCachedTrafficDetail(
+  id: string | null | undefined,
+): TrafficDetail | null | undefined {
+  if (!id) return undefined;
+  return detailCache.get(id);
+}
+
+/** Drop one (or all, when id omitted) cached details, e.g. after a note edit. */
+export function invalidateTrafficDetail(id?: string): void {
+  if (id === undefined) detailCache.clear();
+  else detailCache.delete(id);
+}
+
 export async function loadTrafficDetail(
   id: string,
 ): Promise<TrafficDetail | null> {
   if (isTauri()) {
-    return invoke<TrafficDetail | null>("get_traffic_detail", { id });
+    const detail = await invoke<TrafficDetail | null>("get_traffic_detail", {
+      id,
+    });
+    cacheSet(id, detail);
+    return detail;
   }
 
   const record = trafficStore
     .getState()
     .records.find((candidate) => candidate.id === id);
-  if (record?.type === "Proxy") return createPreviewDetail(record);
-  return null;
+  const detail = record?.type === "Proxy" ? createPreviewDetail(record) : null;
+  cacheSet(id, detail);
+  return detail;
 }

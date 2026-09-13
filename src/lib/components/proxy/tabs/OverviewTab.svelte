@@ -1,7 +1,10 @@
 <script lang="ts">
     import { onDestroy } from "svelte";
     import { trafficStore } from "$lib/stores/trafficStore";
-    import { loadTrafficDetail } from "$lib/services/trafficDetail";
+    import {
+        loadTrafficDetail,
+        getCachedTrafficDetail,
+    } from "$lib/services/trafficDetail";
     import type { ProxyTrafficDetail, TrafficDetail } from "$lib/types/traffic";
 
     let selectedId = $state(trafficStore.getState().selectedId);
@@ -28,6 +31,15 @@
             loading = false;
             return;
         }
+        // Render a cached detail immediately (no loading flash); only a
+        // never-seen record enters the loading state.
+        const cached = getCachedTrafficDetail(id);
+        if (cached !== undefined) {
+            detail = cached;
+            loading = false;
+            return;
+        }
+        detail = null;
         loading = true;
         error = "";
         loadTrafficDetail(id)

@@ -1,7 +1,10 @@
 <script lang="ts">
     import { onDestroy } from "svelte";
     import { trafficStore } from "$lib/stores/trafficStore";
-    import { loadTrafficDetail } from "$lib/services/trafficDetail";
+    import {
+        loadTrafficDetail,
+        getCachedTrafficDetail,
+    } from "$lib/services/trafficDetail";
     import type { TrafficDetail, ProxyTrafficDetail } from "$lib/types/traffic";
     import { bodyRecordText, parseBodyJson } from "$lib/utils/bodyContent";
 
@@ -26,6 +29,13 @@
             loading = false;
             return;
         }
+        const cached = getCachedTrafficDetail(id);
+        if (cached !== undefined) {
+            detail = cached;
+            loading = false;
+            return;
+        }
+        detail = null;
         loading = true;
         error = "";
         loadTrafficDetail(id)

@@ -1,7 +1,11 @@
 <script lang="ts">
     import { onDestroy } from "svelte";
     import { trafficStore } from "$lib/stores/trafficStore";
-    import { loadTrafficDetail } from "$lib/services/trafficDetail";
+    import {
+        loadTrafficDetail,
+        getCachedTrafficDetail,
+        invalidateTrafficDetail,
+    } from "$lib/services/trafficDetail";
     import type { TrafficDetail, ProxyTrafficDetail } from "$lib/types/traffic";
 
     let selectedId = $state(trafficStore.getState().selectedId);
@@ -30,6 +34,14 @@
             notes = "";
             return;
         }
+        const cached = getCachedTrafficDetail(id);
+        if (cached !== undefined) {
+            detail = cached;
+            loading = false;
+            notes = (cached as ProxyTrafficDetail)?.metadata?.notes ?? "";
+            return;
+        }
+        detail = null;
         loading = true;
         error = "";
         loadTrafficDetail(id)
@@ -57,6 +69,7 @@
         saving = true;
         try {
             await trafficStore.getState().updateNote(selectedId, notes);
+            invalidateTrafficDetail(selectedId);
             const proxyDetail = detail as ProxyTrafficDetail | null;
             if (proxyDetail) proxyDetail.metadata.notes = notes || null;
             saved = true;
