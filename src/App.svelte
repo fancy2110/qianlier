@@ -13,6 +13,7 @@
     import ConfirmDialog from "$lib/components/ui/ConfirmDialog.svelte";
     import Toolbar from "$lib/components/Toolbar.svelte";
     import WorkbenchRoute from "$lib/components/workbench/WorkbenchRoute.svelte";
+    import BreakpointsRoute from "$lib/components/workbench/BreakpointsRoute.svelte";
     import PcapPanel from "$lib/components/pcap/PcapPanel.svelte";
     import DeviceConnectionDialog from "$lib/components/DeviceConnectionDialog.svelte";
     import SettingsPage from "$lib/components/SettingsPage.svelte";
@@ -125,7 +126,7 @@
                 {:else if router.route === "settings"}
                     <SettingsPage onclose={() => router.goto("proxy")} />
                 {:else if router.route === "breakpoints"}
-                    <ModulePlaceholder {...placeholders.breakpoints} />
+                    <BreakpointsRoute />
                 {:else if router.route === "rewrite"}
                     <ModulePlaceholder {...placeholders.rewrite} />
                 {:else if router.route === "scripts"}

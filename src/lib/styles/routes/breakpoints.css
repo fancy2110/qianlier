@@ -1,0 +1,137 @@
+/* Breakpoints route — ported verbatim from the delivered breakpoints.html.
+   Generic chrome (.app/.titlebar/.shell/.rail/.page/.panel/.data/modal/...)
+   comes from base.css; only breakpoints-specific rules live here. */
+
+.rule-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 16px;
+    align-items: start;
+}
+
+.stage-pill {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 4px;
+}
+.stage-req { background: var(--info-soft); color: var(--info); }
+.stage-resp { background: var(--ok-soft); color: var(--ok); }
+.stage-both { background: var(--violet-soft); color: var(--violet); }
+
+td .toggle-mini {
+    transform: scale(0.82);
+    transform-origin: left center;
+}
+
+.hits {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--muted);
+}
+.hits b { color: var(--fg); font-weight: 600; }
+
+.row-actions {
+    display: flex;
+    gap: 2px;
+    opacity: 0;
+    transition: opacity 0.12s;
+}
+table.data tr:hover .row-actions { opacity: 1; }
+
+.side-card .panel-body {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.side-stat {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+}
+.side-stat .k { font-size: 12px; color: var(--muted); }
+.side-stat .v {
+    font-family: var(--font-mono);
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.queue-item {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.queue-item + .queue-item { margin-top: 8px; }
+.queue-item .qi-top { display: flex; gap: 7px; align-items: center; }
+.queue-item .qi-url {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.queue-item .qi-actions { display: flex; gap: 6px; margin-top: 4px; }
+
+.mini-btn {
+    height: 24px;
+    padding: 0 10px;
+    font-size: 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    background: none;
+    cursor: pointer;
+}
+.mini-btn:hover { color: var(--fg); border-color: var(--muted); }
+.mini-btn.solid {
+    background: var(--accent);
+    border-color: color-mix(in oklch, var(--accent) 82%, var(--black));
+    color: var(--on-accent);
+}
+.mini-btn.solid:hover {
+    color: var(--on-accent);
+    background: color-mix(in oklch, var(--accent) 90%, var(--black));
+}
+.mini-btn.danger:hover { color: var(--err); border-color: var(--err); }
+
+.seg2 {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+}
+.seg2 button {
+    height: 28px;
+    padding: 0 14px;
+    font-size: 12px;
+    color: var(--muted);
+    background: var(--bg);
+    border: 0;
+    cursor: pointer;
+}
+.seg2 button + button { border-left: 1px solid var(--border); }
+.seg2 button.active { background: var(--surface-2); color: var(--fg); }
+
+.form-grid {
+    display: grid;
+    grid-template-columns: 110px 1fr;
+    gap: 12px;
+    align-items: center;
+}
+.form-grid > label,
+.form-grid > .form-label {
+    font-size: 12px;
+    color: var(--muted);
+}
+
+@media (max-width: 900px) {
+    .rule-layout { grid-template-columns: 1fr; }
+}

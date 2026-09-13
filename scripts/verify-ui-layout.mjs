@@ -18,6 +18,10 @@ const workbench = readFileSync(
     join(root, "src/lib/styles/routes/workbench.css"),
     "utf8",
 );
+const breakpoints = readFileSync(
+    join(root, "src/lib/styles/routes/breakpoints.css"),
+    "utf8",
+);
 const read = (p) => readFileSync(join(root, p), "utf8");
 
 const checks = [];
@@ -144,8 +148,32 @@ includesAll("detail pane", read("src/lib/components/workbench/DetailPane.svelte"
 check("capture toolbar owns start/stop + system proxy",
     read("src/lib/components/workbench/CaptureToolbar.svelte").includes("capture-stop"));
 
+// ── Breakpoints route ───────────────────────────────────────────────────
+includesAll("breakpoints css", breakpoints, [
+    ".rule-layout",
+    ".stage-pill",
+    ".stage-req",
+    ".stage-resp",
+    ".queue-item",
+    ".mini-btn",
+    ".seg2",
+]);
+includesAll(
+    "breakpoints route",
+    read("src/lib/components/workbench/BreakpointsRoute.svelte"),
+    [
+        "breakpoint_rules",
+        "breakpoint_respond",
+        "class=\"rule-layout\"",
+        "class=\"data\"",
+        "class=\"queue-item\"",
+    ],
+);
+check("breakpoints css has no bare hex",
+    (breakpoints.match(/#[0-9a-fA-F]{6}\b/g) || []).length === 0);
+
 // ── No bare hex colors in new component-scoped visuals (tokens only) ─────
-const newCss = base + workbench;
+const newCss = base + workbench + breakpoints;
 const bareHex = newCss.match(/#[0-9a-fA-F]{6}\b/g) || [];
 check("new stylesheets use tokens, not bare hex", bareHex.length === 0);
 

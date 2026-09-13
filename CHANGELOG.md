@@ -7,6 +7,13 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Added
 
+- **Breakpoints route redesign (Phase 2 start)**: the Breakpoints destination is
+  now a full rules page matching the delivered `breakpoints.html` — searchable
+  rule table with per-row enable, a create/edit modal (method, URL pattern,
+  request/response stage), live "waiting" queue driven by real
+  `breakpoint-hit` events with abort/proceed actions, and an enabled-rule
+  summary. Rules persist through the existing settings store (no fixture data).
+
 - **Proxy workbench redesign (Phase 1)** following the delivered
   `qianlier-workbench.html` reference: a new capture toolbar (endpoint pill,
   import/export HAR, devices, an inline macOS system-proxy switch, and a
