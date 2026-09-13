@@ -1092,6 +1092,45 @@ table.data tbody tr.selected {
     color: var(--faint);
 }
 
+/* compact system-proxy switch beside capture button */
+.sysmini {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 8px 0 4px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    background: none;
+    position: relative;
+}
+
+.sysmini:hover {
+    background: var(--surface-2);
+}
+
+.sysmini input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+}
+
+.sysmini-label {
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+.sysmini:hover .sysmini-label {
+    color: var(--fg);
+}
+
+.sysmini:has(input:focus-visible) {
+    box-shadow: var(--focus-ring);
+}
+
 @media (max-width: 1080px) {
     .setting-row {
         grid-template-columns: 1fr;

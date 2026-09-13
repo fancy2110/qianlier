@@ -24,6 +24,8 @@
     --violet: oklch(0.72 0.13 300);
 
     --scrim: color-mix(in oklch, var(--black) 55%, transparent);
+    /* neutral backdrop for sandboxed HTML/image preview */
+    --frame-bg: oklch(1 0 0);
 
     --font-display:
         -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC",
@@ -62,6 +64,7 @@
     --violet: oklch(0.515 0.15 300);
 
     --scrim: color-mix(in oklch, var(--black) 30%, transparent);
+    --frame-bg: oklch(1 0 0);
 }
 
 :root {

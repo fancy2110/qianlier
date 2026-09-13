@@ -1,85 +1,164 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+#!/usr/bin/env node
+// Deterministic UI layout/design contract.
+//
+// The high-fidelity design is authored as tokens + base chrome + route
+// stylesheets, consumed by the new Svelte shell (src/lib/components/shell)
+// and workbench (src/lib/components/workbench). This guard freezes the
+// important values and selectors so future component refactors cannot
+// silently drift the delivered visual system.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const css = readFileSync(resolve(root, 'src/app.css'), 'utf8');
-const tauriConfig = JSON.parse(readFileSync(resolve(root, 'src-tauri/tauri.conf.json'), 'utf8'));
-const proxyPanel = readFileSync(resolve(root, 'src/lib/components/proxy/ProxyPanel.svelte'), 'utf8');
-const sessionItem = readFileSync(resolve(root, 'src/lib/components/proxy/SessionItem.svelte'), 'utf8');
-const contentTabs = readFileSync(resolve(root, 'src/lib/components/proxy/ContentTabs.svelte'), 'utf8');
-const requestTab = readFileSync(resolve(root, 'src/lib/components/proxy/tabs/RequestTab.svelte'), 'utf8');
-const responseTab = readFileSync(resolve(root, 'src/lib/components/proxy/tabs/ResponseTab.svelte'), 'utf8');
-const headerList = readFileSync(resolve(root, 'src/lib/components/proxy/detail/HeaderList.svelte'), 'utf8');
-const bodyViewer = readFileSync(resolve(root, 'src/lib/components/proxy/detail/BodyViewer.svelte'), 'utf8');
-const structuredViewer = readFileSync(resolve(root, 'src/lib/components/proxy/detail/StructuredJsonViewer.svelte'), 'utf8');
-const structuredService = readFileSync(resolve(root, 'src/lib/services/structuredJson.ts'), 'utf8');
-const structuredWorker = readFileSync(resolve(root, 'src/lib/workers/jsonStructure.worker.ts'), 'utf8');
-const pcapPanel = readFileSync(resolve(root, 'src/lib/components/pcap/PcapPanel.svelte'), 'utf8');
-const settingsPage = readFileSync(resolve(root, 'src/lib/components/SettingsPage.svelte'), 'utf8');
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-const failures = [];
+const tokens = readFileSync(join(root, "src/lib/styles/tokens.css"), "utf8");
+const base = readFileSync(join(root, "src/lib/styles/base.css"), "utf8");
+const workbench = readFileSync(
+    join(root, "src/lib/styles/routes/workbench.css"),
+    "utf8",
+);
+const read = (p) => readFileSync(join(root, p), "utf8");
 
-function requireMatch(name, source, pattern) {
-  if (!pattern.test(source)) failures.push(name);
+const checks = [];
+const check = (name, ok) => checks.push({ name, ok });
+
+const includesAll = (name, css, substrings) => {
+    for (const s of substrings) {
+        check(`${name}: ${JSON.stringify(s)}`, css.includes(s));
+    }
+};
+
+// ── Design tokens (authoritative color + metrics) ───────────────────────
+includesAll("tokens core", tokens, [
+    "--titlebar-h: 38px",
+    "--toolbar-h: 46px",
+    "--statusbar-h: 26px",
+    "--rail-w: 54px",
+    "--radius: 7px",
+    "--radius-sm: 5px",
+]);
+check("tokens define oklch dark palette", (tokens.match(/oklch/g) || []).length >= 20);
+check("tokens provide light theme", tokens.includes(':root[data-theme="light"]'));
+check("tokens expose semantic status colors",
+    ["--ok", "--warn", "--err", "--info", "--violet"].every((v) => tokens.includes(v)));
+check("tokens keep legacy aliases until old components migrate",
+    tokens.includes("--panel:") && tokens.includes("--blue:") &&
+    tokens.includes("--statusbar-height: var(--statusbar-h)"));
+
+// ── Base chrome ─────────────────────────────────────────────────────────
+includesAll("base shell", base, [
+    ".app {",
+    ".titlebar {",
+    ".shell {",
+    ".rail {",
+    ".rail-item.active::before",
+    ".badge-dot",
+    ".route-host {",
+    ".statusbar {",
+    ".toolbar {",
+    ".tbtn.capture-start",
+    ".tbtn.capture-stop",
+    ".seg",
+]);
+check("rail width follows token", base.includes("grid-template-columns: var(--rail-w) 1fr"));
+
+// ── Workbench three-pane layout ─────────────────────────────────────────
+check(
+    "workspace grid: sessions / handle / detail",
+    workbench.includes(
+        ".workspace { display: grid; grid-template-columns: 328px 7px 1fr;",
+    ),
+);
+check("workspace min-height zero (flex fill)", workbench.includes("min-height: 0"));
+includesAll("workbench panes", workbench, [
+    ".sessions",
+    ".sessions-head",
+    ".filterbar",
+    ".session-scroll",
+    ".detail",
+    ".tabbar",
+    ".tab-body",
+]);
+check("sessions column fills its grid track",
+    workbench.includes(".sessions { display: flex; flex-direction: column"));
+check("resize affordance is a centered 1px bar with hit area",
+    workbench.includes(".resize-handle {") &&
+    workbench.includes("cursor: col-resize") &&
+    workbench.includes(".resize-handle:hover"));
+
+// ── Session rows ────────────────────────────────────────────────────────
+check(
+    "srow is a 3-column grid (method / main / status)",
+    workbench.includes(
+        ".srow {") && workbench.includes("grid-template-columns: 44px minmax(0,1fr) 36px"),
+);
+check("srow selected uses accent", workbench.includes(".srow.selected"));
+check("srow status color buckets exist",
+    [".sc-2", ".sc-3", ".sc-4", ".sc-5"].every((s) => workbench.includes(s)));
+check("method color coding exists",
+    workbench.includes(".mtd.GET") && workbench.includes(".mtd.POST"));
+check("tree group label exists", workbench.includes(".tree-group-label"));
+
+// ── Detail / record header / tabs ───────────────────────────────────────
+includesAll("detail chrome", workbench, [
+    ".rechead",
+    ".rechead-line1",
+    ".method-tag",
+    ".rec-url",
+    ".rec-actions",
+    ".rechead-line2",
+    ".chip-meta",
+]);
+check("tab active underline", workbench.includes(".tab.active"));
+check("detail empty state exists", workbench.includes(".empty-state"));
+
+// ── Responsive adaptation ───────────────────────────────────────────────
+check("workbench collapses grids at <=1080px",
+    workbench.includes("@media (max-width: 1080px)") &&
+    workbench.includes("grid-template-columns: 1fr"));
+
+// ── Workbench Svelte wiring ─────────────────────────────────────────────
+includesAll("workbench route", read("src/lib/components/workbench/WorkbenchRoute.svelte"), [
+    "CaptureToolbar",
+    "SessionsPane",
+    "DetailPane",
+    'class="workspace"',
+    "qianlier-sidebar-width",
+    "clamp(MIN, var(--sessions-w), MAX)",
+]);
+includesAll("sessions pane", read("src/lib/components/workbench/SessionsPane.svelte"), [
+    "SessionRow",
+    'class="sessions"',
+    "class=\"chip\"",
+    'class:active={activeChip === chip.key}',
+]);
+includesAll("detail pane", read("src/lib/components/workbench/DetailPane.svelte"), [
+    'class="tabbar"',
+    "wb.tab.overview",
+    "wb.tab.request",
+    "wb.tab.response",
+    "wb.tab.timing",
+    "wb.tab.notes",
+]);
+check("capture toolbar owns start/stop + system proxy",
+    read("src/lib/components/workbench/CaptureToolbar.svelte").includes("capture-stop"));
+
+// ── No bare hex colors in new component-scoped visuals (tokens only) ─────
+const newCss = base + workbench;
+const bareHex = newCss.match(/#[0-9a-fA-F]{6}\b/g) || [];
+check("new stylesheets use tokens, not bare hex", bareHex.length === 0);
+
+let failed = 0;
+for (const c of checks) {
+    if (!c.ok) {
+        failed += 1;
+        console.error(`✗ ${c.name}`);
+    }
 }
 
-function rejectMatch(name, source, pattern) {
-  if (pattern.test(source)) failures.push(name);
+if (failed > 0) {
+    console.error(`\nUI layout contract failed (${failed}/${checks.length} checks).`);
+    process.exit(1);
 }
-
-requireMatch('title bar height token is 38px', css, /--titlebar-height:\s*38px/);
-const mainWindow = tauriConfig.app.windows.find((window) => (window.label ?? 'main') === 'main');
-if (mainWindow?.trafficLightPosition?.y !== 24) {
-  failures.push('macOS traffic lights are vertically centered in the 38px title bar');
-}
-requireMatch('toolbar height token is 40px', css, /--toolbar-height:\s*40px/);
-requireMatch('status bar height token is 24px', css, /--statusbar-height:\s*24px/);
-requireMatch('default control token is 28px', css, /--control-default:\s*28px/);
-requireMatch('compact control token is 24px', css, /--control-compact:\s*24px/);
-
-requireMatch('Proxy has a 719px single-pane breakpoint', css, /@media\s*\(max-width:\s*719px\)/);
-requireMatch('Proxy narrow mode hides the inactive sidebar', css, /\.workspace\.detail-open\s+\.sidebar\s*{[^}]*display:\s*none/s);
-requireMatch('Proxy sidebar uses a bounded persisted track', css, /grid-template-columns:\s*clamp\(240px,\s*var\(--sidebar-width[^)]*\),\s*480px\)\s+6px\s+minmax\(0,\s*1fr\)/);
-requireMatch('Proxy persists the sidebar width', proxyPanel, /qianlier-sidebar-width/);
-requireMatch('session rows expose only target and status', sessionItem, /record-target[\s\S]*status/);
-rejectMatch('session rows omit method size and time', sessionItem, /session-method|session-size|session-time/);
-requireMatch('session rows use two efficient columns', css, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+34px/);
-requireMatch('session rows use compact single-line geometry', css, /\.record-row\s*{[^}]*height:\s*32px/s);
-requireMatch('content navigation has five stable views', contentTabs, /\["Overview", "Request", "Response", "Timing", "Notes"\]/);
-rejectMatch('content navigation removes duplicated legacy inspectors', contentTabs, /HeadersTab|CookiesTab|SslTab/);
-requireMatch('content inspector removes outer padding', css, /\.tab-content\s*{[^}]*padding:\s*0/s);
-requireMatch('active tabs merge into the content surface', css, /\.tab\.active\s*{[^}]*background:\s*var\(--window-bg\)/s);
-requireMatch('Request groups headers and body under the request', requestTab, /HeaderList[\s\S]*BodyViewer/);
-requireMatch('Response groups headers and body under the response', responseTab, /HeaderList[\s\S]*BodyViewer/);
-requireMatch('headers use a dense semantic table', headerList, /<table class="header-table">[\s\S]*<thead>[\s\S]*<tbody>/);
-requireMatch('Request uses General Headers Body bookmarks', requestTab, /general[^\n]*General[\s\S]*headers[^\n]*Headers[\s\S]*body[^\n]*Body/);
-requireMatch('Response uses General Headers Body bookmarks', responseTab, /general[^\n]*General[\s\S]*headers[^\n]*Headers[\s\S]*body[^\n]*Body/);
-requireMatch('bookmark navigation exposes section metadata', `${requestTab}\n${responseTab}`, /Object\.keys\(headers\)\.length[\s\S]*body\?\.size/);
-rejectMatch('bookmark active state avoids decorative gradients', css, /\.bm-item\.active\s*{[^}]*gradient/s);
-requireMatch('bookmark navigation becomes horizontal in narrow mode', css, /@media\s*\(max-width:\s*719px\)[\s\S]*\.bm-nav\s*{[^}]*flex-direction:\s*row/s);
-rejectMatch('body viewer must expose full captured content', `${bodyViewer}\n${css}`, /\.body-content\s*{[^}]*max-height:/s);
-requireMatch('JSON bodies expose Structure mode', bodyViewer, /structureEnabled[\s\S]*structure[\s\S]*StructuredJsonViewer/);
-requireMatch('Structure mode rejects truncated and oversized bodies', bodyViewer, /!body\.truncated[\s\S]*2\s*\*\s*1024\s*\*\s*1024/);
-requireMatch('JSON parsing runs in a dedicated worker', structuredService, /new Worker\(\s*new URL\(["'][^"']*jsonStructure\.worker\.ts["']/);
-requireMatch('JSON worker bounds node count and depth', `${structuredService}\n${structuredWorker}`, /maxNodes:\s*200_000[\s\S]*maxDepth:\s*128/);
-requireMatch('JSON tree pages large containers', structuredViewer, /visibleCounts\[path\]\s*\?\?\s*100[\s\S]*Show 100 more/);
-requireMatch('JSON selection uses pointer paths', structuredViewer, /data-json-pointer[\s\S]*appendPointer/);
-requireMatch('structured viewer owns bounded scrolling', css, /\.structured-json-viewer\s*{[^}]*max-height:[^}]*overflow:\s*hidden/s);
-
-requireMatch('PCAP workspace grows inside its panel', css, /\.pcap-workspace\s*{[^}]*flex:\s*1/s);
-requireMatch('PCAP workspace reserves an adjustable detail row', css, /grid-template-rows:\s*minmax\(0,\s*1fr\)\s+8px\s+var\(--detail-height/);
-requireMatch('PCAP exposes both resize handles', pcapPanel, /pane-resize-row[\s\S]*pane-resize-column/);
-
-requireMatch('Settings has a compact navigation control', settingsPage, /settings-section-select/);
-requireMatch('Settings switches to one column at 640px', css, /@media\s*\(max-width:\s*640px\)[\s\S]*\.settings-body\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
-
-rejectMatch('detail components must not use viewport-derived 220px heights', `${css}\n${settingsPage}`, /calc\(100vh\s*-\s*220px\)/);
-
-if (failures.length > 0) {
-  console.error('UI layout contract failed:');
-  for (const failure of failures) console.error(`- ${failure}`);
-  process.exitCode = 1;
-} else {
-  console.log('UI layout contract passed (40 checks).');
-}
+console.log(`UI layout contract passed (${checks.length} checks).`);

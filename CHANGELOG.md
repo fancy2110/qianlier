@@ -7,12 +7,23 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Added
 
+- **Proxy workbench redesign (Phase 1)** following the delivered
+  `qianlier-workbench.html` reference: a new capture toolbar (endpoint pill,
+  import/export HAR, devices, an inline macOS system-proxy switch, and a
+  prominent start/stop control), the three-pane `.workspace` with a
+  draggable sessions column, the redesigned session rows (method color
+  coding, host/path, status buckets, tunnel/GQL badges, tree grouping),
+  filter chips, and the redesigned record detail with the five-tab bar.
+  All surfaces bind to the existing live traffic store — no fixture UI.
+  The UI layout contract (`scripts/verify-ui-layout.mjs`) now locks the new
+  design tokens and workbench selectors.
+
 - New design-system shell foundation (per the delivered Web-Prototype /
   `svelte-implementation-blueprint`): oklch dark/light design tokens, a
   zh-CN/en i18n store with a title-bar language toggle, a persisted theme
   store, and the seven-destination left navigation rail (Proxy, PCAP,
   Breakpoints, Rewrite, Scripts, Devices, Settings). A shared confirmation
-  dialog and toast host replace ad-hoc affordances in migrated surfaces.
+  dialog and toast replace ad-hoc affordances in migrated surfaces.
 
 - Optional **Auto-manage with proxy** for the macOS system proxy
   (`auto_set_system_proxy`, default off): starting capture best-effort sets the

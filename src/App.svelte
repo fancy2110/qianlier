@@ -12,7 +12,7 @@
     import ToastHost from "$lib/components/ui/ToastHost.svelte";
     import ConfirmDialog from "$lib/components/ui/ConfirmDialog.svelte";
     import Toolbar from "$lib/components/Toolbar.svelte";
-    import ProxyPanel from "$lib/components/proxy/ProxyPanel.svelte";
+    import WorkbenchRoute from "$lib/components/workbench/WorkbenchRoute.svelte";
     import PcapPanel from "$lib/components/pcap/PcapPanel.svelte";
     import DeviceConnectionDialog from "$lib/components/DeviceConnectionDialog.svelte";
     import SettingsPage from "$lib/components/SettingsPage.svelte";
@@ -115,14 +115,12 @@
         <div class="shell">
             <NavRail />
             <div class="route-host">
-                {#if router.route === "proxy" || router.route === "pcap"}
+                {#if router.route === "proxy"}
+                    <WorkbenchRoute ondevices={() => (showDevices = true)} />
+                {:else if router.route === "pcap"}
                     <Toolbar ondevices={() => (showDevices = true)} />
                     <div class="route-content">
-                        {#if router.route === "pcap" || mode === "pcap"}
-                            <PcapPanel />
-                        {:else}
-                            <ProxyPanel />
-                        {/if}
+                        <PcapPanel />
                     </div>
                 {:else if router.route === "settings"}
                     <SettingsPage onclose={() => router.goto("proxy")} />
