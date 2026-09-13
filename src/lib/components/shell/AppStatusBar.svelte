@@ -15,7 +15,6 @@
     let running = $state(false);
     let statusText = $state("");
     let dropped = $state(0);
-    let up = $state(0);
     let down = $state(0);
 
     function refresh(): void {
@@ -25,18 +24,13 @@
         running = s.isRunning;
         statusText = s.status || "";
         dropped = s.droppedCount;
+        // Only downstream response bytes are recorded per-session; there is no
+        // real request-byte counter, so we deliberately do not fake an upload
+        // figure (the previous value guessed 15% of response size).
         let downloadBytes = 0;
-        let uploadBytes = 0;
         for (const r of t.records) {
             downloadBytes += r.responseSize ?? 0;
-            if (
-                r.method &&
-                ["POST", "PUT", "PATCH"].includes(r.method.toUpperCase())
-            ) {
-                uploadBytes += (r.responseSize ?? 0) * 0.15;
-            }
         }
-        up = Math.round(uploadBytes);
         down = downloadBytes;
     }
 
@@ -50,7 +44,6 @@
         unsubService();
     });
 
-    const upStr = $derived(formatBytes(up));
     const downStr = $derived(formatBytes(down));
 </script>
 
@@ -73,7 +66,6 @@
         {#if dropped > 0}
             <span class="sb-warn" role="status">Dropped: {dropped}</span>
         {/if}
-        <span>↑ {upStr}</span>
         <span>↓ {downStr}</span>
     </div>
 </footer>
