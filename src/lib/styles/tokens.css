@@ -1,0 +1,114 @@
+/* ════════════════════════════════════════════════════════════════════
+   Qianlier design tokens — dark default, light via [data-theme="light"].
+   Source of truth: Web-Prototype/assets/app.css. All color derives from
+   these tokens; no raw hex in component CSS.
+   ════════════════════════════════════════════════════════════════════ */
+:root {
+    /* dark theme (default) */
+    --bg: oklch(0.162 0.006 255);
+    --surface: oklch(0.192 0.007 255);
+    --surface-2: oklch(0.224 0.008 255);
+    --fg: oklch(0.935 0.004 255);
+    --muted: oklch(0.68 0.012 255);
+    --faint: oklch(0.54 0.012 255);
+    --border: oklch(0.282 0.009 255);
+    --accent: oklch(0.675 0.148 250);
+    --on-accent: oklch(0.98 0.005 250);
+    --black: oklch(0 0 0);
+    --white: oklch(1 0 0);
+
+    --ok: oklch(0.735 0.146 152);
+    --warn: oklch(0.79 0.135 78);
+    --err: oklch(0.685 0.182 25);
+    --info: oklch(0.715 0.128 232);
+    --violet: oklch(0.72 0.13 300);
+
+    --scrim: color-mix(in oklch, var(--black) 55%, transparent);
+
+    --font-display:
+        -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    --font-body:
+        -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    --font-mono:
+        ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+    --titlebar-h: 38px;
+    --toolbar-h: 46px;
+    --statusbar-h: 26px;
+    --rail-w: 54px;
+    --radius: 7px;
+    --radius-sm: 5px;
+}
+
+:root[data-theme="light"] {
+    --bg: oklch(0.978 0.003 250);
+    --surface: oklch(1 0 0);
+    --surface-2: oklch(0.958 0.004 250);
+    --fg: oklch(0.205 0.012 255);
+    --muted: oklch(0.46 0.013 255);
+    --faint: oklch(0.575 0.012 255);
+    --border: oklch(0.902 0.005 252);
+    --accent: oklch(0.585 0.155 250);
+    --on-accent: oklch(0.99 0.003 250);
+    --black: oklch(0 0 0);
+    --white: oklch(1 0 0);
+
+    --ok: oklch(0.52 0.13 152);
+    --warn: oklch(0.56 0.115 72);
+    --err: oklch(0.525 0.185 25);
+    --info: oklch(0.52 0.145 235);
+    --violet: oklch(0.515 0.15 300);
+
+    --scrim: color-mix(in oklch, var(--black) 30%, transparent);
+}
+
+:root {
+    --accent-soft: color-mix(in oklch, var(--accent) 18%, transparent);
+    --focus-ring: 0 0 0 3px var(--accent-soft);
+    --accent-mix: color-mix(in oklch, var(--accent) 16%, var(--surface));
+    --ok-soft: color-mix(in oklch, var(--ok) 14%, transparent);
+    --warn-soft: color-mix(in oklch, var(--warn) 14%, transparent);
+    --err-soft: color-mix(in oklch, var(--err) 14%, transparent);
+    --info-soft: color-mix(in oklch, var(--info) 14%, transparent);
+    --violet-soft: color-mix(in oklch, var(--violet) 14%, transparent);
+}
+
+/* ── Legacy aliases ─────────────────────────────────────────────────────
+   Existing components (not yet migrated) consume the old token names from
+   src/app.css. Map them onto the new palette so the whole app follows the
+   design system during the phased migration. These are removed as the last
+   legacy component is ported. */
+:root {
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-5: 20px;
+    --space-6: 24px;
+    --control-compact: 24px;
+    --control-default: 28px;
+    --control-large: 32px;
+
+    --titlebar-height: var(--titlebar-h);
+    --toolbar-height: 40px; /* legacy global Toolbar (pre workbench) */
+    --statusbar-height: var(--statusbar-h);
+
+    --window-bg: var(--bg);
+    --panel: var(--surface);
+    --panel-raised: var(--surface-2);
+    --panel-soft: color-mix(in oklch, var(--surface-2) 82%, var(--white));
+    --border-soft: color-mix(in oklch, var(--fg) 7%, transparent);
+    --text: var(--fg);
+    --text-muted: var(--muted);
+    --text-dim: var(--faint);
+    --text-secondary: var(--muted);
+    --blue: var(--accent);
+    --cyan: var(--info);
+    --green: var(--ok);
+    --amber: var(--warn);
+    --red: var(--err);
+    --sans: var(--font-body);
+    --mono: var(--font-mono);
+}

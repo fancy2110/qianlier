@@ -7,6 +7,13 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Added
 
+- New design-system shell foundation (per the delivered Web-Prototype /
+  `svelte-implementation-blueprint`): oklch dark/light design tokens, a
+  zh-CN/en i18n store with a title-bar language toggle, a persisted theme
+  store, and the seven-destination left navigation rail (Proxy, PCAP,
+  Breakpoints, Rewrite, Scripts, Devices, Settings). A shared confirmation
+  dialog and toast host replace ad-hoc affordances in migrated surfaces.
+
 - Optional **Auto-manage with proxy** for the macOS system proxy
   (`auto_set_system_proxy`, default off): starting capture best-effort sets the
   primary network service's (Wi-Fi/Ethernet) HTTP/HTTPS proxy to the local
