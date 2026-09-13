@@ -87,8 +87,10 @@
         flex: 1;
         min-height: 0;
         display: grid;
+        /* MIN (240px) / MAX (480px) are mirrored here as literals; the JS
+           constants cannot be referenced inside a CSS clamp(). */
         grid-template-columns:
-            clamp(MIN, var(--sessions-w), MAX) 7px minmax(0, 1fr);
+            clamp(240px, var(--sessions-w, 328px), 480px) 7px minmax(0, 1fr);
         background: var(--bg);
     }
 

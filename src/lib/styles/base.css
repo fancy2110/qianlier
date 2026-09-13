@@ -138,6 +138,18 @@ h4 {
     background: var(--ok);
 }
 
+/* Inside the native Tauri window the OS draws its own traffic-light / window
+   controls, so the prototype's decorative dots must not duplicate them. */
+:root.tauri .traffic {
+    display: none;
+}
+:root.tauri .titlebar {
+    padding-left: 80px;
+}
+
+/* Windows/Win32 builds still use custom window buttons (future); on macOS the
+   native controls already reserve space, so nothing else is needed. */
+
 .title-doc {
     font-size: 12.5px;
     color: var(--muted);
@@ -851,7 +863,19 @@ table.data tbody tr.selected {
     padding: 1px 6px;
 }
 
-/* form fields */
+/* form fields — `.field` is a neutral layout wrapper; the input/select
+   inside carries the border. The legacy app.css used to style `.field`
+   itself as a 30px bordered box, which produced nested double borders. */
+.field {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+}
+
 .field label {
     display: block;
     font-size: 11.5px;
@@ -865,17 +889,20 @@ table.data tbody tr.selected {
 .field select,
 .field textarea {
     width: 100%;
+    height: 30px;
     background: var(--bg);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
-    padding: 8px 10px;
+    padding: 0 10px;
     font-size: 12px;
     outline: 0;
     color: var(--fg);
 }
 
 .field textarea {
+    height: auto;
     min-height: 90px;
+    padding: 8px 10px;
     resize: vertical;
     line-height: 1.6;
     font-family: var(--font-mono);

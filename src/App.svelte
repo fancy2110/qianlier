@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount } from "svelte";
+    import { isTauri } from "@tauri-apps/api/core";
     import { trafficStore } from "$lib/stores/trafficStore";
     import { serviceStore } from "$lib/stores/serviceStore";
     import { themeStore } from "$lib/stores/theme.svelte";
@@ -36,6 +37,9 @@
         startupMark("app_on_mount_start", mountStart);
         themeStore.init();
         i18n.reflectDocument();
+        // Hide the prototype's decorative traffic lights inside the real
+        // native window; macOS shows its own via titleBarStyle "Overlay".
+        document.documentElement.classList.toggle("tauri", isTauri());
         if (isAndroid) return;
         if (serviceStore.getState().currentMode === "vpn") {
             void serviceStore.getState().setMode("proxy");

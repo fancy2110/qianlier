@@ -129,7 +129,7 @@ includesAll("workbench route", read("src/lib/components/workbench/WorkbenchRoute
     "DetailPane",
     'class="workspace"',
     "qianlier-sidebar-width",
-    "clamp(MIN, var(--sessions-w), MAX)",
+    "clamp(240px, var(--sessions-w, 328px), 480px)",
 ]);
 includesAll("sessions pane", read("src/lib/components/workbench/SessionsPane.svelte"), [
     "SessionRow",
