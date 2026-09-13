@@ -151,10 +151,10 @@
     let splitStyle = $derived(
         decMax
             ? ""
-            : `grid-template-rows:minmax(0,1fr) 5px minmax(0,${(detailRatio * 100).toFixed(2)}fr)`,
+            : `grid-template-rows:minmax(0,${(1 - detailRatio).toFixed(3)}fr) 5px minmax(0,${detailRatio.toFixed(3)}fr)`,
     );
     let decBodyStyle = $derived(
-        `grid-template-columns:minmax(0,1fr) 5px minmax(0,${(hexRatio * 100).toFixed(2)}fr)`,
+        `grid-template-columns:minmax(0,${(1 - hexRatio).toFixed(3)}fr) 5px minmax(0,${hexRatio.toFixed(3)}fr)`,
     );
 </script>
 

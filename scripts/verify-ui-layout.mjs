@@ -236,7 +236,12 @@ includesAll("pcap route", read("src/lib/components/workbench/PcapRoute.svelte"),
     'class="metric-strip"',
     'class="capture-split"',
     "hexLines",
+    // split ratios must be complementary fr units, not 1fr vs N*100fr
+    "(1 - detailRatio).toFixed(3)",
+    "(1 - hexRatio).toFixed(3)",
 ]);
+check("pcap split never uses the 1fr-vs-Nfr clamp bug",
+    !read("src/lib/components/workbench/PcapRoute.svelte").includes("* 100"));
 
 // ── Settings route ──────────────────────────────────────────────────────
 const settingsCss = read("src/lib/styles/routes/settings.css");

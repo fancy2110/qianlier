@@ -22,6 +22,10 @@ All notable changes to Qianlier are documented here. Format follows
   base styles put the border on the inner `input`, producing nested frames and
   clipped text. `.field` is now a neutral borderless wrapper with a single
   30px bordered control inside.
+- **PCAP split collapsed the packet list**: the capture/decoder and
+  tree/hex split ratios were emitted as `1fr` against `ratio*100fr`, so the
+  packet table was squeezed to a ~15px sliver. The tracks now use
+  complementary `(1-r)fr / rfr` units.
 - **Visible flash when switching sessions**: every detail tab reset to a
   "Loading…" placeholder before re-resolving the (often already local)
   detail. A bounded session detail cache (`getCachedTrafficDetail`,
