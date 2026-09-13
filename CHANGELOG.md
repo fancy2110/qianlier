@@ -22,6 +22,11 @@ All notable changes to Qianlier are documented here. Format follows
   base styles put the border on the inner `input`, producing nested frames and
   clipped text. `.field` is now a neutral borderless wrapper with a single
   30px bordered control inside.
+- **Hard-coded values in toolbar and settings**: the capture toolbar endpoint
+  was a fixed `127.0.0.1:8080` regardless of the configured proxy port (now
+  derived from `settings.http_port`), and the Settings about block hard-coded
+  version `0.0.1` (now read from Tauri `getVersion()`, with a build-time
+  fallback in browser preview).
 - **Fake upload byte count in the status bar**: the ↑ figure was guessed as
   15% of response size because no real request-byte counter exists. It is
   removed; the status bar now shows only the real downstream total (↓).

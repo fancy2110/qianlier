@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onMount } from "svelte";
     import { invoke, isTauri } from "@tauri-apps/api/core";
+    import { getVersion } from "@tauri-apps/api/app";
     import { i18n } from "$lib/i18n/index.svelte";
     import { themeStore as theme } from "$lib/stores/theme.svelte";
     import { settingsStore } from "$lib/stores/settingsStore";
@@ -56,7 +57,15 @@
         }
     }
 
-    const appVersion = "0.0.1";
+    let appVersion = $state("0.0.1");
+    onMount(async () => {
+        if (!isTauri()) return;
+        try {
+            appVersion = await getVersion();
+        } catch {
+            /* keep the build-time fallback */
+        }
+    });
     const shortcuts: { label: string; keys: string[] }[] = [
         { label: "set.kSearch", keys: ["⌘", "F"] },
         { label: "set.kClear", keys: ["⌘", "K"] },

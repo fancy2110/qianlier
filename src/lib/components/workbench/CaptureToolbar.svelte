@@ -6,6 +6,7 @@
     import { invoke } from "@tauri-apps/api/core";
     import { onDestroy, onMount } from "svelte";
     import type { SystemProxyStatus } from "$lib/types/settings";
+    import { settingsStore } from "$lib/stores/settingsStore";
 
     let { ondevices }: { ondevices: () => void } = $props();
 
@@ -37,9 +38,14 @@
 
     onDestroy(() => {
         unsubService();
+        unsubSettings();
     });
 
-    const endpoint = "127.0.0.1:8080";
+    let httpPort = $state(settingsStore.getState().settings.http_port ?? 8080);
+    const unsubSettings = settingsStore.subscribe((s) => {
+        httpPort = s.settings.http_port ?? 8080;
+    });
+    const endpoint = $derived(`127.0.0.1:${httpPort}`);
     const transitioning = $derived(
         status === "Starting" || status === "Stopping",
     );

@@ -268,7 +268,10 @@ includesAll("settings route", read("src/lib/components/workbench/SettingsRoute.s
     "toggleSystemProxy",
     "copy_cert_to_downloads",
     "ssl_proxying_enabled",
+    "getVersion",
 ]);
+check("capture toolbar derives endpoint from settings port",
+    read("src/lib/components/workbench/CaptureToolbar.svelte").includes("http_port"));
 for (const [n, css] of [
     ["pcap", pcapCss],
     ["settings", settingsCss],
