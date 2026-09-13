@@ -8,6 +8,8 @@ import "./lib/styles/routes/breakpoints.css";
 import "./lib/styles/routes/rewrite.css";
 import "./lib/styles/routes/scripts.css";
 import "./lib/styles/routes/devices.css";
+import "./lib/styles/routes/pcap.css";
+import "./lib/styles/routes/settings.css";
 
 const app = mount(App, { target: document.getElementById("app")! });
 

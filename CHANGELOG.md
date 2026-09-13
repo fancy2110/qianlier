@@ -7,6 +7,20 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Added
 
+- **PCAP and Settings routes redesign (Phase 2 finish)**: the packet-capture
+  destination now matches `pcap.html` — dedicated interface/BPF toolbar, a
+  five-cell metric strip, a packet table and a draggable decoder with the
+  protocol-layer tree and synced hex highlighting, all driven by the real
+  `list_devices` / `serviceStore.startPcap` / Pcap records (promiscuous mode
+  is shown as always-on since the backend hard-codes it; PCAP file export and
+  live-rate/dropped counters are honestly marked unavailable). Settings is
+  rebuilt to `settings.html`: language/theme are wired to the real i18n and
+  theme stores, proxy port/upstream/system-proxy and HTTPS/body/persistence
+  toggles persist through the settings store, the CA row keeps the working
+  export action, and shortcuts/about are presented read-only. The legacy
+  monolithic `SettingsPage`, `Toolbar`, and `PcapPanel` components are
+  removed; every prototype destination is now implemented.
+
 - **Inspector routes redesign (Phase 2)**: Rewrite Rules, Scripts and Device
   Tunnel destinations now match their delivered prototypes. Rewrite Rules
   edits the real `map_rules` / `rewrite_rules` / `dns_spoof_rules` settings

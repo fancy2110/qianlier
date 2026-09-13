@@ -217,8 +217,62 @@ for (const [n, css] of [
         (css.match(/#[0-9a-fA-F]{6}\b/g) || []).length === 0);
 }
 
+// ── PCAP route ──────────────────────────────────────────────────────────
+const pcapCss = read("src/lib/styles/routes/pcap.css");
+includesAll("pcap css", pcapCss, [
+    ".pcap-toolbar",
+    ".metric-strip",
+    ".capture-split",
+    "table.packets",
+    ".decoder",
+    ".layer-fields",
+    ".hex-pane",
+    ".rhandle-h",
+    ".rhandle-v",
+]);
+includesAll("pcap route", read("src/lib/components/workbench/PcapRoute.svelte"), [
+    'invoke<NetDevice[]>("list_devices")',
+    "startPcap",
+    'class="metric-strip"',
+    'class="capture-split"',
+    "hexLines",
+]);
+
+// ── Settings route ──────────────────────────────────────────────────────
+const settingsCss = read("src/lib/styles/routes/settings.css");
+includesAll("settings css", settingsCss, [
+    ".radio-group",
+    ".shortcut",
+    ".about-line",
+    ".ca-risk",
+    "kbd.key",
+]);
+includesAll("settings route", read("src/lib/components/workbench/SettingsRoute.svelte"), [
+    'i18n.setLang',
+    "theme.setTheme",
+    "get_system_proxy_status",
+    "toggleSystemProxy",
+    "copy_cert_to_downloads",
+    "ssl_proxying_enabled",
+]);
+for (const [n, css] of [
+    ["pcap", pcapCss],
+    ["settings", settingsCss],
+]) {
+    check(`${n} css has no bare hex`,
+        (css.match(/#[0-9a-fA-F]{6}\b/g) || []).length === 0);
+}
+
 // ── No bare hex colors in new component-scoped visuals (tokens only) ─────
-const newCss = base + workbench + breakpoints + rewriteCss + scriptsCss + devicesCss;
+const newCss =
+    base +
+    workbench +
+    breakpoints +
+    rewriteCss +
+    scriptsCss +
+    devicesCss +
+    pcapCss +
+    settingsCss;
 const bareHex = newCss.match(/#[0-9a-fA-F]{6}\b/g) || [];
 check("new stylesheets use tokens, not bare hex", bareHex.length === 0);
 

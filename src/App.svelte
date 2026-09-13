@@ -10,15 +10,14 @@
     import NavRail from "$lib/components/shell/NavRail.svelte";
     import ToastHost from "$lib/components/ui/ToastHost.svelte";
     import ConfirmDialog from "$lib/components/ui/ConfirmDialog.svelte";
-    import Toolbar from "$lib/components/Toolbar.svelte";
     import WorkbenchRoute from "$lib/components/workbench/WorkbenchRoute.svelte";
     import BreakpointsRoute from "$lib/components/workbench/BreakpointsRoute.svelte";
     import RewriteRoute from "$lib/components/workbench/RewriteRoute.svelte";
     import ScriptsRoute from "$lib/components/workbench/ScriptsRoute.svelte";
     import DevicesRoute from "$lib/components/workbench/DevicesRoute.svelte";
-    import PcapPanel from "$lib/components/pcap/PcapPanel.svelte";
+    import PcapRoute from "$lib/components/workbench/PcapRoute.svelte";
     import DeviceConnectionDialog from "$lib/components/DeviceConnectionDialog.svelte";
-    import SettingsPage from "$lib/components/SettingsPage.svelte";
+    import SettingsRoute from "$lib/components/workbench/SettingsRoute.svelte";
     import BreakpointDialog from "$lib/components/BreakpointDialog.svelte";
     import AndroidTunnelDemo from "$lib/components/mobile/AndroidTunnelDemo.svelte";
     import {
@@ -115,12 +114,9 @@
                 {#if router.route === "proxy"}
                     <WorkbenchRoute ondevices={() => (showDevices = true)} />
                 {:else if router.route === "pcap"}
-                    <Toolbar ondevices={() => (showDevices = true)} />
-                    <div class="route-content">
-                        <PcapPanel />
-                    </div>
+                    <PcapRoute />
                 {:else if router.route === "settings"}
-                    <SettingsPage onclose={() => router.goto("proxy")} />
+                    <SettingsRoute />
                 {:else if router.route === "breakpoints"}
                     <BreakpointsRoute />
                 {:else if router.route === "rewrite"}
@@ -142,13 +138,3 @@
         <ToastHost />
     </div>
 {/if}
-
-<style>
-    .route-content {
-        flex: 1;
-        min-height: 0;
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
-    }
-</style>
