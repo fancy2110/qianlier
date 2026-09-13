@@ -837,6 +837,11 @@ table.data tbody tr.selected {
     border: 1px solid var(--border);
 }
 
+.badge.ok {
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
 .count-pill {
     font-family: var(--font-mono);
     font-size: 10.5px;

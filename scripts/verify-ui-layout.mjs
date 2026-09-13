@@ -172,8 +172,53 @@ includesAll(
 check("breakpoints css has no bare hex",
     (breakpoints.match(/#[0-9a-fA-F]{6}\b/g) || []).length === 0);
 
+// ── Rewrite / Scripts / Devices routes ──────────────────────────────────
+const rewriteCss = read("src/lib/styles/routes/rewrite.css");
+const scriptsCss = read("src/lib/styles/routes/scripts.css");
+const devicesCss = read("src/lib/styles/routes/devices.css");
+includesAll("rewrite css", rewriteCss, [".pipeline", ".type-card", ".kv-editor", ".seg2"]);
+includesAll("scripts css", scriptsCss, [
+    ".scripts-layout",
+    ".script-item",
+    ".code-edit",
+    ".console",
+    ".script-soon",
+]);
+includesAll("devices css", devicesCss, [
+    ".dev-grid",
+    ".dev-card",
+    ".setup-grid",
+    ".steps",
+    ".cert-box",
+    ".gw-code",
+]);
+includesAll("rewrite route", read("src/lib/components/workbench/RewriteRoute.svelte"), [
+    "map_rules",
+    "rewrite_rules",
+    "dns_spoof_rules",
+    "class=\"pipeline\"",
+]);
+includesAll("devices route", read("src/lib/components/workbench/DevicesRoute.svelte"), [
+    "getTunnelGatewayStatus",
+    "revokeTunnelDevice",
+    "DeviceConnectionDialog",
+    "copy_cert_to_downloads",
+]);
+includesAll("scripts route", read("src/lib/components/workbench/ScriptsRoute.svelte"), [
+    "sc.soon",
+    "readonly",
+]);
+for (const [n, css] of [
+    ["rewrite", rewriteCss],
+    ["scripts", scriptsCss],
+    ["devices", devicesCss],
+]) {
+    check(`${n} css has no bare hex`,
+        (css.match(/#[0-9a-fA-F]{6}\b/g) || []).length === 0);
+}
+
 // ── No bare hex colors in new component-scoped visuals (tokens only) ─────
-const newCss = base + workbench + breakpoints;
+const newCss = base + workbench + breakpoints + rewriteCss + scriptsCss + devicesCss;
 const bareHex = newCss.match(/#[0-9a-fA-F]{6}\b/g) || [];
 check("new stylesheets use tokens, not bare hex", bareHex.length === 0);
 

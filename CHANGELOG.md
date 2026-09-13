@@ -7,6 +7,17 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Added
 
+- **Inspector routes redesign (Phase 2)**: Rewrite Rules, Scripts and Device
+  Tunnel destinations now match their delivered prototypes. Rewrite Rules
+  edits the real `map_rules` / `rewrite_rules` / `dns_spoof_rules` settings
+  (Map Remote/Local, Rewrite header pairs, DNS Spoof) with a pipeline header
+  and type filter; the prototype's Throttle type is shown in the pipeline but
+  marked unsupported (no backend). Device Tunnel polls the real tunnel
+  gateway, lists paired devices with live stats, can start/stop the gateway,
+  revoke devices, shows Wi-Fi/CA/emulator setup guides with a real cert QR and
+  reuses the pairing dialog. Scripts renders the designed editor as an
+  explicit read-only preview because the JS sandbox is not implemented yet.
+
 - **Breakpoints route redesign (Phase 2 start)**: the Breakpoints destination is
   now a full rules page matching the delivered `breakpoints.html` — searchable
   rule table with per-row enable, a create/edit modal (method, URL pattern,

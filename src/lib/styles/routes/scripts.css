@@ -1,0 +1,195 @@
+/* Scripts route — ported from scripts.html.
+   The JavaScript scripting sandbox is not implemented in the proxy engine
+   yet (explicitly out of scope on the roadmap). The visual shell is built to
+   the design, but creation/save/run are intentionally disabled with an
+   explicit notice rather than persisting fake scripts. */
+
+.scripts-layout {
+    display: grid;
+    grid-template-columns: 288px minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+}
+.script-list {
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.script-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    text-align: left;
+    padding: 9px 10px;
+    border-radius: var(--radius-sm);
+    border-left: 2.5px solid transparent;
+    background: none;
+    border-top: 0;
+    border-right: 0;
+    border-bottom: 0;
+}
+.script-item:hover {
+    background: var(--surface-2);
+}
+.script-item.active {
+    background: var(--accent-mix);
+    border-left-color: var(--accent);
+}
+.script-item.off .si-name {
+    color: var(--faint);
+}
+.si-main {
+    min-width: 0;
+    flex: 1;
+}
+.si-name {
+    font-size: 12.5px;
+    color: var(--fg);
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.si-sub {
+    font-size: 10.5px;
+    font-family: var(--font-mono);
+    color: var(--faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 2px;
+}
+.si-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+    flex: none;
+}
+.script-item.off .si-dot {
+    background: var(--border);
+}
+.si-hits {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--faint);
+    flex: none;
+}
+
+.editor-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.editor-head h2 {
+    font-size: 14px;
+}
+.editor-head .head-actions {
+    margin-left: auto;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+.field textarea.code-edit {
+    min-height: 248px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.7;
+    tab-size: 2;
+    white-space: pre;
+}
+.event-seg .seg button {
+    height: 26px;
+}
+.method-chips {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+.method-chips .chip {
+    font-size: 10.5px;
+}
+.m-GET.active {
+    color: var(--info);
+}
+.m-POST.active {
+    color: var(--ok);
+}
+.m-PUT.active,
+.m-PATCH.active {
+    color: var(--warn);
+}
+.m-DELETE.active {
+    color: var(--err);
+}
+.api-hint {
+    font-size: 11px;
+    color: var(--faint);
+    line-height: 1.7;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    font-family: var(--font-mono);
+}
+.api-hint b {
+    color: var(--violet);
+    font-weight: 600;
+}
+.console {
+    background: color-mix(in oklch, var(--black) 12%, var(--surface));
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.75;
+    max-height: 168px;
+    overflow-y: auto;
+    padding: 9px 12px;
+    color: var(--muted);
+}
+.console:empty::before {
+    content: attr(data-empty);
+    color: var(--faint);
+}
+.cl-time {
+    color: var(--faint);
+}
+.cl-ok {
+    color: var(--ok);
+}
+.cl-err {
+    color: var(--err);
+}
+.cl-info {
+    color: var(--info);
+}
+.editor-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+}
+
+.script-soon {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--warn);
+    border: 1px solid color-mix(in oklch, var(--warn) 40%, var(--border));
+    background: color-mix(in oklch, var(--warn) 10%, var(--surface));
+    border-radius: var(--radius-sm);
+    padding: 8px 12px;
+    margin: 0 16px 4px;
+}
+
+@media (max-width: 1180px) {
+    .scripts-layout {
+        grid-template-columns: 1fr;
+    }
+    .editor-cols {
+        grid-template-columns: 1fr;
+    }
+}

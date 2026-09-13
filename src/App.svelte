@@ -8,12 +8,14 @@
     import AppTitleBar from "$lib/components/shell/AppTitleBar.svelte";
     import AppStatusBar from "$lib/components/shell/AppStatusBar.svelte";
     import NavRail from "$lib/components/shell/NavRail.svelte";
-    import ModulePlaceholder from "$lib/components/shell/ModulePlaceholder.svelte";
     import ToastHost from "$lib/components/ui/ToastHost.svelte";
     import ConfirmDialog from "$lib/components/ui/ConfirmDialog.svelte";
     import Toolbar from "$lib/components/Toolbar.svelte";
     import WorkbenchRoute from "$lib/components/workbench/WorkbenchRoute.svelte";
     import BreakpointsRoute from "$lib/components/workbench/BreakpointsRoute.svelte";
+    import RewriteRoute from "$lib/components/workbench/RewriteRoute.svelte";
+    import ScriptsRoute from "$lib/components/workbench/ScriptsRoute.svelte";
+    import DevicesRoute from "$lib/components/workbench/DevicesRoute.svelte";
     import PcapPanel from "$lib/components/pcap/PcapPanel.svelte";
     import DeviceConnectionDialog from "$lib/components/DeviceConnectionDialog.svelte";
     import SettingsPage from "$lib/components/SettingsPage.svelte";
@@ -100,12 +102,6 @@
         }
     });
 
-    const placeholders = {
-        breakpoints: { title: i18n.t("nav.breakpoints") },
-        rewrite: { title: i18n.t("nav.rewrite") },
-        scripts: { title: i18n.t("nav.scripts") },
-        devices: { title: i18n.t("nav.devices") },
-    };
 </script>
 
 {#if isAndroid}
@@ -128,11 +124,11 @@
                 {:else if router.route === "breakpoints"}
                     <BreakpointsRoute />
                 {:else if router.route === "rewrite"}
-                    <ModulePlaceholder {...placeholders.rewrite} />
+                    <RewriteRoute />
                 {:else if router.route === "scripts"}
-                    <ModulePlaceholder {...placeholders.scripts} />
+                    <ScriptsRoute />
                 {:else if router.route === "devices"}
-                    <ModulePlaceholder {...placeholders.devices} />
+                    <DevicesRoute />
                 {/if}
             </div>
         </div>
