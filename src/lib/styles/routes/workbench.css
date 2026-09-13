@@ -450,6 +450,85 @@ pre.code.fill-code { flex: 1; min-height: 0; max-height: none; }
 .ctx-item .shortcut { margin-left: auto; font-family: var(--font-mono); font-size: 10.5px; color: var(--faint); }
 .ctx-sep { height: 1px; background: var(--border); margin: 4px 6px; }
 
+/* ── Detail record header (legacy RecordHeader, restyled to prototype) ──
+   The markup keeps its historical class names; these overrides align it with
+   the prototype's .rechead without touching the replay-modal logic below. */
+.request-header {
+  flex: none;
+  height: auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 18px;
+  background: var(--surface);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+.request-header > .method { width: auto; flex: none; }
+.request-header .method {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: var(--info-soft);
+  color: var(--info);
+  text-transform: uppercase;
+}
+.request-header .method.post { background: var(--ok-soft); color: var(--ok); }
+.request-header .method.put,
+.request-header .method.patch { background: var(--warn-soft); color: var(--warn); }
+.request-header .method.delete { background: var(--err-soft); color: var(--err); }
+.request-header .method.ws { background: var(--violet-soft); color: var(--violet); }
+.request-header .request-target {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 0;
+  font-size: 13.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.request-header .request-target strong { font-weight: 600; color: var(--fg); }
+.request-header .request-target > span {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.request-header .request-summary {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.request-header .request-summary > span { display: inline-flex; align-items: center; }
+.request-header .request-summary .status { font-weight: 700; }
+.request-header .request-summary .status.s2 { color: var(--ok); }
+.request-header .request-summary .status.s3 { color: var(--info); }
+.request-header .request-summary .status.s4 { color: var(--warn); }
+.request-header .request-summary .status.s5 { color: var(--err); }
+.request-header .request-summary .lock { color: var(--ok); font-size: 10px; }
+.request-header .request-actions { display: flex; gap: 4px; flex: none; }
+.request-actions .small-icon-button {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklch, var(--bg) 55%, var(--surface));
+  color: var(--muted);
+  font-size: 12px;
+}
+.request-actions .small-icon-button:hover { color: var(--fg); border-color: var(--muted); }
+
 @media (max-width: 1080px) {
   .req-grid, .cv-grid, .gql-layout { grid-template-columns: 1fr; }
   .cv-stack > .pane-autosize { max-height: none; }

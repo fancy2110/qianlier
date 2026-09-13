@@ -131,6 +131,9 @@ includesAll("workbench route", read("src/lib/components/workbench/WorkbenchRoute
     "qianlier-sidebar-width",
     "clamp(240px, var(--sessions-w, 328px), 480px)",
 ]);
+check("legacy record header restyled to prototype rechead",
+    read("src/lib/styles/routes/workbench.css")
+        .includes("Detail record header (legacy RecordHeader"));
 includesAll("sessions pane", read("src/lib/components/workbench/SessionsPane.svelte"), [
     "SessionRow",
     'class="sessions"',

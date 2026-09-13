@@ -32,6 +32,13 @@ All notable changes to Qianlier are documented here. Format follows
   `invalidateTrafficDetail`) now renders revisited records synchronously; only
   the first open shows the loading state. Note edits invalidate the cache.
 
+### Changed
+
+- The detail pane's legacy request header is restyled to the prototype
+  `.rechead` (soft method tag by verb, two-tone URL, monospace meta chips,
+  28px bordered action buttons) via CSS overrides, without touching the replay
+  modal logic it hosts.
+
 ### Added
 
 - **PCAP and Settings routes redesign (Phase 2 finish)**: the packet-capture
