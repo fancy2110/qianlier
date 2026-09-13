@@ -16,13 +16,26 @@ export interface RewriteRule {
   enabled: boolean;
 }
 
+export type BreakpointPhase = "request" | "response" | "both";
+
 export interface BreakpointRule {
   id: string;
   name: string;
   url_pattern: string;
   method?: string;
-  phase: "request" | "response";
+  /** Pause before the request, after the response, or at both phases. */
+  phase: BreakpointPhase;
   enabled: boolean;
+  /** Pattern syntax used by the editor UI ("wildcard" when absent). */
+  match_mode?: "wildcard" | "regex";
+  /** Optional JSONPath-contains condition on the body (UI-seeded). */
+  body_condition?: string;
+  /** Auto-abort a hit left unattended for 60s (UI-seeded). */
+  auto_abort?: boolean;
+  /** Preview-only lifetime hit counter. */
+  hits?: number;
+  /** Preview-only last-hit label ("14:06"), or null when never hit. */
+  last_hit?: string | null;
 }
 
 export interface MapRule {

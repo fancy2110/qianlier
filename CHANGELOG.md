@@ -21,9 +21,41 @@ All notable changes to Qianlier are documented here. Format follows
   and an introspected GraphQL operation — instead of the generic verification
   scenarios. The replay-verified `fixtures.rs`/`scenarios.json` corpus remains
   the backend source of truth and the Tauri fallback.
+  The same design corpus now drives the Breakpoints, Rewrite, Scripts, Devices,
+  and PCAP routes in browser preview (rules/scripts/devices/packet fixtures
+  under `src/lib/fixtures/design`), all gated behind `!isTauri()` so the desktop
+  build keeps showing real services, settings, and devices. See
+  `docs/design-fidelity.md` for the alignment standard.
+- **Route visuals aligned to the delivered prototype**: Breakpoints (three-way
+  request/response/both stage, hit counts, waiting queue), Rewrite (pipeline
+  order, typed badges, arrow `from → to` flows for map and header rewrites,
+  DNS and preview throttle rows), Scripts (288px list with hit counts and
+  enable switch, event segment, method chips, code editor, hits/test console),
+  Devices (three device cards, real gateway/QR branch), and PCAP (toolbar
+  chips, packet table with metrics, decode tree and hex linked to selection).
+  The status bar is route-aware and mirrors each prototype footer.
+- **Browser-preview settings load and localize on demand**: `loadSettings` is
+  now actually invoked on startup, browser updates stay in memory, and a
+  `reseedPreview(lang)` action re-projects bilingual design-corpus names when
+  the language changes.
 
 ### Fixed
 
+- **Rewrite map rows rendered an empty arrow**: a stray control byte in the
+  rule projection dropped the `from`/`to` fields the table reads, so map and
+  header-rewrite rows showed only "→". Map and rewrite rows now share the
+  prototype's `from → to` flow with both texts populated.
+- **Status bar groups spread across the window**: a legacy
+  `justify-content: space-between` rule in `app.css` (whose
+  `.statusbar-left/right/separator` classes no longer exist) forced the
+  route footer's groups to the far left and right. It is removed; groups now
+  sit consecutively as in the prototype, with only explicit `.sb-right`
+  groups pushed to the trailing edge.
+- **Scripts route controls and footer**: the enable toggle rendered both a
+  bare checkbox and a switch, the request/response segment stretched to full
+  width, and the app showed a proxy status bar even though the prototype's
+  Scripts page has none. The switch now wraps its input, the segment is
+  compact, and the shell collapses the status-bar row on that route.
 - **GraphQL sessions missing from the session tree**: `buildTree` moved
   GraphQL records into `opGroups`, which the session pane never rendered, so
   such records appeared in list view but vanished in tree view. Records now

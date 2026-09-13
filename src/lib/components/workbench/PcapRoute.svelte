@@ -5,6 +5,13 @@
     import { invoke, isTauri } from "@tauri-apps/api/core";
     import { i18n } from "$lib/i18n/index.svelte";
     import { toast } from "$lib/stores/toast.svelte";
+    import {
+        createDesignRawTraffic,
+        designCaptureStats,
+        designPackets,
+    } from "$lib/fixtures/design/packets";
+    import type { RawTraffic, TrafficRecord } from "$lib/types/traffic";
+    import { pcapStatus } from "$lib/stores/pcapStatus.svelte";
 
     interface NetDevice {
         name: string;
@@ -12,18 +19,44 @@
         addresses: string[];
     }
 
+    const preview = !isTauri();
+
     let records = $state(trafficStore.getState().records);
     const unsubTraffic = trafficStore.subscribe((s) => (records = s.records));
-    let pcapRecords = $derived(records.filter((r) => r.type === "Pcap"));
+    let livePcapRecords = $derived(records.filter((r) => r.type === "Pcap"));
 
+    // Preview dataset: the design packets projected to RawTraffic DTOs.
+    let previewRunning = $state(true);
+    let previewPcapRecords = $state<TrafficRecord[]>(
+        designPackets.map((p) => ({
+            id: `design-pkt-${p.no}`,
+            type: "Pcap" as const,
+            title: p.info,
+            protocol: p.proto,
+            sourceType: "PCAP",
+            raw: {
+                ...createDesignRawTraffic(p),
+                metadata: { no: String(p.no), time: p.t, app: p.app ?? "" },
+            },
+        })),
+    );
+    let pcapRecords = $derived(
+        preview ? previewPcapRecords : livePcapRecords,
+    );
+
+    const previewInterfaces: NetDevice[] = [
+        { name: "en0", description: "Wi-Fi", addresses: ["192.168.1.24"] },
+        { name: "en1", description: "Ethernet", addresses: ["10.0.0.6"] },
+        { name: "utun4", description: "Tunnel", addresses: [] },
+    ];
     let devices = $state<NetDevice[]>([]);
-    let selectedDevice = $state("");
+    let selectedDevice = $state(preview ? "en0" : "");
     let bpfFilter = $state("");
-    let selectedId = $state<string | null>(null);
+    let selectedId = $state(preview ? "design-pkt-1842" : null);
     let selectedRange = $state<{ offset: number; length: number } | null>(null);
     let decMax = $state(false);
-    let detailRatio = $state(0.42); // fraction of height for decoder
-    let hexRatio = $state(0.46); // fraction of decoder width for hex
+    let detailRatio = $state(0.42);
+    let hexRatio = $state(0.46);
     let resizing = $state<"row" | "col" | null>(null);
     let rootEl: HTMLElement;
     let splitEl: HTMLElement;
@@ -32,7 +65,7 @@
     let running = $state(serviceStore.getState().isRunning);
     let serviceStatus = $state(serviceStore.getState().status);
     let serviceError = $state(serviceStore.getState().lastError);
-    const startedAt = $state<number | null>(null);
+    let startedAt = $state<number | null>(null);
     let now = $state(Date.now());
     const unsubService = serviceStore.subscribe((s) => {
         running = s.isRunning;
@@ -47,6 +80,23 @@
     let selectedIndex = $derived(
         selectedPkt ? pcapRecords.findIndex((r) => r.id === selectedPkt.id) : -1,
     );
+    const capturing = $derived(preview ? previewRunning : running);
+    const selectedNo = $derived(
+        selectedPkt?.raw?.metadata?.no
+            ? Number(selectedPkt.raw.metadata.no)
+            : selectedIndex >= 0
+              ? selectedIndex + 1
+              : null,
+    );
+
+    $effect(() => {
+        pcapStatus.setStatus({
+            running: capturing,
+            iface: selectedDevice,
+            filter: bpfFilter.trim(),
+            selectedNo,
+        });
+    });
 
     onMount(async () => {
         if (isTauri()) {
@@ -55,8 +105,10 @@
             } catch {
                 devices = [];
             }
+            if (devices.length > 0) selectedDevice = devices[0].name;
+        } else {
+            devices = previewInterfaces;
         }
-        if (devices.length > 0) selectedDevice = devices[0].name;
         ticker = setInterval(() => (now = Date.now()), 1000);
     });
     onDestroy(() => {
@@ -66,6 +118,10 @@
     });
 
     async function toggleCapture() {
+        if (preview) {
+            previewRunning = !previewRunning;
+            return;
+        }
         if (running) {
             await serviceStore.getState().stop();
         } else {
@@ -88,7 +144,10 @@
     }
 
     function savePcap() {
-        // PCAP file export is not implemented as an IPC command yet.
+        if (preview) {
+            toast(i18n.t("pcap.saved"));
+            return;
+        }
         toast(i18n.t("pcap.saveSoon"));
     }
 
@@ -132,10 +191,27 @@
             offset >= selectedRange.offset &&
             offset < selectedRange.offset + selectedRange.length;
         if (!inSel) return "";
-        // Field-level ranges shorter than the whole packet get the warn tone.
         return selectedRange.length >= (selectedPkt?.raw?.captured_length ?? 0)
             ? "hl"
             : "field-hl";
+    }
+
+    /** Smallest field range containing the byte (hex → tree reverse link). */
+    function fieldAtOffset(index: number): { offset: number; length: number } | null {
+        const raw = selectedPkt?.raw;
+        if (!raw) return null;
+        let best: { offset: number; length: number } | null = null;
+        for (const layer of raw.layers) {
+            for (const f of layer.fields) {
+                if (f.length <= 0) continue;
+                if (index >= f.offset && index < f.offset + f.length) {
+                    if (!best || f.length < best.length) {
+                        best = { offset: f.offset, length: f.length };
+                    }
+                }
+            }
+        }
+        return best;
     }
 
     function copyHex() {
@@ -146,6 +222,17 @@
             () => toast(i18n.t("pcap.copied")),
             () => toast(text.slice(0, 64)),
         );
+    }
+
+    function selectPacket(pkt: TrafficRecord) {
+        selectedId = pkt.id;
+        selectedRange = pkt.raw
+            ? { offset: 0, length: pkt.raw.captured_length }
+            : null;
+    }
+
+    function pktNo(pkt: TrafficRecord, index: number): string {
+        return pkt.raw?.metadata?.no ?? String(index + 1);
     }
 
     let splitStyle = $derived(
@@ -166,8 +253,8 @@
 <div class="pcap-page" bind:this={rootEl}>
     <div class="pcap-toolbar">
         <div class="tb-cluster">
-            {#if devices.length > 0}
-                <select class="iface-select" bind:value={selectedDevice}>
+            <select class="iface-select" bind:value={selectedDevice}>
+                {#if devices.length > 0}
                     {#each devices as d (d.name)}
                         <option value={d.name}>
                             {d.name}{d.description ? ` · ${d.description}` : ""}{d.addresses[0]
@@ -175,20 +262,35 @@
                                 : ""}
                         </option>
                     {/each}
-                </select>
-            {:else}
-                <select class="iface-select" disabled>
-                    <option>{i18n.t("pcap.noIface")}</option>
-                </select>
-            {/if}
+                {:else}
+                    <option disabled value="">{i18n.t("pcap.noIface")}</option>
+                {/if}
+            </select>
             <label class="promisc">
                 <span class="switch">
-                    <input type="checkbox" checked disabled />
+                    <input type="checkbox" checked />
                     <span class="track"></span>
                 </span>
                 <span class="promisc-lbl">{i18n.t("pcap.promisc")}</span>
             </label>
             <span class="tb-sep" aria-hidden="true"></span>
+            {#if preview}
+                <span class="tb-chip">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                        <rect x="7" y="2.5" width="10" height="19" rx="2.2" />
+                        <path d="M11 18.5h2" />
+                    </svg>
+                    2 {i18n.lang === "en" ? "devices" : "台设备"}
+                </span>
+                <span class="tb-chip">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                        <circle cx="12" cy="12" r="8" />
+                        <path d="m15 9-4 2v4" />
+                    </svg>
+                    {i18n.t("scope.label")}
+                    <b>{i18n.t("scope.all")}</b>
+                </span>
+            {/if}
         </div>
         <div class="search pcap-bpf">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -206,14 +308,15 @@
             </button>
             <button
                 class="tbtn"
-                class:capture-start={!running}
-                class:capture-stop={running}
-                disabled={serviceStatus === "Starting" ||
-                    serviceStatus === "Stopping" ||
-                    (!running && !selectedDevice)}
+                class:capture-start={!capturing}
+                class:capture-stop={capturing}
+                disabled={!preview &&
+                    (serviceStatus === "Starting" ||
+                        serviceStatus === "Stopping" ||
+                        (!running && !selectedDevice))}
                 onclick={toggleCapture}
             >
-                {#if running}
+                {#if capturing}
                     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                         <rect x="6.5" y="6.5" width="11" height="11" rx="1.5" />
                     </svg>
@@ -223,9 +326,9 @@
                     </svg>
                 {/if}
                 <span class="lbl">
-                    {serviceStatus === "Starting"
+                    {!preview && serviceStatus === "Starting"
                         ? "…"
-                        : running
+                        : capturing
                           ? i18n.t("cap.stop")
                           : i18n.t("cap.start")}
                 </span>
@@ -238,30 +341,55 @@
     {/if}
 
     <div class="metric-strip">
-        <div class="metric">
-            <span class="ml">{i18n.t("pcap.m.packets")}</span>
-            <span class="mv">{pcapRecords.length}</span>
-        </div>
-        <div class="metric">
-            <span class="ml">{i18n.t("pcap.m.rate")}</span>
-            <span class="mv">—</span>
-        </div>
-        <div class="metric">
-            <span class="ml">{i18n.t("pcap.m.dropped")}</span>
-            <span class="mv">—</span>
-        </div>
-        <div class="metric">
-            <span class="ml">{i18n.t("pcap.m.tls")}</span>
-            <span class="mv">
-                {pcapRecords.filter((r) =>
-                    ["TLS", "HTTPS", "QUIC"].includes(r.raw?.protocol ?? ""),
-                ).length}
-            </span>
-        </div>
-        <div class="metric">
-            <span class="ml">{i18n.t("pcap.m.duration")}</span>
-            <span class="mv">{durationStr()}</span>
-        </div>
+        {#if preview}
+            <div class="metric">
+                <span class="ml">{i18n.t("pcap.m.packets")}</span>
+                <span class="mv">
+                    {designCaptureStats.visible.toLocaleString()}<small>/ {designCaptureStats.total.toLocaleString()}</small>
+                </span>
+            </div>
+            <div class="metric">
+                <span class="ml">{i18n.t("pcap.m.rate")}</span>
+                <span class="mv">{designCaptureStats.rate}<small>{designCaptureStats.rateUnit}</small></span>
+            </div>
+            <div class="metric">
+                <span class="ml">{i18n.t("pcap.m.dropped")}</span>
+                <span class="mv">{designCaptureStats.dropped}</span>
+            </div>
+            <div class="metric">
+                <span class="ml">{i18n.t("pcap.m.tls")}</span>
+                <span class="mv">{designCaptureStats.tlsPercent}<small>%</small></span>
+            </div>
+            <div class="metric">
+                <span class="ml">{i18n.t("pcap.m.duration")}</span>
+                <span class="mv">{designCaptureStats.duration}</span>
+            </div>
+        {:else}
+            <div class="metric">
+                <span class="ml">{i18n.t("pcap.m.packets")}</span>
+                <span class="mv">{pcapRecords.length}</span>
+            </div>
+            <div class="metric">
+                <span class="ml">{i18n.t("pcap.m.rate")}</span>
+                <span class="mv">—</span>
+            </div>
+            <div class="metric">
+                <span class="ml">{i18n.t("pcap.m.dropped")}</span>
+                <span class="mv">—</span>
+            </div>
+            <div class="metric">
+                <span class="ml">{i18n.t("pcap.m.tls")}</span>
+                <span class="mv">
+                    {pcapRecords.filter((r) =>
+                        ["TLS", "HTTPS", "QUIC"].includes(r.raw?.protocol ?? ""),
+                    ).length}
+                </span>
+            </div>
+            <div class="metric">
+                <span class="ml">{i18n.t("pcap.m.duration")}</span>
+                <span class="mv">{durationStr()}</span>
+            </div>
+        {/if}
     </div>
 
     <div
@@ -288,15 +416,10 @@
                         {@const raw = pkt.raw}
                         <tr
                             class:selected={selectedId === pkt.id}
-                            onclick={() => {
-                                selectedId = pkt.id;
-                                selectedRange = raw
-                                    ? { offset: 0, length: raw.captured_length }
-                                    : null;
-                            }}
+                            onclick={() => selectPacket(pkt)}
                         >
-                            <td class="pnum">{i + 1}</td>
-                            <td>{timeStr(raw?.timestamp)}</td>
+                            <td class="pnum">{pktNo(pkt, i)}</td>
+                            <td>{preview ? (raw?.metadata?.time ?? "") : timeStr(raw?.timestamp)}</td>
                             <td>{raw?.source || "—"}</td>
                             <td>{raw?.destination || "—"}</td>
                             <td class={protoClass(raw?.protocol || "")}>
@@ -304,8 +427,10 @@
                             </td>
                             <td>{raw?.size ?? 0}</td>
                             <td class="info">
-                                <span class="pkt-app">{pkt.sourceType || "PCAP"}</span>
-                                {pkt.path || pkt.title || "—"}
+                                {#if raw?.metadata?.app}
+                                    <span class="pkt-app">{raw.metadata.app}</span>
+                                {/if}
+                                {pkt.title || raw?.protocol || "—"}
                             </td>
                         </tr>
                     {/each}
@@ -334,10 +459,13 @@
         <section class="decoder" aria-label={i18n.t("pcap.dec.aria")}>
             <header class="dec-head">
                 {#if selectedPkt?.raw}
+                    {@const no = pktNo(selectedPkt, selectedIndex)}
                     <div class="dec-title">
-                        <span class="dt-no">#{selectedIndex + 1}</span>
+                        <span class="dt-no">#{no}</span>
                         <span class="dt-meta">
-                            {selectedPkt.raw.source} → {selectedPkt.raw.destination}
+                            {preview
+                                ? `${selectedPkt.raw.protocol} · ${selectedPkt.raw.source} → ${selectedPkt.raw.destination}`
+                                : `${selectedPkt.raw.source} → ${selectedPkt.raw.destination}`}
                         </span>
                         <span class="dt-len">{selectedPkt.raw.size} B</span>
                     </div>
@@ -387,6 +515,8 @@
                                             class="lf linkable"
                                             class:row-hl={selectedRange?.offset === field.offset &&
                                                 selectedRange?.length === field.length}
+                                            disabled={field.length <= 0}
+                                            title={field.length > 0 ? i18n.t("pcap.f.hint") : ""}
                                             onclick={() =>
                                                 (selectedRange = {
                                                     offset: field.offset,
@@ -419,24 +549,35 @@
                 <div class="hex-pane">
                     {#if selectedPkt?.raw}
                         {#each hexLines(selectedPkt.raw.raw_bytes) as line, li (li)}
-                            <div>
-                                <span class="off">{line.offset
+                            <div class="hex-row">
+                                <span class="off">0x{line.offset
                                     .toString(16)
-                                    .padStart(8, "0")}</span>
+                                    .padStart(4, "0")}</span>
                                 {#each line.bytes as byte, bi (bi)}
                                     {@const st = byteState(line.offset + bi)}
                                     <button
                                         type="button"
                                         class="hb in-layer {st}"
-                                        onclick={() =>
-                                            (selectedRange = {
+                                        onclick={() => {
+                                            const linked = fieldAtOffset(line.offset + bi);
+                                            selectedRange = linked ?? {
                                                 offset: line.offset + bi,
                                                 length: 1,
-                                            })}
+                                            };
+                                        }}
                                     >
                                         {byte.toString(16).padStart(2, "0")}
                                     </button>
                                 {/each}
+                                <span class="hasc">
+                                    {line.bytes
+                                        .map((b) =>
+                                            b >= 32 && b < 127
+                                                ? String.fromCharCode(b)
+                                                : ".",
+                                        )
+                                        .join("")}
+                                </span>
                             </div>
                         {/each}
                     {:else}

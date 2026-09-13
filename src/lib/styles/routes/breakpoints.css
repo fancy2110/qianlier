@@ -135,3 +135,13 @@ table.data tr:hover .row-actions { opacity: 1; }
 @media (max-width: 900px) {
     .rule-layout { grid-template-columns: 1fr; }
 }
+
+/* three-way request/response/both phase segmented control */
+.seg3 button {
+    padding: 0 12px;
+}
+
+.panel-body .hint {
+    font-size: 12px;
+    color: var(--faint);
+}

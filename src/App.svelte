@@ -3,6 +3,7 @@
     import { isTauri } from "@tauri-apps/api/core";
     import { trafficStore } from "$lib/stores/trafficStore";
     import { serviceStore } from "$lib/stores/serviceStore";
+    import { settingsStore } from "$lib/stores/settingsStore";
     import { themeStore } from "$lib/stores/theme.svelte";
     import { router } from "$lib/stores/router.svelte";
     import { i18n } from "$lib/i18n/index.svelte";
@@ -37,6 +38,9 @@
         startupMark("app_on_mount_start", mountStart);
         themeStore.init();
         i18n.reflectDocument();
+        // Load persisted rules/preferences (browser preview seeds the design
+        // corpus; Tauri loads the real config via the get_settings command).
+        void settingsStore.getState().loadSettings();
         // Hide the prototype's decorative traffic lights inside the real
         // native window; macOS shows its own via titleBarStyle "Overlay".
         document.documentElement.classList.toggle("tauri", isTauri());
@@ -94,6 +98,13 @@
         };
     });
 
+    // Browser preview keeps bilingual design corpus names in sync with the
+    // active language (no-op in Tauri).
+    $effect(() => {
+        const lang = i18n.lang;
+        settingsStore.getState().reseedPreview(lang);
+    });
+
     // Keep rail route and service capture mode in sync (proxy <-> pcap).
     $effect(() => {
         const current = router.route;
@@ -110,7 +121,7 @@
 {#if isAndroid}
     <AndroidTunnelDemo />
 {:else}
-    <div class="app">
+    <div class="app" class:no-statusbar={router.route === "scripts"}>
         <AppTitleBar />
         <div class="shell">
             <NavRail />
@@ -132,7 +143,9 @@
                 {/if}
             </div>
         </div>
-        <AppStatusBar />
+        {#if router.route !== "scripts"}
+            <AppStatusBar />
+        {/if}
 
         {#if showDevices}
             <DeviceConnectionDialog onclose={() => (showDevices = false)} />

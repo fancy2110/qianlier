@@ -2693,33 +2693,6 @@ button.packet-node {
     margin-top: var(--space-2);
 }
 
-.statusbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    height: var(--statusbar-height);
-    flex: 0 0 var(--statusbar-height);
-    gap: var(--space-3);
-    padding: 0 var(--space-2);
-    border-top: 1px solid var(--border);
-    color: var(--text-muted);
-    font-size: 11px;
-    white-space: nowrap;
-}
-
-.statusbar-left,
-.statusbar-right {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-}
-
-.statusbar-separator {
-    width: 1px;
-    height: 12px;
-    background: var(--border);
-}
-
 @media (max-width: 760px) {
     .status-endpoint {
         max-width: 120px;

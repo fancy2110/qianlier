@@ -1,6 +1,13 @@
 import { createStore } from "zustand/vanilla";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { DaoSettings, SettingsUpdateResult } from "$lib/types/settings";
+import {
+    designBreakpointRules,
+    designDnsRules,
+    designMapRules,
+    designName,
+    designRewriteRules,
+} from "$lib/fixtures/design/rules";
 
 interface SettingsStore {
   settings: DaoSettings;
@@ -10,6 +17,8 @@ interface SettingsStore {
   loadSettings: () => Promise<void>;
   updateSettings: (partial: Partial<DaoSettings>) => Promise<void>;
   clearRestartRequired: () => void;
+  /** Browser preview only: re-project bilingual corpus names on language switch. */
+  reseedPreview: (lang: "zh-CN" | "en") => void;
 }
 
 const DEFAULTS: DaoSettings = {
@@ -56,6 +65,61 @@ const DEFAULTS: DaoSettings = {
   map_rules: [],
   dns_spoof_rules: [],
 };
+
+// Browser-preview seed: the delivered design corpus. Tauri always loads
+// persisted settings via `get_settings`; this branch never ships live values.
+// Bilingual rule names resolve through i18n at seed and whenever the language
+// changes (see `reseedPreview`).
+function localize(lang: "zh-CN" | "en"): DaoSettings {
+  return {
+    ...DEFAULTS,
+    breakpoints_enabled: true,
+    breakpoint_rules: designBreakpointRules.map((r) => ({
+      id: r.id,
+      name: r.name[lang],
+      url_pattern: r.url_pattern,
+      method: r.method,
+      phase: r.phase,
+      match_mode: r.match_mode,
+      enabled: r.enabled,
+      hits: r.hits,
+      last_hit: r.last_hit,
+    })),
+    map_rules: designMapRules.map((r) => ({
+      ...r,
+      name: designName(r.id, r.name, lang),
+    })),
+    rewrite_rules: designRewriteRules.map((r) => ({
+      ...r,
+      name: designName(r.id, r.name, lang),
+      actions: r.actions.map((a) => ({ ...a })),
+    })),
+    dns_spoof_rules: designDnsRules.map((r) => ({
+      ...r,
+      name: designName(r.id, r.name, lang),
+    })),
+  };
+}
+
+
+const DESIGN_RULE_IDS = new Set([
+  ...designBreakpointRules.map((r) => r.id),
+  ...designMapRules.map((r) => r.id),
+  ...designRewriteRules.map((r) => r.id),
+  ...designDnsRules.map((r) => r.id),
+]);
+
+function previewSettings(): DaoSettings {
+  return localize(currentPreviewLang());
+}
+
+function currentPreviewLang(): "zh-CN" | "en" {
+  try {
+    return window.localStorage.getItem("ql-lang") === "en" ? "en" : "zh-CN";
+  } catch {
+    return "zh-CN";
+  }
+}
 
 // Normalize backend response to match frontend type
 function normalize(raw: any): DaoSettings {
@@ -106,12 +170,16 @@ function normalize(raw: any): DaoSettings {
 }
 
 export const settingsStore = createStore<SettingsStore>((set, get) => ({
-  settings: DEFAULTS,
+  settings: isTauri() ? DEFAULTS : previewSettings(),
   loading: false,
   restartRequired: false,
   error: null,
 
   loadSettings: async () => {
+    if (!isTauri()) {
+      set({ settings: previewSettings(), loading: false, error: null });
+      return;
+    }
     set({ loading: true });
     try {
       const raw = await invoke("get_settings");
@@ -133,6 +201,9 @@ export const settingsStore = createStore<SettingsStore>((set, get) => ({
     const updated = { ...current, ...partial };
     set({ settings: updated, error: null });
 
+    // Browser preview keeps edits in memory only — there is no backend.
+    if (!isTauri()) return;
+
     try {
       const result = await invoke<SettingsUpdateResult>("update_settings", {
         newSettings: updated,
@@ -146,4 +217,31 @@ export const settingsStore = createStore<SettingsStore>((set, get) => ({
   },
 
   clearRestartRequired: () => set({ restartRequired: false }),
+
+  reseedPreview: (lang) => {
+    if (isTauri()) return;
+    const current = get().settings;
+    // Keep any rules created during the preview session; refresh corpus names.
+    const keep = <T extends { id: string }>(rules: T[]) =>
+      rules.filter((r) => !DESIGN_RULE_IDS.has(r.id));
+    const baseline = localize(lang);
+    set({
+      settings: {
+        ...current,
+        breakpoint_rules: [
+          ...baseline.breakpoint_rules,
+          ...keep(current.breakpoint_rules),
+        ],
+        map_rules: [...baseline.map_rules, ...keep(current.map_rules)],
+        rewrite_rules: [
+          ...baseline.rewrite_rules,
+          ...keep(current.rewrite_rules),
+        ],
+        dns_spoof_rules: [
+          ...baseline.dns_spoof_rules,
+          ...keep(current.dns_spoof_rules),
+        ],
+      },
+    });
+  },
 }));

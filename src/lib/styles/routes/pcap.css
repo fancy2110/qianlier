@@ -439,3 +439,36 @@ details.layer summary .lsum {
         grid-template-columns: repeat(3, 1fr);
     }
 }
+
+/* preview-only toolbar mounts (device count, capture scope) */
+.tb-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+}
+.tb-chip svg {
+    width: 13px;
+    height: 13px;
+}
+.tb-chip b {
+    color: var(--fg);
+    font-weight: 600;
+}
+
+/* hex rows use buttons per byte for tree ⇄ hex linkage */
+.hex-row {
+    white-space: nowrap;
+}
+.hex-row .hb {
+    width: 18px;
+    display: inline-block;
+    text-align: center;
+}

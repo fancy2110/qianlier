@@ -102,6 +102,9 @@ h4 {
     grid-template-rows: var(--titlebar-h) 1fr var(--statusbar-h);
     height: 100vh;
 }
+.app.no-statusbar {
+    grid-template-rows: var(--titlebar-h) 1fr 0;
+}
 
 .titlebar {
     display: flex;
@@ -558,6 +561,7 @@ h4 {
     font-size: 11px;
     color: var(--muted);
     font-family: var(--font-mono);
+    white-space: nowrap;
 }
 
 .statusbar .sb-group {
