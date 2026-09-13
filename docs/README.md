@@ -13,6 +13,7 @@ This directory contains current product documentation. Code and tests win when a
 | [Settings Capability Matrix](settings-capabilities.md) | settings truthfulness | setting visibility or runtime ownership changes |
 | [HTTPS MITM Design](https-mitm-design.md) | proxy/TLS behavior | CONNECT, certificate, TLS, or body capture changes |
 | [Verification Workflow](verification-workflow.md) | test/fixture strategy | verification tiers, scenario corpus, or fixture generation changes |
+| [Design Fidelity Standard](design-fidelity.md) | UI/prototype alignment | design tokens, preview mock corpus, i18n, or route visuals change |
 
 ## Operations
 
