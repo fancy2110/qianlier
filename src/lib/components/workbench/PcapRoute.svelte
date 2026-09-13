@@ -248,7 +248,7 @@
         </div>
         <div class="metric">
             <span class="ml">{i18n.t("pcap.m.dropped")}</span>
-            <span class="mv">0</span>
+            <span class="mv">—</span>
         </div>
         <div class="metric">
             <span class="ml">{i18n.t("pcap.m.tls")}</span>
