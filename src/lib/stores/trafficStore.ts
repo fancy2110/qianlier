@@ -20,6 +20,10 @@ import {
   createFixtureRecords,
   firstFixtureRecordId,
 } from "$lib/fixtures/scenarios";
+import {
+  createDesignRecords,
+  firstDesignRecordId,
+} from "$lib/fixtures/design/records";
 import { startupMark, startupNow } from "$lib/utils/startupPerf";
 
 // ─── GraphQL detection helpers ───
@@ -141,20 +145,20 @@ export function buildTree(records: TrafficRecord[]): TreeHostGroup[] {
   }
   return Array.from(hostMap.entries()).map(([host, recs]) => {
     const opMap = new Map<string, TrafficRecord[]>();
-    const direct: TrafficRecord[] = [];
     for (const r of recs) {
       if (r.graphqlOperation) {
         if (!opMap.has(r.graphqlOperation)) opMap.set(r.graphqlOperation, []);
         opMap.get(r.graphqlOperation)!.push(r);
-      } else {
-        direct.push(r);
       }
     }
     const opGroups = Array.from(opMap.entries()).map(([name, opRecs]) => ({
       name,
       records: opRecs,
     }));
-    return { host, opGroups, records: direct };
+    // Every record renders as a row under its host; GraphQL rows additionally
+    // carry an op badge. opGroups stays available for operation grouping, but
+    // excluding GraphQL records from `records` previously hid them in the tree.
+    return { host, opGroups, records: recs };
   });
 }
 
@@ -289,12 +293,12 @@ function mapRecords(raws: any[]): TrafficRecord[] {
   });
 }
 
-const initialRecords = createFixtureRecords();
+const initialRecords = createDesignRecords();
 
 export const trafficStore = createStore<TrafficStore>((set, get) => ({
   records: initialRecords,
   filteredRecords: initialRecords,
-  selectedId: firstFixtureRecordId,
+  selectedId: firstDesignRecordId,
   diffIds: null,
   filter: {},
   viewMode: "tree",
@@ -357,13 +361,13 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
   },
 
   loadMockData: () => {
-    const records = createFixtureRecords();
+    const records = createDesignRecords();
     const filteredRecords = filterRecords(records, get().filter);
     set({
       records,
       filteredRecords,
       treeData: buildTree(filteredRecords),
-      selectedId: firstFixtureRecordId,
+      selectedId: firstDesignRecordId,
     });
   },
 

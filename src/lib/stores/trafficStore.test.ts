@@ -151,7 +151,7 @@ describe("buildTree", () => {
     expect(aGroup?.records.map((r) => r.id).sort()).toEqual(["a", "c"]);
   });
 
-  it("groups GraphQL operations separately under their host", () => {
+  it("keeps GraphQL operations as rows while also grouping them under their host", () => {
     const records = [
       makeRecord({ id: "g1", host: "api.test", graphqlOperation: "Query: me" }),
       makeRecord({ id: "g2", host: "api.test", graphqlOperation: "Query: me" }),
@@ -160,7 +160,8 @@ describe("buildTree", () => {
     const tree = buildTree(records);
     expect(tree).toHaveLength(1);
     const group = tree[0];
-    expect(group.records.map((r) => r.id)).toEqual(["p1"]);
+    // GraphQL records must still render as rows in the tree.
+    expect(group.records.map((r) => r.id).sort()).toEqual(["g1", "g2", "p1"]);
     expect(group.opGroups).toHaveLength(1);
     expect(group.opGroups[0].name).toBe("Query: me");
     expect(group.opGroups[0].records.map((r) => r.id).sort()).toEqual(["g1", "g2"]);

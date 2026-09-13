@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { trafficStore } from "$lib/stores/trafficStore";
+import { createDesignDetail } from "$lib/fixtures/design/records";
 import type {
   BodyRecord,
   ProxyTrafficDetail,
@@ -198,7 +199,9 @@ export async function loadTrafficDetail(
   const record = trafficStore
     .getState()
     .records.find((candidate) => candidate.id === id);
-  const detail = record?.type === "Proxy" ? createPreviewDetail(record) : null;
+  const detail =
+    createDesignDetail(id) ??
+    (record?.type === "Proxy" ? createPreviewDetail(record) : null);
   cacheSet(id, detail);
   return detail;
 }

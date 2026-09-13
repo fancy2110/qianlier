@@ -5,8 +5,22 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Browser preview now renders the design-baseline sessions**: preview/non-Tauri
+  mode seeds the workbench from the delivered prototype's 17-session corpus
+  (`src/lib/fixtures/design`) — realistic hosts/status classes, rich request
+  and response headers/bodies, waterfall timings, a 7-frame WebSocket session
+  and an introspected GraphQL operation — instead of the generic verification
+  scenarios. The replay-verified `fixtures.rs`/`scenarios.json` corpus remains
+  the backend source of truth and the Tauri fallback.
+
 ### Fixed
 
+- **GraphQL sessions missing from the session tree**: `buildTree` moved
+  GraphQL records into `opGroups`, which the session pane never rendered, so
+  such records appeared in list view but vanished in tree view. Records now
+  always render as rows under their host while `opGroups` stays available.
 - **Mobile demo style leaked onto the desktop app**: `AndroidTunnelDemo`
   declared `:global(html, body, #app) { background: #f3f4f6 !important }`,
   which Svelte bundles unconditionally because the component is statically
