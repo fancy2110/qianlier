@@ -5,6 +5,13 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Both-phase breakpoints**: a breakpoint rule can now match both the request
+  and the response phase (`phase: "both"`), mirroring the design's three-way
+  stage control. `BreakpointPhase::Both` is wired through the proxy matcher,
+  the Tauri settings DTO, and the launch-config mapping, with a unit test.
+
 ### Changed
 
 - **Browser preview now renders the design-baseline sessions**: preview/non-Tauri

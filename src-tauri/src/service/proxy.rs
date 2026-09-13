@@ -127,6 +127,7 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
                     phase: match rule.phase {
                         BreakpointPhase::Request => proxy::breakpoint::BreakpointPhase::Request,
                         BreakpointPhase::Response => proxy::breakpoint::BreakpointPhase::Response,
+                        BreakpointPhase::Both => proxy::breakpoint::BreakpointPhase::Both,
                     },
                     enabled: settings.breakpoints_enabled && rule.enabled,
                 })

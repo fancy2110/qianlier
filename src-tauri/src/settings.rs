@@ -188,6 +188,8 @@ pub struct BreakpointRule {
 pub enum BreakpointPhase {
     Request,
     Response,
+    /// Match both the request and response phase.
+    Both,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
