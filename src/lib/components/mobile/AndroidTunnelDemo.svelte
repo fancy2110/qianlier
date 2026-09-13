@@ -197,12 +197,6 @@
 </main>
 
 <style>
-    :global(html),
-    :global(body),
-    :global(#app) {
-        background: #f3f4f6 !important;
-        color-scheme: light;
-    }
     .mobile-shell {
         min-height: 100dvh;
         max-width: 680px;
@@ -211,6 +205,7 @@
             max(24px, env(safe-area-inset-bottom));
         background: #f3f4f6;
         color: #1d2733;
+        color-scheme: light;
     }
     header {
         display: grid;

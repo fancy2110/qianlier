@@ -7,6 +7,16 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Fixed
 
+- **Mobile demo style leaked onto the desktop app**: `AndroidTunnelDemo`
+  declared `:global(html, body, #app) { background: #f3f4f6 !important }`,
+  which Svelte bundles unconditionally because the component is statically
+  imported, so even desktop routes inherited the forced light-gray backdrop
+  (visible as a light PCAP packet-list area). The forced global override is
+  removed; the mobile shell keeps its own light `color-scheme` and background.
+- **Empty-table placeholder stacked one glyph per column**: `.empty-state`
+  uses `display:grid`, which on a `<td>` shrinks the cell to fit-content and
+  renders "暂无…规则" vertically on the breakpoint/rewrite/pcap tables. A
+  `td.empty-state` rule now keeps table-cell layout and centers the message.
 - **Workbench layout stacked vertically**: the workspace grid in
   `WorkbenchRoute` used `clamp(MIN, var(--sessions-w), MAX)` where `MIN/MAX`
   are JS constants unknown to CSS, so the declaration was dropped and the

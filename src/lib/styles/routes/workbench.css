@@ -136,6 +136,10 @@
 .empty-state svg { width: 34px; height: 34px; opacity: .5; }
 .empty-state p { margin: 0; font-size: 12.5px; }
 .empty-state .hint { font-family: var(--font-mono); font-size: 11px; color: var(--faint); }
+/* Inside a data table the grid display would make the cell shrink-to-fit and
+   stack its text one glyph per column; keep it a table cell and center instead. */
+td.empty-state { display: table-cell; width: 100%; padding: 40px 12px; text-align: center; vertical-align: middle; }
+td.empty-state svg { margin: 0 auto; }
 
 /* generic detail sections (Overview) */
 .dsec { margin-bottom: 22px; max-width: 860px; }
