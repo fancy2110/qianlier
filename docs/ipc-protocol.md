@@ -72,6 +72,7 @@ not hand-written:
 | `enable_system_proxy` | `{ service: string }` | `SystemProxyStatus` | `commands/system_proxy.rs` | Verifies local proxy ports, rejects competing PAC/SOCKS modes, snapshots state, and sets Web/Secure Web Proxy for one explicitly selected service. Preserves the user's bypass domains and adds loopback entries (`127.0.0.1`, `localhost`, `::1`, `*.local`, `169.254/16`). |
 | `disable_system_proxy` | none | `()` | `commands/system_proxy.rs` | Conflict-checks and restores the saved proxy snapshot. |
 | `get_tunnel_gateway_status` | none | `TunnelGatewayStatus` | `commands/tunnel.rs` | Returns derived gateway state, reachable endpoint, and paired device summaries. |
+| `get_local_lan_ip` | none | `string \| null` | `commands/tunnel.rs` | Best-effort primary LAN IPv4 of this machine (OS route lookup via an unconnected UDP socket; no traffic sent), used to build the device cert URL/QR. `null` when offline/loopback-only. |
 | `start_tunnel_gateway` | `{ input: { host: string, port: number } }` | `TunnelGatewayStatus` | `commands/tunnel.rs` | Applies the requested bind policy while idle, starts the desktop gateway, and returns an error on invalid bind or startup failure. |
 | `stop_tunnel_gateway` | none | `TunnelGatewayStatus` | `commands/tunnel.rs` | Stops the desktop gateway and returns updated status. |
 | `start_tunnel_pairing` | none | `PairingSession` | `commands/tunnel.rs` | Creates a one-time 6-digit pairing code while the gateway is listening. |

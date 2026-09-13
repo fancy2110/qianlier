@@ -33,6 +33,9 @@ export type TunnelGatewayStatus = Omit<TunnelGatewayStatusDto, "state"> & {
 export const getTunnelGatewayStatus = () =>
   invoke<TunnelGatewayStatus>("get_tunnel_gateway_status");
 
+export const getLocalLanIp = () =>
+  invoke<string | null>("get_local_lan_ip");
+
 export const startTunnelGateway = (input: StartTunnelGatewayInput) =>
   invoke<TunnelGatewayStatus>("start_tunnel_gateway", { input });
 

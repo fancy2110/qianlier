@@ -35,6 +35,14 @@ All notable changes to Qianlier are documented here. Format follows
   `invalidateTrafficDetail`) now renders revisited records synchronously; only
   the first open shows the loading state. Note edits invalidate the cache.
 
+### Added
+
+- **Real LAN address for device setup**: a new `get_local_lan_ip` IPC command
+  detects the machine's primary LAN IPv4 via an unconnected UDP route lookup
+  (no traffic sent, no new dependency). The Devices route Wi-Fi/cert guidance
+  and QR code now use the detected address and show a "detecting…" placeholder
+  instead of a hard-coded `192.168.1.24` that pointed nowhere.
+
 ### Changed
 
 - The detail pane's legacy request header is restyled to the prototype

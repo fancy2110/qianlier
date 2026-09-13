@@ -1,9 +1,25 @@
 use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, UdpSocket};
 use std::sync::Arc;
 use tauri::State;
 use tracing::{debug, info, warn};
 use tunnel_core::types::DeviceId;
 use tunnel_gateway::SessionManager;
+
+/// Best-effort primary LAN IPv4 address for this machine.
+///
+/// Opening a UDP socket and `connect`ing to a remote address does not send any
+/// traffic; it only makes the OS pick the local interface that would route to
+/// it, which we read back. Returns `None` when no suitable interface exists
+/// (offline, loopback-only, unusual routing). No new dependency is required.
+pub fn detect_lan_ipv4() -> Option<std::net::Ipv4Addr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() => Some(v4),
+        _ => None,
+    }
+}
 
 use crate::service::tunnel::{BindPolicy, TunnelGatewayState, TunnelService};
 
@@ -150,6 +166,12 @@ pub async fn get_tunnel_gateway_status(
 ) -> Result<TunnelGatewayStatusDto, String> {
     debug!(target: "qianlier_tunnel", "ipc.tunnel_gateway.status");
     Ok(build_status_dto(&service, &sessions))
+}
+
+#[tauri::command]
+pub async fn get_local_lan_ip() -> Option<String> {
+    debug!(target: "qianlier_tunnel", "ipc.local_lan_ip");
+    detect_lan_ipv4().map(|ip| ip.to_string())
 }
 
 #[tauri::command]

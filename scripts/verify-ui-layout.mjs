@@ -203,10 +203,16 @@ includesAll("rewrite route", read("src/lib/components/workbench/RewriteRoute.sve
 ]);
 includesAll("devices route", read("src/lib/components/workbench/DevicesRoute.svelte"), [
     "getTunnelGatewayStatus",
+    "getLocalLanIp",
     "revokeTunnelDevice",
     "DeviceConnectionDialog",
     "copy_cert_to_downloads",
 ]);
+check("devices route does not hard-code a fake LAN address",
+    !read("src/lib/components/workbench/DevicesRoute.svelte").includes("192.168."));
+check("backend exposes get_local_lan_ip and registers it",
+    read("src-tauri/src/commands/tunnel.rs").includes("pub async fn get_local_lan_ip")
+    && read("src-tauri/src/lib.rs").includes("commands::tunnel::get_local_lan_ip"));
 includesAll("scripts route", read("src/lib/components/workbench/ScriptsRoute.svelte"), [
     "sc.soon",
     "readonly",

@@ -6,6 +6,7 @@
     import { confirmDialog } from "$lib/stores/confirm.svelte";
     import {
         getTunnelGatewayStatus,
+        getLocalLanIp,
         startTunnelGateway,
         stopTunnelGateway,
         revokeTunnelDevice,
@@ -20,11 +21,15 @@
     let certQr = $state("");
     let timer: ReturnType<typeof setInterval> | undefined;
 
-    // Best-effort LAN host display; the proxy HTTP port serves /cert.
+    // Real primary LAN IPv4 detected on mount (the proxy HTTP port serves
+    // /cert). Null until detected; the UI shows a placeholder rather than a
+    // fabricated address that would point the device QR/cert URL nowhere.
     const httpPort = 8080;
     const gatewayPort = 9843;
-    let lanHost = $state("192.168.1.24");
-    const certUrl = $derived(`http://${lanHost}:${httpPort}/cert`);
+    let lanHost = $state<string | null>(null);
+    const certUrl = $derived(
+        lanHost ? `http://${lanHost}:${httpPort}/cert` : "",
+    );
 
     function fmtBytes(n: number): string {
         if (n >= 1_048_576) return `${(n / 1_048_576).toFixed(1)} MB`;
@@ -71,6 +76,7 @@
     }
 
     async function copyGateway() {
+        if (!lanHost) return;
         const text = `${lanHost}:${httpPort}`;
         try {
             await navigator.clipboard.writeText(text);
@@ -82,7 +88,7 @@
 
     async function downloadCert() {
         if (!isTauri()) {
-            toast(certUrl);
+            if (certUrl) toast(certUrl);
             return;
         }
         try {
@@ -102,15 +108,33 @@
     onMount(() => {
         void refresh();
         timer = setInterval(() => void refresh(), 3000);
-        QRCode.toDataURL(certUrl, {
+        if (isTauri()) {
+            getLocalLanIp()
+                .then((ip) => {
+                    lanHost = ip;
+                })
+                .catch(() => {
+                    lanHost = null;
+                });
+        }
+    });
+    onDestroy(() => timer && clearInterval(timer));
+
+    // Regenerate the cert QR whenever the detected LAN address changes.
+    $effect(() => {
+        const url = certUrl;
+        if (!url) {
+            certQr = "";
+            return;
+        }
+        QRCode.toDataURL(url, {
             width: 192,
             margin: 1,
             color: { dark: "#16181d", light: "#ffffff" },
         })
-            .then((url) => (certQr = url))
+            .then((dataUrl) => (certQr = dataUrl))
             .catch(() => (certQr = ""));
     });
-    onDestroy(() => timer && clearInterval(timer));
 </script>
 
 <div class="page">
@@ -199,13 +223,13 @@
                         <li>
                             <span>
                                 {i18n.t("dev.s2")}
-                                <small>{lanHost}:{httpPort}</small>
+                                <small>{lanHost ? `${lanHost}:${httpPort}` : i18n.t("dev.lanPending")}</small>
                             </span>
                         </li>
                         <li>
                             <span>
                                 {i18n.t("dev.s3")}
-                                <small>{certUrl}</small>
+                                <small>{certUrl || i18n.t("dev.lanPending")}</small>
                             </span>
                         </li>
                         <li><span>{i18n.t("dev.s4")}</span></li>
@@ -223,7 +247,7 @@
                                 <img class="qr" src={certQr} width="96" height="96" alt="CA cert QR" />
                             {/if}
                             <div style="min-width:0">
-                                <div class="cert-url">{certUrl}</div>
+                                <div class="cert-url">{certUrl || i18n.t("dev.lanPending")}</div>
                                 <div style="font-size:11px;color:var(--faint);margin-top:3px">
                                     {i18n.t("dev.certHint")}
                                 </div>
