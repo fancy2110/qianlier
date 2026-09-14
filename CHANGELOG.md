@@ -7,6 +7,10 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Added
 
+- **Native save-as for captured text**: a new `save_text_file` IPC
+  command opens the platform save dialog and writes the chosen body to disk,
+  backing the detail viewer's save-as action.
+
 - **Capture device and scope pickers**: the workbench toolbar now has the
   prototype's device selector and capture-scope selector (`DevicePicker`,
   `ScopePicker`, backed by the new `captureScope` runes store). The scope
@@ -37,6 +41,11 @@ All notable changes to Qianlier are documented here. Format follows
   the GitHub release `[object Object]` quirk and the copyright wording.
 
 ### Fixed
+
+- **System proxy switch blocked the UI**: `get/enable/disable_system_proxy`
+  ran synchronously on the main thread while shelling out to `networksetup`
+  repeatedly, freezing the switch and detail view. They are now async and run
+  on a blocking thread.
 
 - **Spilled SSE/JS/text previews were blank**: sessions with a null response
   body were not falling back to the captured preview head, so the unloaded

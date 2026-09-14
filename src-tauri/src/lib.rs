@@ -245,6 +245,7 @@ pub fn run() {
             commands::proxy::get_proxy_status,
             commands::proxy::breakpoint_respond,
             commands::proxy::copy_cert_to_downloads,
+            commands::proxy::save_text_file,
             commands::proxy::install_ca_trust,
             commands::proxy::replay_request,
             commands::traffic::get_traffic_records,

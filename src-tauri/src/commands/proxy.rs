@@ -267,6 +267,34 @@ pub async fn copy_cert_to_downloads(_state: State<'_, AppState>) -> Result<Strin
     }
 }
 
+/// Persist captured text through a native save-as dialog.
+#[tauri::command]
+pub async fn save_text_file(
+    app: tauri::AppHandle,
+    default_name: String,
+    text: String,
+) -> Result<(), String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&default_name)
+        .save_file(move |path| {
+            let _ = tx.send(path);
+        });
+    let chosen = rx.await.map_err(|error| error.to_string())?;
+    let Some(file_path) = chosen else {
+        // User dismissed the dialog; nothing to save.
+        return Ok(());
+    };
+    let target = file_path.into_path().map_err(|error| error.to_string())?;
+    tokio::fs::write(&target, text.as_bytes())
+        .await
+        .map_err(|error| format!("Failed to write {}: {error}", target.display()))?;
+    Ok(())
+}
+
 /// Add and trust the MITM root CA in the user's keychain.
 ///
 /// macOS only: invokes `/usr/bin/security add-trusted-cert`, which prompts for
