@@ -23,6 +23,7 @@ import {
 import {
   createDesignRecords,
   firstDesignRecordId,
+  registerDesignReplay,
 } from "$lib/fixtures/design/records";
 import { startupMark, startupNow } from "$lib/utils/startupPerf";
 
@@ -120,10 +121,14 @@ interface TrafficStore {
   loadRecords: () => Promise<void>;
   loadMockData: () => void;
   selectRecord: (id: string | null) => void;
+  /** Begin compare mode with one record picked; next pick sets the target. */
+  beginCompare: (id: string) => void;
   /** Toggle a second record for diff comparison. Pass null to clear. */
   toggleDiffSelect: (id: string) => void;
   /** Clear diffIds and optionally select a record. */
   clearDiffSelect: (selectId?: string | null) => void;
+  /** Preview-only: append a replay child to the origin thread and select it. */
+  previewReplay: (sourceId: string, edited?: PreviewReplayEdits) => string | null;
   setFilter: (filter: TrafficFilter) => void;
   setSearch: (query: string | undefined) => void;
   setViewMode: (mode: ViewMode) => void;
@@ -133,6 +138,13 @@ interface TrafficStore {
   importHar: (content: string) => Promise<number>;
   startListening: () => Promise<void>;
   addRecord: (record: TrafficRecord) => void;
+}
+
+export interface PreviewReplayEdits {
+  method?: string;
+  url?: string;
+  headers?: Record<string, unknown>;
+  body?: unknown;
 }
 
 // ─── Tree builder ───
@@ -204,7 +216,8 @@ export function filterRecords(
   filter: TrafficFilter,
 ): TrafficRecord[] {
   const query = filter.search?.toLowerCase();
-  return records.filter((record) => {
+    const matched = records.filter((record) => {
+    if (record.replay) return false;
     if (filter.statusFilter) {
       const family = Math.floor(filter.statusFilter / 100);
       if (!record.statusCode || Math.floor(record.statusCode / 100) !== family)
@@ -223,6 +236,18 @@ export function filterRecords(
     }
     return true;
   });
+    // Design corpus mirrors the prototype `filtered()` ordering (newest
+    // capture time first). Live records are prepended on arrival, so only
+    // the time-labelled preview corpus is sorted here (stable sort keeps
+    // equal-timestamp insertion order).
+    if (
+      !isTauri() &&
+      matched.length > 1 &&
+      matched.every((r) => r.time !== undefined)
+    ) {
+      return matched.sort((a, b) => (b.time ?? "").localeCompare(a.time ?? ""));
+    }
+    return matched;
 }
 
 function mapRecords(raws: any[]): TrafficRecord[] {
@@ -248,6 +273,9 @@ function mapRecords(raws: any[]): TrafficRecord[] {
         inspectionMode: r.inspectionMode ?? undefined,
         graphqlOperation: r.graphqlOperation ?? undefined,
         ws_frame: r.wsFrame ?? r.ws_frame ?? undefined,
+        requestSize: r.request_size ?? r.requestSize ?? undefined,
+        time: r.time ?? undefined,
+        statusText: r.status_text ?? undefined,
       };
     }
     if (r.type === "proxy" || r.type === "Proxy") {
@@ -278,6 +306,10 @@ function mapRecords(raws: any[]): TrafficRecord[] {
         inspectionMode: r.metadata?.inspection_mode ?? undefined,
         graphqlOperation: gqlOp,
         ws_frame: r.ws_frame ?? undefined,
+        ws_frames: r.ws_frames?.length ? r.ws_frames : undefined,
+        statusText: r.response?.status_text,
+        requestSize: r.request?.content_length,
+        time: r.time,
       };
     }
     // Pcap / Vpn raw records
@@ -301,7 +333,7 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
   selectedId: firstDesignRecordId,
   diffIds: null,
   filter: {},
-  viewMode: "tree",
+  viewMode: "list",
   treeData: buildTree(initialRecords),
   unlisten: null,
 
@@ -373,6 +405,10 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
 
   selectRecord: (id) => set({ selectedId: id }),
 
+  beginCompare: (id) => {
+    const { diffIds } = get();
+    if (!diffIds) set({ diffIds: [id, id] });
+  },
   toggleDiffSelect: (id) => {
     const { diffIds, selectedId } = get();
     if (!diffIds) {
@@ -380,6 +416,9 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
       const first = selectedId;
       if (!first || first === id) return; // need two different records
       set({ diffIds: [first, id] });
+    } else if (diffIds[0] === diffIds[1]) {
+      // Pending second pick (compare started from the detail header).
+      if (id !== diffIds[0]) set({ diffIds: [diffIds[0], id] });
     } else {
       // Already in diff mode: clicking one of the two clears diff
       if (diffIds[0] === id || diffIds[1] === id) {
@@ -399,6 +438,79 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
       patch.selectedId = selectId;
     }
     set(patch);
+  },
+
+  previewReplay: (sourceId, edited) => {
+    if (isTauri()) return null;
+    const records = get().records;
+    const source = records.find((r) => r.id === sourceId);
+    if (!source) return null;
+    const originId = source.replay?.originId ?? source.id;
+    const origin = records.find((r) => r.id === originId);
+    if (!origin) return null;
+    const siblings = origin.replies ?? [];
+    const seq = (siblings.length ? Math.max(...siblings.map((k) => k.replay?.seq ?? 0)) : 0) + 1;
+    // Prototype replay ids: 200 + origin*10 + seq, but stay in the design
+    // namespace so the detail router keeps resolving them.
+    const childId = `design-${200 + Number(originId.replace("design-", "")) * 10 + seq}`;
+    const baseMs = origin.durationMs ?? 120;
+    const ms = Math.max(40, Math.round(baseMs * (0.6 + Math.random() * 0.9)));
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    const method = edited?.method?.trim() || origin.method;
+    const child: TrafficRecord = {
+      ...origin,
+      id: childId,
+      method,
+      statusCode: 200,
+      statusText: "OK",
+      durationMs: ms,
+      time,
+      replies: undefined,
+      replay: { originId, seq, deltaMs: ms - (origin.durationMs ?? 0) },
+    };
+    const updatedParents = records.map((r) =>
+      r.id === originId ? { ...r, replies: [...(r.replies ?? []), child] } : r,
+    );
+    if (!records.some((r) => r.id === childId)) updatedParents.push(child);
+    registerDesignReplay(childId, {
+      status: 200,
+      statusText: "OK",
+      ms,
+      size: origin.responseSize ?? 0,
+      timing: {
+        dns: 0,
+        tcp: 0,
+        tls: 0,
+        ttfb: 96 + Math.round(Math.random() * 80),
+        dl: 30 + Math.round(Math.random() * 40),
+      },
+      method,
+      originId: Number(originId.replace("design-", "")),
+      ...(edited?.headers && typeof edited.headers === "object"
+        ? {
+            reqHeaders: Object.fromEntries(
+              Object.entries(
+                edited.headers as Record<string, string[] | string>,
+              ).map(([key, value]) => [
+                key,
+                Array.isArray(value) ? value.join(", ") : String(value),
+              ]),
+            ),
+          }
+        : {}),
+      ...(edited?.body !== undefined ? { reqBody: edited.body } : {}),
+    });
+    const filteredRecords = filterRecords(updatedParents, get().filter);
+    set({
+      records: updatedParents,
+      filteredRecords,
+      treeData: buildTree(filteredRecords),
+      selectedId: childId,
+      diffIds: null,
+    });
+    return childId;
   },
 
   setFilter: (filter) => {

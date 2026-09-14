@@ -11,11 +11,15 @@
     import WsTab from "$lib/components/proxy/tabs/WsTab.svelte";
     import GraphQLTab from "$lib/components/proxy/tabs/GraphQLTab.svelte";
     import DiffPanel from "$lib/components/proxy/DiffPanel.svelte";
+    import ReplayThreadBar from "$lib/components/proxy/ReplayThreadBar.svelte";
+
+    let { onback }: { onback?: () => void } = $props();
 
     let records = $state(trafficStore.getState().records);
     let selectedId = $state(trafficStore.getState().selectedId);
     let diffIds = $state(trafficStore.getState().diffIds);
     const unsub = trafficStore.subscribe((s) => {
+        if (s.selectedId !== selectedId) active = 0;
         records = s.records;
         selectedId = s.selectedId;
         diffIds = s.diffIds;
@@ -36,28 +40,29 @@
         "wb.tab.notes",
     ];
     let active = $state(0);
+
+    const fillTabs = new Set([1, 2]);
 </script>
 
 <section class="detail">
+  <div class="detail-mount">
     {#if diffIds}
-        <div class="tab-body"><DiffPanel /></div>
+        <DiffPanel />
     {:else if record}
-        <RecordHeader />
+        <ReplayThreadBar />
+        <RecordHeader {onback} />
         {#if isWs}
             <div class="tabbar">
                 <button class="tab active">WebSocket</button>
             </div>
-            <div class="tab-body">
-                <WsTab
-                    ws_frame={record.ws_frame ?? record.ws_frames?.[0]}
-                    ws_frames={record.ws_frames}
-                />
+            <div class="tab-body fill">
+                <WsTab />
             </div>
         {:else if isGql}
             <div class="tabbar">
-                <button class="tab active">GraphQL</button>
+                <button class="tab active">GraphQL<span class="ctx-dot"></span></button>
             </div>
-            <div class="tab-body"><GraphQLTab /></div>
+            <div class="tab-body fill"><GraphQLTab /></div>
         {:else}
             <div class="tabbar" role="tablist">
                 {#each httpTabs as tab, i (tab)}
@@ -72,7 +77,7 @@
                     </button>
                 {/each}
             </div>
-            <div class="tab-body" role="tabpanel">
+            <div class="tab-body" class:fill={fillTabs.has(active)} role="tabpanel">
                 {#if active === 0}
                     <OverviewTab />
                 {:else if active === 1}
@@ -96,4 +101,5 @@
             <span class="hint">{i18n.t("wb.emptyHint")}</span>
         </div>
     {/if}
+  </div>
 </section>

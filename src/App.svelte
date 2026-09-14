@@ -18,7 +18,6 @@
     import ScriptsRoute from "$lib/components/workbench/ScriptsRoute.svelte";
     import DevicesRoute from "$lib/components/workbench/DevicesRoute.svelte";
     import PcapRoute from "$lib/components/workbench/PcapRoute.svelte";
-    import DeviceConnectionDialog from "$lib/components/DeviceConnectionDialog.svelte";
     import SettingsRoute from "$lib/components/workbench/SettingsRoute.svelte";
     import BreakpointDialog from "$lib/components/BreakpointDialog.svelte";
     import AndroidTunnelDemo from "$lib/components/mobile/AndroidTunnelDemo.svelte";
@@ -29,7 +28,6 @@
     import { startupMark, startupNow } from "$lib/utils/startupPerf";
 
     const isAndroid = /Android/i.test(navigator.userAgent);
-    let showDevices = $state(false);
     let mode = $state<"proxy" | "pcap">("proxy");
     startupMark("app_module_evaluated");
 
@@ -127,7 +125,7 @@
             <NavRail />
             <div class="route-host">
                 {#if router.route === "proxy"}
-                    <WorkbenchRoute ondevices={() => (showDevices = true)} />
+                    <WorkbenchRoute />
                 {:else if router.route === "pcap"}
                     <PcapRoute />
                 {:else if router.route === "settings"}
@@ -147,9 +145,6 @@
             <AppStatusBar />
         {/if}
 
-        {#if showDevices}
-            <DeviceConnectionDialog onclose={() => (showDevices = false)} />
-        {/if}
         <BreakpointDialog />
         <ConfirmDialog />
         <ToastHost />

@@ -40,10 +40,12 @@ export interface DesignSession {
     time: string;
     source: string;
     kind: DesignKind;
-    reqHeaders: Record<string, string>;
-    respHeaders: Record<string, string>;
+    reqHeaders?: Record<string, string>;
+    respHeaders?: Record<string, string>;
     reqBody?: unknown;
     respBody?: unknown;
+    /** Non-text media descriptor (e.g. an image rendered from a file). */
+    respMedia?: { type: string; url: string; mime: string; dims?: string };
     /** GraphQL introspection. */
     gqlType?: string;
     gqlName?: string;
@@ -55,8 +57,12 @@ export interface DesignSession {
     appId?: string;
     /** Response body is a large/spilled payload; `respBody` holds the preview. */
     spilled?: boolean;
-    /** Waterfall phase timings in ms. */
-    timing: { dns: number; tcp: number; tls: number; ttfb: number; dl: number };
+    /** Full payload behind the file bar "load full" action (spilled bodies). */
+    respFull?: unknown;
+    /** Captured temp-file descriptor shown in the body file bar. */
+    bodyFile?: { name: string; path: string; mime: string };
+    /** Waterfall phase timings in ms (absent for long-lived WS streams). */
+    timing?: { dns: number; tcp: number; tls: number; ttfb: number; dl: number };
 }
 
 const githubRelease = {
@@ -68,40 +74,7 @@ const githubRelease = {
     assets: [{ name: "tauri-cli-x86_64-apple-darwin.tar.gz", size: 9182040, download_count: 18402 }],
 };
 
-const PRODUCT_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="720" viewBox="0 0 720 720">' +
-    '<rect width="720" height="720" rx="40" fill="#eef1f5"/>' +
-    '<ellipse cx="360" cy="470" rx="210" ry="46" fill="#d7dce3"/>' +
-    '<rect x="232" y="180" width="256" height="300" rx="128" fill="#ffffff" stroke="#c7cdd6"/>' +
-    '<rect x="262" y="220" width="196" height="150" rx="74" fill="#dbe5f4"/>' +
-    '<circle cx="360" cy="430" r="10" fill="#9aa6b5"/></svg>';
-
-const PRODUCT_HTML =
-    '<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n' +
-    "  <title>Earbuds Pro — Shop</title>\n" +
-    '  <meta name="description" content="Active-noise-cancelling earbuds with 36h battery.">\n' +
-    '  <link rel="stylesheet" href="/static/app.css">\n</head>\n<body>\n' +
-    '  <header class="nav"><a class="brand" href="/">Acoustica</a>' +
-    '<nav><a href="/products">Products</a><a href="/support">Support</a></nav></header>\n' +
-    '  <main class="product">\n' +
-    '    <img src="/assets/earbuds-pro-hero.svg" alt="Earbuds Pro charging case" width="720" height="720">\n' +
-    '    <section class="buy">\n      <p class="eyebrow">New · 2nd generation</p>\n' +
-    "      <h1>Earbuds Pro</h1>\n" +
-    '      <p class="lead">Active noise cancelling, spatial audio, 36 hours of listening.</p>\n' +
-    '      <p class="price">$199.00</p>\n      <button class="cta" type="button">Add to bag</button>\n' +
-    "      <ul class=\"specs\">\n        <li>Adaptive ANC with transparency mode</li>\n" +
-    "        <li>IPX5 sweat and water resistance</li>\n" +
-    "        <li>USB-C and Qi wireless charging</li>\n      </ul>\n" +
-    "    </section>\n  </main>\n" +
-    '  <footer><span>© 2026 Acoustica</span></footer>\n</body>\n</html>';
-
-const STORE_CSS =
-    "/* Acoustica storefront · app.css */\n:root {\n  --ink: #14161a;\n  --paper: #ffffff;\n" +
-    "  --accent: #2f6feb;\n  --radius: 12px;\n}\n\n* { box-sizing: border-box; }\n\n" +
-    "body {\n  margin: 0;\n  color: var(--ink);\n  background: var(--paper);\n" +
-    '  font-family: "Inter", system-ui, sans-serif;\n  line-height: 1.5;\n}\n\n' +
-    ".nav {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n" +
-    "  padding: 18px 40px;\n  border-bottom: 1px solid #e8eaee;\n}\n";
+import { PRODUCT_HTML, STORE_CSS } from "./assets";
 
 export const DESIGN_SESSIONS: DesignSession[] = [
     {
@@ -109,6 +82,7 @@ export const DESIGN_SESSIONS: DesignSession[] = [
         status: 200, statusText: "OK", proto: "HTTP/2", tls: "TLS 1.3", cipher: "TLS_AES_128_GCM_SHA256",
         server: "140.82.112.6:443", size: 14280, reqSize: 0, ms: 312, time: "14:08:41",
         source: "本机代理", kind: "http", appId: "com.github.desktop",
+        bodyFile: { name: "releases-latest.json", path: "~/Library/Caches/Qianlier/bodies/r01-releases.json", mime: "application/json" },
         reqHeaders: {
             authorization: "Bearer ghp_••••••••2f9c", accept: "application/vnd.github+json",
             "user-agent": "Qianlier/1.0", "accept-encoding": "gzip, br",
@@ -128,11 +102,6 @@ export const DESIGN_SESSIONS: DesignSession[] = [
         gqlType: "query", gqlName: "IssueTimeline",
         gqlQuery: "query IssueTimeline($id: String!) {\n  issue(id: $id) {\n    id\n    identifier\n    title\n    comments { nodes { id body user { name } } }\n  }\n}",
         gqlVars: { id: "QL-1842" },
-        reqHeaders: {
-            authorization: "Bearer lin_api_••••", "content-type": "application/json",
-            "user-agent": "Qianlier/1.0",
-        },
-        respHeaders: { "content-type": "application/json", "cache-control": "no-store" },
         respBody: {
             data: { issue: { id: "QL-1842", identifier: "QL-1842", title: "Diff 视图增加响应体对比",
                 comments: { nodes: [{ id: "c1", body: "先做 header 与状态码对比", user: { name: "Yao" } }] } } },
@@ -144,8 +113,6 @@ export const DESIGN_SESSIONS: DesignSession[] = [
         status: 0, statusText: "101 Switching Protocols", proto: "HTTP/1.1", tls: "TLS 1.3",
         cipher: "TLS_AES_256_GCM_SHA384", server: "104.18.24.119:443", size: 8624, reqSize: 320,
         ms: 0, time: "14:08:31", source: "设备 · Pixel 8", kind: "ws", appId: "app.pixel8/com.coolkoi.demo",
-        reqHeaders: { "upgrade": "websocket", "sec-websocket-version": "13" },
-        respHeaders: { "connection": "upgrade" },
         frames: [
             { dir: "up", op: "text", time: "14:08:31", len: 74, payload: '{"op":"subscribe","channel":"orders","symbol":"btcusdt"}' },
             { dir: "down", op: "text", time: "14:08:32", len: 48, payload: '{"event":"subscribed","channel":"orders"}' },
@@ -155,19 +122,19 @@ export const DESIGN_SESSIONS: DesignSession[] = [
             { dir: "up", op: "ping", time: "14:09:01", len: 4, payload: "ping" },
             { dir: "down", op: "pong", time: "14:09:01", len: 4, payload: "pong" },
         ],
-        timing: { dns: 14, tcp: 22, tls: 34, ttfb: 0, dl: 0 },
     },
     {
         id: 4, method: "GET", host: "cdn.jsdelivr.net", path: "/npm/@tauri-apps/api@2.8.4/dist/index.min.js",
         status: 200, statusText: "OK", proto: "HTTP/2", tls: "TLS 1.3", cipher: "TLS_AES_128_GCM_SHA256",
         server: "104.16.85.20:443", size: 48210, reqSize: 0, ms: 84, time: "14:08:38",
         source: "本机代理", kind: "http", appId: "com.github.desktop", spilled: true,
+        bodyFile: { name: "index.min.js", path: "~/Library/Caches/Qianlier/bodies/r04-index.min.js", mime: "application/javascript" },
         reqHeaders: { "accept-encoding": "gzip, br", referer: "https://tauri.app/" },
         respHeaders: {
             "content-type": "application/javascript; charset=utf-8",
             "cache-control": "public, max-age=30672000, immutable", "cf-cache-status": "HIT", age: "18422",
         },
-        respBody: "/*! @tauri-apps/api v2.8.4 | MIT | Copyright 2024 Tauri Programme */\nvar _e0=()=>{const t=globalThis.__TAURI__;return t&&t.core?t.core.invoke(\"plugin:api|cmd0\",{a:0}):Promise.reject(new Error(\"__TAURI_INTERNALS__ not found\"))};\n/* … full payload spilled to cache file (48.2 KB) */",
+        respBody: null,
         timing: { dns: 12, tcp: 22, tls: 30, ttfb: 14, dl: 6 },
     },
     {
@@ -175,10 +142,11 @@ export const DESIGN_SESSIONS: DesignSession[] = [
         status: 200, statusText: "OK", proto: "HTTP/2", tls: "TLS 1.3", cipher: "TLS_AES_128_GCM_SHA256",
         server: "104.18.7.192:443", size: 6210, reqSize: 1240, ms: 2486, time: "14:08:22",
         source: "本机代理", kind: "http", appId: "company.terminus", spilled: true,
+        bodyFile: { name: "v1-responses.sse", path: "~/Library/Caches/Qianlier/bodies/r05-responses.sse", mime: "text/event-stream" },
         reqHeaders: { authorization: "Bearer sk-••••••••", "content-type": "application/json" },
         reqBody: { model: "gpt-oss", stream: true, input: "把这几个 HAR 会话按域名分组", tools: [{ type: "function" }] },
         respHeaders: { "content-type": "text/event-stream", "openai-version": "2024-12-12", "x-request-id": "req_9f2a…" },
-        respBody: 'data: {"type":"response.output_text.delta","delta":"按"}\n\ndata: {"type":"response.output_text.delta","delta":"域名"}\n\ndata: {"type":"response.output_text.delta","delta":"分组"}\n\ndata: {"type":"response.completed"}\n\ndata: [DONE]\n',
+        respBody: null,
         timing: { dns: 0, tcp: 0, tls: 16, ttfb: 612, dl: 1858 },
     },
     {
@@ -188,6 +156,7 @@ export const DESIGN_SESSIONS: DesignSession[] = [
         source: "本机代理", kind: "http", appId: "com.github.desktop",
         reqHeaders: { "if-none-match": 'W/"8b1c…"' },
         respHeaders: { etag: 'W/"8b1c…"', "x-ratelimit-remaining": "4,940", "x-cache": "MISS from varnish" },
+        respBody: null,
         timing: { dns: 8, tcp: 24, tls: 34, ttfb: 72, dl: 4 },
     },
     {
@@ -204,7 +173,7 @@ export const DESIGN_SESSIONS: DesignSession[] = [
         id: 8, method: "GET", host: "developer.apple.com", path: "/fonts/fonts.css",
         status: 404, statusText: "Not Found", proto: "HTTP/2", tls: "TLS 1.3", cipher: "TLS_AES_256_GCM_SHA384",
         server: "17.253.144.10:443", size: 312, reqSize: 0, ms: 196, time: "14:07:41",
-        source: "设备 · Pixel 8", kind: "http", appId: "app.pixel8/com.coolkoi.demo",
+        source: "设备 · iPhone 15 Pro", kind: "http", appId: "app.iphone15pro/cn.com.thingapp",
         reqHeaders: { "user-agent": "okhttp/4.12.0" },
         respHeaders: { "content-type": "text/html", "cf-cache-status": "DYNAMIC" },
         respBody: { errors: [{ status: "404", code: "RESOURCE_NOT_FOUND", title: "fonts.css 不存在" }] },
@@ -215,9 +184,10 @@ export const DESIGN_SESSIONS: DesignSession[] = [
         status: 200, statusText: "OK", proto: "HTTP/2", tls: "TLS 1.3", cipher: "TLS_AES_128_GCM_SHA256",
         server: "104.18.22.83:443", size: 18294, reqSize: 310, ms: 914, time: "14:07:20",
         source: "本机代理", kind: "http", appId: "company.terminus", spilled: true,
+        bodyFile: { name: "pricing.txt", path: "~/Library/Caches/Qianlier/bodies/r09-pricing.txt", mime: "text/plain" },
         reqHeaders: { "x-with-generated-alt": "true", accept: "text/plain" },
         respHeaders: { "content-type": "text/plain; charset=utf-8", "x-final-url": "https://example.com/pricing" },
-        respBody: "Title: Pricing — Example\n\nThe only plan you need.\nFree for solo, $4 per seat after that.\n\n## Section 1\nEverything you need to ship a product — analytics, billing, and a status page.\n/* … full payload spilled to cache file (17.9 KB) */",
+        respBody: null,
         timing: { dns: 14, tcp: 26, tls: 38, ttfb: 482, dl: 354 },
     },
     {
@@ -268,6 +238,7 @@ export const DESIGN_SESSIONS: DesignSession[] = [
         source: "本机代理", kind: "http", appId: "com.google.Chrome",
         reqHeaders: { accept: "application/json" },
         respHeaders: { location: "https://en.wikipedia.org/api/rest_v1/page/summary/Quic", "cache-control": "max-age=86400" },
+        respBody: null,
         timing: { dns: 40, tcp: 30, tls: 18, ttfb: 6, dl: 2 },
     },
     {
@@ -277,7 +248,7 @@ export const DESIGN_SESSIONS: DesignSession[] = [
         source: "本机代理", kind: "http", appId: "company.terminus",
         reqHeaders: { accept: "image/avif,image/webp,image/svg+xml,image/*,*/*;q=0.8", referer: "https://shop.example/products/earbuds-pro" },
         respHeaders: { "content-type": "image/svg+xml", "cache-control": "public, max-age=31536000, immutable", "content-length": "8420" },
-        respBody: PRODUCT_SVG,
+        respMedia: { type: "image", url: "assets/sample-product.svg", mime: "image/svg+xml", dims: "720 × 720" },
         timing: { dns: 10, tcp: 18, tls: 24, ttfb: 8, dl: 4 },
     },
     {
@@ -301,3 +272,85 @@ export const DESIGN_SESSIONS: DesignSession[] = [
         timing: { dns: 0, tcp: 0, tls: 0, ttfb: 40, dl: 18 },
     },
 ];
+
+
+// ─── Spilled full payloads (prototype FILES registry) ──────────────────
+// The sessions above carry only the inline preview; these deterministic
+// full bodies back the file-bar "load full" action in browser preview.
+function repeat(n: number, fn: (i: number) => string): string {
+    let out = "";
+    for (let i = 0; i < n; i += 1) out += fn(i);
+    return out;
+}
+
+const RELEASE_ASSETS = [
+    { name: "tauri-cli-x86_64-apple-darwin.tar.gz", size: 9182040, download_count: 18402 },
+    { name: "tauri-cli-aarch64-apple-darwin.tar.gz", size: 8741120, download_count: 21984 },
+    { name: "tauri-cli-x86_64-pc-windows-msvc.zip", size: 9620411, download_count: 31077 },
+    { name: "tauri-cli-aarch64-unknown-linux-gnu.deb", size: 8102330, download_count: 7241 },
+];
+
+const FULL_GITHUB_RELEASE = (() => {
+    const body = repeat(
+        64,
+        (i) =>
+            `## ${["Updating", "Features", "Bug Fixes", "Notes"][i % 4]}\n- Change ${i + 1}: harden the bundler, update Cargo dependencies, and document migration for downstream plugins.\n`,
+    );
+    // Verbatim quirk of the delivered prototype generator: its 44 generated
+    // assets were concatenated as text onto the array (`assets.concat(
+    // repeat(...))`), collapsing into one "[object Object]…" element. The
+    // corpus is the design baseline, so the quirk is reproduced byte-for-byte.
+    const generatedTail = repeat(44, () => "[object Object]");
+    return {
+        ...githubRelease,
+        url: "https://api.github.com/repos/tauri-apps/tauri/releases/31204118",
+        html_url: "https://github.com/tauri-apps/tauri/releases/tag/tauri-cli-v2.8.4",
+        author: { login: "amrbashir", id: 8613222, type: "User", site_admin: false },
+        target_commitish: "dev",
+        body,
+        assets: [...RELEASE_ASSETS, generatedTail],
+    };
+})();
+
+const FULL_TAURI_JS =
+    "/*! @tauri-apps/api v2.8.4 | MIT | Copyright 2024 Tauri Programme within The Commons Conservancy */\n" +
+    repeat(
+        240,
+        (i) =>
+            `var _e${i}=()=>{const t=globalThis.__TAURI__;return t&&t.core?t.core.invoke("plugin:api|cmd${i % 12}",{a:i}):Promise.reject(new Error("__TAURI_INTERNALS__ not found"))};\n`,
+    );
+
+const SSE_WORDS = ["按", "域名", "分组", "，", "GitHub", " 的", "会话", "合并", "到", " api.github.com", "，", "CDN", "静态", "资源", "归到", " cdn", "。"];
+const FULL_OPENAI_SSE =
+    'data: {"type":"response.output_text.delta","delta":"按"}\n\n' +
+    'data: {"type":"response.output_text.delta","delta":"域名"}\n\n' +
+    repeat(
+        120,
+        (i) =>
+            `data: {"type":"response.output_text.delta","delta":"${SSE_WORDS[i % SSE_WORDS.length]}"}\n\n`,
+    ) +
+    'data: {"type":"response.completed"}\n\ndata: [DONE]\n';
+
+const FULL_PRICING_TEXT =
+    "Title: Pricing — Example\n\nThe only plan you need.\nFree for solo, $4 per seat after that.\n\n" +
+    repeat(
+        90,
+        (i) =>
+            `## Section ${i + 1}\nEverything you need to ship a product — analytics, billing, and a status page. Feature line ${i + 1} describes a concrete capability without marketing filler.\n\n`,
+    );
+
+export const DESIGN_FULL_BODIES: Record<number, unknown> = {
+    1: FULL_GITHUB_RELEASE,
+    4: FULL_TAURI_JS,
+    5: FULL_OPENAI_SSE,
+    9: FULL_PRICING_TEXT,
+};
+
+// Spilled-session inline previews (prototype FILES[key].preview): the
+// response body is backed by a captured file, so the list/detail shows only
+// the head until "load full" expands the generator output.
+export const DESIGN_SPILL_PREVIEWS: Record<number, string> = {
+    4: "/*! @tauri-apps/api v2.8.4 | MIT | Copyright 2024 Tauri Programme within The Commons Conservancy */\n",
+    5: 'data: {"type":"response.output_text.delta","delta":"按"}\n\ndata: {"type":"response.output_text.delta","delta":"域名"}\n\n',
+    9: "Title: Pricing — Example\n\nThe only plan you need.\nFree for solo, $4 per seat after that.",
+};

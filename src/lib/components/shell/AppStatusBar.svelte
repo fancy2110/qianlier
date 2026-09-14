@@ -20,20 +20,27 @@
     let statusText = $state("");
     let dropped = $state(0);
     let down = $state(0);
+    let up = $state(0);
+    let tunnelPresent = $state(false);
     let activeRuleCount = $state(0);
 
     function refresh(): void {
         const s = serviceStore.getState();
         const t = trafficStore.getState();
-        recordCount = t.records.length;
+        const visible = t.records.filter((r) => !r.replay);
+        recordCount = visible.length;
         running = s.isRunning;
         statusText = s.status || "";
         dropped = s.droppedCount;
         let downloadBytes = 0;
-        for (const r of t.records) {
+        let uploadBytes = 0;
+        for (const r of visible) {
             downloadBytes += r.responseSize ?? 0;
+            uploadBytes += r.requestSize ?? 0;
         }
         down = downloadBytes;
+        up = uploadBytes;
+        tunnelPresent = visible.some((r) => r.sourceType === "tunnel");
         const settings = settingsStore.getState().settings;
         // Rewrite-chain count excludes breakpoint rules (shown on their own
         // page): map + rewrite + dns + preview throttle. Prototype shows 5.
@@ -137,11 +144,12 @@
         <span class="sb-sep" aria-hidden="true"></span>
         <span>{i18n.t("status.requests", { n: recordCount })}</span>
         <span class="sb-sep" aria-hidden="true"></span>
-        <span>{i18n.t("status.sourceLocal")}</span>
+        <span>{tunnelPresent ? i18n.t("wb.srcTunnel") : i18n.t("status.sourceLocal")}</span>
         <div class="sb-right">
             {#if dropped > 0}
                 <span class="sb-warn" role="status">Dropped: {dropped}</span>
             {/if}
+            <span>↑ {formatBytes(up)}</span>
             <span>↓ {downStr}</span>
         </div>
     {/if}

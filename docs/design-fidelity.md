@@ -102,6 +102,16 @@ per-page dictionaries are the source for keys and copy.
 5. The status bar is route-aware: read each prototype footer's exact groups and
    separators and reuse the shared `.sb-group`/`.sb-sep`/`.sb-right` classes;
    only trailing groups use `.sb-right` (`margin-left:auto`).
+6. Match the prototype's element nesting, not just its CSS. The workbench
+   detail column renders into an unstyled block wrapper (the app keeps the
+   class `.detail-mount`); because that wrapper breaks the flex stretch chain,
+   every pane keeps its *natural* content height (the HTML sandbox iframe stays
+   at its 150px intrinsic height, the image viewer and WS frames size to
+   content) rather than filling the column. Preserve that wrapper and its
+   block flow; the wrapper owns vertical scrolling, which is the desktop-shell
+   equivalent of the prototype's page-level scroll. Do not "fix" short panes by
+   re-introducing a flex fill. Verify heights with DOM measurement, not only
+   screenshots, when a pane looks unexpectedly short.
 
 ## 7. Verification gates
 

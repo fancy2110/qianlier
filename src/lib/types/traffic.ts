@@ -34,9 +34,12 @@ export interface TrafficRecord {
   url?: string;
   host?: string;
   statusCode?: number;
+  statusText?: string;
   tlsEnabled?: boolean;
   durationMs?: number;
   responseSize?: number;
+  /** Request payload size in bytes (status-bar up counter / diff view). */
+  requestSize?: number;
   raw?: RawTraffic;
   title: string;
   protocol: string;
@@ -52,6 +55,18 @@ export interface TrafficRecord {
   ws_frame?: WsFramePayload;
   /** Connection-level ordered frame stream for an aggregated WebSocket session */
   ws_frames?: WsFramePayload[];
+  /** Capture time label ("HH:MM:SS") when the backend provides one. */
+  time?: string;
+  /** Negotiated TLS version label for the detail header ("TLS 1.3"). */
+  tlsVersion?: string;
+  /** Owning application id (bundle/package) for capture-scope attribution. */
+  appId?: string;
+  /** Short application label shown in the session row meta line. */
+  appLabel?: string;
+  /** Set for a replay child record aggregated under its origin session. */
+  replay?: { originId: string; seq: number; deltaMs: number };
+  /** Same-URL replay children attached to the origin session record. */
+  replies?: TrafficRecord[];
 }
 
 export interface WsFramePayload {
@@ -61,8 +76,12 @@ export interface WsFramePayload {
   is_masked: boolean;
   from_client: boolean;
   payload_bytes: number[];
+  /** Declared on-wire length from the design corpus (may exceed preview). */
+  declared_len?: number;
   payload_preview: string;
   sequence: number;
+  /** Capture time label when known (design corpus; backend may omit). */
+  time?: string;
 }
 
 export interface TreeOpGroup {
@@ -140,6 +159,13 @@ export interface RequestRecord {
   content_length: number | null;
 }
 
+export interface BodyFileRef {
+  name: string;
+  path: string;
+  mime: string;
+  size: number;
+}
+
 export interface ResponseRecord {
   status_code: number;
   status_text: string;
@@ -149,6 +175,8 @@ export interface ResponseRecord {
   content_length: number | null;
   /** True when the body exceeded the buffering cap and was not captured. */
   body_omitted?: boolean;
+  /** Captured temp file backing a large/spilled body, when available. */
+  file?: BodyFileRef;
 }
 
 export interface TimingRecord {
@@ -171,6 +199,8 @@ export interface MetadataRecord {
   tls_version: string | null;
   cipher_suite: string | null;
   http_version: string;
+  /** ALPN protocol negotiated for the connection ("h2" / "http/1.1"). */
+  alpn?: string | null;
   tags: string[];
   notes: string | null;
   device_id: string | null;

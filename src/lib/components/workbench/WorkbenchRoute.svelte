@@ -5,8 +5,6 @@
     import DetailPane from "./DetailPane.svelte";
     import { trafficStore } from "$lib/stores/trafficStore";
 
-    let { ondevices }: { ondevices: () => void } = $props();
-
     const MIN = 240;
     const MAX = 480;
     const STORAGE_KEY = "qianlier-sidebar-width";
@@ -50,7 +48,7 @@
 </script>
 
 <div class="workbench">
-    <CaptureToolbar {ondevices} />
+    <CaptureToolbar />
     <div
         class="workspace"
         class:detail-open={detailOpenMobile}
@@ -69,7 +67,7 @@
                 if (e.key === "ArrowRight") sessionsWidth = Math.min(MAX, sessionsWidth + 12);
             }}
         ></button>
-        <DetailPane />
+        <DetailPane onback={() => (detailOpenMobile = false)} />
     </div>
 </div>
 

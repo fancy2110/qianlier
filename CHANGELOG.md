@@ -7,6 +7,48 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Added
 
+- **Capture device and scope pickers**: the workbench toolbar now has the
+  prototype's device selector and capture-scope selector (`DevicePicker`,
+  `ScopePicker`, backed by the new `captureScope` runes store). The scope
+  popover lists the 7-app catalog and 3 devices, supports per-app/per-device
+  toggles, group select-all and quick filters; the session list re-filters by
+  the selected app scope, and offline emulator devices are shown disabled.
+  In Tauri the device list refreshes from the real tunnel gateway.
+- **Replay request editor**: the replay dialog now offers the prototype's
+  form/JSON header editing modes (key-value rows with add/delete, live JSON
+  validation), method/URL/body fields and a sensitive-header option, shared by
+  the browser and Tauri paths.
+- **Finder reveal**: large captured bodies add a "Reveal in Finder" action
+  (`revealItemInDir`) alongside the existing save-as action.
+- **TLS version and record timestamps**: the detail meta line shows the real
+  negotiated TLS version, and design records carry per-record capture time
+  used for ordering.
+
+### Changed
+
+- **Detail pane mirrors the prototype block-flow layout**: a `.detail-mount`
+  wrapper reproduces the prototype's unstyled mount, so every pane keeps its
+  natural height (HTML sandbox iframe stays 150px, image viewer and WS frames
+  size to content) instead of being stretched; the wrapper owns vertical
+  scrolling so long content stays reachable in the desktop shell.
+- **Design corpus aligned byte-for-byte**: the 17 sessions, four full bodies
+  (9.3 KB JSON, 37.8 KB JS, 7.3 KB SSE, 15 KB text), store SVG/CSS assets and
+  spilled-body previews now match the delivered prototype exactly, including
+  the GitHub release `[object Object]` quirk and the copyright wording.
+
+### Fixed
+
+- **Spilled SSE/JS/text previews were blank**: sessions with a null response
+  body were not falling back to the captured preview head, so the unloaded
+  viewer showed only a dash. The projection now resolves null bodies to the
+  spilled preview and renders the truncated hint.
+- **HTML sandbox preview lost the hero image**: media-only sessions no longer
+  inline a response body, so the asset lookup returned null; it now resolves to
+  the captured store SVG.
+
+
+### Added
+
 - **Both-phase breakpoints**: a breakpoint rule can now match both the request
   and the response phase (`phase: "both"`), mirroring the design's three-way
   stage control. `BreakpointPhase::Both` is wired through the proxy matcher,

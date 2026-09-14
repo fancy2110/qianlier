@@ -264,12 +264,15 @@ includesAll("settings css", settingsCss, [
 includesAll("settings route", read("src/lib/components/workbench/SettingsRoute.svelte"), [
     'i18n.setLang',
     "theme.setTheme",
-    "get_system_proxy_status",
+    "systemProxy",
     "toggleSystemProxy",
     "copy_cert_to_downloads",
     "ssl_proxying_enabled",
     "getVersion",
 ]);
+check("system proxy commands live in the shared store",
+    read("src/lib/stores/systemProxy.svelte.ts").includes("get_system_proxy_status") &&
+    read("src/lib/stores/systemProxy.svelte.ts").includes("enable_system_proxy"));
 check("capture toolbar derives endpoint from settings port",
     read("src/lib/components/workbench/CaptureToolbar.svelte").includes("http_port"));
 for (const [n, css] of [

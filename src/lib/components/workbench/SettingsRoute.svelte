@@ -6,39 +6,27 @@
     import { themeStore as theme } from "$lib/stores/theme.svelte";
     import { settingsStore } from "$lib/stores/settingsStore";
     import { toast } from "$lib/stores/toast.svelte";
-    import type { DaoSettings, SystemProxyStatus } from "$lib/types/settings";
+    import type { DaoSettings } from "$lib/types/settings";
+    import { systemProxy } from "$lib/stores/systemProxy.svelte";
 
     let settings = $state<DaoSettings>(settingsStore.getState().settings);
     const unsub = settingsStore.subscribe((s) => (settings = s.settings));
 
-    let sysStatus = $state<SystemProxyStatus | null>(null);
-    let sysService = $state("Wi-Fi");
-
-    onMount(async () => {
-        if (!isTauri()) return;
-        try {
-            sysStatus = await invoke<SystemProxyStatus>("get_system_proxy_status");
-            sysService =
-                sysStatus.managed?.service ?? sysStatus.services[0] ?? "Wi-Fi";
-        } catch {
-            sysStatus = null;
-        }
-    });
 
     const patch = (p: Partial<DaoSettings>) =>
         settingsStore.getState().updateSettings(p);
 
-    const sysManaged = $derived(!!sysStatus?.managed);
+    const sysManaged = $derived(systemProxy.managed);
 
     async function toggleSystemProxy() {
-        if (!isTauri()) return;
+        const next = !sysManaged;
         try {
-            if (sysManaged) {
-                await invoke("disable_system_proxy", { service: sysService });
-            } else {
-                await invoke("enable_system_proxy", { service: sysService });
-            }
-            sysStatus = await invoke<SystemProxyStatus>("get_system_proxy_status");
+            await systemProxy.setManaged(next);
+            toast(
+                next
+                    ? i18n.t("sysproxy.toastOn", { endpoint: systemProxy.endpoint })
+                    : i18n.t("sysproxy.toastOff"),
+            );
         } catch (cause) {
             toast(String(cause));
         }
@@ -196,6 +184,7 @@
                                 <input
                                     type="checkbox"
                                     checked={sysManaged}
+                                    disabled={systemProxy.busy}
                                     onchange={toggleSystemProxy}
                                 />
                                 <span class="track"></span>
@@ -266,7 +255,7 @@
                                     <span
                                         style="width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:6px"
                                     ></span>
-                                    {sysStatus ? "~/.qianlier/ca/root-ca.pem" : "root-ca.pem"}
+                                    "~/.qianlier/ca/root-ca.pem"
                                 </span>
                             </div>
                         </div>

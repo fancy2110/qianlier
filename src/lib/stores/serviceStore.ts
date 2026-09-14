@@ -54,8 +54,11 @@ function applyStatusPayload(payload: unknown): Partial<ServiceStore> {
 }
 
 export const serviceStore = createStore<ServiceStore>((set, get) => ({
-  isRunning: false,
-  status: "Idle",
+  // Browser/preview mode renders the design's running capture (prototype
+  // state.running = true); the Tauri build starts from Idle and tracks the
+  // real service-status events.
+  isRunning: !isTauri(),
+  status: isTauri() ? "Idle" : "Running",
   currentMode: "proxy",
   lastError: null,
   droppedCount: 0,
