@@ -17,6 +17,16 @@
         settingsStore.getState().updateSettings(p);
 
     const sysManaged = $derived(systemProxy.managed);
+    const sysStatusKey = $derived.by(() => {
+        switch (systemProxy.statusDetail) {
+            case "recovery_stale": return "sysproxy.stale";
+            case "endpoint_unreachable": return "sysproxy.unreachable";
+            case "competing_proxy":
+            case "external_conflict": return "sysproxy.conflict";
+            case "managed_ready": return "sysproxy.ready";
+            default: return null;
+        }
+    });
 
     async function toggleSystemProxy() {
         const next = !sysManaged;
@@ -191,6 +201,9 @@
                         <div>
                             <div class="set-label">{i18n.t("set.sysproxy")}</div>
                             <div class="set-desc">{i18n.t("set.sysproxyDesc")}</div>
+                            {#if sysStatusKey}
+                                <div class="set-status" class:warn={systemProxy.hasConflict || !systemProxy.endpointReady}>{i18n.t(sysStatusKey)}</div>
+                            {/if}
                         </div>
                         <div class="set-control">
                             <label class="switch">

@@ -959,6 +959,23 @@ table.data tbody tr.selected {
     margin-top: 2px;
 }
 
+.setting-row .set-status {
+    display: inline-flex;
+    margin-top: 6px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in oklch, var(--ok) 35%, transparent);
+    color: var(--ok);
+    background: color-mix(in oklch, var(--ok) 10%, transparent);
+    font-size: 11px;
+}
+
+.setting-row .set-status.warn {
+    border-color: color-mix(in oklch, var(--warn) 45%, transparent);
+    color: var(--warn);
+    background: color-mix(in oklch, var(--warn) 10%, transparent);
+}
+
 .setting-row .set-control {
     display: flex;
     align-items: center;

@@ -7,18 +7,20 @@ import os.log
 ///
 /// Frame format (network byte order for multi-byte fields):
 /// ```text
-/// [direction: u8] [timestamp_ms: i64 BE] [length: u32 BE] [payload: length bytes]
+/// [direction: u8] [timestamp_ms: i64 BE] [interface: 32 bytes]
+/// [captured_length: u32 BE] [original_length: u32 BE] [IP payload]
 /// ```
 ///
 /// `direction` is `0` for outbound and `1` for inbound (`NETrafficDirection`).
-/// The container app (Rust) listens on the shared `/tmp/qianlier-packets.sock`
-/// socket and reads length-prefixed frames.
+/// The payload is the L3 IP packet supplied by NEFilterPacketProvider, not an
+/// Ethernet frame. The container app listens on `/tmp/qianlier-packets.sock`.
 final class PacketSender: @unchecked Sendable {
     /// Fixed socket path shared with the container app. Lives in `/tmp` because
     /// the system extension runs as root and its App Group container resolves
     /// under `/var/root/…`, not the app's `~/Library/Group Containers/…`.
     private static let sharedSocketPath = "/tmp/qianlier-packets.sock"
-    private static let headerSize = 1 + 8 + 4
+    private static let headerSize = 1 + 8 + 32 + 4 + 4
+    private static let interfaceNameLength = 32
     private static let maxPacketBytes = 16 * 1024
     private static let maxQueueDepth = 16_384
 
@@ -35,6 +37,7 @@ final class PacketSender: @unchecked Sendable {
     private var queue: [Data] = []
     private var droppedCount: UInt64 = 0
 
+    // `running` and `droppedCount` are guarded by `lock`.
     private var running = false
     private var sendThread: Thread?
 
@@ -44,7 +47,12 @@ final class PacketSender: @unchecked Sendable {
 
     /// Non-blocking enqueue called from the `filterPackets` data-plane handler.
     /// Performs a single memcpy into a framed `Data` and appends to the queue.
-    func enqueue(bytes: UnsafeRawPointer, length: Int, direction: NETrafficDirection) {
+    func enqueue(
+        bytes: UnsafeRawPointer,
+        length: Int,
+        direction: NETrafficDirection,
+        interface: nw_interface_t?
+    ) {
         let capped = min(length, Self.maxPacketBytes)
 
         var frame = Data(capacity: Self.headerSize + capped)
@@ -59,8 +67,23 @@ final class PacketSender: @unchecked Sendable {
         let timestamp = Int64(Date().timeIntervalSince1970 * 1000).bigEndian
         withUnsafeBytes(of: timestamp) { frame.append(contentsOf: $0) }
 
-        let payloadLength = UInt32(capped).bigEndian
-        withUnsafeBytes(of: payloadLength) { frame.append(contentsOf: $0) }
+        let interfaceName: String
+        if let interface {
+            interfaceName = String(cString: nw_interface_get_name(interface))
+        } else {
+            interfaceName = ""
+        }
+        var nameBytes = Array(interfaceName.utf8.prefix(Self.interfaceNameLength - 1))
+        nameBytes.append(contentsOf: repeatElement(
+            UInt8(0),
+            count: Self.interfaceNameLength - nameBytes.count
+        ))
+        frame.append(contentsOf: nameBytes)
+
+        let capturedLength = UInt32(capped).bigEndian
+        withUnsafeBytes(of: capturedLength) { frame.append(contentsOf: $0) }
+        let originalLength = UInt32(length).bigEndian
+        withUnsafeBytes(of: originalLength) { frame.append(contentsOf: $0) }
 
         frame.append(bytes.assumingMemoryBound(to: UInt8.self), count: capped)
 
@@ -74,8 +97,14 @@ final class PacketSender: @unchecked Sendable {
     }
 
     func start() {
-        guard !running else { return }
+        lock.lock()
+        guard !running else {
+            lock.unlock()
+            return
+        }
         running = true
+        lock.unlock()
+
         let thread = Thread { [weak self] in self?.sendLoop() }
         thread.name = "qianlier-packet-sender"
         sendThread = thread
@@ -84,19 +113,27 @@ final class PacketSender: @unchecked Sendable {
     }
 
     func stop() {
-        running = false
-        sendThread = nil
         lock.lock()
+        running = false
+        let dropped = droppedCount
         let queued = queue.count
         queue.removeAll()
         lock.unlock()
-        log.info("Packet sender stopped (dropped \(self.droppedCount), flushed \(queued))")
+
+        sendThread = nil
+        log.info("Packet sender stopped (dropped \(dropped), flushed \(queued))")
+    }
+
+    private func isRunning() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return running
     }
 
     // MARK: - Send loop
 
     private func sendLoop() {
-        while running {
+        while isRunning() {
             let fd = Self.connect(socketPath)
             guard fd >= 0 else {
                 // Container app not listening yet — back off and retry.
@@ -104,7 +141,7 @@ final class PacketSender: @unchecked Sendable {
                 continue
             }
 
-            while running {
+            while isRunning() {
                 guard let frame = dequeue() else {
                     Thread.sleep(forTimeInterval: 0.001)
                     continue

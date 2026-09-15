@@ -23,7 +23,7 @@ BUNDLE_ID="${QIANLIER_NE_BUNDLE_ID:-com.fancy2110.qianlier.ProxyProvider}"
 TEAM_ID="${QIANLIER_NE_TEAM_ID:-A54YRR8B6N}"
 EXTENSION_NAME="QianlierPacketCapture"
 VERSION="${QIANLIER_VERSION:-0.0.1}"
-BUILD_NUMBER="${QIANLIER_BUILD_NUMBER:-1}"
+BUILD_NUMBER="${QIANLIER_BUILD_NUMBER:-2}"
 # Developer ID identity (set to full identity name or hash).
 # `security find-identity -v -p codesigning` lists available identities.
 SIGN_IDENTITY="${QIANLIER_NE_SIGN_IDENTITY:-F161004FA0D844D423DDC9B540BCBBF52EB7FAE6}"

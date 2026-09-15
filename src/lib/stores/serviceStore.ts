@@ -11,12 +11,17 @@ interface ServiceStore {
   currentMode: NetworkMode;
   lastError: string | null;
   droppedCount: number;
+  captureDevice: string;
+  captureFilter: string;
+  capturePromiscuous: boolean;
   unlisten: UnlistenFn[];
 
   start: () => Promise<void>;
-  startCapture: (device: string, filter?: string) => Promise<void>;
+  setCaptureTarget: (device: string, filter?: string, promiscuous?: boolean) => void;
+  startCapture: (device: string, filter?: string, promiscuous?: boolean) => Promise<void>;
   activateSystemCapture: () => Promise<void>;
   getSystemCaptureStatus: () => Promise<boolean>;
+  stopCapture: () => Promise<void>;
   stop: () => Promise<void>;
   setMode: (mode: NetworkMode) => Promise<void>;
   startListening: () => Promise<void>;
@@ -64,13 +69,25 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   currentMode: "proxy",
   lastError: null,
   droppedCount: 0,
+  captureDevice: "",
+  captureFilter: "",
+  capturePromiscuous: true,
   unlisten: [],
 
   start: async () => {
     try {
       const mode = get().currentMode;
       if (mode === "capture") {
-        throw new Error("Select a capture device in the Capture panel");
+        const { captureDevice, captureFilter, capturePromiscuous } = get();
+        if (!captureDevice) {
+          throw new Error("Select a capture device in the Capture panel");
+        }
+        await get().startCapture(
+          captureDevice,
+          captureFilter || undefined,
+          capturePromiscuous,
+        );
+        return;
       }
       if (mode === "vpn") {
         throw new Error("VPN is a read-only system tunnel monitor");
@@ -86,19 +103,37 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
     }
   },
 
-  startCapture: async (device, filter) => {
+  setCaptureTarget: (device, filter, promiscuous = true) => {
     set({
+      captureDevice: device,
+      captureFilter: filter ?? "",
+      capturePromiscuous: promiscuous,
+    });
+  },
+
+  startCapture: async (device, filter, promiscuous = true) => {
+    set((state) => ({
       status: "Starting",
       lastError: null,
-      isRunning: false,
+      isRunning: state.isRunning,
       droppedCount: 0,
+    }));
+    set({
+      captureDevice: device,
+      captureFilter: filter ?? "",
+      capturePromiscuous: promiscuous,
     });
     try {
-      await invoke("start_capture", { device, filter: filter || null });
+      await invoke("start_capture", {
+        device,
+        filter: filter || null,
+        promiscuous,
+      });
       set({ status: "Running", isRunning: true, lastError: null });
     } catch (e) {
       const msg = typeof e === "string" ? e : String(e);
       set({ status: "Failed", lastError: msg, isRunning: false });
+      throw e;
     }
   },
 
@@ -111,6 +146,18 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
       return await invoke<boolean>("get_system_capture_status");
     } catch {
       return false;
+    }
+  },
+
+  stopCapture: async () => {
+    set({ status: "Stopping" });
+    try {
+      await invoke("stop_capture");
+      set({ status: "Idle", isRunning: false });
+    } catch (e) {
+      const msg = typeof e === "string" ? e : String(e);
+      set({ status: "Failed", lastError: msg });
+      throw e;
     }
   },
 

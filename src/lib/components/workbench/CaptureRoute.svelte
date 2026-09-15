@@ -56,7 +56,7 @@
     let devices = $state<NetDevice[]>([]);
     let selectedDevice = $state(preview ? "en0" : "");
     let bpfFilter = $state("");
-    let activatingSystem = $state(false);
+    let promiscuous = $state(true);
     let selectedId = $state(preview ? "design-pkt-1842" : null);
     let selectedRange = $state<{ offset: number; length: number } | null>(null);
     let decMax = $state(false);
@@ -70,15 +70,33 @@
     let running = $state(serviceStore.getState().isRunning);
     let serviceStatus = $state(serviceStore.getState().status);
     let serviceError = $state(serviceStore.getState().lastError);
+    let droppedCount = $state(serviceStore.getState().droppedCount);
     let startedAt = $state<number | null>(null);
     let now = $state(Date.now());
     const unsubService = serviceStore.subscribe((s) => {
+        if (!running && s.isRunning) startedAt = Date.now();
+        if (running && !s.isRunning) startedAt = null;
         running = s.isRunning;
         serviceStatus = s.status;
         serviceError = s.lastError;
+        droppedCount = s.droppedCount;
     });
     let ticker = $state<ReturnType<typeof setInterval>>();
 
+    let liveTlsCount = $derived(
+        captureRecords.filter((r) =>
+            ["TLS", "TLSv13", "HTTPS", "QUIC"].includes(r.raw?.protocol ?? ""),
+        ).length,
+    );
+    let liveTotalBytes = $derived(
+        captureRecords.reduce((sum, record) => sum + (record.raw?.size ?? 0), 0),
+    );
+    let liveRate = $derived.by(() => {
+        now;
+        if (!startedAt) return 0;
+        const seconds = Math.max(1, Math.floor((now - startedAt) / 1000));
+        return Math.round(captureRecords.length / seconds);
+    });
     let selectedPkt = $derived(
         captureRecords.find((r) => r.id === selectedId) ?? null,
     );
@@ -101,6 +119,15 @@
             filter: bpfFilter.trim(),
             selectedNo,
         });
+    });
+
+    $effect(() => {
+        if (!isTauri() || running) return;
+        serviceStore.getState().setCaptureTarget(
+            selectedDevice,
+            selectedDevice === SYSTEM_DEVICE ? undefined : bpfFilter.trim() || undefined,
+            promiscuous,
+        );
     });
 
     onMount(async () => {
@@ -129,27 +156,24 @@
             return;
         }
         if (running) {
-            await serviceStore.getState().stop();
+            await serviceStore.getState().stopCapture();
         } else {
-            if (selectedDevice === SYSTEM_DEVICE) {
-                activatingSystem = true;
-                try {
-                    await serviceStore.getState().activateSystemCapture();
-                } catch (e) {
-                    const msg = typeof e === "string" ? e : String(e);
-                    toast(i18n.t("capture.sys.activateFailed", { msg }));
-                    activatingSystem = false;
-                    return;
-                } finally {
-                    activatingSystem = false;
-                }
+            // `start_capture` performs the NEFilterManager activation itself;
+            // no separate pre-flight IPC is required and avoids a 60-second wait
+            // when the filter is already active but this process has not loaded it.
+            try {
+                await serviceStore
+                    .getState()
+                    .startCapture(
+                        selectedDevice,
+                        selectedDevice === SYSTEM_DEVICE ? undefined : bpfFilter || undefined,
+                        promiscuous,
+                    );
+                devices = await invoke<NetDevice[]>("list_devices");
+            } catch (e) {
+                const msg = typeof e === "string" ? e : String(e);
+                toast(msg);
             }
-            await serviceStore
-                .getState()
-                .startCapture(
-                    selectedDevice,
-                    selectedDevice === SYSTEM_DEVICE ? undefined : bpfFilter || undefined,
-                );
         }
     }
 
@@ -196,6 +220,18 @@
             .padStart(2, "0");
         const ss = (secs % 60).toString().padStart(2, "0");
         return `${mm}:${ss}`;
+    }
+
+    function formatBytes(bytes: number): string {
+        if (bytes < 1024) return `${bytes} B`;
+        const units = ["KB", "MB", "GB"];
+        let value = bytes;
+        let unitIndex = -1;
+        do {
+            value /= 1024;
+            unitIndex += 1;
+        } while (value >= 1024 && unitIndex < units.length - 1);
+        return `${value.toFixed(value < 10 ? 1 : 0)} ${units[unitIndex]}`;
     }
 
     function hexLines(bytes: number[] | undefined) {
@@ -275,11 +311,11 @@
 <div class="capture-page" bind:this={rootEl}>
     <div class="capture-toolbar">
         <div class="tb-cluster">
-            <select class="iface-select" bind:value={selectedDevice}>
+            <select class="iface-select" bind:value={selectedDevice} disabled={!preview && running}>
                 {#if devices.length > 0}
                     {#each devices as d (d.name)}
                         <option value={d.name}>
-                            {d.name}{d.description ? ` · ${d.description}` : ""}{d.addresses[0]
+                            {d.name}{d.description ? ` · ${d.description}` : ""}{d.system ? (d.active ? ` · ${i18n.t("capture.sys.enabled")}` : ` · ${i18n.t("capture.sys.needsApproval")}`) : ""}{!d.system && d.addresses[0]
                                 ? ` · ${d.addresses[0]}`
                                 : ""}
                         </option>
@@ -290,7 +326,7 @@
             </select>
             <label class="promisc">
                 <span class="switch">
-                    <input type="checkbox" checked />
+                    <input type="checkbox" bind:checked={promiscuous} disabled={selectedDevice === SYSTEM_DEVICE} />
                     <span class="track"></span>
                 </span>
                 <span class="promisc-lbl">{i18n.t("capture.promisc")}</span>
@@ -340,8 +376,7 @@
                 class:capture-start={!capturing}
                 class:capture-stop={capturing}
                 disabled={!preview &&
-                    (activatingSystem ||
-                        serviceStatus === "Starting" ||
+                    (serviceStatus === "Starting" ||
                         serviceStatus === "Stopping" ||
                         (!running && !selectedDevice))}
                 onclick={toggleCapture}
@@ -356,13 +391,11 @@
                     </svg>
                 {/if}
                 <span class="lbl">
-                    {!preview && activatingSystem
-                        ? i18n.t("capture.sys.activating")
-                        : !preview && serviceStatus === "Starting"
-                          ? "…"
-                          : capturing
-                            ? i18n.t("cap.stop")
-                            : i18n.t("cap.start")}
+                    {!preview && serviceStatus === "Starting"
+                        ? "…"
+                        : capturing
+                          ? i18n.t("cap.stop")
+                          : i18n.t("cap.start")}
                 </span>
             </button>
         </div>
@@ -399,23 +432,21 @@
         {:else}
             <div class="metric">
                 <span class="ml">{i18n.t("capture.m.packets")}</span>
-                <span class="mv">{captureRecords.length}</span>
+                <span class="mv">
+                    {captureRecords.length}<small>{formatBytes(liveTotalBytes)}</small>
+                </span>
             </div>
             <div class="metric">
                 <span class="ml">{i18n.t("capture.m.rate")}</span>
-                <span class="mv">—</span>
+                <span class="mv">{liveRate}<small>pkt/s</small></span>
             </div>
             <div class="metric">
                 <span class="ml">{i18n.t("capture.m.dropped")}</span>
-                <span class="mv">—</span>
+                <span class="mv">{droppedCount}</span>
             </div>
             <div class="metric">
                 <span class="ml">{i18n.t("capture.m.tls")}</span>
-                <span class="mv">
-                    {captureRecords.filter((r) =>
-                        ["TLS", "HTTPS", "QUIC"].includes(r.raw?.protocol ?? ""),
-                    ).length}
-                </span>
+                <span class="mv">{liveTlsCount}</span>
             </div>
             <div class="metric">
                 <span class="ml">{i18n.t("capture.m.duration")}</span>

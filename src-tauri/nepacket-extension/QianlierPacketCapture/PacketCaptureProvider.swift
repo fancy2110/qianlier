@@ -25,8 +25,13 @@ final class PacketCaptureProvider: NEFilterPacketProvider {
         // The handler runs on the data plane and must not block; PacketSender
         // only memcpy's into a bounded queue here. Note the API is the
         // `packetHandler` property (not a method) on NEFilterPacketProvider.
-        packetHandler = { [weak sender] _, _, direction, packetBytes, packetLength in
-            sender?.enqueue(bytes: packetBytes, length: packetLength, direction: direction)
+        packetHandler = { [weak sender] _, interface, direction, packetBytes, packetLength in
+            sender?.enqueue(
+                bytes: packetBytes,
+                length: packetLength,
+                direction: direction,
+                interface: interface
+            )
             return .allow
         }
 

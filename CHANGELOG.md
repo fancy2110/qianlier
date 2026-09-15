@@ -8,12 +8,23 @@ All notable changes to Qianlier are documented here. Format follows
 ### Added
 - **System Capture via macOS Network Extension**: the Capture device list now
   offers a first-class `system-extension` device backed by a signed
-  `NEFilterPacketProvider` system extension, capturing system-wide L2 frames
+  `NEFilterPacketProvider` system extension, capturing system-wide L3 IP packets
   over `/tmp/qianlier-packets.sock` without opening `/dev/bpf` (no root and no
   `BPF device … Permission denied`). Adds the Swift extension, two-step
-  activation (`activate_system_capture`), `get_system_capture_status`, a shared
-  `capture_parser` for the libpcap and NE backends, build/sign scripts, and
-  `docs/network-extension.md`. See that doc for signing/profile requirements.
+  activation (`activate_system_capture`, also invoked by `start_capture`),
+  `get_system_capture_status` that loads NE preferences before reporting active
+  state, a shared `capture_parser` for the libpcap L2 and
+  NE L3 backends, interface/captured/original-length frame metadata, build/sign
+  scripts, and `docs/network-extension.md`. See that doc for signing/profile
+  requirements.
+- **System proxy diagnostics**: settings now reports live loopback endpoint
+  readiness, external PAC/SOCKS/HTTP configuration, and stale recovery-snapshot
+  state. Enabling snapshots/restores an ordinary existing HTTP/HTTPS proxy
+  instead of treating it as a blocker, while still refusing PAC/SOCKS modes.
+- **Capture controls**: the Capture device/filter target is shared through
+  `serviceStore`; starting system capture activates the extension automatically,
+  and the promiscuous-mode switch controls libpcap instead of remaining visual
+  only.
 - **HTTPS certificate-trust guidance**: when a TLS client rejects Qianlier's
   MITM CA (`UnknownCA`/bad-certificate), the proxy emits a `proxy-notice` event
   and the UI shows a dismissible banner with an inline "Install certificate"

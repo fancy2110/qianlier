@@ -31,12 +31,40 @@ class SystemProxyStore {
                 }
                 this.lastRunning = isRunning;
             });
+            settingsStore.subscribe(() => {
+                void this.refresh();
+            });
         }
     }
 
     get managed(): boolean {
         if (!isTauri()) return this.previewOn;
         return !!this.status?.managed;
+    }
+
+    get endpointReady(): boolean {
+        if (!isTauri()) return true;
+        return this.status?.diagnostics.endpoint_ready ?? false;
+    }
+
+    get hasConflict(): boolean {
+        const diagnostics = this.status?.diagnostics;
+        return !!diagnostics && (
+            diagnostics.competing_proxy
+            || diagnostics.external_conflict
+            || diagnostics.recovery_stale
+        );
+    }
+
+    get statusDetail(): string | null {
+        const diagnostics = this.status?.diagnostics;
+        if (!diagnostics || !isTauri()) return null;
+        if (diagnostics.recovery_stale) return "recovery_stale";
+        if (this.managed && !diagnostics.endpoint_ready) return "endpoint_unreachable";
+        if (diagnostics.competing_proxy) return "competing_proxy";
+        if (diagnostics.external_conflict) return "external_conflict";
+        if (this.managed && diagnostics.endpoint_ready) return "managed_ready";
+        return null;
     }
 
     /** Network service the switch would manage ("Wi-Fi" by default). */

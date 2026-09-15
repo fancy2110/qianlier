@@ -9,18 +9,7 @@ pub(crate) const MAX_PACKET_BYTES: usize = 16 * 1024;
 pub(crate) fn parse_packet(data: &[u8], original_length: u64) -> RawTraffic {
     use crate::model::traffic::{PacketField, ProtocolLayer};
     let bytes = &data[..data.len().min(MAX_PACKET_BYTES)];
-    let mut traffic = RawTraffic {
-        timestamp: chrono::Utc::now().timestamp_millis(),
-        source: String::new(),
-        destination: String::new(),
-        protocol: "RAW".to_string(),
-        size: original_length,
-        metadata: std::collections::HashMap::new(),
-        raw_bytes: bytes.to_vec(),
-        captured_length: bytes.len() as u64,
-        truncated: original_length > bytes.len() as u64,
-        layers: Vec::new(),
-    };
+    let mut traffic = new_raw_traffic(bytes, original_length);
     if bytes.len() < 14 {
         return traffic;
     }
@@ -52,17 +41,45 @@ pub(crate) fn parse_packet(data: &[u8], original_length: u64) -> RawTraffic {
         ],
     });
     match ethertype {
-        0x0800 => parse_ipv4(bytes, &mut traffic),
-        0x86dd => parse_ipv6(bytes, &mut traffic),
+        0x0800 => parse_ipv4(bytes, 14, &mut traffic),
+        0x86dd => parse_ipv6(bytes, 14, &mut traffic),
         0x0806 => traffic.protocol = "ARP".to_string(),
         _ => traffic.protocol = "L2".to_string(),
     }
     traffic
 }
 
-fn parse_ipv4(bytes: &[u8], traffic: &mut RawTraffic) {
+/// Parse an IP packet delivered by `NEFilterPacketProvider`. Unlike libpcap,
+/// that API provides the network-layer packet rather than an Ethernet frame.
+pub(crate) fn parse_ip_packet(data: &[u8], original_length: u64) -> RawTraffic {
+    let bytes = &data[..data.len().min(MAX_PACKET_BYTES)];
+    let mut traffic = new_raw_traffic(bytes, original_length);
+    match bytes.first().map(|version| version >> 4) {
+        Some(4) => parse_ipv4(bytes, 0, &mut traffic),
+        Some(6) => parse_ipv6(bytes, 0, &mut traffic),
+        _ => traffic.protocol = "RAW".to_string(),
+    }
+    traffic
+}
+
+fn new_raw_traffic(bytes: &[u8], original_length: u64) -> RawTraffic {
+    RawTraffic {
+        timestamp: chrono::Utc::now().timestamp_millis(),
+        source: String::new(),
+        destination: String::new(),
+        protocol: "RAW".to_string(),
+        size: original_length,
+        metadata: std::collections::HashMap::new(),
+        raw_bytes: bytes.to_vec(),
+        captured_length: bytes.len() as u64,
+        truncated: original_length > bytes.len() as u64,
+        layers: Vec::new(),
+    }
+}
+
+fn parse_ipv4(bytes: &[u8], link_offset: usize, traffic: &mut RawTraffic) {
     use crate::model::traffic::{PacketField, ProtocolLayer};
-    let offset = 14;
+    let offset = link_offset;
     if bytes.len() < offset + 20 {
         traffic.protocol = "Malformed IPv4".to_string();
         return;
@@ -118,9 +135,9 @@ fn parse_ipv4(bytes: &[u8], traffic: &mut RawTraffic) {
     parse_transport(bytes, offset + header_len, protocol, traffic);
 }
 
-fn parse_ipv6(bytes: &[u8], traffic: &mut RawTraffic) {
+fn parse_ipv6(bytes: &[u8], link_offset: usize, traffic: &mut RawTraffic) {
     use crate::model::traffic::{PacketField, ProtocolLayer};
-    let offset = 14;
+    let offset = link_offset;
     if bytes.len() < offset + 40 {
         traffic.protocol = "Malformed IPv6".to_string();
         return;
@@ -234,4 +251,50 @@ fn mac(bytes: &[u8]) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect::<Vec<_>>()
         .join(":")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_tcp_ipv4_packet() -> Vec<u8> {
+        let mut packet = Vec::new();
+        packet.extend([0xaa; 6]);
+        packet.extend([0xbb; 6]);
+        packet.extend([0x08, 0x00]);
+        packet.extend([
+            0x45, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x00, 0x40, 0x06, 0x00, 0x00, 10, 0, 0, 1,
+            10, 0, 0, 2,
+        ]);
+        packet.extend([
+            0x04, 0xd2, 0x1f, 0x90, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x50, 0x18,
+            0x20, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ]);
+        packet
+    }
+
+    #[test]
+    fn network_extension_ipv4_packet_starts_at_ip_layer() {
+        let packet = minimal_tcp_ipv4_packet();
+        let ip_packet = packet[14..].to_vec();
+        let parsed = parse_ip_packet(&ip_packet, 60);
+        assert_eq!(parsed.source, "10.0.0.1");
+        assert_eq!(parsed.destination, "10.0.0.2");
+        assert_eq!(parsed.protocol, "TCP");
+        assert_eq!(parsed.layers[0].name, "IPv4");
+        assert_eq!(parsed.layers[0].offset, 0);
+        assert_eq!(parsed.layers[1].name, "TCP");
+        assert_eq!(parsed.layers[1].offset, 20);
+        assert_eq!(parsed.size, 60);
+        assert!(parsed.truncated);
+    }
+
+    #[test]
+    fn libpcap_ipv4_packet_starts_at_ethernet_layer() {
+        let parsed = parse_packet(&minimal_tcp_ipv4_packet(), 54);
+        assert_eq!(parsed.protocol, "TCP");
+        assert_eq!(parsed.layers[0].name, "Ethernet");
+        assert_eq!(parsed.layers[1].offset, 14);
+        assert_eq!(parsed.layers[2].offset, 34);
+    }
 }

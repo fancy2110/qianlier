@@ -27,6 +27,7 @@ impl CaptureContext {
         source: &CaptureSource,
         snaplen: i32,
         bpf_filter: Option<&str>,
+        promiscuous: bool,
     ) -> Result<Self, Error> {
         match source {
             CaptureSource::Device(device_info) => {
@@ -36,7 +37,7 @@ impl CaptureContext {
                     .ok_or_else(|| anyhow::anyhow!("Not a capture device"))?;
                 let inactive = Capture::from_device(capture_device.name.as_str())?;
                 let mut cap = inactive
-                    .promisc(true)
+                    .promisc(promiscuous)
                     .buffer_size(2_000_000)
                     .snaplen(snaplen)
                     .immediate_mode(false)

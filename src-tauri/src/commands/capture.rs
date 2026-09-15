@@ -15,9 +15,11 @@ const SYSTEM_EXTENSION_LABEL: &str = "System Capture (Network Extension)";
 
 #[tauri::command]
 pub async fn start_capture(
+    app: AppHandle,
     state: State<'_, AppState>,
     device: String,
     filter: Option<String>,
+    promiscuous: Option<bool>,
 ) -> Result<(), String> {
     if device.trim().is_empty() {
         warn!(target: "qianlier_ipc", command = "start_capture", "ipc.capture.rejected_empty_device");
@@ -34,6 +36,7 @@ pub async fn start_capture(
     let options = if device == SYSTEM_EXTENSION_DEVICE {
         #[cfg(target_os = "macos")]
         {
+            ensure_system_capture_activated(&app).await?;
             CaptureStartOptions::system_extension()
         }
         #[cfg(not(target_os = "macos"))]
@@ -49,6 +52,7 @@ pub async fn start_capture(
         CaptureStartOptions::new(
             DeviceInfo::Capture(CaptureDevice::from_device(selected)),
             filter,
+            promiscuous.unwrap_or(true),
         )
     };
 
@@ -97,13 +101,16 @@ pub async fn list_devices(_state: State<'_, AppState>) -> Result<Vec<serde_json:
     // The Network Extension pseudo-device is always offered first on macOS. It
     // captures system-wide without opening /dev/bpf (no root requirement).
     #[cfg(target_os = "macos")]
-    result.push(serde_json::json!({
-        "name": SYSTEM_EXTENSION_DEVICE,
-        "description": SYSTEM_EXTENSION_LABEL,
-        "addresses": Vec::<String>::new(),
-        "system": true,
-        "active": crate::service::ne_activation::is_enabled(),
-    }));
+    {
+        let system_capture_active = crate::service::ne_activation::is_enabled().await;
+        result.push(serde_json::json!({
+            "name": SYSTEM_EXTENSION_DEVICE,
+            "description": SYSTEM_EXTENSION_LABEL,
+            "addresses": Vec::<String>::new(),
+            "system": true,
+            "active": system_capture_active,
+        }));
+    }
 
     #[cfg(not(target_os = "macos"))]
     if devices.is_empty() {
@@ -121,6 +128,29 @@ pub async fn list_devices(_state: State<'_, AppState>) -> Result<Vec<serde_json:
     Ok(result)
 }
 
+#[cfg(target_os = "macos")]
+async fn ensure_system_capture_activated(app: &AppHandle) -> Result<(), String> {
+    if crate::service::ne_activation::is_enabled().await {
+        return Ok(());
+    }
+    info!(target: "qianlier_ipc", command = "activate_system_capture", "ipc.command.start");
+    let app = app.clone();
+    crate::service::ne_activation::activate(move |slot| {
+        let result = app.run_on_main_thread(move || {
+            crate::service::ne_activation::submit_on_main_thread(slot);
+        });
+        if let Err(error) = result {
+            tracing::error!(
+                target: "qianlier_ipc",
+                error = %error,
+                "system capture activation failed to hop to main thread"
+            );
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
 /// Activate (install + enable) the packet-filter system extension. Presents the
 /// system authorization dialog on first run; safe to call repeatedly. Must be
 /// invoked on the main thread because the activation APIs schedule their
@@ -129,22 +159,7 @@ pub async fn list_devices(_state: State<'_, AppState>) -> Result<Vec<serde_json:
 pub async fn activate_system_capture(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        info!(target: "qianlier_ipc", command = "activate_system_capture", "ipc.command.start");
-        let outcome = crate::service::ne_activation::activate(move |slot| {
-            let app = app.clone();
-            let result = app.run_on_main_thread(move || {
-                crate::service::ne_activation::submit_on_main_thread(slot);
-            });
-            if let Err(error) = result {
-                tracing::error!(
-                    target: "qianlier_ipc",
-                    error = %error,
-                    "system capture activation failed to hop to main thread"
-                );
-            }
-        })
-        .await;
-        outcome.map_err(|e| e.to_string())
+        ensure_system_capture_activated(&app).await
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -158,7 +173,7 @@ pub async fn activate_system_capture(app: AppHandle) -> Result<(), String> {
 pub async fn get_system_capture_status(_app: AppHandle) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
-        Ok(crate::service::ne_activation::is_enabled())
+        Ok(crate::service::ne_activation::is_enabled().await)
     }
     #[cfg(not(target_os = "macos"))]
     {

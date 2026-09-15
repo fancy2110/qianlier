@@ -130,6 +130,8 @@ export interface SystemProxyStatus {
     native_read_available: boolean;
     selected_service?: string;
     competing_proxy: boolean;
+    external_conflict: boolean;
+    recovery_stale: boolean;
     endpoint_ready: boolean;
   };
 }

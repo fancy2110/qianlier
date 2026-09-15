@@ -93,6 +93,8 @@ pub struct SystemProxyDiagnostics {
     pub native_read_available: bool,
     pub selected_service: Option<String>,
     pub competing_proxy: bool,
+    pub external_conflict: bool,
+    pub recovery_stale: bool,
     pub endpoint_ready: bool,
 }
 

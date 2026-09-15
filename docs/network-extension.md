@@ -28,11 +28,21 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 ### 帧格式（extension → app）
 
 ```
-[direction: u8] [timestamp_ms: i64 BE] [length: u32 BE] [payload: length bytes]
+[direction: u8]
+[timestamp_ms: i64 BE]
+[interface_name: 32-byte NUL-padded UTF-8]
+[captured_length: u32 BE]
+[original_length: u32 BE]
+[payload: captured_length bytes]
 ```
 
 - `direction`: `0`=outbound, `1`=inbound, `2`=unknown
-- `payload`: 原始 L2 Ethernet 帧，上限 16 KiB
+- `interface_name`: 例如 `en0`；未知时为全 0
+- `captured_length`: 本帧实际携带的 payload 长度，上限 16 KiB
+- `original_length`: provider 给出的原始 IP 包长度，超过 16 KiB 时用于标记截断
+- `payload`: `NEFilterPacketProvider` 提供的原始 **L3 IP 包**（IPv4/IPv6），
+  不是 libpcap 的 L2 Ethernet 帧；Rust 端必须走 `parse_ip_packet`，不能走
+  `parse_packet` 的 Ethernet 解析路径
 
 ### 数据源选择
 
@@ -48,10 +58,11 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 |---|---|---|
 | `list_devices` | app → backend | 首位为 `system-extension` 虚拟设备（带 `system` / `active` 字段） |
 | `activate_system_capture` | app → backend | 两步激活系统扩展；首次会弹系统授权，主线程执行 |
-| `get_system_capture_status` | app → backend | 返回 `NEFilterManager.isEnabled`（主线程查询） |
-| `start_capture { device: "system-extension" }` | app → backend | 绑定 `/tmp` UDS 接收扩展帧 |
+| `get_system_capture_status` | app → backend | 先在主线程 `loadFromPreferences`，再返回 `NEFilterManager.isEnabled` |
+| `start_capture { device: "system-extension" }` | app → backend | 必要时执行两步激活，然后绑定 `/tmp` UDS 接收扩展帧 |
 
-前端在系统设备上点击开始时会先 `activate_system_capture`，成功后再 `start_capture`。
+前端仍可显式调用 `activate_system_capture` 预授权；`start_capture` 也会在
+加载偏好后 `NEFilterManager.isEnabled == false` 时自动执行两步激活，避免只在 UI 预取阶段激活。
 
 ## 激活流程（两步）
 
@@ -81,12 +92,13 @@ System Extension 激活必须分两步，缺一不可：
    扩展为 `com.fancy2110.qianlier.ProxyProvider`。
 5. **改扩展必须 bump 版本号**：sysextd 用 `CFBundleVersion` / `CFBundleShortVersionString`
    决定是否替换；二进制变了但版本不变不会重新加载。改 `build-nepacket-extension.sh` 的
-   `QIANLIER_VERSION` / `QIANLIER_BUILD_NUMBER`。
+   `QIANLIER_VERSION` / `QIANLIER_BUILD_NUMBER`（本帧格式变更已将默认 build 提升到 2）。
 6. **delegate 必须实现全部 4 个回调**：`didFinishWithResult`、`didFailWithError`、
    `requestNeedsUserApproval`、`actionForReplacingExtension`。缺后两个会在授权/替换时
    `unrecognized selector` 崩溃。
 7. **`NEFilterManager` 只能在主线程访问**：后台线程调用会抛 ObjC 异常导致进程 abort；
-   `is_enabled()` 内部 `DispatchQueue::main().exec_sync(...)`。
+   查询状态必须先在主线程执行 `loadFromPreferences(completionHandler:)`，完成回调中再读取
+   `isEnabled`，不能直接读新进程里尚未加载的 `sharedManager.isEnabled`。
 
 ## 构建
 

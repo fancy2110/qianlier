@@ -23,17 +23,19 @@ pub(crate) const DEFAULT_LIVE_SNAPLEN: i32 = 65_535;
 pub(crate) struct CaptureStartOptions {
     source: CaptureSource,
     bpf_filter: Option<String>,
+    promiscuous: bool,
     snaplen: i32,
 }
 
 impl CaptureStartOptions {
-    pub(crate) fn new(device: DeviceInfo, bpf_filter: Option<String>) -> Self {
+    pub(crate) fn new(device: DeviceInfo, bpf_filter: Option<String>, promiscuous: bool) -> Self {
         Self {
             source: CaptureSource::Device(device),
             bpf_filter: bpf_filter.and_then(|filter| {
                 let trimmed = filter.trim();
                 (!trimmed.is_empty()).then(|| trimmed.to_string())
             }),
+            promiscuous,
             snaplen: DEFAULT_LIVE_SNAPLEN,
         }
     }
@@ -43,6 +45,7 @@ impl CaptureStartOptions {
         Self {
             source: CaptureSource::SystemExtension,
             bpf_filter: None,
+            promiscuous: false,
             snaplen: DEFAULT_LIVE_SNAPLEN,
         }
     }
@@ -55,6 +58,7 @@ impl CaptureStartOptions {
 pub(crate) struct CaptureService {
     target_device: Mutex<CaptureSource>,
     bpf_filter: Option<String>,
+    promiscuous: bool,
     snaplen: i32,
     capture_running: Arc<AtomicBool>,
     capture_cancel: Mutex<Option<Arc<AtomicBool>>>,
@@ -68,6 +72,7 @@ impl CaptureService {
         CaptureService {
             target_device: Mutex::new(options.source),
             bpf_filter: options.bpf_filter,
+            promiscuous: options.promiscuous,
             snaplen: options.snaplen,
             capture_running: Arc::new(AtomicBool::new(false)),
             capture_cancel: Mutex::new(None),
@@ -93,8 +98,12 @@ impl CaptureService {
                     anyhow::bail!("Not a capture device");
                 };
                 info!("Connecting to capture device: {}", capture_dev.name);
-                let context =
-                    CaptureContext::from_source(&target, self.snaplen, self.bpf_filter.as_deref())?;
+                let context = CaptureContext::from_source(
+                    &target,
+                    self.snaplen,
+                    self.bpf_filter.as_deref(),
+                    self.promiscuous,
+                )?;
 
                 match context {
                     CaptureContext::Live(live) => {
@@ -137,8 +146,12 @@ impl CaptureService {
             }
             CaptureSource::File(file_source) => {
                 info!("Opening pcap file: {}", file_source.path);
-                let context =
-                    CaptureContext::from_source(&target, self.snaplen, self.bpf_filter.as_deref())?;
+                let context = CaptureContext::from_source(
+                    &target,
+                    self.snaplen,
+                    self.bpf_filter.as_deref(),
+                    self.promiscuous,
+                )?;
 
                 match context {
                     CaptureContext::Offline(offline) => {
@@ -330,15 +343,18 @@ mod tests {
 
     #[test]
     fn capture_start_options_trim_filter_and_use_full_snaplen() {
-        let options = CaptureStartOptions::new(test_device(), Some("  tcp port 443  ".to_string()));
+        let options =
+            CaptureStartOptions::new(test_device(), Some("  tcp port 443  ".to_string()), true);
         assert_eq!(options.bpf_filter.as_deref(), Some("tcp port 443"));
+        assert!(options.promiscuous);
         assert_eq!(options.snaplen, DEFAULT_LIVE_SNAPLEN);
     }
 
     #[test]
     fn capture_start_options_drop_empty_filter() {
-        let options = CaptureStartOptions::new(test_device(), Some("  ".to_string()));
+        let options = CaptureStartOptions::new(test_device(), Some("  ".to_string()), false);
         assert_eq!(options.bpf_filter, None);
+        assert!(!options.promiscuous);
     }
 
     #[test]

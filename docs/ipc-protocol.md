@@ -62,11 +62,11 @@ not hand-written:
 | `get_settings` | none | `DaoSettings` | `commands/settings.rs` | Loads current in-memory settings. |
 | `update_settings` | `{ newSettings: DaoSettings }` | `{ restart_required: boolean }` | `commands/settings.rs` | Saves settings, syncs full-persistence and the `body_spill_enabled` cold tier at runtime, and reports when an active proxy must restart before runtime fields take effect. |
 | `set_network_mode` | `{ mode: NetworkMode }` | `()` | `commands/settings.rs` | Rejects mode changes while a service is active, then updates runtime and persisted settings. |
-| `start_capture` | `{ device: string, filter?: string \| null }` | `()` | `commands/capture.rs` | When `device` is `system-extension` it starts the macOS Network Extension backend (UDS `/tmp/qianlier-packets.sock`, no BPF/`/dev/bpf`); otherwise it validates the libpcap device, applies the optional BPF expression, and starts live capture (65535-byte snaplen). Invalid devices/filters return visible errors. |
+| `start_capture` | `{ device: string, filter?: string \| null, promiscuous?: boolean }` | `()` | `commands/capture.rs` | When `device` is `system-extension` it first ensures the extension/filter is activated, then starts the macOS Network Extension backend (UDS `/tmp/qianlier-packets.sock`, no BPF/`/dev/bpf`); otherwise it validates the libpcap device, applies the optional BPF expression, and uses `promiscuous` (default true) for live capture (65535-byte snaplen). Invalid devices/filters return visible errors. |
 | `stop_capture` | none | `()` | `commands/capture.rs` | Disconnects current service. |
 | `list_devices` | none | `{ name, description, addresses, system, active? }[]` | `commands/capture.rs` | On macOS the first entry is the `system-extension` pseudo-device (`system: true`, `active` from `NEFilterManager`); remaining entries are real libpcap interfaces. |
 | `activate_system_capture` | none | `()` | `commands/capture.rs` | macOS only; two-step activation (`OSSystemExtensionRequest` then `NEFilterManager.saveToPreferences`) on the main thread. First run shows the system authorization prompt. |
-| `get_system_capture_status` | none | `boolean` | `commands/capture.rs` | Whether the packet-filter system extension is currently enabled (main-thread `NEFilterManager.isEnabled`). |
+| `get_system_capture_status` | none | `boolean` | `commands/capture.rs` | Whether the packet-filter system extension is currently enabled (loads NE preferences on the main thread, then reads `NEFilterManager.isEnabled`). |
 | `start_vpn` | none | error | `commands/vpn.rs` | Compatibility command that explicitly reports VPN capture as unsupported; VPN is currently a read-only monitor. |
 | `stop_vpn` | none | error | `commands/vpn.rs` | Compatibility command; there is no VPN capture agent to stop. |
 | `get_vpn_status` | none | `VpnStatus` | `commands/vpn.rs` | Read-only macOS system tunnel scan. It does not claim packet capture or measured throughput. |
@@ -135,13 +135,16 @@ session rows can display tunnel and inspection badges.
 
 ### System Proxy DTOs
 
-`SystemProxyStatus.services` contains enabled macOS network service names. `managed`
-is present only while Qianlier has an active recovery snapshot. `managed.web` and
-`managed.secure_web` describe the HTTP and HTTPS proxy endpoints, while
-`managed.environment` reports preserved PAC, SOCKS, auto-discovery, and bypass
-configuration. `diagnostics.backend` is the production writer currently used by
-the manager; `diagnostics.native_read_available` indicates whether the
-SystemConfiguration read-only adapter can be initialized on this machine.
+`SystemProxyStatus.services` contains enabled macOS network service names.
+`managed` is present when an active service currently points at the configured
+Qianlier HTTP/HTTPS loopback endpoints. `managed.web` and `managed.secure_web`
+describe those endpoints, while `managed.environment` reports PAC, SOCKS,
+auto-discovery, and bypass configuration. The diagnostics object additionally
+exposes `competing_proxy`, `external_conflict`, `recovery_stale`, and
+`endpoint_ready` (a live TCP probe of both configured loopback listener ports).
+`diagnostics.backend` is the production writer currently used by the manager;
+`diagnostics.native_read_available` indicates whether the SystemConfiguration
+read-only adapter can be initialized on this machine.
 
 ## Error Shape
 

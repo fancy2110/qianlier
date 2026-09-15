@@ -216,34 +216,38 @@ mod imp {
         }
     }
 
-    /// Query whether the packet filter is enabled. Must hop to the main thread:
-    /// `NEFilterManager` is main-thread-only and calling it off-thread raises an
-    /// Objective-C exception that aborts the process.
-    pub fn is_enabled() -> bool {
-        let thread_cls = AnyClass::get(c"NSThread").unwrap();
-        let is_main: bool = unsafe { msg_send![thread_cls, isMainThread] };
-        if is_main {
-            return is_enabled_on_main();
-        }
-
-        let result = Arc::new(Mutex::new(false));
-        let result_clone = result.clone();
-        DispatchQueue::main().exec_sync(move || {
-            if let Ok(mut guard) = result_clone.lock() {
-                *guard = is_enabled_on_main();
-            }
-        });
-        result.lock().map(|g| *g).unwrap_or(false)
-    }
-
-    fn is_enabled_on_main() -> bool {
-        unsafe {
+    /// Load persisted preferences, then report whether the packet filter is
+    /// enabled. A bare `sharedManager.isEnabled` reads an unloaded in-memory
+    /// object and returns false in a newly launched container app even when
+    /// the filter is already installed.
+    pub fn query_is_enabled(result: Arc<Mutex<Option<tokio::sync::oneshot::Sender<bool>>>>) {
+        DispatchQueue::main().exec_async(move || unsafe {
             let Some(manager_cls) = AnyClass::get(c"NEFilterManager") else {
-                return false;
+                if let Ok(mut result) = result.lock() {
+                    if let Some(result) = result.take() {
+                        let _ = result.send(false);
+                    }
+                }
+                return;
             };
-            let manager: *mut AnyObject = msg_send![manager_cls, sharedManager];
-            msg_send![manager, isEnabled]
-        }
+            let manager: Retained<AnyObject> = msg_send![manager_cls, sharedManager];
+            let manager_in_block = manager.clone();
+            let block = RcBlock::new(move |load_error: *mut AnyObject| {
+                let enabled = load_error.is_null() && {
+                    let value: bool = msg_send![&manager_in_block, isEnabled];
+                    value
+                };
+                if let Ok(mut result) = result.lock() {
+                    if let Some(result) = result.take() {
+                        let _ = result.send(enabled);
+                    }
+                }
+            });
+            let _: () = msg_send![
+                &manager,
+                loadFromPreferencesWithCompletionHandler: &*block
+            ];
+        });
     }
 }
 
@@ -257,8 +261,12 @@ mod imp {
         }
     }
 
-    pub fn is_enabled() -> bool {
-        false
+    pub fn query_is_enabled(result: Arc<Mutex<Option<tokio::sync::oneshot::Sender<bool>>>>) {
+        if let Ok(mut result) = result.lock() {
+            if let Some(result) = result.take() {
+                let _ = result.send(false);
+            }
+        }
     }
 }
 
@@ -285,6 +293,12 @@ pub(crate) fn submit_on_main_thread(slot: Arc<Mutex<Option<Result<(), String>>>>
     imp::submit_activation(slot);
 }
 
-pub(crate) fn is_enabled() -> bool {
-    imp::is_enabled()
+pub(crate) async fn is_enabled() -> bool {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    imp::query_is_enabled(Arc::new(Mutex::new(Some(tx))));
+    tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+        .await
+        .ok()
+        .and_then(|result| result.ok())
+        .unwrap_or(false)
 }

@@ -25,7 +25,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::model::traffic::TrafficRecord;
 use crate::service::agent::NetAgent;
-use crate::service::capture_parser::{MAX_PACKET_BYTES, parse_packet};
+use crate::service::capture_parser::{MAX_PACKET_BYTES, parse_ip_packet};
 
 /// Shared Unix socket path used by the container app and the extension. Fixed
 /// under `/tmp` because the extension runs as root: its App Group container
@@ -33,8 +33,12 @@ use crate::service::capture_parser::{MAX_PACKET_BYTES, parse_packet};
 /// `~/Library/Group Containers/…`, so a `/tmp` path is the only common one.
 pub(crate) const SOCKET_PATH: &str = "/tmp/qianlier-packets.sock";
 
-/// Frame header: `direction:u8` + `timestamp_ms:i64 BE` + `length:u32 BE`.
-const FRAME_HEADER_LEN: usize = 13;
+/// Frame header: direction(1) + timestamp_ms(8) + interface_name(32) +
+/// captured_length(4) + original_length(4).
+const FRAME_HEADER_LEN: usize = 49;
+const TIMESTAMP_LEN: usize = 8;
+const INTERFACE_NAME_LEN: usize = 32;
+const LENGTH_LEN: usize = 4;
 const DIRECTION_OUTBOUND: u8 = 0;
 const DIRECTION_INBOUND: u8 = 1;
 
@@ -42,7 +46,9 @@ const DIRECTION_INBOUND: u8 = 1;
 struct Frame {
     direction: u8,
     timestamp_ms: i64,
+    interface_name: String,
     payload: Vec<u8>,
+    original_length: u64,
 }
 
 /// Passive capture agent fed by the macOS Network Extension over a UDS.
@@ -205,10 +211,13 @@ async fn relay_frames(
             frame = read_frame(&mut stream) => match frame {
                 Ok(Some(frame)) => {
                     packet_count += 1;
-                    let mut raw = parse_packet(&frame.payload, frame.payload.len() as u64);
+                    let mut raw = parse_ip_packet(&frame.payload, frame.original_length);
                     raw.timestamp = frame.timestamp_ms;
                     raw.metadata
                         .insert("capture_source".to_string(), "network_extension".to_string());
+                    if !frame.interface_name.is_empty() {
+                        raw.metadata.insert("interface".to_string(), frame.interface_name);
+                    }
                     raw.metadata.insert(
                         "direction".to_string(),
                         match frame.direction {
@@ -246,11 +255,32 @@ async fn read_frame<R: tokio::io::AsyncRead + Unpin>(stream: &mut R) -> Result<O
     }
 
     let direction = header[0];
-    let timestamp_ms = i64::from_be_bytes([
-        header[1], header[2], header[3], header[4], header[5], header[6], header[7], header[8],
-    ]);
-    let length = u32::from_be_bytes([header[9], header[10], header[11], header[12]]) as usize;
-    let capped = length.min(MAX_PACKET_BYTES);
+    let timestamp_start = 1;
+    let interface_start = timestamp_start + TIMESTAMP_LEN;
+    let captured_length_start = interface_start + INTERFACE_NAME_LEN;
+    let original_length_start = captured_length_start + LENGTH_LEN;
+    let timestamp_ms = i64::from_be_bytes(
+        header[timestamp_start..interface_start]
+            .try_into()
+            .map_err(|error: std::array::TryFromSliceError| anyhow::anyhow!(error))?,
+    );
+    let interface_name = String::from_utf8_lossy(&header[interface_start..captured_length_start])
+        .trim_end_matches('\0')
+        .to_string();
+    let captured_length = u32::from_be_bytes(
+        header[captured_length_start..original_length_start]
+            .try_into()
+            .map_err(|error: std::array::TryFromSliceError| anyhow::anyhow!(error))?,
+    );
+    let original_length = u32::from_be_bytes(
+        header[original_length_start..FRAME_HEADER_LEN]
+            .try_into()
+            .map_err(|error: std::array::TryFromSliceError| anyhow::anyhow!(error))?,
+    );
+    if original_length < captured_length {
+        anyhow::bail!("NE frame original length is shorter than captured length");
+    }
+    let capped = captured_length.min(MAX_PACKET_BYTES as u32) as usize;
 
     let mut payload = vec![0u8; capped];
     stream.read_exact(&mut payload).await?;
@@ -258,7 +288,9 @@ async fn read_frame<R: tokio::io::AsyncRead + Unpin>(stream: &mut R) -> Result<O
     Ok(Some(Frame {
         direction,
         timestamp_ms,
+        interface_name,
         payload,
+        original_length: u64::from(original_length),
     }))
 }
 
@@ -267,13 +299,22 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
-    #[tokio::test]
-    async fn decodes_direction_timestamp_and_payload() {
+    fn frame(payload: &[u8], interface: &str, original_length: u32) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.push(DIRECTION_INBOUND);
         buf.extend_from_slice(&1_700_000_000_000_i64.to_be_bytes());
-        buf.extend_from_slice(&4u32.to_be_bytes());
-        buf.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        let mut name = interface.as_bytes().to_vec();
+        name.resize(INTERFACE_NAME_LEN, 0);
+        buf.extend_from_slice(&name);
+        buf.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        buf.extend_from_slice(&original_length.to_be_bytes());
+        buf.extend_from_slice(payload);
+        buf
+    }
+
+    #[tokio::test]
+    async fn decodes_direction_timestamp_interface_and_payload() {
+        let buf = frame(&[0xDE, 0xAD, 0xBE, 0xEF], "en0", 4);
 
         let frame = read_frame(&mut Cursor::new(buf))
             .await
@@ -281,7 +322,9 @@ mod tests {
             .expect("frame present");
         assert_eq!(frame.direction, DIRECTION_INBOUND);
         assert_eq!(frame.timestamp_ms, 1_700_000_000_000);
+        assert_eq!(frame.interface_name, "en0");
         assert_eq!(frame.payload, vec![0xDE, 0xAD, 0xBE, 0xEF]);
+        assert_eq!(frame.original_length, 4);
     }
 
     #[tokio::test]
@@ -291,12 +334,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inconsistent_lengths_are_rejected() {
+        let buf = frame(&[1, 2, 3, 4], "en0", 3);
+        assert!(read_frame(&mut Cursor::new(buf)).await.is_err());
+    }
+
+    #[tokio::test]
     async fn oversized_length_is_capped_before_read() {
         let mut buf = Vec::new();
         buf.push(DIRECTION_OUTBOUND);
         buf.extend_from_slice(&1_i64.to_be_bytes());
+        let mut name = [0u8; INTERFACE_NAME_LEN];
+        name[..3].copy_from_slice(b"en0");
+        buf.extend_from_slice(&name);
         // Claim 1 MiB but provide only a few bytes; read must fail rather than
         // allocate 1 MiB of zeros. We assert it errors on the short read.
+        buf.extend_from_slice(&(1024 * 1024u32).to_be_bytes());
         buf.extend_from_slice(&(1024 * 1024u32).to_be_bytes());
         buf.extend_from_slice(&[1, 2, 3]);
         assert!(read_frame(&mut Cursor::new(buf)).await.is_err());
