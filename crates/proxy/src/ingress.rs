@@ -4,7 +4,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use crate::record::InspectionMode;
 
 /// Trait for streams that enter the proxy engine from non-standard ingress
-/// paths (e.g. tunnel gateway, PCAP reassembly).
+/// paths (e.g. tunnel gateway, raw capture reassembly).
 ///
 /// Implementors provide metadata about the traffic source so the proxy
 /// handler can tag records correctly.

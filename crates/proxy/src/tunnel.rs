@@ -210,15 +210,27 @@ async fn mitm_relay<I>(
     let client_tls = match acceptor.accept(client_io).await {
         Ok(s) => s,
         Err(e) => {
-            // Client rejected our MITM certificate (UnknownCA). This is expected
-            // when the client hasn't installed our CA certificate. The connection
-            // is already established — the client sent CONNECT, we responded 200,
-            // then it aborted during TLS negotiation because it doesn't trust us.
+            // The client aborted during TLS negotiation. When this looks like a
+            // trust rejection (UnknownCA / bad certificate) it means the proxy CA
+            // is not installed; surface a notice so the UI can guide installation.
             warn!(
                 "Client TLS handshake failed for {} from {}: {}. \
                  Install the proxy CA certificate on the client to fix this.",
                 hostname, client_addr, e
             );
+            if let Some(notice) = crate::notice::ProxyNotice::client_cert_untrusted(
+                hostname.as_str(),
+                client_addr.to_string(),
+                &e,
+            ) {
+                info!(
+                    target: "qianlier_proxy",
+                    host = %hostname,
+                    client = %client_addr,
+                    "proxy.notice.cert_untrusted"
+                );
+                handler.notify(notice);
+            }
             return;
         }
     };

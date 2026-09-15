@@ -42,6 +42,11 @@ core-foundation = "0.9"
 core-foundation-sys = "0.8"
 system-configuration = "0.7"
 system-configuration-sys = "0.6"
+objc2 = "0.6"
+objc2-foundation.workspace = true
+objc2-system-extensions = { version = "0.3", features = ["dispatch2"] }
+block2 = "0.6"
+dispatch2 = "0.3"
 
 # 引用内部 crates
 proxy = { path = "../crates/proxy" }

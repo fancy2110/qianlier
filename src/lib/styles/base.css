@@ -647,16 +647,24 @@ h4 {
 /* ── switch ─────────────────────────────────────────────────────────── */
 .switch {
     position: relative;
+    display: inline-block;
     width: 34px;
     height: 20px;
     flex: none;
+    line-height: 0;
+    vertical-align: middle;
+    cursor: pointer;
 }
 
 .switch input {
     position: absolute;
+    z-index: 1;
     opacity: 0;
     inset: 0;
+    width: 100%;
+    height: 100%;
     margin: 0;
+    padding: 0;
     cursor: pointer;
 }
 

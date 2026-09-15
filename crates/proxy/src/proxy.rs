@@ -24,6 +24,7 @@ mod map;
 pub mod metrics;
 pub mod mock;
 mod no_cache;
+pub mod notice;
 mod persistence;
 mod pipeline;
 mod protocol;
@@ -62,6 +63,7 @@ pub use load_balance::{
     LoadBalance, LoadBalanceStrategy, RandomBalance, RoundRobin, Upstream, UpstreamConfig,
 };
 pub use map::{MapLocalRule, MapRemoteRule};
+pub use notice::ProxyNotice;
 pub use record::{
     BodyContent, BodyRecord, InspectionMode, MetadataRecord, QueryOrderBy, QueryResult,
     RequestRecord, ResponseRecord, TimingRecord, TrafficQuery, TrafficQueryBuilder, TrafficRecord,
@@ -191,9 +193,15 @@ impl ProxyRuntime {
         self.cancel_token.clone()
     }
 
-    pub async fn run(&self) -> ProxyResult<mpsc::UnboundedReceiver<TrafficRecord>> {
+    pub async fn run(
+        &self,
+    ) -> ProxyResult<(
+        mpsc::UnboundedReceiver<TrafficRecord>,
+        mpsc::UnboundedReceiver<crate::notice::ProxyNotice>,
+    )> {
         info!("Inner server starting...");
-        let traffic_receiver = self.server.start(self.cancel_token.clone()).await?;
+        let (traffic_receiver, notice_receiver) =
+            self.server.start(self.cancel_token.clone()).await?;
 
         let storage = self.storage.clone();
         let storage_receiver = {
@@ -215,7 +223,7 @@ impl ProxyRuntime {
         };
 
         info!("Inner server started");
-        Ok(storage_receiver)
+        Ok((storage_receiver, notice_receiver))
     }
 
     pub fn shutdown(&self) {

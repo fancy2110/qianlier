@@ -88,6 +88,7 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         crate::service::Service::new(network_mode, traffic_tx.clone(), status_tx.clone());
     let dropped_traffic = service.dropped_traffic();
     let mut breakpoint_rx = service.subscribe_breakpoints();
+    let mut notice_rx = service.subscribe_notices();
     startup.mark("service_ready");
 
     // 5. 初始化 Tunnel 网关服务
@@ -221,6 +222,24 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         info!(target: "qianlier_runtime", "breakpoint_event_relay.stopped");
     });
     startup.mark("breakpoint_relay_spawned");
+
+    let notice_app_handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        info!(target: "qianlier_runtime", "proxy_notice_relay.started");
+        loop {
+            match notice_rx.recv().await {
+                Ok(notice) => {
+                    if let Err(error) = notice_app_handle.emit("proxy-notice", notice) {
+                        debug!("Emit proxy-notice failed: {error}");
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+        info!(target: "qianlier_runtime", "proxy_notice_relay.stopped");
+    });
+    startup.mark("notice_relay_spawned");
 
     let mut dropped_rx = dropped_traffic.subscribe();
     let dropped_app_handle = app.handle().clone();

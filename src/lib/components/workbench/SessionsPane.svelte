@@ -3,6 +3,7 @@
     import { trafficStore } from "$lib/stores/trafficStore";
     import { i18n } from "$lib/i18n/index.svelte";
     import { confirmDialog } from "$lib/stores/confirm.svelte";
+    import { sessionMarks } from "$lib/stores/sessionMarks.svelte";
     import type { TrafficFilter, TrafficRecord } from "$lib/types/traffic";
     import SessionRow from "./SessionRow.svelte";
     import ContextMenu from "$lib/components/proxy/ContextMenu.svelte";
@@ -22,10 +23,18 @@
     let records = $state(trafficStore.getState().records);
     let filtered = $state(trafficStore.getState().filteredRecords);
     let selectedId = $state(trafficStore.getState().selectedId);
-    let diffIds = $state(trafficStore.getState().diffIds);
     let treeData = $state(trafficStore.getState().treeData);
     let viewMode = $state(trafficStore.getState().viewMode);
-    let search = $state(trafficStore.getState().filter.search ?? "");
+    let searchInputValue = $state(
+        trafficStore.getState().filter.search ?? "",
+    );
+    let searchInput = $state<HTMLInputElement | null>(null);
+    let searchBox = $state<HTMLDivElement | null>(null);
+
+    // Tag autocomplete state
+    let sugOpen = $state(false);
+    let sugIndex = $state(0);
+    let sugItems = $state<{ tg: string; n: number }[]>([]);
 
     let activeChip = $derived<ChipKey>(
         trafficStore.getState().filter.tlsFilter
@@ -43,9 +52,8 @@
         records = s.records;
         filtered = s.filteredRecords;
         selectedId = s.selectedId;
-        diffIds = s.diffIds;
         viewMode = s.viewMode;
-        search = s.filter.search ?? "";
+        searchInputValue = s.filter.search ?? "";
         if (s.treeData !== treeData) {
             const collapsed = new Set(
                 treeData.map((g) => g.host).filter((h) => !expandedHosts.has(h)),
@@ -63,43 +71,43 @@
     let contextY = $state(0);
     let collapsedThreads = $state<Set<string>>(new Set());
 
-    function toggleThread(id: string) {
-        const next = new Set(collapsedThreads);
-        if (next.has(id)) next.delete(id);
-        else next.add(id);
-        collapsedThreads = next;
-    }
-
-    function visibleReplies(record: TrafficRecord): TrafficRecord[] {
-        if (collapsedThreads.has(record.id)) return [];
-        const { statusFilter, tlsFilter, search } = trafficStore.getState().filter;
-        const query = search?.toLowerCase();
-        return (record.replies ?? []).filter((child) => {
-            if (!captureScope.allows(child.appId)) return false;
-            if (tlsFilter && !child.tlsEnabled) return false;
-            if (statusFilter) {
-                const family = Math.floor(statusFilter / 100);
-                if (!child.statusCode || Math.floor(child.statusCode / 100) !== family)
-                    return false;
-            }
-            if (query) {
-                const hay = `${child.host ?? ""}${child.path ?? ""}`.toLowerCase();
-                if (!hay.includes(query)) return false;
-            }
-            return true;
-        });
-    }
-
-    // Capture-scope filter (prototype inScope): app binding applies on top
-    // of the store's status/search filters; tree groups preserve order.
-    let scopedRows = $derived(
+    // Tags available over the scope-filtered corpus, occurrence-sorted.
+    let scopedRowsAll = $derived(
         filtered.filter((r) => captureScope.allows(r.appId)),
     );
+    let availableTags = $derived(sessionMarks.tagCounts(scopedRowsAll));
+
+    // A trailing "#frag" is an in-progress tag token, not free text.
+    function stripTagToken(q: string): string {
+        return q.replace(/#[^\s#]*$/, "").trim();
+    }
+
+    function recordMatchesMarks(r: TrafficRecord): boolean {
+        if (sessionMarks.favOnly && !sessionMarks.isFav(r.id)) return false;
+        if (!sessionMarks.matchesTags(r.id)) return false;
+        return true;
+    }
+
+    // Plain (non-mark) traffic-store filtering already applied; this adds
+    // scope + marks and floats favorites to the top (newest within group).
+    let scopedRows = $derived.by(() => {
+        const rows = scopedRowsAll.filter(recordMatchesMarks);
+        if (rows.some((r) => sessionMarks.isFav(r.id))) {
+            return [...rows].sort(
+                (a, b) =>
+                    (sessionMarks.isFav(b.id) ? 1 : 0) -
+                        (sessionMarks.isFav(a.id) ? 1 : 0) ||
+                    (b.time ?? "").localeCompare(a.time ?? ""),
+            );
+        }
+        return rows;
+    });
+
     let treeGroups = $derived.by(() => {
         const groups: { host: string; records: TrafficRecord[] }[] = [];
         const index = new Map<string, { host: string; records: TrafficRecord[] }>();
         for (const row of scopedRows) {
-            const host = row.host || row.title || "unknown";
+            const host = (row.host || row.title || "unknown").toLowerCase();
             let group = index.get(host);
             if (!group) {
                 group = { host, records: [] };
@@ -111,13 +119,151 @@
         return groups;
     });
 
+    function toggleThread(id: string) {
+        const next = new Set(collapsedThreads);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        collapsedThreads = next;
+    }
+
+    function childMatches(child: TrafficRecord, query: string | undefined): boolean {
+        if (!captureScope.allows(child.appId)) return false;
+        if (!recordMatchesMarks(child)) return false;
+        if (query) {
+            const hay = `${child.host ?? ""}${child.path ?? ""}`.toLowerCase();
+            if (!hay.includes(query)) return false;
+        }
+        return true;
+    }
+
+    function visibleReplies(record: TrafficRecord): TrafficRecord[] {
+        if (collapsedThreads.has(record.id)) return [];
+        const query = stripTagToken(searchInputValue).toLowerCase();
+        return (record.replies ?? []).filter((child) =>
+            childMatches(child, query),
+        );
+    }
+
+    // ── Search box: free text + inline "#tag" chips + autocomplete ──
+    function commitSearch(value: string) {
+        searchInputValue = value;
+        const q = stripTagToken(value);
+        trafficStore.getState().setSearch(q || undefined);
+    }
+
+    function activeTagToken(): string | null {
+        const m = /(?:^|\s)#([^\s#]*)$/.exec(searchInputValue);
+        return m ? m[1] : null;
+    }
+
+    function openSuggest() {
+        const frag = (activeTagToken() ?? "").toLowerCase();
+        sugItems = availableTags
+            .filter(
+                ([tg]) =>
+                    !sessionMarks.hasTagFilter(tg) &&
+                    tg.toLowerCase().includes(frag),
+            )
+            .map(([tg, n]) => ({ tg, n }));
+        sugIndex = 0;
+        sugOpen = true;
+    }
+
+    function closeSuggest() {
+        sugOpen = false;
+        sugIndex = 0;
+        sugItems = [];
+    }
+
+    function commitTag(tg: string) {
+        sessionMarks.addTagFilter(tg);
+        const next = searchInputValue
+            .replace(/(?:^|\s)#[^\s#]*$/, "")
+            .replace(/\s+$/, "");
+        commitSearch(next);
+        closeSuggest();
+        ensureVisibleSelection();
+        requestAnimationFrame(() => searchInput?.focus());
+    }
+
+    function removeTagFilter(tg: string) {
+        sessionMarks.removeTagFilter(tg);
+        ensureVisibleSelection();
+        searchInput?.focus();
+    }
+
+    function onSearchKeydown(e: KeyboardEvent) {
+        const v = (e.currentTarget as HTMLInputElement).value;
+        if (sugOpen && sugItems.length) {
+            if (e.key === "ArrowDown") {
+                e.preventDefault();
+                sugIndex = (sugIndex + 1) % sugItems.length;
+                return;
+            }
+            if (e.key === "ArrowUp") {
+                e.preventDefault();
+                sugIndex = (sugIndex - 1 + sugItems.length) % sugItems.length;
+                return;
+            }
+            if (e.key === "Enter" || e.key === "Tab") {
+                e.preventDefault();
+                commitTag(sugItems[sugIndex].tg);
+                return;
+            }
+            if (e.key === "Escape") {
+                e.preventDefault();
+                closeSuggest();
+                return;
+            }
+        }
+        if (e.key === "#" && (v.length === 0 || /\s$/.test(v))) {
+            setTimeout(openSuggest, 0);
+        }
+        if (
+            e.key === "Backspace" &&
+            v === "" &&
+            sessionMarks.tagFilter.size > 0
+        ) {
+            e.preventDefault();
+            const last = [...sessionMarks.tagFilter].pop();
+            if (last) removeTagFilter(last);
+        }
+    }
+
     function onSearchInput(e: Event) {
-        search = (e.currentTarget as HTMLInputElement).value;
-        trafficStore.getState().setSearch(search || undefined);
+        const value = (e.currentTarget as HTMLInputElement).value;
+        commitSearch(value);
+        if (activeTagToken() !== null || /(?:^|\s)#$/.test(value)) openSuggest();
+        else if (sugOpen) closeSuggest();
+    }
+
+    function onSuggestPointerdown(e: PointerEvent) {
+        if ((e.target as HTMLElement).closest(".s-sug-item")) e.preventDefault();
+    }
+
+    function onSuggestClick(e: MouseEvent) {
+        const item = (e.target as HTMLElement).closest<HTMLElement>(".s-sug-item");
+        if (!item) return;
+        e.preventDefault();
+        commitTag(sugItems[Number(item.dataset.sugi)].tg);
+    }
+
+    function ensureVisibleSelection() {
+        if (sessionMarks.favOnly || sessionMarks.tagFilter.size > 0) {
+            if (
+                selectedId &&
+                scopedRows.some((x) => x.id === selectedId)
+            )
+                return;
+            const first = scopedRows[0];
+            if (first) trafficStore.getState().selectRecord(first.id);
+        }
     }
 
     function pickChip(chip: (typeof chips)[number]) {
-        const currentSearch = trafficStore.getState().filter.search;
+        // Keep the current free-text + tag chips: tag chips live in
+        // sessionMarks, only free text rides in the traffic filter.
+        const currentSearch = stripTagToken(searchInputValue) || undefined;
         trafficStore.getState().setFilter({
             ...chip.filter,
             ...(currentSearch ? { search: currentSearch } : {}),
@@ -130,6 +276,17 @@
             .setViewMode(viewMode === "tree" ? "list" : "tree");
     }
 
+    function toggleFavFilter() {
+        sessionMarks.toggleFavOnly();
+        ensureVisibleSelection();
+    }
+
+    function toggleFav(id: string) {
+        const on = sessionMarks.toggleFav(id);
+        ensureVisibleSelection();
+        return on;
+    }
+
     async function clearAll() {
         const ok = await confirmDialog({
             title: i18n.t("wb.clear"),
@@ -139,28 +296,8 @@
         if (ok) await trafficStore.getState().clearAll();
     }
 
-    function handleClick(id: string, e: MouseEvent) {
-        const store = trafficStore.getState();
-        if (e.ctrlKey || e.metaKey) store.toggleDiffSelect(id);
-        else if (store.diffIds) {
-            const [first, second] = store.diffIds;
-            if (first === second) {
-                // Waiting for the second session: the picked row becomes B;
-                // picking the origin again leaves the auto fallback in place.
-                store.selectRecord(id);
-                if (id !== first) store.toggleDiffSelect(id);
-            } else if (id === first || id === second) {
-                store.selectRecord(id);
-            } else {
-                // Replace the compare target (prototype tracks selectedId).
-                store.selectRecord(id);
-                store.toggleDiffSelect(id);
-            }
-        } else store.selectRecord(id);
-    }
-
-    function isDiff(id: string) {
-        return diffIds !== null && (diffIds[0] === id || diffIds[1] === id);
+    function handleClick(id: string) {
+        trafficStore.getState().selectRecord(id);
     }
 
     function toggleHost(host: string) {
@@ -171,6 +308,7 @@
     }
 
     function onContext(record: TrafficRecord, e: MouseEvent) {
+        trafficStore.getState().selectRecord(record.id);
         contextRecord = record;
         contextX = e.clientX;
         contextY = e.clientY;
@@ -195,13 +333,14 @@
             </button>
             <button
                 class="hbtn"
-                class:on={!!diffIds}
-                title={i18n.t("wb.diffTwo")}
-                aria-label={i18n.t("wb.diffTwo")}
-                onclick={() => trafficStore.getState().clearDiffSelect()}
+                class:on={sessionMarks.favOnly}
+                title={i18n.t("wb.favFilterTitle")}
+                aria-label={i18n.t("wb.favFilterTitle")}
+                aria-pressed={sessionMarks.favOnly}
+                onclick={toggleFavFilter}
             >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
-                    <path d="M12 4v16M7 8l-4 4 4 4M17 8l4 4-4 4" />
+                    <path d="M12 3.2l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.5l-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z" />
                 </svg>
             </button>
             <button
@@ -219,18 +358,66 @@
     </div>
 
     <div class="filterbar">
-        <div class="search">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <div class="search" bind:this={searchBox}>
+            <svg class="s-glass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <circle cx="11" cy="11" r="6.5" />
                 <path d="m20 20-3.8-3.8" />
             </svg>
+            {#each [...sessionMarks.tagFilter] as tg (tg)}
+                <span class="s-tagchip">
+                    <span class="tx">{tg}</span>
+                    <button
+                        type="button"
+                        title={i18n.t("wb.tagRemove")}
+                        aria-label={i18n.t("wb.tagRemove")}
+                        onclick={() => removeTagFilter(tg)}
+                    >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6 6 18" /></svg>
+                    </button>
+                </span>
+            {/each}
             <input
+                bind:this={searchInput}
                 type="text"
-                placeholder={i18n.t("wb.filterPh")}
+                placeholder={i18n.t("wb.filterPhTag")}
                 autocomplete="off"
-                value={search}
+                value={searchInputValue}
                 oninput={onSearchInput}
+                onkeydown={onSearchKeydown}
+                onfocus={() => {
+                    if (activeTagToken() !== null) openSuggest();
+                }}
+                onblur={() =>
+                    setTimeout(() => {
+                        if (!searchBox?.matches(":focus-within")) closeSuggest();
+                    }, 120)}
             />
+            {#if sugOpen}
+                <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+                <div
+                    class="s-suggest"
+                    onpointerdown={onSuggestPointerdown}
+                    onclick={onSuggestClick}
+                >
+                    {#if sugItems.length === 0}
+                        <div class="s-sug-none">{i18n.t("wb.tagNoMatch")}</div>
+                    {:else}
+                        <div class="s-sug-label">{i18n.t("wb.tagFilterBy")}</div>
+                        {#each sugItems as it, i (it.tg)}
+                            <button
+                                type="button"
+                                class="s-sug-item"
+                                class:active={i === sugIndex}
+                                data-sugi={i}
+                            >
+                                <span class="hash">#</span>
+                                <span class="nm">{it.tg}</span>
+                                <span class="sn">{it.n}</span>
+                            </button>
+                        {/each}
+                    {/if}
+                </div>
+            {/if}
         </div>
         <div class="chips">
             {#each chips as chip (chip.key)}
@@ -256,6 +443,8 @@
                     type="button"
                     class="tree-group-label"
                     aria-expanded="true"
+                    onclick={() => toggleHost(group.host)}
+                    onkeydown={(e) => e.key === "Enter" && toggleHost(group.host)}
                 >
                     <svg
                         viewBox="0 0 24 24"
@@ -272,18 +461,17 @@
                     <SessionRow
                         {record}
                         selected={record.id === selectedId}
-                        diffPick={isDiff(record.id)}
                         collapsed={collapsedThreads.has(record.id)}
-                        onclick={(e) => handleClick(record.id, e)}
+                        onclick={() => handleClick(record.id)}
                         ontoggle={() => toggleThread(record.id)}
+                        onfav={toggleFav}
                         oncontextmenu={(e) => onContext(record, e)}
                     />
                     {#each visibleReplies(record) as child (child.id)}
                         <SessionRow
                             record={child}
                             selected={child.id === selectedId}
-                            diffPick={isDiff(child.id)}
-                            onclick={(e) => handleClick(child.id, e)}
+                            onclick={() => handleClick(child.id)}
                             oncontextmenu={(e) => onContext(child, e)}
                         />
                     {/each}
@@ -294,18 +482,17 @@
                 <SessionRow
                     {record}
                     selected={record.id === selectedId}
-                    diffPick={isDiff(record.id)}
                     collapsed={collapsedThreads.has(record.id)}
-                    onclick={(e) => handleClick(record.id, e)}
+                    onclick={() => handleClick(record.id)}
                     ontoggle={() => toggleThread(record.id)}
+                    onfav={toggleFav}
                     oncontextmenu={(e) => onContext(record, e)}
                 />
                 {#each visibleReplies(record) as child (child.id)}
                     <SessionRow
                         record={child}
                         selected={child.id === selectedId}
-                        diffPick={isDiff(child.id)}
-                        onclick={(e) => handleClick(child.id, e)}
+                        onclick={() => handleClick(child.id)}
                         oncontextmenu={(e) => onContext(child, e)}
                     />
                 {/each}

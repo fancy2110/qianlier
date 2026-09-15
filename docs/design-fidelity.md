@@ -10,7 +10,7 @@ copy truth; this document is the process that keeps the app aligned with it.
 - Applies to every route under `src/lib/components/workbench/` and the shared
   shell (`titlebar`, `nav rail`, `toolbar`, `status bar`, dialogs).
 - Governs visual styling, bilingual copy, and the design-baseline mock data used
-  by the browser preview. It does not change real proxy/pcap behavior in Tauri.
+  by the browser preview. It does not change real proxy/capture behavior in Tauri.
 
 ## 1. Tokens, never raw values
 
@@ -31,7 +31,7 @@ There are two distinct sources of deterministic data. Keep them separate.
 
 | Layer | Location | Consumers | How it changes |
 |---|---|---|---|
-| Design baseline | `src/lib/fixtures/design/` | browser preview only — exact prototype corpus (rules, scripts, devices, pcap packets, sessions) | hand-curated to match the prototype; edited directly |
+| Design baseline | `src/lib/fixtures/design/` | browser preview only — exact prototype corpus (rules, scripts, devices, capture packets, sessions) | hand-curated to match the prototype; edited directly |
 | Traffic scenario corpus | `crates/proxy/src/fixtures.rs` → `src/lib/fixtures/scenarios.json` → `scenarios.ts` | backend replay, offline verification, proxy/mock sessions | add a scenario in `fixtures.rs`, then `./scripts/verify_fixtures.sh --write` |
 
 Rules:
@@ -41,8 +41,8 @@ Rules:
   alignment baseline, so it is allowed to be hand-written.
 - Never hand-write proxy traffic records or regenerate `scenarios.json` by hand;
   that path stays backend-generated (see `verification-workflow.md`).
-- Never inject PCAP design packets into `trafficStore`; packet capture and proxy
-  sessions are separate domains. PCAP preview data lives only in the pcap route.
+- Never inject Capture design packets into `trafficStore`; packet capture and proxy
+  sessions are separate domains. Capture preview data lives only in the capture route.
 
 ## 3. Preview data must be `isTauri()`-gated
 
@@ -85,7 +85,7 @@ per-page dictionaries are the source for keys and copy.
   empty.
 - Keep route-local, preview-only UI state in runes (`$state`/`$derived`) inside
   the route; promote it to a store only when the status bar or another route needs
-  it (as with `deviceStatus` and `pcapStatus`).
+  it (as with `deviceStatus` and `captureStatus`).
 - Keep IPC DTOs in sync with Rust via generated `ts_rs` bindings; do not widen a
   field on only one side.
 

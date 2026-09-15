@@ -45,6 +45,19 @@
         }
     }
 
+    async function installCa() {
+        if (!isTauri()) {
+            toast(i18n.t("set.caInstallPreview"));
+            return;
+        }
+        try {
+            const msg = await invoke<string>("install_ca_trust");
+            toast(msg);
+        } catch (cause) {
+            toast(String(cause));
+        }
+    }
+
     let appVersion = $state("0.0.1");
     onMount(async () => {
         if (!isTauri()) return;
@@ -261,6 +274,9 @@
                         </div>
                         <div class="set-control">
                             <div class="ca-actions">
+                                <button class="tbtn primary" onclick={installCa}>
+                                    {i18n.t("set.caInstall")}
+                                </button>
                                 <button class="tbtn" onclick={exportCa}>
                                     {i18n.t("set.caExport")}
                                 </button>

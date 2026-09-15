@@ -7,22 +7,20 @@
     import RequestTab from "$lib/components/proxy/tabs/RequestTab.svelte";
     import ResponseTab from "$lib/components/proxy/tabs/ResponseTab.svelte";
     import TimingTab from "$lib/components/proxy/tabs/TimingTab.svelte";
-    import NotesTab from "$lib/components/proxy/tabs/NotesTab.svelte";
+    import TagsTab from "$lib/components/proxy/tabs/TagsTab.svelte";
     import WsTab from "$lib/components/proxy/tabs/WsTab.svelte";
     import GraphQLTab from "$lib/components/proxy/tabs/GraphQLTab.svelte";
-    import DiffPanel from "$lib/components/proxy/DiffPanel.svelte";
     import ReplayThreadBar from "$lib/components/proxy/ReplayThreadBar.svelte";
+    import { onAppCommand } from "$lib/services/appCommands";
 
     let { onback }: { onback?: () => void } = $props();
 
     let records = $state(trafficStore.getState().records);
     let selectedId = $state(trafficStore.getState().selectedId);
-    let diffIds = $state(trafficStore.getState().diffIds);
     const unsub = trafficStore.subscribe((s) => {
         if (s.selectedId !== selectedId) active = 0;
         records = s.records;
         selectedId = s.selectedId;
-        diffIds = s.diffIds;
     });
     onDestroy(unsub);
 
@@ -37,18 +35,21 @@
         "wb.tab.request",
         "wb.tab.response",
         "wb.tab.timing",
-        "wb.tab.notes",
+        "wb.tab.tags",
     ];
     let active = $state(0);
 
     const fillTabs = new Set([1, 2]);
+
+    const stopFocusNotes = onAppCommand("focus-notes", () => {
+        active = 4;
+    });
+    onDestroy(stopFocusNotes);
 </script>
 
 <section class="detail">
   <div class="detail-mount">
-    {#if diffIds}
-        <DiffPanel />
-    {:else if record}
+    {#if record}
         <ReplayThreadBar />
         <RecordHeader {onback} />
         {#if isWs}
@@ -87,7 +88,7 @@
                 {:else if active === 3}
                     <TimingTab />
                 {:else}
-                    <NotesTab />
+                    <TagsTab />
                 {/if}
             </div>
         {/if}

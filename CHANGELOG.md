@@ -6,6 +6,19 @@ All notable changes to Qianlier are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- **System Capture via macOS Network Extension**: the Capture device list now
+  offers a first-class `system-extension` device backed by a signed
+  `NEFilterPacketProvider` system extension, capturing system-wide L2 frames
+  over `/tmp/qianlier-packets.sock` without opening `/dev/bpf` (no root and no
+  `BPF device … Permission denied`). Adds the Swift extension, two-step
+  activation (`activate_system_capture`), `get_system_capture_status`, a shared
+  `capture_parser` for the libpcap and NE backends, build/sign scripts, and
+  `docs/network-extension.md`. See that doc for signing/profile requirements.
+- **HTTPS certificate-trust guidance**: when a TLS client rejects Qianlier's
+  MITM CA (`UnknownCA`/bad-certificate), the proxy emits a `proxy-notice` event
+  and the UI shows a dismissible banner with an inline "Install certificate"
+  action; Settings also gains an "Install & trust" button. Benign disconnects
+  (reset/EOF/timeout) do not trigger it.
 
 - **Native save-as for captured text**: a new `save_text_file` IPC
   command opens the platform save dialog and writes the chosen body to disk,
@@ -30,6 +43,14 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Changed
 
+- **PCAP mode renamed to Capture**: the packet-capture mode, route,
+  navigation label, i18n keys, service module (`service/capture.rs`,
+  `commands/capture.rs`), and store actions now use the Capture naming.
+  Serialized values (`network_mode = "capture"`, `TrafficRecord::Capture`,
+  proxy `TrafficSource::Capture`, route id `capture`) accept legacy `"pcap"`
+  inputs through serde aliases so existing settings and session caches keep
+  loading; the libpcap dependency and `.pcap` file format wording are
+  unchanged.
 - **Detail pane mirrors the prototype block-flow layout**: a `.detail-mount`
   wrapper reproduces the prototype's unstyled mount, so every pane keeps its
   natural height (HTML sandbox iframe stays 150px, image viewer and WS frames
@@ -40,12 +61,36 @@ All notable changes to Qianlier are documented here. Format follows
   spilled-body previews now match the delivered prototype exactly, including
   the GitHub release `[object Object]` quirk and the copyright wording.
 
+- **System proxy is an independent switch**: enabling/disabling the macOS system
+  proxy no longer starts or stops the proxy service. Enabling only validates the
+  local listener is reachable; stopping the proxy (or exiting) leaves macOS
+  proxy settings untouched. The removed `auto_set_system_proxy` setting reflects
+  this; docs (`architecture`, `ipc-protocol`, `settings-capabilities`) updated.
+
 ### Fixed
 
+- **Replay ("重放") never executed in the desktop app**: the replay dialog's
+  form sent header overrides as `{name: "value"}` strings while the IPC
+  contract required arrays, so every "edit and replay" failed at serde
+  deserialization before the request left the app. `ReplayRequestInput` now
+  accepts either shape; the new record carries `metadata.replay_of`/list
+  `replayOf` and the frontend nests it under the origin thread (with
+  top-level retention for detail lookup), selects the new child, and dedups
+  the IPC result against the traffic-event relay. Replaying a child
+  re-anchors to the root request, the `WS` pseudo-method replays as `GET`,
+  and the response status text is populated. The detail header also guards
+  a missing cached detail instead of silently failing to open the dialog.
+- **Context menu lacked replay/compare/note actions**: right-clicking a
+  session now selects it first (matching the prototype) and the menu exposes
+  Replay, Add to compare, Add note, Focus host, and Export HAR with
+  bilingual labels; ⌘N focuses the Notes tab.
 - **System proxy switch blocked the UI**: `get/enable/disable_system_proxy`
   ran synchronously on the main thread while shelling out to `networksetup`
   repeatedly, freezing the switch and detail view. They are now async and run
   on a blocking thread.
+- **Capture/session grouping uppercased hosts**: sessions aggregated by domain
+  now normalize the host to lower case in both the store tree builder and the
+  pane grouping, so `Example.com` and `example.com` collapse correctly.
 
 - **Spilled SSE/JS/text previews were blank**: sessions with a null response
   body were not falling back to the captured preview head, so the unloaded

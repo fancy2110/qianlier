@@ -11,7 +11,7 @@
     const NAV: NavItem[] = [
         { id: "proxy", icon: '<path d="M3 12h18M3 6h18M3 18h12"/>' },
         {
-            id: "pcap",
+            id: "capture",
             icon: '<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/><circle cx="8.5" cy="11" r="1.6"/><path d="M12 9.4h3.5M12 12.6h3.5"/>',
         },
         {

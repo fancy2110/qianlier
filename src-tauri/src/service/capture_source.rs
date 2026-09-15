@@ -6,6 +6,9 @@ use crate::service::device::DeviceInfo;
 pub enum CaptureSource {
     Device(DeviceInfo),
     File(FileSource),
+    /// System-level capture fed by the macOS Network Extension over a Unix
+    /// socket — no direct `/dev/bpf` access required.
+    SystemExtension,
     None,
 }
 
@@ -19,6 +22,7 @@ impl std::fmt::Display for CaptureSource {
         match self {
             CaptureSource::Device(device) => write!(f, "{}", device),
             CaptureSource::File(file) => write!(f, "File[{}]", file.path),
+            CaptureSource::SystemExtension => write!(f, "SystemExtension"),
             CaptureSource::None => write!(f, "None"),
         }
     }

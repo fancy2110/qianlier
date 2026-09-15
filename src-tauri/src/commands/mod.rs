@@ -1,4 +1,4 @@
-pub mod pcap;
+pub mod capture;
 pub mod proxy;
 pub mod settings;
 pub mod system_proxy;

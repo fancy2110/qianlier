@@ -166,7 +166,7 @@ pub fn run() {
             let mode_proxy = MenuItemBuilder::with_id("menu_mode_proxy", "Mode: Proxy")
                 .accelerator("CmdOrCtrl+1")
                 .build(app)?;
-            let mode_pcap = MenuItemBuilder::with_id("menu_mode_pcap", "Mode: PCAP")
+            let mode_capture = MenuItemBuilder::with_id("menu_mode_capture", "Mode: Capture")
                 .accelerator("CmdOrCtrl+2")
                 .build(app)?;
             let capture_menu = SubmenuBuilder::new(app, "Capture")
@@ -174,7 +174,7 @@ pub fn run() {
                 .item(&capture_stop)
                 .separator()
                 .item(&mode_proxy)
-                .item(&mode_pcap)
+                .item(&mode_capture)
                 .build()?;
 
             let view_search = MenuItemBuilder::with_id("menu_search", "Search…")
@@ -231,7 +231,7 @@ pub fn run() {
                     "menu_start" => emit("tray-action-start"),
                     "menu_stop" => emit("tray-action-stop"),
                     "menu_mode_proxy" => emit("mode-proxy"),
-                    "menu_mode_pcap" => emit("mode-pcap"),
+                    "menu_mode_capture" => emit("mode-capture"),
                     _ => {}
                 }
             });
@@ -258,9 +258,11 @@ pub fn run() {
             commands::settings::get_settings,
             commands::settings::update_settings,
             commands::settings::set_network_mode,
-            commands::pcap::start_capture,
-            commands::pcap::stop_capture,
-            commands::pcap::list_devices,
+            commands::capture::start_capture,
+            commands::capture::stop_capture,
+            commands::capture::list_devices,
+            commands::capture::activate_system_capture,
+            commands::capture::get_system_capture_status,
             commands::vpn::start_vpn,
             commands::vpn::stop_vpn,
             commands::vpn::get_vpn_status,

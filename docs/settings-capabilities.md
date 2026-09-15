@@ -13,7 +13,7 @@ This matrix governs which persisted `DaoSettings` fields may appear as editable 
 | Fields | Owner |
 |---|---|
 | `network_mode` | service mode selection; changes are rejected while active |
-| macOS system proxy service selection | `SystemProxyManager`; local endpoint readiness check, PAC/SOCKS conflict detection, explicit enable, loopback bypass management, conflict-aware restore, and optional automatic enable on proxy start (`auto_set_system_proxy`) |
+| macOS system proxy service selection | `SystemProxyManager`; local endpoint readiness check, PAC/SOCKS conflict detection, explicit enable, loopback bypass management, conflict-aware restore. The switch is **independent** of proxy start/stop: enabling never starts the proxy (the local listener must already be reachable), and stopping the proxy never rewrites macOS settings. |
 
 ## Restart Required
 

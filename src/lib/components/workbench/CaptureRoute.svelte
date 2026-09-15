@@ -11,37 +11,41 @@
         designPackets,
     } from "$lib/fixtures/design/packets";
     import type { RawTraffic, TrafficRecord } from "$lib/types/traffic";
-    import { pcapStatus } from "$lib/stores/pcapStatus.svelte";
+    import { captureStatus } from "$lib/stores/captureStatus.svelte";
 
     interface NetDevice {
         name: string;
         description: string;
         addresses: string[];
+        system?: boolean;
+        active?: boolean;
     }
+
+    const SYSTEM_DEVICE = "system-extension";
 
     const preview = !isTauri();
 
     let records = $state(trafficStore.getState().records);
     const unsubTraffic = trafficStore.subscribe((s) => (records = s.records));
-    let livePcapRecords = $derived(records.filter((r) => r.type === "Pcap"));
+    let liveCaptureRecords = $derived(records.filter((r) => r.type === "Capture"));
 
     // Preview dataset: the design packets projected to RawTraffic DTOs.
     let previewRunning = $state(true);
-    let previewPcapRecords = $state<TrafficRecord[]>(
+    let previewCaptureRecords = $state<TrafficRecord[]>(
         designPackets.map((p) => ({
             id: `design-pkt-${p.no}`,
-            type: "Pcap" as const,
+            type: "Capture" as const,
             title: p.info,
             protocol: p.proto,
-            sourceType: "PCAP",
+            sourceType: "capture",
             raw: {
                 ...createDesignRawTraffic(p),
                 metadata: { no: String(p.no), time: p.t, app: p.app ?? "" },
             },
         })),
     );
-    let pcapRecords = $derived(
-        preview ? previewPcapRecords : livePcapRecords,
+    let captureRecords = $derived(
+        preview ? previewCaptureRecords : liveCaptureRecords,
     );
 
     const previewInterfaces: NetDevice[] = [
@@ -52,6 +56,7 @@
     let devices = $state<NetDevice[]>([]);
     let selectedDevice = $state(preview ? "en0" : "");
     let bpfFilter = $state("");
+    let activatingSystem = $state(false);
     let selectedId = $state(preview ? "design-pkt-1842" : null);
     let selectedRange = $state<{ offset: number; length: number } | null>(null);
     let decMax = $state(false);
@@ -75,10 +80,10 @@
     let ticker = $state<ReturnType<typeof setInterval>>();
 
     let selectedPkt = $derived(
-        pcapRecords.find((r) => r.id === selectedId) ?? null,
+        captureRecords.find((r) => r.id === selectedId) ?? null,
     );
     let selectedIndex = $derived(
-        selectedPkt ? pcapRecords.findIndex((r) => r.id === selectedPkt.id) : -1,
+        selectedPkt ? captureRecords.findIndex((r) => r.id === selectedPkt.id) : -1,
     );
     const capturing = $derived(preview ? previewRunning : running);
     const selectedNo = $derived(
@@ -90,7 +95,7 @@
     );
 
     $effect(() => {
-        pcapStatus.setStatus({
+        captureStatus.setStatus({
             running: capturing,
             iface: selectedDevice,
             filter: bpfFilter.trim(),
@@ -105,7 +110,8 @@
             } catch {
                 devices = [];
             }
-            if (devices.length > 0) selectedDevice = devices[0].name;
+            selectedDevice =
+                devices.find((d) => d.system)?.name ?? devices[0]?.name ?? "";
         } else {
             devices = previewInterfaces;
         }
@@ -125,9 +131,25 @@
         if (running) {
             await serviceStore.getState().stop();
         } else {
+            if (selectedDevice === SYSTEM_DEVICE) {
+                activatingSystem = true;
+                try {
+                    await serviceStore.getState().activateSystemCapture();
+                } catch (e) {
+                    const msg = typeof e === "string" ? e : String(e);
+                    toast(i18n.t("capture.sys.activateFailed", { msg }));
+                    activatingSystem = false;
+                    return;
+                } finally {
+                    activatingSystem = false;
+                }
+            }
             await serviceStore
                 .getState()
-                .startPcap(selectedDevice, bpfFilter || undefined);
+                .startCapture(
+                    selectedDevice,
+                    selectedDevice === SYSTEM_DEVICE ? undefined : bpfFilter || undefined,
+                );
         }
     }
 
@@ -143,12 +165,12 @@
         }
     }
 
-    function savePcap() {
+    function saveCapture() {
         if (preview) {
-            toast(i18n.t("pcap.saved"));
+            toast(i18n.t("capture.saved"));
             return;
         }
-        toast(i18n.t("pcap.saveSoon"));
+        toast(i18n.t("capture.saveSoon"));
     }
 
     function protoClass(p: string): string {
@@ -219,7 +241,7 @@
         if (!bytes) return;
         const text = bytes.map((b) => b.toString(16).padStart(2, "0")).join(" ");
         void navigator.clipboard?.writeText(text).then(
-            () => toast(i18n.t("pcap.copied")),
+            () => toast(i18n.t("capture.copied")),
             () => toast(text.slice(0, 64)),
         );
     }
@@ -250,8 +272,8 @@
     onmouseup={() => (resizing = null)}
 />
 
-<div class="pcap-page" bind:this={rootEl}>
-    <div class="pcap-toolbar">
+<div class="capture-page" bind:this={rootEl}>
+    <div class="capture-toolbar">
         <div class="tb-cluster">
             <select class="iface-select" bind:value={selectedDevice}>
                 {#if devices.length > 0}
@@ -263,7 +285,7 @@
                         </option>
                     {/each}
                 {:else}
-                    <option disabled value="">{i18n.t("pcap.noIface")}</option>
+                    <option disabled value="">{i18n.t("capture.noIface")}</option>
                 {/if}
             </select>
             <label class="promisc">
@@ -271,7 +293,7 @@
                     <input type="checkbox" checked />
                     <span class="track"></span>
                 </span>
-                <span class="promisc-lbl">{i18n.t("pcap.promisc")}</span>
+                <span class="promisc-lbl">{i18n.t("capture.promisc")}</span>
             </label>
             <span class="tb-sep" aria-hidden="true"></span>
             {#if preview}
@@ -292,26 +314,34 @@
                 </span>
             {/if}
         </div>
-        <div class="search pcap-bpf">
+        <div class="search capture-bpf">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="m4 10 8-6 8 6M6 9v11h12V9" />
             </svg>
-            <input bind:value={bpfFilter} placeholder={i18n.t("pcap.bpfPh")} autocomplete="off" />
+            <input
+                bind:value={bpfFilter}
+                placeholder={selectedDevice === SYSTEM_DEVICE
+                    ? i18n.t("capture.system")
+                    : i18n.t("capture.bpfPh")}
+                autocomplete="off"
+                disabled={selectedDevice === SYSTEM_DEVICE}
+            />
         </div>
         <div class="toolbar-right tb-cluster">
-            <button class="tbtn" onclick={savePcap}>
+            <button class="tbtn" onclick={saveCapture}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
                     <path d="M12 4v12M7.5 11.5 12 16l4.5-4.5" />
                     <path d="M4 16v3.5A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5V16" />
                 </svg>
-                <span class="lbl">{i18n.t("pcap.save")}</span>
+                <span class="lbl">{i18n.t("capture.save")}</span>
             </button>
             <button
                 class="tbtn"
                 class:capture-start={!capturing}
                 class:capture-stop={capturing}
                 disabled={!preview &&
-                    (serviceStatus === "Starting" ||
+                    (activatingSystem ||
+                        serviceStatus === "Starting" ||
                         serviceStatus === "Stopping" ||
                         (!running && !selectedDevice))}
                 onclick={toggleCapture}
@@ -326,67 +356,69 @@
                     </svg>
                 {/if}
                 <span class="lbl">
-                    {!preview && serviceStatus === "Starting"
-                        ? "…"
-                        : capturing
-                          ? i18n.t("cap.stop")
-                          : i18n.t("cap.start")}
+                    {!preview && activatingSystem
+                        ? i18n.t("capture.sys.activating")
+                        : !preview && serviceStatus === "Starting"
+                          ? "…"
+                          : capturing
+                            ? i18n.t("cap.stop")
+                            : i18n.t("cap.start")}
                 </span>
             </button>
         </div>
     </div>
 
     {#if serviceError}
-        <div class="pcap-error" role="alert">{serviceError}</div>
+        <div class="capture-error" role="alert">{serviceError}</div>
     {/if}
 
     <div class="metric-strip">
         {#if preview}
             <div class="metric">
-                <span class="ml">{i18n.t("pcap.m.packets")}</span>
+                <span class="ml">{i18n.t("capture.m.packets")}</span>
                 <span class="mv">
                     {designCaptureStats.visible.toLocaleString()}<small>/ {designCaptureStats.total.toLocaleString()}</small>
                 </span>
             </div>
             <div class="metric">
-                <span class="ml">{i18n.t("pcap.m.rate")}</span>
+                <span class="ml">{i18n.t("capture.m.rate")}</span>
                 <span class="mv">{designCaptureStats.rate}<small>{designCaptureStats.rateUnit}</small></span>
             </div>
             <div class="metric">
-                <span class="ml">{i18n.t("pcap.m.dropped")}</span>
+                <span class="ml">{i18n.t("capture.m.dropped")}</span>
                 <span class="mv">{designCaptureStats.dropped}</span>
             </div>
             <div class="metric">
-                <span class="ml">{i18n.t("pcap.m.tls")}</span>
+                <span class="ml">{i18n.t("capture.m.tls")}</span>
                 <span class="mv">{designCaptureStats.tlsPercent}<small>%</small></span>
             </div>
             <div class="metric">
-                <span class="ml">{i18n.t("pcap.m.duration")}</span>
+                <span class="ml">{i18n.t("capture.m.duration")}</span>
                 <span class="mv">{designCaptureStats.duration}</span>
             </div>
         {:else}
             <div class="metric">
-                <span class="ml">{i18n.t("pcap.m.packets")}</span>
-                <span class="mv">{pcapRecords.length}</span>
+                <span class="ml">{i18n.t("capture.m.packets")}</span>
+                <span class="mv">{captureRecords.length}</span>
             </div>
             <div class="metric">
-                <span class="ml">{i18n.t("pcap.m.rate")}</span>
+                <span class="ml">{i18n.t("capture.m.rate")}</span>
                 <span class="mv">—</span>
             </div>
             <div class="metric">
-                <span class="ml">{i18n.t("pcap.m.dropped")}</span>
+                <span class="ml">{i18n.t("capture.m.dropped")}</span>
                 <span class="mv">—</span>
             </div>
             <div class="metric">
-                <span class="ml">{i18n.t("pcap.m.tls")}</span>
+                <span class="ml">{i18n.t("capture.m.tls")}</span>
                 <span class="mv">
-                    {pcapRecords.filter((r) =>
+                    {captureRecords.filter((r) =>
                         ["TLS", "HTTPS", "QUIC"].includes(r.raw?.protocol ?? ""),
                     ).length}
                 </span>
             </div>
             <div class="metric">
-                <span class="ml">{i18n.t("pcap.m.duration")}</span>
+                <span class="ml">{i18n.t("capture.m.duration")}</span>
                 <span class="mv">{durationStr()}</span>
             </div>
         {/if}
@@ -402,17 +434,17 @@
             <table class="data packets">
                 <thead>
                     <tr>
-                        <th class="pnum">{i18n.t("pcap.c.no")}</th>
-                        <th>{i18n.t("pcap.c.time")}</th>
-                        <th>{i18n.t("pcap.c.src")}</th>
-                        <th>{i18n.t("pcap.c.dst")}</th>
-                        <th>{i18n.t("pcap.c.proto")}</th>
-                        <th style="width:60px">{i18n.t("pcap.c.len")}</th>
-                        <th>{i18n.t("pcap.c.info")}</th>
+                        <th class="pnum">{i18n.t("capture.c.no")}</th>
+                        <th>{i18n.t("capture.c.time")}</th>
+                        <th>{i18n.t("capture.c.src")}</th>
+                        <th>{i18n.t("capture.c.dst")}</th>
+                        <th>{i18n.t("capture.c.proto")}</th>
+                        <th style="width:60px">{i18n.t("capture.c.len")}</th>
+                        <th>{i18n.t("capture.c.info")}</th>
                     </tr>
                 </thead>
                 <tbody>
-                    {#each pcapRecords as pkt, i (pkt.id)}
+                    {#each captureRecords as pkt, i (pkt.id)}
                         {@const raw = pkt.raw}
                         <tr
                             class:selected={selectedId === pkt.id}
@@ -434,10 +466,10 @@
                             </td>
                         </tr>
                     {/each}
-                    {#if pcapRecords.length === 0}
+                    {#if captureRecords.length === 0}
                         <tr>
                             <td colspan="7" class="empty-state" style="border:0">
-                                <p>{i18n.t("pcap.empty")}</p>
+                                <p>{i18n.t("capture.empty")}</p>
                             </td>
                         </tr>
                     {/if}
@@ -449,14 +481,14 @@
         <button
             type="button"
             class="rhandle rhandle-h"
-            aria-label={i18n.t("pcap.a.resizeV")}
+            aria-label={i18n.t("capture.a.resizeV")}
             onmousedown={(e) => {
                 resizing = "row";
                 e.preventDefault();
             }}
         ></button>
 
-        <section class="decoder" aria-label={i18n.t("pcap.dec.aria")}>
+        <section class="decoder" aria-label={i18n.t("capture.dec.aria")}>
             <header class="dec-head">
                 {#if selectedPkt?.raw}
                     {@const no = pktNo(selectedPkt, selectedIndex)}
@@ -471,11 +503,11 @@
                     </div>
                 {:else}
                     <div class="dec-title">
-                        <span class="dt-meta">{i18n.t("pcap.dec.empty")}</span>
+                        <span class="dt-meta">{i18n.t("capture.dec.empty")}</span>
                     </div>
                 {/if}
                 <div class="dec-actions">
-                    <button class="hbtn" title={i18n.t("pcap.a.copyHex")} onclick={copyHex}>
+                    <button class="hbtn" title={i18n.t("capture.a.copyHex")} onclick={copyHex}>
                         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7">
                             <rect x="8" y="8" width="12" height="12" rx="2" />
                             <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
@@ -483,7 +515,7 @@
                     </button>
                     <button
                         class="hbtn"
-                        title={decMax ? i18n.t("pcap.a.restore") : i18n.t("pcap.a.maximize")}
+                        title={decMax ? i18n.t("capture.a.restore") : i18n.t("capture.a.maximize")}
                         onclick={() => (decMax = !decMax)}
                     >
                         {#if decMax}
@@ -516,7 +548,7 @@
                                             class:row-hl={selectedRange?.offset === field.offset &&
                                                 selectedRange?.length === field.length}
                                             disabled={field.length <= 0}
-                                            title={field.length > 0 ? i18n.t("pcap.f.hint") : ""}
+                                            title={field.length > 0 ? i18n.t("capture.f.hint") : ""}
                                             onclick={() =>
                                                 (selectedRange = {
                                                     offset: field.offset,
@@ -531,7 +563,7 @@
                             </details>
                         {/each}
                     {:else}
-                        <div class="hex-empty">{i18n.t("pcap.dec.empty")}</div>
+                        <div class="hex-empty">{i18n.t("capture.dec.empty")}</div>
                     {/if}
                 </div>
 
@@ -539,7 +571,7 @@
                 <button
                     type="button"
                     class="rhandle rhandle-v"
-                    aria-label={i18n.t("pcap.a.resizeH")}
+                    aria-label={i18n.t("capture.a.resizeH")}
                     onmousedown={(e) => {
                         resizing = "col";
                         e.preventDefault();
@@ -581,7 +613,7 @@
                             </div>
                         {/each}
                     {:else}
-                        <div class="hex-empty">{i18n.t("pcap.dec.empty")}</div>
+                        <div class="hex-empty">{i18n.t("capture.dec.empty")}</div>
                     {/if}
                 </div>
             </div>

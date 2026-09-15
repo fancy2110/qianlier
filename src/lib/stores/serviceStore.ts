@@ -14,7 +14,9 @@ interface ServiceStore {
   unlisten: UnlistenFn[];
 
   start: () => Promise<void>;
-  startPcap: (device: string, filter?: string) => Promise<void>;
+  startCapture: (device: string, filter?: string) => Promise<void>;
+  activateSystemCapture: () => Promise<void>;
+  getSystemCaptureStatus: () => Promise<boolean>;
   stop: () => Promise<void>;
   setMode: (mode: NetworkMode) => Promise<void>;
   startListening: () => Promise<void>;
@@ -67,8 +69,8 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
   start: async () => {
     try {
       const mode = get().currentMode;
-      if (mode === "pcap") {
-        throw new Error("Select a capture device in the PCAP panel");
+      if (mode === "capture") {
+        throw new Error("Select a capture device in the Capture panel");
       }
       if (mode === "vpn") {
         throw new Error("VPN is a read-only system tunnel monitor");
@@ -84,7 +86,7 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
     }
   },
 
-  startPcap: async (device, filter) => {
+  startCapture: async (device, filter) => {
     set({
       status: "Starting",
       lastError: null,
@@ -97,6 +99,18 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
     } catch (e) {
       const msg = typeof e === "string" ? e : String(e);
       set({ status: "Failed", lastError: msg, isRunning: false });
+    }
+  },
+
+  activateSystemCapture: async () => {
+    await invoke("activate_system_capture");
+  },
+
+  getSystemCaptureStatus: async () => {
+    try {
+      return await invoke<boolean>("get_system_capture_status");
+    } catch {
+      return false;
     }
   },
 

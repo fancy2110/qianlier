@@ -89,7 +89,7 @@ pub async fn run(filter: Option<&str>) -> Result<RunReport> {
     let runtime = ProxyRuntime::new(options, None)
         .await
         .map_err(|error| anyhow!("create proxy runtime: {error}"))?;
-    let mut records = runtime
+    let (mut records, _notice_receiver) = runtime
         .run()
         .await
         .map_err(|error| anyhow!("start proxy runtime: {error}"))?;

@@ -25,7 +25,7 @@
     const thread = $derived(resolveThread(selectedId));
 
     function pick(id: string) {
-        trafficStore.getState().clearDiffSelect(id);
+        trafficStore.getState().selectRecord(id);
     }
 
     function chipStatus(statusCode: number | undefined): string {

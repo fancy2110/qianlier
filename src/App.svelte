@@ -3,6 +3,7 @@
     import { isTauri } from "@tauri-apps/api/core";
     import { trafficStore } from "$lib/stores/trafficStore";
     import { serviceStore } from "$lib/stores/serviceStore";
+    import { certNotice } from "$lib/stores/certNotice.svelte";
     import { settingsStore } from "$lib/stores/settingsStore";
     import { themeStore } from "$lib/stores/theme.svelte";
     import { router } from "$lib/stores/router.svelte";
@@ -11,13 +12,14 @@
     import AppStatusBar from "$lib/components/shell/AppStatusBar.svelte";
     import NavRail from "$lib/components/shell/NavRail.svelte";
     import ToastHost from "$lib/components/ui/ToastHost.svelte";
+    import CertNoticeHost from "$lib/components/ui/CertNoticeHost.svelte";
     import ConfirmDialog from "$lib/components/ui/ConfirmDialog.svelte";
     import WorkbenchRoute from "$lib/components/workbench/WorkbenchRoute.svelte";
     import BreakpointsRoute from "$lib/components/workbench/BreakpointsRoute.svelte";
     import RewriteRoute from "$lib/components/workbench/RewriteRoute.svelte";
     import ScriptsRoute from "$lib/components/workbench/ScriptsRoute.svelte";
     import DevicesRoute from "$lib/components/workbench/DevicesRoute.svelte";
-    import PcapRoute from "$lib/components/workbench/PcapRoute.svelte";
+    import CaptureRoute from "$lib/components/workbench/CaptureRoute.svelte";
     import SettingsRoute from "$lib/components/workbench/SettingsRoute.svelte";
     import BreakpointDialog from "$lib/components/BreakpointDialog.svelte";
     import AndroidTunnelDemo from "$lib/components/mobile/AndroidTunnelDemo.svelte";
@@ -28,7 +30,7 @@
     import { startupMark, startupNow } from "$lib/utils/startupPerf";
 
     const isAndroid = /Android/i.test(navigator.userAgent);
-    let mode = $state<"proxy" | "pcap">("proxy");
+    let mode = $state<"proxy" | "capture">("proxy");
     startupMark("app_module_evaluated");
 
     onMount(() => {
@@ -60,6 +62,7 @@
             .finally(() =>
                 startupMark("service_start_listening_returned", serviceStart),
             );
+        void certNotice.startListening();
         let stopBridge: (() => void) | undefined;
         const bridgeStart = startupNow();
         startAppCommandBridge().then((stop) => {
@@ -70,8 +73,8 @@
         const stopModeProxy = onAppCommand("mode-proxy", () =>
             serviceStore.getState().setMode("proxy"),
         );
-        const stopModePcap = onAppCommand("mode-pcap", () =>
-            serviceStore.getState().setMode("pcap"),
+        const stopModeCapture = onAppCommand("mode-capture", () =>
+            serviceStore.getState().setMode("capture"),
         );
         const stopStart = onAppCommand("tray-action-start", () => {
             if (!serviceStore.getState().isRunning)
@@ -83,13 +86,13 @@
         });
 
         const stopService = serviceStore.subscribe((s) => {
-            mode = s.currentMode === "pcap" ? "pcap" : "proxy";
+            mode = s.currentMode === "capture" ? "capture" : "proxy";
         });
         startupMark("app_on_mount_complete", mountStart);
         return () => {
             stopBridge?.();
             stopModeProxy();
-            stopModePcap();
+            stopModeCapture();
             stopStart();
             stopStop();
             stopService();
@@ -103,11 +106,11 @@
         settingsStore.getState().reseedPreview(lang);
     });
 
-    // Keep rail route and service capture mode in sync (proxy <-> pcap).
+    // Keep rail route and service capture mode in sync (proxy <-> capture).
     $effect(() => {
         const current = router.route;
-        if (current === "proxy" || current === "pcap") {
-            const want = current === "pcap" ? "pcap" : "proxy";
+        if (current === "proxy" || current === "capture") {
+            const want = current === "capture" ? "capture" : "proxy";
             if (serviceStore.getState().currentMode !== want && !isAndroid) {
                 void serviceStore.getState().setMode(want);
             }
@@ -126,8 +129,8 @@
             <div class="route-host">
                 {#if router.route === "proxy"}
                     <WorkbenchRoute />
-                {:else if router.route === "pcap"}
-                    <PcapRoute />
+                {:else if router.route === "capture"}
+                    <CaptureRoute />
                 {:else if router.route === "settings"}
                     <SettingsRoute />
                 {:else if router.route === "breakpoints"}
@@ -148,5 +151,6 @@
         <BreakpointDialog />
         <ConfirmDialog />
         <ToastHost />
+        <CertNoticeHost />
     </div>
 {/if}

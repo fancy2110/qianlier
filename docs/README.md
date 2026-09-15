@@ -28,6 +28,7 @@ This directory contains current product documentation. Code and tests win when a
 | [Solo Workflow](workflow-solo.md) | trunk-based solo process: git hooks gates, changelog discipline, AI session rituals |
 | [Roadmap](roadmap.md) | execution plan: industry feature matrix, verified current state, prioritized work batches |
 | [macOS Release](release-macos.md) | DMG bundling, hardened-runtime entitlements, signing/notarization secrets, release tagging (D1) |
+| [Network Extension](network-extension.md) | macOS `NEFilterPacketProvider` system Capture: two-step activation, UDS frame protocol, signing/bundle-id traps |
 
 ## Design Backlog
 

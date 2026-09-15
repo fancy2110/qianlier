@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onDestroy } from "svelte";
-    import { trafficStore } from "$lib/stores/trafficStore";
+    import { mapRecords, trafficStore } from "$lib/stores/trafficStore";
     import { copyText } from "$lib/services/clipboard";
     import {
         buildRecordCurl,
@@ -13,8 +13,17 @@
     import { onAppCommand } from "$lib/services/appCommands";
     import { i18n } from "$lib/i18n/index.svelte";
     import { toast } from "$lib/stores/toast.svelte";
+    import { sessionMarks } from "$lib/stores/sessionMarks.svelte";
 
     let { onback }: { onback?: () => void } = $props();
+
+    const REPLAY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
+    function normalizeMethod(m: string): (typeof REPLAY_METHODS)[number] {
+        const upper = (m || "GET").toUpperCase();
+        return (REPLAY_METHODS as readonly string[]).includes(upper)
+            ? (upper as (typeof REPLAY_METHODS)[number])
+            : "GET";
+    }
 
     let selectedId = $state(trafficStore.getState().selectedId);
     let records = $state(trafficStore.getState().records);
@@ -161,10 +170,10 @@
         }
     }
 
-    function beginCompare() {
+    function toggleFav() {
         if (!record) return;
-        trafficStore.getState().beginCompare(record.id);
-        toast(i18n.t("wb.pickSecond"));
+        const on = sessionMarks.toggleFav(record.id);
+        toast(on ? i18n.t("wb.favAdded") : i18n.t("wb.favRemoved"));
     }
 
     async function handleReplay() {
@@ -174,7 +183,11 @@
             const detail = (await loadTrafficDetail(
                 record.id,
             )) as ProxyTrafficDetail;
-            replayMethod = detail.request.method;
+            if (!detail || detail.type !== "proxy") {
+                toast(i18n.t("wb.replayDetailMissing"));
+                return;
+            }
+            replayMethod = normalizeMethod(detail.request.method);
             replayUrl = buildRecordUrl(record);
             const flat = flatHeaders(detail.request.headers);
             headerRows = rowsFromObject(flat);
@@ -230,7 +243,16 @@
                 input.headers = headers;
                 input.body = { encoding: "text", data: replayBody };
             }
-            await invoke("replay_request", { input });
+            const replayed = (await invoke("replay_request", {
+                input,
+            })) as unknown;
+            // Add immediately so the thread updates without waiting for the
+            // event relay; the later "traffic-record" event dedups by id.
+            const mapped = mapRecords([replayed]);
+            if (mapped[0]) {
+                trafficStore.getState().addRecord(mapped[0]);
+                trafficStore.getState().selectRecord(mapped[0].id);
+            }
             toast(
                 edited
                     ? i18n.t("wb.replayedEdited")
@@ -269,9 +291,20 @@
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6" /></svg>
                     <span class="lbl">{i18n.t("wb.replay")}</span>
                 </button>
-                <button class="abtn" title={i18n.t("ctx.diff")} onclick={beginCompare}>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 4v16M7 8l-4 4 4 4M17 8l4 4-4 4" /></svg>
-                    <span class="lbl">{i18n.t("wb.diff")}</span>
+                <button
+                    class="abtn"
+                    class:on={record ? sessionMarks.isFav(record.id) : false}
+                    title={record && sessionMarks.isFav(record.id) ? i18n.t("wb.unfav") : i18n.t("wb.fav")}
+                    aria-pressed={record ? sessionMarks.isFav(record.id) : false}
+                    onclick={toggleFav}
+                >
+                    <svg
+                        viewBox="0 0 24 24"
+                        fill={record && sessionMarks.isFav(record.id) ? "currentColor" : "none"}
+                        stroke="currentColor"
+                        stroke-width="1.7"
+                    ><path d="M12 3.2l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.5l-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z" /></svg>
+                    <span class="lbl">{record && sessionMarks.isFav(record.id) ? i18n.t("wb.faved") : i18n.t("wb.fav")}</span>
                 </button>
             </span>
         </div>
@@ -295,26 +328,38 @@
 
 {#if showReplay}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="backdrop replay-backdrop" onclick={(e) => e.target === e.currentTarget && (showReplay = false)}>
+    <div class="backdrop replay-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && (showReplay = false)}>
         <dialog class="modal replay-dialog" open aria-label={i18n.t("wb.replayTitle")}>
             <div class="modal-head">
                 <h3>{i18n.t("wb.replayTitle")}</h3>
-                <button class="hbtn" aria-label="Close" onclick={() => (showReplay = false)}>
+                <button class="hbtn" aria-label={i18n.t("common.close")} onclick={() => (showReplay = false)}>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6 6 18" /></svg>
                 </button>
             </div>
             <div class="modal-body">
-                <div class="field">
-                    <label for="replay-method">Method</label>
-                    <input id="replay-method" class="field" bind:value={replayMethod} />
+                <div class="rp-url">
+                    <span class="rp-url-text" title={replayUrl}>{replayUrl}</span>
                 </div>
-                <div class="field">
-                    <label for="replay-url">URL</label>
-                    <input id="replay-url" class="field" bind:value={replayUrl} />
+                <div class="rp-row2">
+                    <div class="rp-method">
+                        <label for="replay-method">{i18n.t("wb.method")}</label>
+                        <div class="select-wrap">
+                            <select id="replay-method" bind:value={replayMethod}>
+                                {#each REPLAY_METHODS as m}
+                                    <option value={m}>{m}</option>
+                                {/each}
+                            </select>
+                            <svg class="select-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6" /></svg>
+                        </div>
+                    </div>
+                    <label class="check-row rp-sensitive">
+                        <input type="checkbox" bind:checked={includeSensitiveHeaders} />
+                        {i18n.t("wb.rpSensitive")}
+                    </label>
                 </div>
-                <div class="field">
-                    <div class="hdr-mode">
-                        <span class="hm-label">{i18n.t("wb.headers")}</span>
+                <section class="rp-section">
+                    <header class="rp-section-head">
+                        <h4>{i18n.t("wb.headers")}</h4>
                         <span class="seg" role="tablist">
                             <button type="button" class:active={headerMode === "form"} onclick={() => setHeaderMode("form")}>
                                 {i18n.t("wb.hdrForm")}
@@ -323,42 +368,57 @@
                                 {i18n.t("wb.hdrJson")}
                             </button>
                         </span>
-                    </div>
+                    </header>
                     {#if headerMode === "form"}
-                        <div class="kv-editor" id="rpHeaderRows">
-                            {#each headerRows as row, i (i)}
-                                <div class="kr" data-hrow>
-                                    <input data-hk placeholder="Header" spellcheck="false" bind:value={row.k} />
-                                    <input data-hv placeholder={i18n.lang === "en" ? "Value" : "值"} spellcheck="false" bind:value={row.v} />
-                                    <button type="button" class="kdel" title={i18n.t("common.delete")} aria-label={i18n.t("common.delete")} onclick={() => removeHeaderRow(i)}>
-                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M6 6l12 12M18 6 6 18" /></svg>
-                                    </button>
-                                </div>
-                            {/each}
+                        <div class="hdr-form-wrap">
+                            <div class="kv-editor rp-kv">
+                                {#each headerRows as row, i (i)}
+                                    <div class="rp-hrow" data-hrow>
+                                        <input
+                                            data-hk
+                                            placeholder={i18n.t("wb.hdrKey")}
+                                            spellcheck="false"
+                                            bind:value={row.k}
+                                        />
+                                        <input
+                                            data-hv
+                                            placeholder={i18n.t("wb.hdrValue")}
+                                            spellcheck="false"
+                                            bind:value={row.v}
+                                        />
+                                        <button
+                                            type="button"
+                                            class="kdel rp-hdel"
+                                            data-hdel
+                                            title={i18n.t("common.delete")}
+                                            aria-label={i18n.t("common.delete")}
+                                            onclick={() => removeHeaderRow(i)}
+                                        >
+                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M6 6l12 12M18 6 6 18" /></svg>
+                                        </button>
+                                    </div>
+                                {/each}
+                            </div>
+                            <button type="button" class="kv-add rp-add" onclick={addHeaderRow}>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 5v14M5 12h14" /></svg>
+                                {i18n.t("wb.hdrAdd")}
+                            </button>
                         </div>
-                        <button type="button" class="tbtn kv-add" onclick={addHeaderRow}>
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 5v14M5 12h14" /></svg>
-                            {i18n.t("wb.hdrAdd")}
-                        </button>
                     {:else}
                         <textarea
                             id="replay-headers"
-                            class="field"
+                            class="rp-json"
                             spellcheck="false"
                             bind:value={replayHeadersJson}
                             oninput={() => (headerError = "")}
                         ></textarea>
                     {/if}
-                    {#if headerError}<div class="hdr-err show">{headerError}</div>{/if}
-                </div>
-                <div class="field">
-                    <label for="replay-body">Body</label>
-                    <textarea id="replay-body" class="field" bind:value={replayBody}></textarea>
-                </div>
-                <label class="check-row">
-                    <input type="checkbox" bind:checked={includeSensitiveHeaders} />
-                    {i18n.t("wb.rpSensitive")}
-                </label>
+                    {#if headerError}<div class="hdr-err show" role="alert">{headerError}</div>{/if}
+                </section>
+                <section class="rp-section">
+                    <header class="rp-section-head"><h4>{i18n.t("wb.body")}</h4></header>
+                    <textarea class="rp-body" spellcheck="false" bind:value={replayBody}></textarea>
+                </section>
             </div>
             <div class="modal-foot">
                 <button class="tbtn" onclick={() => submitReplay(false)}>{i18n.t("wb.rpOriginal")}</button>

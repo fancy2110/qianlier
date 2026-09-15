@@ -93,10 +93,12 @@ check("resize affordance is a centered 1px bar with hit area",
 
 // ── Session rows ────────────────────────────────────────────────────────
 check(
-    "srow is a 3-column grid (method / main / status)",
+    "srow is a 3-column grid (method / main / status), star overlays the path",
     workbench.includes(
-        ".srow {") && workbench.includes("grid-template-columns: 44px minmax(0,1fr) 36px"),
+        ".srow {") && workbench.includes("grid-template-columns: 42px minmax(0,1fr) 38px"),
 );
+check("srow favorite star is an overlay (no dedicated column)",
+    workbench.includes(".fav-star"));
 check("srow selected uses accent", workbench.includes(".srow.selected"));
 check("srow status color buckets exist",
     [".sc-2", ".sc-3", ".sc-4", ".sc-5"].every((s) => workbench.includes(s)));
@@ -146,7 +148,7 @@ includesAll("detail pane", read("src/lib/components/workbench/DetailPane.svelte"
     "wb.tab.request",
     "wb.tab.response",
     "wb.tab.timing",
-    "wb.tab.notes",
+    "wb.tab.tags",
 ]);
 check("capture toolbar owns start/stop + system proxy",
     read("src/lib/components/workbench/CaptureToolbar.svelte").includes("capture-stop"));
@@ -226,10 +228,10 @@ for (const [n, css] of [
         (css.match(/#[0-9a-fA-F]{6}\b/g) || []).length === 0);
 }
 
-// ── PCAP route ──────────────────────────────────────────────────────────
-const pcapCss = read("src/lib/styles/routes/pcap.css");
-includesAll("pcap css", pcapCss, [
-    ".pcap-toolbar",
+// ── Capture route ──────────────────────────────────────────────────────────
+const captureCss = read("src/lib/styles/routes/capture.css");
+includesAll("capture css", captureCss, [
+    ".capture-toolbar",
     ".metric-strip",
     ".capture-split",
     "table.packets",
@@ -239,9 +241,9 @@ includesAll("pcap css", pcapCss, [
     ".rhandle-h",
     ".rhandle-v",
 ]);
-includesAll("pcap route", read("src/lib/components/workbench/PcapRoute.svelte"), [
+includesAll("capture route", read("src/lib/components/workbench/CaptureRoute.svelte"), [
     'invoke<NetDevice[]>("list_devices")',
-    "startPcap",
+    "startCapture",
     'class="metric-strip"',
     'class="capture-split"',
     "hexLines",
@@ -249,8 +251,8 @@ includesAll("pcap route", read("src/lib/components/workbench/PcapRoute.svelte"),
     "(1 - detailRatio).toFixed(3)",
     "(1 - hexRatio).toFixed(3)",
 ]);
-check("pcap split never uses the 1fr-vs-Nfr clamp bug",
-    !read("src/lib/components/workbench/PcapRoute.svelte").includes("* 100"));
+check("capture split never uses the 1fr-vs-Nfr clamp bug",
+    !read("src/lib/components/workbench/CaptureRoute.svelte").includes("* 100"));
 
 // ── Settings route ──────────────────────────────────────────────────────
 const settingsCss = read("src/lib/styles/routes/settings.css");
@@ -276,7 +278,7 @@ check("system proxy commands live in the shared store",
 check("capture toolbar derives endpoint from settings port",
     read("src/lib/components/workbench/CaptureToolbar.svelte").includes("http_port"));
 for (const [n, css] of [
-    ["pcap", pcapCss],
+    ["capture", captureCss],
     ["settings", settingsCss],
 ]) {
     check(`${n} css has no bare hex`,
@@ -291,7 +293,7 @@ const newCss =
     rewriteCss +
     scriptsCss +
     devicesCss +
-    pcapCss +
+    captureCss +
     settingsCss;
 const bareHex = newCss.match(/#[0-9a-fA-F]{6}\b/g) || [];
 check("new stylesheets use tokens, not bare hex", bareHex.length === 0);

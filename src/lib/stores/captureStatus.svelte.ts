@@ -1,11 +1,11 @@
 /**
- * PCAP-route footer status shared between PcapRoute and AppStatusBar.
+ * Capture-route footer status shared between CaptureRoute and AppStatusBar.
  *
  * Browser preview pins the design values (en0 / no filter / #1842); the
  * Tauri build reflects the real selected interface, BPF filter, running
  * state and selected packet number.
  */
-class PcapStatusStore {
+class CaptureStatusStore {
     running = $state(false);
     iface = $state("");
     filter = $state("");
@@ -24,4 +24,4 @@ class PcapStatusStore {
     }
 }
 
-export const pcapStatus = new PcapStatusStore();
+export const captureStatus = new CaptureStatusStore();

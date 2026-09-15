@@ -1,7 +1,7 @@
 /**
- * Design-baseline PCAP corpus (browser preview only).
+ * Design-baseline capture corpus (browser preview only).
  *
- * Verbatim port of pcap.html: the ten packets #1833–1842 and the
+ * Verbatim port of the design capture pane: the ten packets #1833–1842 and the
  * deterministic mulberry byte model. Header bytes are real; payload bytes are
  * seeded fixture entropy so the hex view is stable across reloads.
  */
@@ -210,13 +210,13 @@ function buildModel(p: DesignPacketSeed): PacketModel {
 
     const layers: Record<string, LayerSpec> = {};
     layers.frame = {
-        name: i18n.t("pcap.layer.frame"),
+        name: i18n.t("capture.layer.frame"),
         summary: `${p.len} bytes · en0`,
         fields: [
-            field("pcap.f.iface", "en0 (Wi-Fi)"),
-            field("pcap.f.encap", "Ethernet"),
-            field("pcap.f.captured", `${p.len} bytes`, [0, p.len]),
-            field("pcap.f.marked", p.t),
+            field("capture.f.iface", "en0 (Wi-Fi)"),
+            field("capture.f.encap", "Ethernet"),
+            field("capture.f.captured", `${p.len} bytes`, [0, p.len]),
+            field("capture.f.marked", p.t),
         ],
     };
 
@@ -226,13 +226,13 @@ function buildModel(p: DesignPacketSeed): PacketModel {
     const hasIp = p.layers.includes("ip");
     w16(12, hasIp ? 0x0800 : 0x0806);
     layers.eth = {
-        name: i18n.t("pcap.layer.eth"),
+        name: i18n.t("capture.layer.eth"),
         summary: "Apple_d4:91:2c → Cisco_08:17:22",
         fields: [
-            field("pcap.f.dstMac", "08:17:22:f4:90:ab", [0, 6]),
-            field("pcap.f.srcMac", "d4:91:2c:7a:0e:51", [6, 6]),
+            field("capture.f.dstMac", "08:17:22:f4:90:ab", [0, 6]),
+            field("capture.f.srcMac", "d4:91:2c:7a:0e:51", [6, 6]),
             field(
-                "pcap.f.ethertype",
+                "capture.f.ethertype",
                 hasIp ? "IPv4 (0x0800)" : "ARP (0x0806)",
                 [12, 2],
             ),
@@ -253,15 +253,15 @@ function buildModel(p: DesignPacketSeed): PacketModel {
         put(26, ipBytes(p.src));
         put(30, ipBytes(p.dst));
         layers.ip = {
-            name: i18n.t("pcap.layer.ip"),
+            name: i18n.t("capture.layer.ip"),
             summary: `${p.src} → ${p.dst}`,
             fields: [
-                field("pcap.f.version", "IPv4 · IHL 5", [14, 1]),
-                field("pcap.f.srcIp", p.src, [26, 4]),
-                field("pcap.f.dstIp", p.dst, [30, 4]),
-                field("pcap.f.ttl", "64", [22, 1]),
+                field("capture.f.version", "IPv4 · IHL 5", [14, 1]),
+                field("capture.f.srcIp", p.src, [26, 4]),
+                field("capture.f.dstIp", p.dst, [30, 4]),
+                field("capture.f.ttl", "64", [22, 1]),
                 field(
-                    "pcap.f.proto",
+                    "capture.f.proto",
                     p.layers.includes("tcp")
                         ? "TCP (6)"
                         : p.layers.includes("udp")
@@ -281,15 +281,15 @@ function buildModel(p: DesignPacketSeed): PacketModel {
             put(46, [0x50, isSyn ? 0x02 : 0x18]);
             w16(48, 65535);
             layers.tcp = {
-                name: i18n.t("pcap.layer.tcp"),
+                name: i18n.t("capture.layer.tcp"),
                 summary: p.info,
                 fields: [
-                    field("pcap.f.srcPort", "53124", [34, 2]),
-                    field("pcap.f.dstPort", "443", [36, 2]),
-                    field("pcap.f.seq", isSyn ? "0 · relative" : "1 · relative", [38, 4]),
-                    field("pcap.f.ack", isSyn ? "0" : "814", [42, 4]),
-                    field("pcap.f.flags", isSyn ? "SYN" : "PSH, ACK", [46, 2]),
-                    field("pcap.f.window", "65,535", [48, 2]),
+                    field("capture.f.srcPort", "53124", [34, 2]),
+                    field("capture.f.dstPort", "443", [36, 2]),
+                    field("capture.f.seq", isSyn ? "0 · relative" : "1 · relative", [38, 4]),
+                    field("capture.f.ack", isSyn ? "0" : "814", [42, 4]),
+                    field("capture.f.flags", isSyn ? "SYN" : "PSH, ACK", [46, 2]),
+                    field("capture.f.window", "65,535", [48, 2]),
                 ],
             };
         } else if (p.layers.includes("udp")) {
@@ -302,18 +302,18 @@ function buildModel(p: DesignPacketSeed): PacketModel {
                 bytes[40].toString(16).padStart(2, "0") +
                 bytes[41].toString(16).padStart(2, "0");
             layers.udp = {
-                name: i18n.t("pcap.layer.udp"),
+                name: i18n.t("capture.layer.udp"),
                 summary: p.proto === "QUIC" ? "443/udp · QUIC" : "53/udp",
                 fields: [
-                    field("pcap.f.srcPort", isDns ? "53124" : "443", [34, 2]),
-                    field("pcap.f.dstPort", isDns ? "53" : "443", [36, 2]),
-                    field("pcap.length", `${p.len - 34} bytes`, [38, 2]),
-                    field("pcap.f.cksum", checksum, [40, 2]),
+                    field("capture.f.srcPort", isDns ? "53124" : "443", [34, 2]),
+                    field("capture.f.dstPort", isDns ? "53" : "443", [36, 2]),
+                    field("capture.length", `${p.len - 34} bytes`, [38, 2]),
+                    field("capture.f.cksum", checksum, [40, 2]),
                 ],
             };
         } else {
             layers.ip.fields.push(
-                field("pcap.f.payload", `${p.len - 34} bytes`, [34, Math.max(0, p.len - 34)]),
+                field("capture.f.payload", `${p.len - 34} bytes`, [34, Math.max(0, p.len - 34)]),
             );
         }
 
@@ -323,16 +323,16 @@ function buildModel(p: DesignPacketSeed): PacketModel {
             const recLen = Math.min(p.len - nextOff - 5, 16384);
             w16(nextOff + 3, recLen);
             layers.tls = {
-                name: i18n.t("pcap.layer.tls"),
+                name: i18n.t("capture.layer.tls"),
                 summary: `${p.f.sni ?? ""} · ${p.f.version2 ?? "TLS 1.3"}`,
                 fields: [
-                    field("pcap.f.record", "Application Data (23)", [nextOff, 1]),
-                    field("pcap.f.version2", p.f.version2 || "TLS 1.3", [nextOff + 1, 2]),
-                    field("pcap.f.recLen", `${recLen} bytes`, [nextOff + 3, 2]),
-                    field("pcap.f.sni", p.f.sni || "—"),
+                    field("capture.f.record", "Application Data (23)", [nextOff, 1]),
+                    field("capture.f.version2", p.f.version2 || "TLS 1.3", [nextOff + 1, 2]),
+                    field("capture.f.recLen", `${recLen} bytes`, [nextOff + 3, 2]),
+                    field("capture.f.sni", p.f.sni || "—"),
                     field(
-                        "pcap.f.payload",
-                        `${recLen} bytes · ${i18n.t("pcap.payloadEnc")}`,
+                        "capture.f.payload",
+                        `${recLen} bytes · ${i18n.t("capture.payloadEnc")}`,
                         [nextOff + 5, Math.max(0, p.len - nextOff - 5)],
                     ),
                 ],
@@ -350,17 +350,17 @@ function buildModel(p: DesignPacketSeed): PacketModel {
                 bytes[qoff++] = 0;
             }
             layers.dns = {
-                name: i18n.t("pcap.layer.dns"),
+                name: i18n.t("capture.layer.dns"),
                 summary: p.info,
                 fields: [
-                    field("pcap.f.query", p.f.query || "—", [nextOff, Math.max(0, p.len - nextOff)]),
-                    field("pcap.f.answer", p.f.answer || "—"),
+                    field("capture.f.query", p.f.query || "—", [nextOff, Math.max(0, p.len - nextOff)]),
+                    field("capture.f.answer", p.f.answer || "—"),
                 ],
             };
         }
     } else {
         layers.eth.fields.push(
-            field("pcap.f.payload", `${p.len - 14} bytes · ARP`, [14, Math.max(0, p.len - 14)]),
+            field("capture.f.payload", `${p.len - 14} bytes · ARP`, [14, Math.max(0, p.len - 14)]),
         );
     }
 

@@ -5,8 +5,9 @@
  *
  * Browser preview flips a local mock (gated by !isTauri); the Tauri build
  * reads/writes through the `system_proxy` IPC commands backed by
- * /usr/sbin/networksetup, and refreshes whenever the proxy service starts
- * or stops (start_proxy may auto-enable, stop_proxy always restores).
+ * /usr/sbin/networksetup. The switch is independent of proxy start/stop:
+ * enabling never starts the proxy, and stopping the proxy never restores
+ * macOS settings; the status refreshes alongside service state changes.
  */
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { SystemProxyStatus } from "$lib/types/settings";
@@ -82,17 +83,9 @@ class SystemProxyStore {
         this.busy = true;
         try {
             if (next) {
-                if (isTauri() && !serviceStore.getState().isRunning) {
-                    // Never point macOS at a port nobody listens on: bring the
-                    // capture service up first, then bind the system proxy.
-                    await serviceStore.getState().start();
-                    if (!serviceStore.getState().isRunning) {
-                        throw new Error(
-                            serviceStore.getState().lastError
-                                ?? "Proxy service failed to start",
-                        );
-                    }
-                }
+                // Independent switch: do not start the proxy implicitly. The
+                // backend validates that 127.0.0.1:http(s)_port is reachable
+                // and returns a clear error when the proxy is not running.
                 this.status = await invoke<SystemProxyStatus>(
                     "enable_system_proxy",
                     { service: this.service },

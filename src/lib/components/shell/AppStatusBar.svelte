@@ -4,7 +4,7 @@
     import { settingsStore } from "$lib/stores/settingsStore";
     import { router } from "$lib/stores/router.svelte";
     import { deviceStatus } from "$lib/stores/deviceStatus.svelte";
-    import { pcapStatus } from "$lib/stores/pcapStatus.svelte";
+    import { captureStatus } from "$lib/stores/captureStatus.svelte";
     import { i18n } from "$lib/i18n/index.svelte";
 
     function formatBytes(b: number): string {
@@ -102,26 +102,26 @@
             port: deviceStatus.gatewayPort,
             host: deviceStatus.gatewayHost,
         })}</span>
-    {:else if route === "pcap"}
+    {:else if route === "capture"}
         <span class="sb-group">
             <span
                 class="live-dot"
-                class:running={pcapStatus.running}
+                class:running={captureStatus.running}
                 aria-hidden="true"
             ></span>
-            <span class:sb-ok={pcapStatus.running} class:sb-warn={!pcapStatus.running && statusText === "Failed"}>
-                {pcapStatus.running ? i18n.t("pcap.running") : i18n.t("pcap.idle")}
+            <span class:sb-ok={captureStatus.running} class:sb-warn={!captureStatus.running && statusText === "Failed"}>
+                {captureStatus.running ? i18n.t("capture.running") : i18n.t("capture.idle")}
             </span>
         </span>
-        {#if pcapStatus.iface}
+        {#if captureStatus.iface}
             <span class="sb-sep" aria-hidden="true"></span>
-            <span class="mono">{pcapStatus.iface}</span>
+            <span class="mono">{captureStatus.iface}</span>
         {/if}
         <span class="sb-sep" aria-hidden="true"></span>
-        <span>{pcapStatus.filter || i18n.t("pcap.noFilter")}</span>
-        {#if pcapStatus.selectedNo != null}
+        <span>{captureStatus.filter || i18n.t("capture.noFilter")}</span>
+        {#if captureStatus.selectedNo != null}
             <div class="sb-right">
-                <span>{i18n.t("pcap.sel", { n: pcapStatus.selectedNo })}</span>
+                <span>{i18n.t("capture.sel", { n: captureStatus.selectedNo })}</span>
             </div>
         {/if}
     {:else if route === "settings"}

@@ -21,9 +21,9 @@ Svelte components
 
 The Android demo is a separate mobile runtime, not a fourth desktop capture mode. The Tauri/Svelte shell calls `tauri-plugin-tunnel`, whose Kotlin implementation requests `VpnService` permission and owns the foreground service and TUN file descriptor. The current validation service reads and classifies IPv4/IPv6 packets but intentionally does not forward them; normal networking is restored when capture stops.
 
-Desktop-only proxy, PCAP, tray, menu, and system-proxy modules are excluded from mobile compilation. A production data path must add a bounded encrypted transport and desktop gateway before the Android service may claim forwarding or inspection.
+Desktop-only proxy, capture, tray, menu, and system-proxy modules are excluded from mobile compilation. A production data path must add a bounded encrypted transport and desktop gateway before the Android service may claim forwarding or inspection.
 
-The desktop product treats the tunnel as an ingress channel for Proxy sessions, not as a separate VPN workspace. The primary mode switch therefore contains Proxy and PCAP only; device pairing and gateway state live in the Devices surface. The legacy VPN monitor commands remain compatibility APIs but have no primary navigation entry.
+The desktop product treats the tunnel as an ingress channel for Proxy sessions, not as a separate VPN workspace. The primary mode switch therefore contains Proxy and Capture only; device pairing and gateway state live in the Devices surface. The legacy VPN monitor commands remain compatibility APIs but have no primary navigation entry.
 
 The `tunnel-validator` binary is a development-only gateway that isolates TCP, TLS, device claim, and stream framing from Tauri and the proxy runtime. Emulator validation uses `adb reverse`; production device pairing must supply a reachable endpoint and pinned desktop identity.
 
@@ -32,7 +32,7 @@ The `tunnel-validator` binary is a development-only gateway that isolates TCP, T
 - `src/App.svelte` owns the shell layout and switches mode panels.
 - `src/lib/components/` contains mode-specific UI:
   - `proxy/` for HTTP session list, details, tabs, diff, GraphQL and WebSocket views.
-  - `pcap/` for packet capture table and packet details.
+  - `workbench/CaptureRoute.svelte` for the packet-capture table and packet details.
   - `vpn/` for VPN status dashboards.
 - `src/lib/stores/` contains Zustand vanilla stores. Components may call store actions through `store.getState().action()`, but reactive reads must use `$state` plus `store.subscribe(...)` and release subscriptions with `onDestroy`.
 - `src/lib/types/` mirrors command payloads and backend DTOs.
@@ -46,11 +46,11 @@ The `tunnel-validator` binary is a development-only gateway that isolates TCP, T
 - `src-tauri/src/service/` owns runtime orchestration:
   - `Service` tracks active mode, status, active agent, relay task, traffic sender, and dropped event count.
   - `NetAgent` is the backend capture abstraction.
-  - `pcap` and `proxy` implement capture agents; VPN status inspection is exposed through dedicated commands.
+  - `capture` and `proxy` implement capture agents; VPN status inspection is exposed through dedicated commands.
   - `ProxyLaunchConfig::try_from(&DaoSettings)` is the single mapping point for active proxy connection, capacity, body-capture, timeout, TLS mode, storage, and policy settings.
   - Rewrite, Breakpoint, Map, Throttle, and No-Cache are converted into one immutable `ProxyPolicyConfig` snapshot when the proxy starts. The active handler does not load same-named rules from independent files; changes require a proxy restart.
   - Breakpoint hits are coordinated by unique IDs. Pending decisions are isolated per request, expire after 60 seconds, and are aborted when the proxy runtime shuts down.
-  - System proxy management lives in `service/system_proxy/`. `SystemProxyManager` owns product policy, recovery, conflict detection, and local endpoint readiness checks. `NetworkSetupBackend` is the production writer for macOS HTTP/HTTPS system proxy settings, while the macOS-only `SystemConfigurationBackend` is read-only diagnostics until native write is explicitly enabled behind a rollout gate. Enabling preserves the user's proxy bypass domains and merges loopback entries (`127.0.0.1`, `localhost`, `::1`, `*.local`, `169.254/16`); restore writes the original list verbatim. With the opt-in `auto_set_system_proxy` setting, `start_proxy` best-effort enables the primary network service (preferring Wi-Fi/Ethernet) after the listener comes up and `stop_proxy`/app exit restores it.
+  - System proxy management lives in `service/system_proxy/`. `SystemProxyManager` owns product policy, recovery, conflict detection, and local endpoint readiness checks. `NetworkSetupBackend` is the production writer for macOS HTTP/HTTPS system proxy settings, while the macOS-only `SystemConfigurationBackend` is read-only diagnostics until native write is explicitly enabled behind a rollout gate. Enabling preserves the user's proxy bypass domains and merges loopback entries (`127.0.0.1`, `localhost`, `::1`, `*.local`, `169.254/16`); restore writes the original list verbatim. The macOS system proxy is an independent user-controlled switch: enabling validates that the local listener is reachable but never starts the proxy, and stopping the proxy (or exiting) never rewrites macOS proxy settings. Recovery on unclean exit remains owned by `SystemProxyManager`.
 - `src-tauri/src/model/traffic.rs` owns traffic DTOs, filtering, bounded session storage, list-summary projection, and optional full-detail persistence. Startup session lists use lightweight summaries; full headers and bodies are fetched only through detail commands.
 - `src-tauri/src/settings.rs` owns `DaoSettings` load/save.
 
@@ -77,7 +77,7 @@ Production CSP is configured in `src-tauri/tauri.conf.json`. If future UI work n
 ## Data Flow
 
 1. The user starts a mode through `serviceStore.start()`.
-2. The store invokes `start_proxy` or the PCAP panel invokes `start_capture`; VPN mode polls read-only system tunnel status.
+2. The store invokes `start_proxy` or the Capture panel invokes `start_capture`; VPN mode polls read-only system tunnel status.
 3. The command calls `Service::connect`.
 4. `Service` creates the mode-specific `NetAgent`, starts it, and relays agent traffic into the shared traffic broadcast channel.
 5. Frontend stores listen for Tauri events and append records to Zustand state.

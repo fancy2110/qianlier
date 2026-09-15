@@ -28,7 +28,7 @@ export interface ProtocolLayer {
 
 export interface TrafficRecord {
   id: string;
-  type: "Pcap" | "Proxy" | "Vpn";
+  type: "Capture" | "Proxy" | "Vpn";
   method?: string;
   path?: string;
   url?: string;
@@ -103,7 +103,7 @@ export interface TrafficFilter {
 
 export type ViewMode = "tree" | "list";
 
-export type NetworkMode = "proxy" | "pcap" | "vpn";
+export type NetworkMode = "proxy" | "capture" | "vpn";
 
 export type ServiceStatus =
   "Idle" | "Starting" | "Running" | "Stopping" | "Failed";
@@ -192,7 +192,8 @@ export interface TimingRecord {
 }
 
 export interface MetadataRecord {
-  source: "proxy" | "pcap" | "tunnel";
+  /** "pcap" retained to deserialize legacy session/cache files. */
+  source: "proxy" | "capture" | "pcap" | "tunnel";
   client_addr: string;
   server_addr: string;
   tls_enabled: boolean;
@@ -208,6 +209,8 @@ export interface MetadataRecord {
   connection_id: string | null;
   tunnel_type: string | null;
   inspection_mode: string | null;
+  /** Origin record id when this record was issued by a replay. */
+  replay_of?: string | null;
 }
 
 export interface ProxyTrafficDetail {

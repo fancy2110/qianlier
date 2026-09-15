@@ -5,7 +5,7 @@ Traffic details can contain credentials, personal data, and binary payloads. Qia
 ## Default
 
 - `DaoSettings.full_persistence` defaults to `false`.
-- Sessions, request bodies, response bodies, and PCAP/VPN payloads are not restored on the next launch.
+- Sessions, request bodies, response bodies, and Capture/VPN payloads are not restored on the next launch.
 - Runtime hot session is bounded by `TrafficStore::MAX_RECORDS` (5000) and a
   256 MiB retained-byte budget; older records move to the disk body cache.
 
@@ -20,7 +20,7 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
 - It is a cache, not a durable capture log: rows are pruned by a 50,000-row
   cap and 7-day retention, cleared by “clear traffic” and by turning the option
   off, and are **not restored** as sessions on next launch.
-- PCAP/VPN records are never spilled; they stay hot-only.
+- Capture/VPN records are never spilled; they stay hot-only.
 - See `docs/memory-budget.md` for the hot/cold contract.
 
 ## Full Persistence
@@ -40,7 +40,7 @@ When `full_persistence` is enabled:
 - Writes occur when a record is added or the store is cleared.
 - Startup restores only records with complete detail, preventing summary-only sessions from opening an empty inspector.
 
-PCAP and VPN records are not persisted by this store.
+Capture and VPN records are not persisted by this store.
 
 ## System Proxy Recovery
 

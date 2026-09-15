@@ -1,5 +1,6 @@
 <script lang="ts">
     import { detailStore } from "$lib/stores/detailStore.svelte";
+    import { sessionMarks } from "$lib/stores/sessionMarks.svelte";
     import { i18n } from "$lib/i18n/index.svelte";
     import type { ProxyTrafficDetail } from "$lib/types/traffic";
 
@@ -40,18 +41,21 @@
         metadata?.alpn ??
             (metadata?.http_version === "HTTP/2" ? "h2" : "http/1.1"),
     );
-    const tags = $derived.by(() => {
-        if (metadata?.tags.length) return metadata.tags.join(", ");
-        if (!record) return "—";
+    const userTags = $derived(
+        record ? sessionMarks.tagsOf(record.id) : [],
+    );
+    const systemTags = $derived.by(() => {
+        if (metadata?.tags.length) return metadata.tags;
+        if (!record) return [] as string[];
         if (isWs) {
             return record.sourceType === "tunnel"
-                ? "websocket, tunnel"
-                : "websocket";
+                ? ["websocket", "tunnel"]
+                : ["websocket"];
         }
-        return (
-            (record.tlsEnabled ? "https" : "http") +
-            (record.graphqlOperation ? ", graphql" : "")
-        );
+        return [
+            record.tlsEnabled ? "https" : "http",
+            ...(record.graphqlOperation ? ["graphql"] : []),
+        ];
     });
     const sourceLabel = $derived(
         record?.sourceType === "tunnel"
@@ -138,9 +142,13 @@
                 <span class="k">Source</span>
                 <span class="v">{sourceLabel}</span>
             </div>
-            <div class="kv-row">
-                <span class="k">Tags</span>
-                <span class="v">{tags}</span>
+            <div class="kv-row ov-tags-row">
+                <span class="k">{i18n.t("wb.tags")}</span>
+                <span class="v ov-tags">
+                    {#each userTags as tg (tg)}<span class="ov-tag">#{tg}</span>{/each}
+                    {#if userTags.length === 0}<span class="ov-tag-none">{i18n.t("wb.tagNone")}</span>{/if}
+                    {#each systemTags as tg (tg)}<span class="ov-tag-sys">{tg}</span>{/each}
+                </span>
             </div>
         </div>
     </div>

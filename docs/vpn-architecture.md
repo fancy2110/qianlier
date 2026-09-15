@@ -61,7 +61,7 @@ flowchart TD
     subgraph 采集层
         PROXY[Explicit Proxy<br>8080/8443]
         TUNNEL[Android Tunnel<br>9843]
-        PCAP[PCAP Capture]
+        CAPTURE[Packet Capture]
         VPNMON[System VPN Monitor]
     end
 
@@ -76,7 +76,7 @@ flowchart TD
 
     PROXY --> ENGINE
     TUNNEL --> ENGINE
-    PCAP --> TRAFFIC
+    CAPTURE --> TRAFFIC
     VPNMON --> UI
     ENGINE --> TRAFFIC
     TRAFFIC --> UI
@@ -86,7 +86,7 @@ flowchart TD
 |------|---------|---------|:--:|
 | **Explicit Proxy** | 浏览器配置 `localhost:8080` | macOS/Windows/Linux | ❌ |
 | **Tunnel (VPN)** | Android VpnService 全局捕获 | Android | ✅ |
-| **PCAP** | libpcap 网卡抓包 | macOS/Windows/Linux | ❌ |
+| **Capture** | libpcap 网卡抓包 | macOS/Windows/Linux | ❌ |
 | **System VPN Monitor** | ifconfig/scutil 只读监控 | macOS | ❌ |
 
 ### 1.3 代码库文件清单

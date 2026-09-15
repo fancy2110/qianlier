@@ -2,23 +2,24 @@
     import type { TrafficRecord } from "$lib/types/traffic";
     import { i18n } from "$lib/i18n/index.svelte";
     import { designAppShort, designAppSub } from "$lib/fixtures/design/records";
+    import { sessionMarks } from "$lib/stores/sessionMarks.svelte";
 
     let {
         record,
         selected = false,
-        diffPick = false,
         collapsed = false,
         onclick,
         ontoggle,
+        onfav,
         oncontextmenu,
         ondblclick,
     }: {
         record: TrafficRecord;
         selected?: boolean;
-        diffPick?: boolean;
         collapsed?: boolean;
         onclick?: (e: MouseEvent) => void;
         ontoggle?: (e: MouseEvent) => void;
+        onfav?: (id: string) => void;
         oncontextmenu?: (e: MouseEvent) => void;
         ondblclick?: (e: MouseEvent) => void;
     } = $props();
@@ -43,6 +44,12 @@
             : undefined,
     );
     const isWs = $derived(record.method === "WS");
+    const fav = $derived(sessionMarks.isFav(record.id));
+    // Show at most three user tags in the meta row; "+n" covers the rest.
+    const visibleTags = $derived(sessionMarks.tagsOf(record.id).slice(0, 3));
+    const hiddenTagCount = $derived(
+        Math.max(0, sessionMarks.tagsOf(record.id).length - 3),
+    );
 
     function formatSize(size: number | undefined): string {
         if (size == null) return "—";
@@ -54,13 +61,20 @@
     function signedDelta(ms: number): string {
         return `${ms > 0 ? "+" : ""}${Math.round(ms)} ms`;
     }
+
+    function starKeydown(e: KeyboardEvent) {
+        if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            e.stopPropagation();
+            onfav?.(record.id);
+        }
+    }
 </script>
 
 <button
     class="srow"
     class:replay-child={isReplay}
     class:selected
-    class:diff-pick={diffPick}
     onclick={(e) => onclick?.(e)}
     oncontextmenu={(e) => {
         e.preventDefault();
@@ -69,6 +83,28 @@
     ondblclick={(e) => ondblclick?.(e)}
     title={`${host}${path}`}
 >
+    {#if !isReplay}
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <span
+            class="fav-star"
+            class:on={fav}
+            role="button"
+            tabindex="0"
+            aria-pressed={fav}
+            title={fav ? i18n.t("wb.unfav") : i18n.t("wb.fav")}
+            aria-label={fav ? i18n.t("wb.unfav") : i18n.t("wb.fav")}
+            onclick={(e) => {
+                e.stopPropagation();
+                onfav?.(record.id);
+            }}
+            onkeydown={starKeydown}
+        >
+            <svg viewBox="0 0 24 24" fill={fav ? "currentColor" : "none"} stroke="currentColor" stroke-width="1.7">
+                <path d="M12 3.2l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.5l-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z" />
+            </svg>
+        </span>
+    {/if}
+
     {#if isReplay}
         <span class="mtd">↻</span>
         <span class="srow-main">
@@ -122,6 +158,14 @@
                 <span>{formatSize(record.responseSize)}</span>
                 <span>{record.time ?? ""}</span>
                 {#if appTag}<span class="srow-app" title={appTagTitle}>{appTag}</span>{/if}
+                {#if visibleTags.length > 0}
+                    <span class="srow-tags">
+                        {#each visibleTags as tg (tg)}
+                            <span class="srow-tag" title={`#${tg}`}>#{tg}</span>
+                        {/each}
+                        {#if hiddenTagCount > 0}<span class="srow-tagmore">+{hiddenTagCount}</span>{/if}
+                    </span>
+                {/if}
                 {#if isTunnel || isGql}
                     <span class="srow-badges">
                         {#if isTunnel}

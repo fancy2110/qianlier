@@ -52,7 +52,7 @@ async fn start_test_proxy_with_config(
     let runtime = ProxyRuntime::new(options, None)
         .await
         .expect("ProxyRuntime::new should succeed");
-    let receiver = runtime
+    let (receiver, _notice_receiver) = runtime
         .run()
         .await
         .expect("ProxyRuntime::run should succeed");

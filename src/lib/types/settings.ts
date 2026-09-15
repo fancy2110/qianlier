@@ -85,7 +85,6 @@ export interface DaoSettings {
   static_file_server_enabled: boolean;
   static_file_root: string;
   default_internet_proxy_enabled: boolean;
-  auto_set_system_proxy: boolean;
   network_mode: string;
   ssl_proxying_enabled: boolean;
   ssl_proxying_hosts: string[];

@@ -96,29 +96,6 @@ impl SystemProxyManager {
         self.enable_validated(request)
     }
 
-    /// Best-effort automatic enable used when the proxy starts and the user has
-    /// opted in. Picks the preferred network service (Wi-Fi first, then the
-    /// first enabled one) and is a no-op when already managing or off macOS.
-    pub fn auto_enable(
-        &mut self,
-        host: &str,
-        http_port: u16,
-        https_port: u16,
-    ) -> anyhow::Result<Option<String>> {
-        if self.recovery.is_some() {
-            return Ok(None);
-        }
-        if !cfg!(target_os = "macos") {
-            return Ok(None);
-        }
-        let services = self.backend.list_services()?;
-        let Some(service) = preferred_service(&services) else {
-            return Ok(None);
-        };
-        let status = self.enable(&service, host, http_port, https_port)?;
-        Ok(status.managed.map(|managed| managed.service))
-    }
-
     pub fn restore(&mut self) -> anyhow::Result<()> {
         let Some(snapshot) = self.recovery.clone() else {
             return Ok(());
@@ -220,21 +197,6 @@ fn check_port_ready(host: &str, port: u16) -> anyhow::Result<()> {
                 "Qianlier proxy endpoint {address} is not reachable; start the proxy before enabling system proxy ({error})"
             )
         })
-}
-
-/// Choose the network service Qianlier should manage automatically: prefer
-/// Wi-Fi/Ethernet by name, otherwise fall back to the first enabled service.
-fn preferred_service(services: &[String]) -> Option<String> {
-    const PREFERRED: &[&str] = &["Wi-Fi", "Wi Fi", "WLAN", "Ethernet"];
-    for wanted in PREFERRED {
-        if let Some(found) = services
-            .iter()
-            .find(|service| service.eq_ignore_ascii_case(wanted))
-        {
-            return Some(found.clone());
-        }
-    }
-    services.first().cloned()
 }
 
 fn native_read_available() -> bool {
@@ -421,23 +383,6 @@ mod tests {
     fn rejects_unreachable_local_endpoint() {
         let error = check_port_ready("127.0.0.1", 9).expect_err("discard port should be closed");
         assert!(error.to_string().contains("not reachable"));
-    }
-
-    #[test]
-    fn prefers_wifi_then_ethernet_then_first() {
-        assert_eq!(
-            preferred_service(&["Thunderbolt Bridge".to_string(), "Wi-Fi".to_string()]),
-            Some("Wi-Fi".to_string())
-        );
-        assert_eq!(
-            preferred_service(&["Ethernet".to_string(), "USB LAN".to_string()]),
-            Some("Ethernet".to_string())
-        );
-        assert_eq!(
-            preferred_service(&["USB LAN".to_string()]),
-            Some("USB LAN".to_string())
-        );
-        assert_eq!(preferred_service(&[]), None);
     }
 
     #[test]

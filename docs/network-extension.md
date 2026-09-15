@@ -1,0 +1,132 @@
+# macOS Network Extension System Capture
+
+Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实现系统级抓包，
+替代直接访问 `/dev/bpf`（后者需要 root，普通应用会报
+`Failed to start Capture agent: libpcap error: (cannot open BPF device) /dev/bpf0: Permission denied`）。
+
+## 架构
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  Qianlier.app (Tauri + Rust)                                │
+│    service/ne_capture.rs — SystemExtensionCapture (NetAgent)│
+│      · UnixListener 监听 /tmp/qianlier-packets.sock         │
+│      · 读帧 → capture_parser::parse_packet                  │
+│      · TrafficRecord::Capture(metadata.capture_source=…)    │
+│    service/ne_activation.rs — 两步激活（见下）              │
+└──────────────────────┬──────────────────────────────────────┘
+                       │ Unix Domain Socket (/tmp)
+┌──────────────────────┴──────────────────────────────────────┐
+│  com.fancy2110.qianlier.ProxyProvider.systemextension (root)│
+│    PacketCaptureProvider — NEFilterPacketProvider           │
+│      · 被动观察，所有包返回 .allow                          │
+│    FilterDataProvider — NEFilterDataProvider (no-op)        │
+│    PacketSender — 有界队列 + UDS 连接推送                   │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### 帧格式（extension → app）
+
+```
+[direction: u8] [timestamp_ms: i64 BE] [length: u32 BE] [payload: length bytes]
+```
+
+- `direction`: `0`=outbound, `1`=inbound, `2`=unknown
+- `payload`: 原始 L2 Ethernet 帧，上限 16 KiB
+
+### 数据源选择
+
+系统级抓包是 Capture 模式下的“虚拟设备”。`list_devices` 返回的列表首位是
+`system-extension`（`system: true`），其余是真实 libpcap 网卡。前端默认选中
+`system-extension`；`start_capture` 识别该 name 后用
+`CaptureStartOptions::system_extension()` 路由到 `SystemExtensionCapture`，
+否则走 libpcap。两条路径共用 `service/capture_parser.rs`。
+
+## IPC
+
+| Command / Event | 方向 | 说明 |
+|---|---|---|
+| `list_devices` | app → backend | 首位为 `system-extension` 虚拟设备（带 `system` / `active` 字段） |
+| `activate_system_capture` | app → backend | 两步激活系统扩展；首次会弹系统授权，主线程执行 |
+| `get_system_capture_status` | app → backend | 返回 `NEFilterManager.isEnabled`（主线程查询） |
+| `start_capture { device: "system-extension" }` | app → backend | 绑定 `/tmp` UDS 接收扩展帧 |
+
+前端在系统设备上点击开始时会先 `activate_system_capture`，成功后再 `start_capture`。
+
+## 激活流程（两步）
+
+System Extension 激活必须分两步，缺一不可：
+
+1. **`OSSystemExtensionRequest`** —— 注册 `.systemextension` bundle，首次激活弹出系统授权对话框；
+   版本升级触发替换回调 `request:actionForReplacingExtension:withExtension:`。
+2. **`NEFilterManager`** —— `loadFromPreferences` → `enabled=true` + `filterPackets=true`
+   + `filterPacketProviderBundleIdentifier` → `saveToPreferences`，系统才会启动 provider。
+
+单独 `NEFilterManager.saveToPreferences` 不会注册 System Extension（报 `NEAgentErrorDomain` code 2）。
+
+## 关键陷阱（务必遵守）
+
+1. **socket 必须在 `/tmp`，不能用 App Group 容器**：System Extension 以 **root** 运行，其
+   `containerURL(forSecurityApplicationGroupIdentifier:)` 解析到
+   `/var/root/Library/Group Containers/…`，而主 app（用户身份）解析到
+   `~/Library/Group Containers/…`。路径不一致会导致扩展永远连不上监听 socket。UDS 固定
+   `/tmp/qianlier-packets.sock`。
+2. **`NEMachServiceName` 必须以 App Group 为前缀**：否则 sysextd category 验证失败
+   （`NetworkExtensionErrorDomain` code 6）。值为
+   `group.com.fancy2110.qianlier.<extension-bundle-id>`。
+3. **`NEProviderClasses` 必须同时含 `filter-data` 和 `filter-packet`**：Content Filter 主
+   category 是 `filter-data`，`filter-packet` 是附加；只有 packet provider 会报
+   `OSSystemExtensionErrorDomain` code 9。
+4. **扩展 bundle id 必须以容器 App bundle id 为前缀**：App 是 `com.fancy2110.qianlier`，
+   扩展为 `com.fancy2110.qianlier.ProxyProvider`。
+5. **改扩展必须 bump 版本号**：sysextd 用 `CFBundleVersion` / `CFBundleShortVersionString`
+   决定是否替换；二进制变了但版本不变不会重新加载。改 `build-nepacket-extension.sh` 的
+   `QIANLIER_VERSION` / `QIANLIER_BUILD_NUMBER`。
+6. **delegate 必须实现全部 4 个回调**：`didFinishWithResult`、`didFailWithError`、
+   `requestNeedsUserApproval`、`actionForReplacingExtension`。缺后两个会在授权/替换时
+   `unrecognized selector` 崩溃。
+7. **`NEFilterManager` 只能在主线程访问**：后台线程调用会抛 ObjC 异常导致进程 abort；
+   `is_enabled()` 内部 `DispatchQueue::main().exec_sync(...)`。
+
+## 构建
+
+```bash
+# 完整构建（编译 .systemextension → tauri build → 嵌入 SystemExtensions → 重签名 → 公证 + staple）
+cd src-tauri && NOTARY_PROFILE=qianlier-mac ./build-macos.sh --release
+
+# 仅构建 + 签名扩展
+./build-nepacket-extension.sh
+```
+
+### 签名要求
+
+- 正式发布用 **Developer ID** 签名 + notarytool 公证 + staple（不关 SIP）。
+- Container app 与扩展使用同一 Team（`A54YRR8B6N`）/身份，并各自嵌入 provisioning profile。
+- 主 app entitlements：`system-extension.install` + `networkextension`
+  （`content-filter-provider-systemextension`）+ `application-groups`（见
+  `src-tauri/Qianlier.entitlements`）。
+- App 必须安装到 `/Applications` 才能激活 System Extension。
+- 无证书/沙箱环境只能做离线编译与逻辑测试，无法端到端激活。
+
+## 验证
+
+```bash
+systemextensionsctl list   # 期望 [activated enabled] + 目标版本号
+log stream --predicate 'subsystem CONTAINS "qianlier"' --info
+ls -l /tmp/qianlier-packets.sock   # start_capture 后应存在
+```
+
+## 文件清单
+
+| 路径 | 职责 |
+|------|------|
+| `src-tauri/nepacket-extension/QianlierPacketCapture/*.swift` | NEFilterPacketProvider / NEFilterDataProvider 扩展 |
+| `src-tauri/nepacket-extension/Info.plist` | SYSX + NetworkExtension 字典 |
+| `src-tauri/nepacket-extension/QianlierPacketCapture.entitlements` | 扩展权限 |
+| `src-tauri/Qianlier.entitlements` | 主 app 权限（系统扩展安装 / NE / App Group） |
+| `src-tauri/build-nepacket-extension.sh` | 编译 + 签名 .systemextension |
+| `src-tauri/build-macos.sh` | 完整 macOS 构建 |
+| `src-tauri/src/service/ne_capture.rs` | UDS 接收服务（/tmp 帧 → TrafficRecord::Capture） |
+| `src-tauri/src/service/ne_activation.rs` | 两步激活（OSSystemExtensionRequest + NEFilterManager） |
+| `src-tauri/src/service/capture_parser.rs` | libpcap / NE 共用包解析器 |
+| `src-tauri/src/commands/capture.rs` | 虚拟设备路由 + 激活/状态 IPC |
