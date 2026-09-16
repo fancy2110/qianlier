@@ -15,8 +15,11 @@ All notable changes to Qianlier are documented here. Format follows
   `get_system_capture_status` that loads NE preferences before reporting active
   state, a shared `capture_parser` for the libpcap L2 and
   NE L3 backends, interface/captured/original-length frame metadata, build/sign
-  scripts, and `docs/network-extension.md`. See that doc for signing/profile
-  requirements.
+  scripts, and `docs/network-extension.md`. `build-macos.sh` now provides a one-command
+  debug loop: it validates matching profiles and signing identity, embeds/signs
+  the extension and app, replaces `/Applications/Qianlier.app`, launches it, and can
+  reuse an existing app bundle when iterating only on the extension. See that doc
+  for signing/profile requirements.
 - **System proxy diagnostics**: settings now reports live loopback endpoint
   readiness, external PAC/SOCKS/HTTP configuration, and stale recovery-snapshot
   state. Enabling snapshots/restores an ordinary existing HTTP/HTTPS proxy

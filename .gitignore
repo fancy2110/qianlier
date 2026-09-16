@@ -3,6 +3,7 @@
 .gradle
 **/build/
 target
+src-tauri/profiles/
 xcuserdata
 !src/**/build/
 local.properties

@@ -102,18 +102,68 @@ System Extension 激活必须分两步，缺一不可：
 
 ## 构建
 
+### 快速本机调试
+
+在仓库根目录执行：
+
 ```bash
-# 完整构建（编译 .systemextension → tauri build → 嵌入 SystemExtensions → 重签名 → 公证 + staple）
-cd src-tauri && NOTARY_PROFILE=qianlier-mac ./build-macos.sh --release
+./src-tauri/build-macos.sh
+```
+
+默认流程会一次完成：
+
+1. 编译并签名 `.systemextension`；
+2. 执行 `cargo tauri build --debug --bundles app`；
+3. 把扩展嵌入 `Qianlier.app/Contents/Library/SystemExtensions`；
+4. 嵌入 container app 与 extension provisioning profiles，并重签外层 app；
+5. 校验签名与 entitlement；
+6. 退出旧进程、替换 `/Applications/Qianlier.app` 并启动新 app。
+
+Debug 构建默认跳过 Apple secure timestamp/notarization，避免 timestamp 服务不可用时阻塞本地迭代。
+扩展的 `CFBundleVersion` 默认使用自基线递增的本地调试构建号，保证系统认为扩展发生变化；也可通过
+`QIANLIER_BUILD_NUMBER` 或 `--build-number` 固定。
+
+常用参数：
+
+```bash
+# 构建安装但不自动启动
+./src-tauri/build-macos.sh --no-open
+
+# 只构建和签名，不替换 /Applications
+./src-tauri/build-macos.sh --no-install
+
+# 只改扩展时，复用已构建的 Qianlier.app，仅重嵌扩展并重签安装
+./src-tauri/build-macos.sh --reuse-app
+
+# 显式指定身份与 profile
+./src-tauri/build-macos.sh \
+  --identity F161004FA0D844D423DDC9B540BCBBF52EB7FAE6 \
+  --app-profile /path/to/Qianlier-app.provisionprofile \
+  --extension-profile /path/to/Qianlier-extension.provisionprofile
 
 # 仅构建 + 签名扩展
-./build-nepacket-extension.sh
+./src-tauri/build-nepacket-extension.sh
+```
+
+脚本会优先使用 `src-tauri/profiles/` 下的固定文件名：
+
+- `Qianlier_macOS_DevID.provisionprofile`
+- `Qianlier_macextension_ID.provisionprofile`
+
+不存在时再搜索 Xcode 用户目录中已下载的 profile；仓库不会提交 profile 文件。
+
+### 发布构建
+
+```bash
+# 完整构建（编译 .systemextension → tauri build → 嵌入 SystemExtensions → 重签名 → 公证 + staple）
+cd src-tauri && NOTARY_PROFILE=qianlier-mac ./build-macos.sh --release --notarize
 ```
 
 ### 签名要求
 
-- 正式发布用 **Developer ID** 签名 + notarytool 公证 + staple（不关 SIP）。
+- 正式发布用 **Developer ID** 签名 + notarytool 公证 + staple（不关 SIP）。本地调试也必须使用真实 Apple 证书和匹配 profile；`cargo tauri dev` 的 ad-hoc 裸二进制不能安装 System Extension。
 - Container app 与扩展使用同一 Team（`A54YRR8B6N`）/身份，并各自嵌入 provisioning profile。
+- 当前固定 Bundle ID：app `com.fancy2110.qianlier`，extension `com.fancy2110.qianlier.ProxyProvider`；profile 中的 application-identifier 必须逐字匹配。
 - 主 app entitlements：`system-extension.install` + `networkextension`
   （`content-filter-provider-systemextension`）+ `application-groups`（见
   `src-tauri/Qianlier.entitlements`）。
