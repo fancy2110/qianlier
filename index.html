@@ -4,9 +4,78 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Qianlier — Traffic Inspector</title>
+    <style>
+      /* Inline splash: no JS/CSS bundle dependency, painted as soon as the
+         webview parses this document. Colors mirror --bg / --surface /
+         --accent design tokens (dark default). */
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0c0e10;
+        color: #eef0f2;
+      }
+      #app:empty + #app-splash,
+      #app-splash {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        background: #0c0e10;
+        z-index: 9999;
+        transition: opacity 0.18s ease;
+      }
+      #app-splash.removing {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #app-splash .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font: 600 17px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text",
+          "PingFang SC", sans-serif;
+        letter-spacing: 0.02em;
+      }
+      #app-splash .brand .dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #4f8fe0;
+        box-shadow: 0 0 12px rgba(79, 143, 224, 0.55);
+      }
+      #app-splash .spinner {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        border: 2px solid rgba(238, 240, 242, 0.14);
+        border-top-color: #4f8fe0;
+        animation: app-splash-spin 0.8s linear infinite;
+      }
+      @keyframes app-splash-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #app-splash .spinner {
+          animation-duration: 1.6s;
+        }
+        #app-splash {
+          transition: none;
+        }
+      }
+    </style>
   </head>
   <body>
     <div id="app"></div>
+    <div id="app-splash" aria-label="Loading Qianlier" role="status">
+      <div class="brand"><span class="dot"></span>Qianlier</div>
+      <div class="spinner"></div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

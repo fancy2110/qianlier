@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onMount } from "svelte";
+    import { onMount, type Component } from "svelte";
     import { isTauri } from "@tauri-apps/api/core";
     import { trafficStore } from "$lib/stores/trafficStore";
     import { serviceStore } from "$lib/stores/serviceStore";
@@ -14,13 +14,6 @@
     import ToastHost from "$lib/components/ui/ToastHost.svelte";
     import CertNoticeHost from "$lib/components/ui/CertNoticeHost.svelte";
     import ConfirmDialog from "$lib/components/ui/ConfirmDialog.svelte";
-    import WorkbenchRoute from "$lib/components/workbench/WorkbenchRoute.svelte";
-    import BreakpointsRoute from "$lib/components/workbench/BreakpointsRoute.svelte";
-    import RewriteRoute from "$lib/components/workbench/RewriteRoute.svelte";
-    import ScriptsRoute from "$lib/components/workbench/ScriptsRoute.svelte";
-    import DevicesRoute from "$lib/components/workbench/DevicesRoute.svelte";
-    import CaptureRoute from "$lib/components/workbench/CaptureRoute.svelte";
-    import SettingsRoute from "$lib/components/workbench/SettingsRoute.svelte";
     import BreakpointDialog from "$lib/components/BreakpointDialog.svelte";
     import AndroidTunnelDemo from "$lib/components/mobile/AndroidTunnelDemo.svelte";
     import {
@@ -28,10 +21,36 @@
         startAppCommandBridge,
     } from "$lib/services/appCommands";
     import { startupMark, startupNow } from "$lib/utils/startupPerf";
+    import { markRecordsReady, markShellReady } from "$lib/utils/splash";
+
+    // Route views are code-split: only the initial proxy workbench is part of
+    // the entry chunk; each other route loads its chunk on first navigation.
+    const routeModules = {
+        proxy: () => import("$lib/components/workbench/WorkbenchRoute.svelte"),
+        capture: () => import("$lib/components/workbench/CaptureRoute.svelte"),
+        settings: () => import("$lib/components/workbench/SettingsRoute.svelte"),
+        breakpoints: () =>
+            import("$lib/components/workbench/BreakpointsRoute.svelte"),
+        rewrite: () => import("$lib/components/workbench/RewriteRoute.svelte"),
+        scripts: () => import("$lib/components/workbench/ScriptsRoute.svelte"),
+        devices: () => import("$lib/components/workbench/DevicesRoute.svelte"),
+    } as const;
+    let routeComponent = $state<Record<string, Component>>({});
 
     const isAndroid = /Android/i.test(navigator.userAgent);
     let mode = $state<"proxy" | "capture">("proxy");
+    let unsubRecordsReady: (() => void) | undefined;
     startupMark("app_module_evaluated");
+
+    // Load the initial route chunk (and any later navigated one) on demand.
+    $effect(() => {
+        const name = router.route;
+        if (name in routeModules && !(name in routeComponent)) {
+            routeModules[name as keyof typeof routeModules]().then((mod) => {
+                routeComponent[name] = mod.default as Component;
+            });
+        }
+    });
 
     onMount(() => {
         const mountStart = startupNow();
@@ -52,9 +71,14 @@
         trafficStore
             .getState()
             .startListening()
-            .finally(() =>
-                startupMark("traffic_start_listening_returned", trafficStart),
-            );
+            .finally(() => {
+                startupMark("traffic_start_listening_returned", trafficStart);
+            });
+        // The store fires loadRecords without awaiting; the splash waits for
+        // that first load (success or fallback) via this store callback.
+        unsubRecordsReady = trafficStore.subscribe((state) => {
+            if (state.recordsLoaded) markRecordsReady();
+        });
         const serviceStart = startupNow();
         serviceStore
             .getState()
@@ -89,6 +113,7 @@
             mode = s.currentMode === "capture" ? "capture" : "proxy";
         });
         startupMark("app_on_mount_complete", mountStart);
+        markShellReady();
         return () => {
             stopBridge?.();
             stopModeProxy();
@@ -96,6 +121,7 @@
             stopStart();
             stopStop();
             stopService();
+            unsubRecordsReady?.();
         };
     });
 
@@ -127,20 +153,9 @@
         <div class="shell">
             <NavRail />
             <div class="route-host">
-                {#if router.route === "proxy"}
-                    <WorkbenchRoute />
-                {:else if router.route === "capture"}
-                    <CaptureRoute />
-                {:else if router.route === "settings"}
-                    <SettingsRoute />
-                {:else if router.route === "breakpoints"}
-                    <BreakpointsRoute />
-                {:else if router.route === "rewrite"}
-                    <RewriteRoute />
-                {:else if router.route === "scripts"}
-                    <ScriptsRoute />
-                {:else if router.route === "devices"}
-                    <DevicesRoute />
+                {#if routeComponent[router.route]}
+                    {@const CurrentRoute = routeComponent[router.route]}
+                    <CurrentRoute />
                 {/if}
             </div>
         </div>

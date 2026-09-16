@@ -115,6 +115,8 @@ interface TrafficStore {
   viewMode: ViewMode;
   treeData: TreeHostGroup[];
   unlisten: UnlistenFn | null;
+  /** True after the first session-list load settles (backend or fallback). */
+  recordsLoaded: boolean;
 
   loadRecords: () => Promise<void>;
   loadMockData: () => void;
@@ -400,12 +402,14 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
   viewMode: "list",
   treeData: buildTree(initialRecords),
   unlisten: null,
+  recordsLoaded: false,
 
   loadRecords: async () => {
     const loadStart = startupNow();
     if (!isTauri()) {
       get().loadMockData();
       startupMark("traffic_load_records_mock_complete", loadStart);
+      set({ recordsLoaded: true });
       return;
     }
     try {
@@ -450,11 +454,17 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
         loadStart,
         `records=${records.length}`,
       );
+      set({ recordsLoaded: true });
     } catch (e) {
       console.warn("Failed to load records from backend, using mock data:", e);
       const records = createFixtureRecords();
       const filteredRecords = filterRecords(records, get().filter);
-      set({ records, filteredRecords, treeData: buildTree(filteredRecords) });
+      set({
+        records,
+        filteredRecords,
+        treeData: buildTree(filteredRecords),
+        recordsLoaded: true,
+      });
       startupMark("traffic_load_records_fallback_complete", loadStart);
     }
   },

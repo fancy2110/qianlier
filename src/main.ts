@@ -1,5 +1,10 @@
 import { mount } from "svelte";
 import App from "./App.svelte";
+import {
+    startupMark,
+    startupMarkNavigationTimeline,
+} from "$lib/utils/startupPerf";
+import { armSplashFallback } from "$lib/utils/splash";
 import "./app.css";
 import "./lib/styles/tokens.css";
 import "./lib/styles/base.css";
@@ -12,6 +17,11 @@ import "./lib/styles/routes/devices.css";
 import "./lib/styles/routes/capture.css";
 import "./lib/styles/routes/settings.css";
 
+startupMark("main_entry");
+armSplashFallback();
+
 const app = mount(App, { target: document.getElementById("app")! });
+
+startupMarkNavigationTimeline();
 
 export default app;
