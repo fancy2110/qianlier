@@ -1,6 +1,7 @@
 pub mod pcap;
 pub mod proxy;
 pub mod settings;
+pub mod startup;
 pub mod system_proxy;
 pub mod traffic;
 pub mod tunnel;

@@ -5,6 +5,29 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Unified startup timeline with an in-app splash screen**: a new process-wide
+  timeline (`src-tauri/src/startup_trace.rs`) anchors before the Tauri runtime
+  is built and merges native backend milestones (`startup.backend.*`), webview
+  lifecycle (`startup.native.*`), and webview-relayed marks (`startup.ui.*`)
+  onto one elapsed-since-process-start axis. The webview `performance.now()`
+  clock is aligned to the native clock on the first UI mark via paired
+  wall-clock readings, and each UI mark also logs IPC latency. A zero-JS inline
+  splash in `index.html` paints the brand background and mark before any JS
+  loads; the window background color is set to the brand dark in
+  `tauri.conf.json` so the pre-HTML window is no longer white. The splash fades
+  only after both the shell mounts and the first session list settles, with an
+  8s fallback.
+
+### Changed
+
+- **Code-split route views**: `App.svelte` statically imported every route
+  (workbench, pcap, settings, breakpoints, rewrite, scripts, devices). Routes
+  are now dynamically imported; the entry JS chunk dropped from ~288 KB to
+  ~153 KB (gzip 97 KB → 56 KB), and the 82 KB workbench view loads as its own
+  chunk on demand.
+
 ### Fixed
 
 - **Workbench layout stacked vertically**: the workspace grid in

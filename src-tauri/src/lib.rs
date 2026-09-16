@@ -11,6 +11,8 @@ pub mod settings;
 #[cfg(desktop)]
 mod setup;
 #[cfg(desktop)]
+mod startup_trace;
+#[cfg(desktop)]
 mod state;
 
 #[cfg(desktop)]
@@ -36,6 +38,9 @@ pub fn run() {
 
 #[cfg(desktop)]
 pub fn run() {
+    let startup_timeline = startup_trace::StartupTimeline::new();
+    startup_timeline.anchor();
+
     if let Err(error) = logging::init() {
         eprintln!("Qianlier logging already initialized or unavailable: {error}");
     }
@@ -45,7 +50,22 @@ pub fn run() {
         "runtime.start desktop"
     );
 
+    // Registered before build so webview IPC (on_page_load) can resolve the
+    // state even though the setup hook has not run yet.
+    let page_load_timeline = startup_timeline.clone();
     let app = tauri::Builder::default()
+        .manage(startup_timeline.clone())
+        .on_page_load(move |_webview, payload| {
+            use tauri::webview::PageLoadEvent;
+            match payload.event() {
+                PageLoadEvent::Started => {
+                    page_load_timeline.native("webview_load_started");
+                }
+                PageLoadEvent::Finished => {
+                    page_load_timeline.native("webview_load_finished");
+                }
+            }
+        })
         .plugin(tauri_plugin_tunnel::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
@@ -53,9 +73,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .setup(|app| {
+        .setup(move |app| {
             tracing::info!(target: "qianlier_runtime", "runtime.setup.start");
-            setup::init_app(app)?;
+            startup_timeline.native("setup_start");
+            setup::init_app(app, startup_timeline.clone())?;
 
             // Set native window title
             if let Some(window) = app.get_webview_window("main") {
@@ -236,6 +257,7 @@ pub fn run() {
                 }
             });
 
+            startup_timeline.native("setup_complete");
             tracing::info!(target: "qianlier_runtime", "runtime.setup.complete");
             Ok(())
         })
@@ -273,6 +295,7 @@ pub fn run() {
             commands::tunnel::start_tunnel_pairing,
             commands::tunnel::confirm_tunnel_pairing,
             commands::tunnel::revoke_tunnel_device,
+            commands::startup::startup_stage,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {

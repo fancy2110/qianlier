@@ -5,19 +5,22 @@ use tracing::{debug, info, warn};
 use crate::service::ServiceStatus;
 use crate::service::tunnel::TunnelService;
 use crate::settings::DaoSettings;
+use crate::startup_trace::StartupTimeline;
 use crate::state::AppState;
 
 struct StartupTrace {
     total_start: std::time::Instant,
     last_mark: std::time::Instant,
+    timeline: StartupTimeline,
 }
 
 impl StartupTrace {
-    fn new() -> Self {
+    fn new(timeline: StartupTimeline) -> Self {
         let now = std::time::Instant::now();
         Self {
             total_start: now,
             last_mark: now,
+            timeline,
         }
     }
 
@@ -26,19 +29,15 @@ impl StartupTrace {
         let step_ms = now.duration_since(self.last_mark).as_millis();
         let total_ms = now.duration_since(self.total_start).as_millis();
         self.last_mark = now;
-        tracing::info!(
-            target: "qianlier_startup",
-            stage,
-            step_ms,
-            total_ms,
-            "startup.backend.{stage} step_ms={step_ms} total_ms={total_ms}"
-        );
-        eprintln!("startup.backend.{stage} step_ms={step_ms} total_ms={total_ms}");
+        self.timeline.backend(stage, step_ms, total_ms);
     }
 }
 
-pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
-    let mut startup = StartupTrace::new();
+pub fn init_app(
+    app: &mut App,
+    timeline: StartupTimeline,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut startup = StartupTrace::new(timeline);
     info!(target: "qianlier_runtime", "app.init.start");
 
     // 1. 加载/初始化配置
@@ -160,6 +159,8 @@ pub fn init_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     "startup.backend.system_proxy_recovery_complete step_ms={elapsed_ms}"
                 );
                 eprintln!("startup.backend.system_proxy_recovery_complete step_ms={elapsed_ms}");
+                // Note: runs on a background thread after the window path;
+                // logged directly because the StartupTrace stays on the main thread.
             }
             Err(error) => warn!("Failed to lock system proxy for recovery: {}", error),
         })
