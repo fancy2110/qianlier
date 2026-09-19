@@ -7,6 +7,16 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Added
 
+- **Proactive root-CA trust check for HTTPS inspection**: a new
+  `get_ca_status` IPC command (`src-tauri/src/commands/ca.rs`) generates the
+  MITM root CA on demand and verifies it against the OS trust store via
+  `/usr/bin/security verify-cert`. When `ssl_proxying_enabled` is on but the
+  CA is not trusted — at app start, after toggling “Decrypt HTTPS”, or after
+  starting the proxy — the certificate banner appears immediately with an
+  install action, instead of relying on the browser sending a TLS alert. The
+  install command now generates the CA even before the proxy first runs, and
+  the banner distinguishes proactive trust warnings from per-host handshake
+  rejections (`cert.notice.caBody`).
 - **Unified startup timeline with an in-app splash screen**: a new process-wide
   timeline (`src-tauri/src/startup_trace.rs`) anchors before the Tauri runtime
   is built and merges native backend milestones (`startup.backend.*`), webview
