@@ -5,8 +5,14 @@ Status: implemented and covered by proxy integration tests.
 ## Flow
 
 1. The client sends `CONNECT host:port` to the HTTP proxy listener.
-2. When SSL proxying is disabled, Qianlier opens a TCP tunnel and relays bytes without inspection.
-3. When SSL proxying is enabled, `RootCa` signs or retrieves a cached host certificate.
+2. When SSL proxying is disabled (the default; `ssl_proxying_enabled=false`),
+   Qianlier opens a TCP tunnel and relays bytes without inspection, so clients
+   that do not trust the root CA keep working without certificate errors.
+3. When SSL proxying is enabled, `RootCa` signs or retrieves a cached host
+   certificate. The host application proactively verifies that the root CA is
+   trusted (`security verify-cert` on macOS) and surfaces an install-the-CA
+   notice before clients hit handshake failures; handshake-time
+   `ClientCertificateUntrusted` notices remain as a backstop.
 4. Qianlier terminates the client TLS session, parses the decrypted HTTP request, and creates an upstream TLS connection using platform certificate verification.
 5. Request and response metadata are always recorded. Bodies are recorded only when `capture_body` is enabled and are bounded by `max_body_capture_size`.
 6. The completed `proxy::TrafficRecord` is emitted through the proxy runtime, Tauri service relay, and `traffic-record` event.

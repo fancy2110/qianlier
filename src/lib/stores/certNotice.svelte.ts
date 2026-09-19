@@ -1,16 +1,22 @@
 /**
  * Surfaces MITM certificate-trust problems emitted by the proxy backend.
  *
- * When a client aborts the TLS handshake because it does not trust Qianlier's
- * root CA, the backend emits a `proxy-notice` event; the UI shows a dismissible
- * banner guiding the user to install the certificate instead of failing
- * HTTPS inspection silently.
+ * Two sources feed the banner:
+ *  - passive: the backend emits a `proxy-notice` event when a client aborts a
+ *    TLS handshake because it does not trust Qianlier's root CA;
+ *  - proactive: whenever HTTPS inspection is enabled (app start, settings
+ *    toggle, proxy start) we call `get_ca_status`, which verifies the root CA
+ *    against the OS trust settings. Browsers often fail closed without any
+ *    TLS alert, so the proactive check is what reliably guides installation.
  */
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+export type CertNoticeKind = "handshake" | "untrusted";
+
 export interface CertNotice {
     id: number;
+    kind: CertNoticeKind;
     host: string;
     reason: string;
 }
@@ -22,6 +28,16 @@ interface ProxyNoticePayload {
     reason?: string;
 }
 
+interface CaStatus {
+    exists: boolean;
+    trusted: boolean;
+    platformSupported: boolean;
+    path: string;
+}
+
+/** Host used for the single proactive (non-host-specific) banner. */
+const SYSTEM_HOST = "__ca_system__";
+
 class CertNoticeStore {
     items = $state<CertNotice[]>([]);
     private nextId = 1;
@@ -32,14 +48,31 @@ class CertNoticeStore {
         this.unlisten = await listen<ProxyNoticePayload>("proxy-notice", (event) => {
             const payload = event.payload;
             if (payload?.kind !== "client_certificate_untrusted") return;
-            this.push(payload.host ?? "unknown host", payload.reason ?? "UnknownCA");
+            this.pushHandshake(payload.host ?? "unknown host", payload.reason ?? "UnknownCA");
         });
     }
 
-    /** Add a notice, de-duplicated by host so a flaky client does not spam. */
-    push(host: string, reason: string): void {
-        if (this.items.some((item) => item.host === host)) return;
-        this.items.push({ id: this.nextId++, host, reason });
+    /** Add a handshake-rejection notice, de-duplicated by host. */
+    pushHandshake(host: string, reason: string): void {
+        if (this.items.some((item) => item.kind === "handshake" && item.host === host)) return;
+        this.items.push({ id: this.nextId++, kind: "handshake", host, reason });
+    }
+
+    /** Show (or refresh) the proactive "CA is not trusted" banner. */
+    pushUntrusted(): void {
+        if (!this.items.some((item) => item.kind === "untrusted")) {
+            this.items.push({
+                id: this.nextId++,
+                kind: "untrusted",
+                host: SYSTEM_HOST,
+                reason: "NotTrusted",
+            });
+        }
+    }
+
+    /** Remove the proactive banner (e.g. right after trust was installed). */
+    clearUntrusted(): void {
+        this.items = this.items.filter((item) => item.kind !== "untrusted");
     }
 
     dismiss(id: number): void {
@@ -48,6 +81,31 @@ class CertNoticeStore {
 
     clear(): void {
         this.items = [];
+    }
+
+    /**
+     * Verify the root CA through the native command. When HTTPS inspection is
+     * enabled and the certificate is not trusted yet, surface the install
+     * banner immediately; clear it once trust is in place.
+     */
+    async checkCaTrust(inspectionEnabled: boolean): Promise<boolean> {
+        if (!isTauri() || !inspectionEnabled) {
+            this.clearUntrusted();
+            return true;
+        }
+        try {
+            const status = await invoke<CaStatus>("get_ca_status");
+            if (status.trusted) {
+                this.clearUntrusted();
+            } else {
+                this.pushUntrusted();
+            }
+            return status.trusted;
+        } catch (cause) {
+            // Do not nag on transient command failures.
+            console.warn("get_ca_status failed", cause);
+            return true;
+        }
     }
 
     /** Install + trust the root CA through the macOS keychain command. */

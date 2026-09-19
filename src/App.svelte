@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onMount, type Component } from "svelte";
+    import { onDestroy, onMount, type Component } from "svelte";
     import { isTauri } from "@tauri-apps/api/core";
     import { trafficStore } from "$lib/stores/trafficStore";
     import { serviceStore } from "$lib/stores/serviceStore";
@@ -60,6 +60,17 @@
         // Load persisted rules/preferences (browser preview seeds the design
         // corpus; Tauri loads the real config via the get_settings command).
         void settingsStore.getState().loadSettings();
+        // Proactively warn when HTTPS inspection is on but the root CA is not
+        // trusted (browsers fail closed without emitting any TLS alert).
+        let lastSslProxying: boolean | undefined;
+        const unsubSettings = settingsStore.subscribe((state) => {
+            if (state.loading || state.settings.ssl_proxying_enabled === lastSslProxying) {
+                return;
+            }
+            lastSslProxying = state.settings.ssl_proxying_enabled;
+            void certNotice.checkCaTrust(state.settings.ssl_proxying_enabled);
+        });
+        onDestroy(() => unsubSettings());
         // Hide the prototype's decorative traffic lights inside the real
         // native window; macOS shows its own via titleBarStyle "Overlay".
         document.documentElement.classList.toggle("tauri", isTauri());

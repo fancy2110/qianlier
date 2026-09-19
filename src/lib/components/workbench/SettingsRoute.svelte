@@ -8,6 +8,7 @@
     import { toast } from "$lib/stores/toast.svelte";
     import type { DaoSettings } from "$lib/types/settings";
     import { systemProxy } from "$lib/stores/systemProxy.svelte";
+    import { certNotice } from "$lib/stores/certNotice.svelte";
 
     let settings = $state<DaoSettings>(settingsStore.getState().settings);
     const unsub = settingsStore.subscribe((s) => (settings = s.settings));
@@ -63,6 +64,7 @@
         try {
             const msg = await invoke<string>("install_ca_trust");
             toast(msg);
+            await certNotice.checkCaTrust(true);
         } catch (cause) {
             toast(String(cause));
         }

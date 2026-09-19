@@ -52,7 +52,9 @@ const DEFAULTS: DaoSettings = {
   static_file_root: ".",
   default_internet_proxy_enabled: false,
   network_mode: "proxy",
-  ssl_proxying_enabled: true,
+  // HTTPS decryption is opt-in; CONNECT tunnels pass through until the user
+  // enables inspection and trusts the root CA.
+  ssl_proxying_enabled: false,
   ssl_proxying_hosts: [],
   breakpoints_enabled: false,
   throttle_enabled: false,
@@ -153,7 +155,7 @@ function normalize(raw: any): DaoSettings {
     static_file_root: raw.static_file_root ?? ".",
     default_internet_proxy_enabled: raw.default_internet_proxy_enabled ?? false,
     network_mode: raw.network_mode ?? "proxy",
-    ssl_proxying_enabled: raw.ssl_proxying_enabled ?? true,
+    ssl_proxying_enabled: raw.ssl_proxying_enabled ?? false,
     ssl_proxying_hosts: raw.ssl_proxying_hosts ?? [],
     breakpoints_enabled: raw.breakpoints_enabled ?? false,
     throttle_enabled: raw.throttle_enabled ?? false,

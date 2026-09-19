@@ -70,6 +70,12 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Changed
 
+- **HTTPS decryption is now opt-in**: `ssl_proxying_enabled` defaults to off.
+  Plain HTTP is still inspected as soon as the system proxy points at
+  Qianlier, but while HTTPS inspection is off every `CONNECT` tunnel is
+  relayed untouched (passthrough), so browsers no longer fail with untrusted
+  certificate errors before the root CA is installed. Enabling inspection
+  surfaces an install-the-CA banner when the root certificate is not trusted.
 - **PCAP mode renamed to Capture**: the packet-capture mode, route,
   navigation label, i18n keys, service module (`service/capture.rs`,
   `commands/capture.rs`), and store actions now use the Capture naming.

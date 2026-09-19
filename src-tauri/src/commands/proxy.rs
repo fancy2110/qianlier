@@ -297,61 +297,6 @@ pub async fn save_text_file(
     Ok(())
 }
 
-/// Add and trust the MITM root CA in the user's keychain.
-///
-/// macOS only: invokes `/usr/bin/security add-trusted-cert`, which prompts for
-/// an administrator password. On other platforms (or when the CA has not yet
-/// been generated) returns guidance to install manually.
-#[tauri::command]
-pub async fn install_ca_trust(_state: State<'_, AppState>) -> Result<String, String> {
-    info!(target: "qianlier_ipc", command = "install_ca_trust", "ipc.command.start");
-    let cert_path = root_ca_path();
-    if !cert_path.exists() {
-        return Err(
-            "Root CA has not been generated yet. Start the proxy once, then try again.".to_string(),
-        );
-    }
-
-    if !cfg!(target_os = "macos") {
-        return Err(format!(
-            "Automatic trust is only supported on macOS. Install {} manually.",
-            cert_path.display()
-        ));
-    }
-
-    let output = tokio::process::Command::new("/usr/bin/security")
-        .args([
-            "add-trusted-cert",
-            "-d",
-            "-r",
-            "trustRoot",
-            "-k",
-            "/Library/Keychains/System.keychain",
-        ])
-        .arg(&cert_path)
-        .output()
-        .await
-        .map_err(|e| format!("Failed to run security command: {e}"))?;
-
-    if output.status.success() {
-        Ok("Root CA installed and trusted in the System keychain.".to_string())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        warn!(
-            target: "qianlier_ipc",
-            command = "install_ca_trust",
-            error = %stderr.trim(),
-            "ipc.command.failed"
-        );
-        // Most common failure: user cancelled the authorization prompt.
-        Err(format!(
-            "Could not trust the CA (authorization declined or failed). \
-             You can drag {} onto Keychain Access and mark it trusted instead.",
-            cert_path.display()
-        ))
-    }
-}
-
 #[tauri::command]
 pub async fn replay_request(
     state: State<'_, AppState>,
@@ -482,6 +427,7 @@ pub async fn replay_request(
             tunnel_type: None,
             inspection_mode: None,
             replay_of: Some(prepared.source_id.clone()),
+            source_app: None,
         },
         ws_frame: None,
         ws_frames: Vec::new(),

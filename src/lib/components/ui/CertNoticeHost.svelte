@@ -1,5 +1,6 @@
 <script lang="ts">
     import { certNotice } from "$lib/stores/certNotice.svelte";
+    import { settingsStore } from "$lib/stores/settingsStore";
     import { toast } from "$lib/stores/toast.svelte";
     import { i18n } from "$lib/i18n/index.svelte";
 
@@ -10,12 +11,19 @@
         try {
             const message = await certNotice.install();
             toast(message);
+            const enabled = settingsStore.getState().settings.ssl_proxying_enabled;
+            await certNotice.checkCaTrust(enabled);
+            if (!certNotice.items.some((item) => item.id === id)) return;
             certNotice.dismiss(id);
         } catch (cause) {
             toast(String(cause));
         } finally {
             busy = null;
         }
+    }
+
+    function textKey(item: { kind: string }) {
+        return item.kind === "untrusted" ? "cert.notice.caBody" : "cert.notice.body";
     }
 </script>
 
@@ -32,7 +40,7 @@
                     {i18n.t("cert.notice.title")}
                 </div>
                 <div class="cert-notice-text">
-                    {i18n.t("cert.notice.body", {
+                    {i18n.t(textKey(item), {
                         host: item.host,
                         reason: item.reason,
                     })}

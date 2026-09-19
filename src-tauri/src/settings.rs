@@ -315,7 +315,10 @@ impl Default for DaoSettings {
             static_file_root: ".".to_string(),
             default_internet_proxy_enabled: false,
             network_mode: NetworkMode::Capture,
-            ssl_proxying_enabled: true,
+            // HTTPS decryption is opt-in: until the user enables it and trusts
+            // the root CA, CONNECT tunnels are relayed untouched so browsers
+            // keep working without certificate errors.
+            ssl_proxying_enabled: false,
             ssl_proxying_hosts: Vec::new(),
             breakpoints_enabled: false,
             throttle_enabled: false,

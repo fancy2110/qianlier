@@ -97,6 +97,14 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
       await invoke(cmd);
       set({ status: "Running", isRunning: true, lastError: null });
       settingsStore.getState().clearRestartRequired();
+      // Fresh start: re-check the root CA so an untrusted certificate is
+      // flagged before the first HTTPS connection fails in the browser.
+      const { ssl_proxying_enabled: inspectHttps } =
+        settingsStore.getState().settings;
+      if (inspectHttps) {
+        const { certNotice } = await import("$lib/stores/certNotice.svelte");
+        void certNotice.checkCaTrust(true);
+      }
     } catch (e) {
       const msg = typeof e === "string" ? e : String(e);
       set({ status: "Failed", lastError: msg, isRunning: false });
