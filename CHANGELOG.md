@@ -22,6 +22,14 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Changed
 
+- **Animated splash progress mark**: the inline splash replaced its plain
+  brand dot and CSS spinner with an inline SVG adapted from the app radar
+  icon — a simplified radar dish with pulsing signal waves inside a circular
+  progress ring. The ring starts as an indeterminate rotating gradient arc
+  and switches to a determinate gradient fill (driven by a `--progress` CSS
+  variable) with a live percentage and stage label ("正在启动" → "正在加载会话"
+  → "启动完成") as the shell mounts and the first session list settles. The
+  animation is fully disabled under `prefers-reduced-motion`.
 - **Code-split route views**: `App.svelte` statically imported every route
   (workbench, pcap, settings, breakpoints, rewrite, scripts, devices). Routes
   are now dynamically imported; the entry JS chunk dropped from ~288 KB to
