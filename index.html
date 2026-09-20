@@ -6,8 +6,10 @@
     <title>Qianlier — Traffic Inspector</title>
     <style>
       /* Inline splash: no JS/CSS bundle dependency, painted as soon as the
-         webview parses this document. Colors mirror --bg / --surface /
-         --accent design tokens (dark default). */
+         webview parses this document. Colors mirror --bg / --text / accent
+         design tokens (dark default). The mark is an animated adaptation of
+         the app radar icon: indeterminate rotating arc until the first real
+         progress signal, then a gradient ring filled via --progress. */
       html,
       body {
         margin: 0;
@@ -15,7 +17,6 @@
         background: #0c0e10;
         color: #eef0f2;
       }
-      #app:empty + #app-splash,
       #app-splash {
         position: fixed;
         inset: 0;
@@ -23,48 +24,156 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 18px;
+        gap: 14px;
         background: #0c0e10;
         z-index: 9999;
-        transition: opacity 0.18s ease;
+        --progress: 0;
+        transition: opacity 0.2s ease;
       }
       #app-splash.removing {
         opacity: 0;
         pointer-events: none;
       }
+      #app-splash .splash-mark {
+        width: 92px;
+        height: 92px;
+      }
       #app-splash .brand {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        font: 600 17px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text",
+        font: 600 16px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text",
           "PingFang SC", sans-serif;
         letter-spacing: 0.02em;
       }
-      #app-splash .brand .dot {
-        width: 10px;
-        height: 10px;
-        border-radius: 50%;
-        background: #4f8fe0;
-        box-shadow: 0 0 12px rgba(79, 143, 224, 0.55);
+      #app-splash .stage-row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 11px;
+        line-height: 1;
+        color: #9ca3af;
       }
-      #app-splash .spinner {
-        width: 20px;
-        height: 20px;
-        border-radius: 50%;
-        border: 2px solid rgba(238, 240, 242, 0.14);
-        border-top-color: #4f8fe0;
-        animation: app-splash-spin 0.8s linear infinite;
+      #app-splash .stage-row .sep {
+        color: #4b5563;
       }
-      @keyframes app-splash-spin {
+      #app-splash .stage-row .percent {
+        font-family: "SF Mono", Menlo, Consolas, monospace;
+        color: #6b7280;
+        min-width: 30px;
+        text-align: left;
+      }
+
+      /* ---- Progress ring ------------------------------------------------ */
+      .splash-mark .ring-track {
+        stroke: rgba(229, 231, 235, 0.1);
+      }
+      .splash-mark .arc-indeterminate {
+        stroke-dasharray: 46 280.73;
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: splash-spin 0.85s linear infinite;
+        transition: opacity 0.25s ease;
+      }
+      .splash-mark .arc-progress {
+        stroke-dasharray: 326.73; /* 2 * pi * 52 */
+        stroke-dashoffset: 326.73;
+        opacity: 0;
+        transition:
+          stroke-dashoffset 0.6s cubic-bezier(0.22, 0.61, 0.36, 1),
+          opacity 0.2s ease;
+      }
+      #app-splash.determinate .arc-indeterminate {
+        opacity: 0;
+      }
+      #app-splash.determinate .arc-progress {
+        opacity: 1;
+        stroke-dashoffset: calc(326.73 * (1 - var(--progress, 0)));
+      }
+
+      /* ---- Radar signal waves ------------------------------------------ */
+      .splash-mark .wave {
+        opacity: 0;
+      }
+      .splash-mark .wave-1 {
+        stroke-dasharray: 20;
+        stroke-dashoffset: 20;
+        animation: splash-wave-1 1.2s ease-in-out infinite;
+      }
+      .splash-mark .wave-2 {
+        stroke-dasharray: 37;
+        stroke-dashoffset: 37;
+        animation: splash-wave-2 1.2s ease-in-out infinite;
+        animation-delay: 0.4s;
+      }
+      .splash-mark .focus {
+        animation: splash-focus 1.6s ease-in-out infinite;
+      }
+
+      @keyframes splash-spin {
         to {
           transform: rotate(360deg);
         }
       }
-      @media (prefers-reduced-motion: reduce) {
-        #app-splash .spinner {
-          animation-duration: 1.6s;
+      @keyframes splash-wave-1 {
+        0% {
+          stroke-dashoffset: 20;
+          opacity: 0;
         }
+        25% {
+          opacity: 1;
+        }
+        75% {
+          opacity: 0.4;
+        }
+        100% {
+          stroke-dashoffset: 0;
+          opacity: 0;
+        }
+      }
+      @keyframes splash-wave-2 {
+        0% {
+          stroke-dashoffset: 37;
+          opacity: 0;
+        }
+        25% {
+          opacity: 0.9;
+        }
+        75% {
+          opacity: 0.35;
+        }
+        100% {
+          stroke-dashoffset: 0;
+          opacity: 0;
+        }
+      }
+      @keyframes splash-focus {
+        0%,
+        100% {
+          opacity: 0.7;
+        }
+        50% {
+          opacity: 1;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
         #app-splash {
+          transition: none;
+        }
+        .splash-mark .arc-indeterminate,
+        .splash-mark .wave,
+        .splash-mark .focus {
+          animation: none;
+        }
+        .splash-mark .arc-indeterminate {
+          opacity: 0.9;
+        }
+        .splash-mark .wave {
+          opacity: 0.8;
+          stroke-dashoffset: 0;
+        }
+        .splash-mark .focus {
+          opacity: 1;
+        }
+        .splash-mark .arc-progress {
           transition: none;
         }
       }
@@ -72,9 +181,80 @@
   </head>
   <body>
     <div id="app"></div>
-    <div id="app-splash" aria-label="Loading Qianlier" role="status">
-      <div class="brand"><span class="dot"></span>Qianlier</div>
-      <div class="spinner"></div>
+    <div id="app-splash" role="status" aria-label="正在启动 Qianlier">
+      <svg
+        class="splash-mark"
+        viewBox="0 0 128 128"
+        aria-hidden="true"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        <defs>
+          <linearGradient
+            id="splash-grad"
+            x1="20"
+            y1="18"
+            x2="108"
+            y2="110"
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop offset="0" stop-color="#4f8cff" />
+            <stop offset="0.55" stop-color="#22d3ee" />
+            <stop offset="1" stop-color="#35d07f" />
+          </linearGradient>
+        </defs>
+
+        <!-- Progress ring -->
+        <circle
+          class="ring-track"
+          cx="64"
+          cy="64"
+          r="52"
+          fill="none"
+          stroke-width="4"
+        />
+        <circle
+          class="arc-indeterminate"
+          cx="64"
+          cy="64"
+          r="52"
+          fill="none"
+          stroke="url(#splash-grad)"
+          stroke-width="4.5"
+          stroke-linecap="round"
+        />
+        <circle
+          class="arc-progress"
+          cx="64"
+          cy="64"
+          r="52"
+          fill="none"
+          stroke="url(#splash-grad)"
+          stroke-width="4.5"
+          stroke-linecap="round"
+          transform="rotate(-90 64 64)"
+        />
+
+        <!-- Radar mark (simplified app icon) -->
+        <g
+          fill="none"
+          stroke="url(#splash-grad)"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path class="wave wave-2" d="M80 40 A30 30 0 0 1 102 66" stroke-width="4" />
+          <path class="wave wave-1" d="M74 52 A18 18 0 0 1 86 66" stroke-width="4" />
+          <path d="M38 80 A26 26 0 0 1 90 80" stroke-width="5" />
+          <path d="M64 80 V63" stroke-width="4.5" />
+          <path d="M53 92 H75" stroke-width="5" />
+        </g>
+        <circle class="focus" cx="64" cy="60" r="3.6" fill="url(#splash-grad)" />
+      </svg>
+      <div class="brand">Qianlier</div>
+      <div class="stage-row">
+        <span class="splash-stage">正在启动</span>
+        <span class="sep">·</span>
+        <span class="splash-percent percent">0%</span>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -17,9 +17,43 @@ let recordsReady = false;
 let dismissed = false;
 let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
 
+const STAGE_SELECTOR = ".splash-stage";
+const PERCENT_SELECTOR = ".splash-percent";
+
+/** Clamp a raw progress fraction onto [0, 1]. */
+export function clampProgress(frac: number): number {
+    if (!Number.isFinite(frac)) return 0;
+    return Math.max(0, Math.min(1, frac));
+}
+
+/** Format a progress fraction as an integer percentage label ("72%"). */
+export function formatProgressPercent(frac: number): string {
+    return `${Math.round(clampProgress(frac) * 100)}%`;
+}
+
+/**
+ * Advance the splash progress ring and stage label. `frac` is clamped to
+ * [0, 1]; the first non-zero call switches the ring from the indeterminate
+ * rotating arc to the determinate gradient ring.
+ */
+export function setSplashProgress(frac: number, stage?: string): void {
+    const el = document.getElementById(SPLASH_ID);
+    if (!el || dismissed) return;
+    const clamped = clampProgress(frac);
+    el.classList.add("determinate");
+    el.style.setProperty("--progress", String(clamped));
+    const percent = el.querySelector(PERCENT_SELECTOR);
+    if (percent) percent.textContent = formatProgressPercent(clamped);
+    if (stage) {
+        const label = el.querySelector(STAGE_SELECTOR);
+        if (label) label.textContent = stage;
+    }
+}
+
 export function markShellReady(): void {
     shellReady = true;
     startupMark("splash_shell_ready");
+    setSplashProgress(0.72, "正在加载会话");
     maybeDismiss();
 }
 
@@ -27,6 +61,7 @@ export function markRecordsReady(): void {
     if (recordsReady) return;
     recordsReady = true;
     startupMark("splash_records_ready");
+    setSplashProgress(1, "启动完成");
     maybeDismiss();
 }
 

@@ -80,6 +80,14 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Changed
 
+- **Animated splash progress mark**: the inline splash replaced its plain
+  brand dot and CSS spinner with an inline SVG adapted from the app radar
+  icon — a simplified radar dish with pulsing signal waves inside a circular
+  progress ring. The ring starts as an indeterminate rotating gradient arc
+  and switches to a determinate gradient fill (driven by a `--progress` CSS
+  variable) with a live percentage and stage label ("正在启动" → "正在加载会话"
+  → "启动完成") as the shell mounts and the first session list settles. The
+  animation is fully disabled under `prefers-reduced-motion`.
 - **HTTPS decryption is now opt-in**: `ssl_proxying_enabled` defaults to off.
   Plain HTTP is still inspected as soon as the system proxy points at
   Qianlier, but while HTTPS inspection is off every `CONNECT` tunnel is
