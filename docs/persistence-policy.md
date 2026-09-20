@@ -5,7 +5,7 @@ Traffic details can contain credentials, personal data, and binary payloads. Qia
 ## Default
 
 - `DaoSettings.full_persistence` defaults to `false`.
-- Sessions, request bodies, response bodies, and PCAP/VPN payloads are not restored on the next launch.
+- Sessions, request bodies, response bodies, and Capture/VPN payloads are not restored on the next launch.
 - Runtime hot session is bounded by `TrafficStore::MAX_RECORDS` (5000) and a
   256 MiB retained-byte budget; older records move to the disk body cache.
 
@@ -20,7 +20,7 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
 - It is a cache, not a durable capture log: rows are pruned by a 50,000-row
   cap and 7-day retention, cleared by “clear traffic” and by turning the option
   off, and are **not restored** as sessions on next launch.
-- PCAP/VPN records are never spilled; they stay hot-only.
+- Capture/VPN records are never spilled; they stay hot-only.
 - See `docs/memory-budget.md` for the hot/cold contract.
 
 ## Full Persistence
@@ -40,11 +40,11 @@ When `full_persistence` is enabled:
 - Writes occur when a record is added or the store is cleared.
 - Startup restores only records with complete detail, preventing summary-only sessions from opening an empty inspector.
 
-PCAP and VPN records are not persisted by this store.
+Capture and VPN records are not persisted by this store.
 
 ## System Proxy Recovery
 
-While Qianlier manages a selected macOS network service, the original Web and Secure Web Proxy values, the values applied by Qianlier, and a PAC/SOCKS/auto-discovery/bypass environment summary are stored in `system_proxy_recovery.json`. Stop, normal process exit, and the next launch after an unclean exit attempt restoration. Restoration proceeds only when the current values still equal Qianlier's applied values; external changes produce a visible conflict instead of being overwritten. New recovery snapshots compare the environment summary as well as HTTP/HTTPS fields. Older recovery files without that summary remain restorable by comparing the legacy HTTP/HTTPS fields only. PAC, SOCKS, auto-discovery, and bypass settings are read for safety and diagnostics but never modified by the production writer.
+While Qianlier manages a selected macOS network service, the original Web and Secure Web Proxy values, the values applied by Qianlier, and a PAC/SOCKS/auto-discovery/bypass environment summary are stored in `system_proxy_recovery.json`. Stopping the proxy service does **not** touch macOS network settings. Normal app exit and the next launch after an unclean exit attempt restoration. Restoration proceeds only when the current values still equal Qianlier's applied values; external changes produce a visible conflict instead of being overwritten. New recovery snapshots compare the environment summary as well as HTTP/HTTPS fields. Older recovery files without that summary remain restorable by comparing the legacy HTTP/HTTPS fields only. PAC, SOCKS, auto-discovery, and bypass settings are read for safety and diagnostics but never modified by the production writer.
 
 ## Contract
 

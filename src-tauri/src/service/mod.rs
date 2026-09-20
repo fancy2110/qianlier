@@ -8,14 +8,19 @@ use tracing::{debug, error, info};
 use crate::model::traffic::NetworkMode;
 use crate::model::traffic::TrafficRecord;
 use crate::service::agent::NetAgent;
-use crate::service::pcap::PcapStartOptions;
+use crate::service::capture::CaptureStartOptions;
 use crate::service::tunnel::TunnelService;
 
 pub mod agent;
+pub(crate) mod capture;
 pub mod capture_context;
+pub(crate) mod capture_parser;
 pub mod capture_source;
 pub(crate) mod device;
-pub(crate) mod pcap;
+#[cfg(target_os = "macos")]
+pub(crate) mod ne_activation;
+#[cfg(target_os = "macos")]
+pub(crate) mod ne_capture;
 pub(crate) mod proxy;
 pub(crate) mod system_proxy;
 pub(crate) mod tunnel;
@@ -73,10 +78,11 @@ pub struct Service {
     traffic_tx: broadcast::Sender<TrafficRecord>,
     status_tx: broadcast::Sender<ServiceStatus>,
     breakpoint_tx: broadcast::Sender<::proxy::breakpoint::BreakpointHit>,
+    notice_tx: broadcast::Sender<::proxy::ProxyNotice>,
     dropped_traffic: DroppedTrafficTelemetry,
     agent: Option<Box<dyn NetAgent>>,
     relay_handle: Option<JoinHandle<()>>,
-    pcap_options: Option<PcapStartOptions>,
+    capture_options: Option<CaptureStartOptions>,
     active_proxy_settings: Option<crate::settings::DaoSettings>,
     tunnel_service: Option<Arc<TunnelService>>,
 }
@@ -88,6 +94,7 @@ impl Service {
         status_tx: broadcast::Sender<ServiceStatus>,
     ) -> Self {
         let (breakpoint_tx, _) = broadcast::channel(64);
+        let (notice_tx, _) = broadcast::channel(64);
         Self {
             is_active: false,
             last_error: None,
@@ -96,10 +103,11 @@ impl Service {
             traffic_tx,
             status_tx,
             breakpoint_tx,
+            notice_tx,
             dropped_traffic: DroppedTrafficTelemetry::new(),
             agent: None,
             relay_handle: None,
-            pcap_options: None,
+            capture_options: None,
             active_proxy_settings: None,
             tunnel_service: None,
         }
@@ -115,6 +123,10 @@ impl Service {
 
     pub fn subscribe_breakpoints(&self) -> broadcast::Receiver<::proxy::breakpoint::BreakpointHit> {
         self.breakpoint_tx.subscribe()
+    }
+
+    pub fn subscribe_notices(&self) -> broadcast::Receiver<::proxy::ProxyNotice> {
+        self.notice_tx.subscribe()
     }
 
     pub fn proxy_storage(&self) -> Option<Arc<::proxy::TrafficStorage>> {
@@ -148,8 +160,8 @@ impl Service {
         let previous = self.current_mode;
         self.current_mode = mode;
         self.dropped_traffic.reset();
-        if mode != NetworkMode::Pcap {
-            self.pcap_options = None;
+        if mode != NetworkMode::Capture {
+            self.capture_options = None;
         }
         info!(
             target: "qianlier_service",
@@ -160,20 +172,20 @@ impl Service {
         Ok(())
     }
 
-    pub(crate) fn configure_pcap(&mut self, options: PcapStartOptions) -> anyhow::Result<()> {
+    pub(crate) fn configure_capture(&mut self, options: CaptureStartOptions) -> anyhow::Result<()> {
         if self.is_active {
             info!(
                 target: "qianlier_service",
                 mode = %self.current_mode,
-                "service.pcap_config.rejected_active"
+                "service.capture_config.rejected_active"
             );
-            anyhow::bail!("Stop the active service before configuring PCAP capture");
+            anyhow::bail!("Stop the active service before configuring capture");
         }
         info!(
             target: "qianlier_service",
-            "service.pcap_config.updated"
+            "service.capture_config.updated"
         );
-        self.pcap_options = Some(options);
+        self.capture_options = Some(options);
         Ok(())
     }
 
@@ -229,14 +241,31 @@ impl Service {
         let agent_result: anyhow::Result<Box<dyn NetAgent>> = match self.current_mode {
             NetworkMode::Proxy => {
                 crate::service::proxy::ProxyLaunchConfig::try_from(settings).map(|config| {
-                    crate::service::proxy::factory_proxy(config, self.breakpoint_tx.clone())
+                    crate::service::proxy::factory_proxy(
+                        config,
+                        self.breakpoint_tx.clone(),
+                        self.notice_tx.clone(),
+                    )
                 })
             }
-            NetworkMode::Pcap => self
-                .pcap_options
-                .take()
-                .ok_or_else(|| anyhow::anyhow!("PCAP capture requires a selected device"))
-                .map(crate::service::pcap::factory_pcap),
+            NetworkMode::Capture => {
+                let options = self
+                    .capture_options
+                    .take()
+                    .ok_or_else(|| anyhow::anyhow!("Capture requires a selected device"))?;
+                if options.is_system_extension() {
+                    #[cfg(target_os = "macos")]
+                    {
+                        Ok(crate::service::ne_capture::factory_system_extension())
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        Err(anyhow::anyhow!("System Capture is only available on macOS"))
+                    }
+                } else {
+                    Ok(crate::service::capture::factory_capture(options))
+                }
+            }
             NetworkMode::Vpn => Err(anyhow::anyhow!(
                 "VPN is a read-only system tunnel monitor; packet capture is not implemented"
             )),
@@ -319,7 +348,7 @@ impl Service {
         self.status = ServiceStatus::Running;
         self.publish_status(ServiceStatus::Running);
 
-        // ── Auto-start tunnel gateway alongside proxy/pcap ──
+        // ── Auto-start tunnel gateway alongside proxy/capture ──
         if let Some(ref tunnel) = self.tunnel_service {
             match tunnel.ensure_started().await {
                 Ok(true) => info!(

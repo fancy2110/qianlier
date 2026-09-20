@@ -20,6 +20,11 @@ import {
   createFixtureRecords,
   firstFixtureRecordId,
 } from "$lib/fixtures/scenarios";
+import {
+  createDesignRecords,
+  firstDesignRecordId,
+  registerDesignReplay,
+} from "$lib/fixtures/design/records";
 import { startupMark, startupNow } from "$lib/utils/startupPerf";
 
 // ─── GraphQL detection helpers ───
@@ -106,8 +111,6 @@ interface TrafficStore {
   records: TrafficRecord[];
   filteredRecords: TrafficRecord[];
   selectedId: string | null;
-  /** Two IDs selected for diff comparison */
-  diffIds: [string, string] | null;
   filter: TrafficFilter;
   viewMode: ViewMode;
   treeData: TreeHostGroup[];
@@ -118,10 +121,8 @@ interface TrafficStore {
   loadRecords: () => Promise<void>;
   loadMockData: () => void;
   selectRecord: (id: string | null) => void;
-  /** Toggle a second record for diff comparison. Pass null to clear. */
-  toggleDiffSelect: (id: string) => void;
-  /** Clear diffIds and optionally select a record. */
-  clearDiffSelect: (selectId?: string | null) => void;
+  /** Preview-only: append a replay child to the origin thread and select it. */
+  previewReplay: (sourceId: string, edited?: PreviewReplayEdits) => string | null;
   setFilter: (filter: TrafficFilter) => void;
   setSearch: (query: string | undefined) => void;
   setViewMode: (mode: ViewMode) => void;
@@ -133,30 +134,37 @@ interface TrafficStore {
   addRecord: (record: TrafficRecord) => void;
 }
 
+export interface PreviewReplayEdits {
+  method?: string;
+  url?: string;
+  headers?: Record<string, unknown>;
+  body?: unknown;
+}
+
 // ─── Tree builder ───
 export function buildTree(records: TrafficRecord[]): TreeHostGroup[] {
   const hostMap = new Map<string, TrafficRecord[]>();
   for (const r of records) {
-    const host = r.host || r.title || "unknown";
+    const host = (r.host || r.title || "unknown").toLowerCase();
     if (!hostMap.has(host)) hostMap.set(host, []);
     hostMap.get(host)!.push(r);
   }
   return Array.from(hostMap.entries()).map(([host, recs]) => {
     const opMap = new Map<string, TrafficRecord[]>();
-    const direct: TrafficRecord[] = [];
     for (const r of recs) {
       if (r.graphqlOperation) {
         if (!opMap.has(r.graphqlOperation)) opMap.set(r.graphqlOperation, []);
         opMap.get(r.graphqlOperation)!.push(r);
-      } else {
-        direct.push(r);
       }
     }
     const opGroups = Array.from(opMap.entries()).map(([name, opRecs]) => ({
       name,
       records: opRecs,
     }));
-    return { host, opGroups, records: direct };
+    // Every record renders as a row under its host; GraphQL rows additionally
+    // carry an op badge. opGroups stays available for operation grouping, but
+    // excluding GraphQL records from `records` previously hid them in the tree.
+    return { host, opGroups, records: recs };
   });
 }
 
@@ -202,7 +210,8 @@ export function filterRecords(
   filter: TrafficFilter,
 ): TrafficRecord[] {
   const query = filter.search?.toLowerCase();
-  return records.filter((record) => {
+    const matched = records.filter((record) => {
+    if (record.replay) return false;
     if (filter.statusFilter) {
       const family = Math.floor(filter.statusFilter / 100);
       if (!record.statusCode || Math.floor(record.statusCode / 100) !== family)
@@ -221,9 +230,21 @@ export function filterRecords(
     }
     return true;
   });
+    // Design corpus mirrors the prototype `filtered()` ordering (newest
+    // capture time first). Live records are prepended on arrival, so only
+    // the time-labelled preview corpus is sorted here (stable sort keeps
+    // equal-timestamp insertion order).
+    if (
+      !isTauri() &&
+      matched.length > 1 &&
+      matched.every((r) => r.time !== undefined)
+    ) {
+      return matched.sort((a, b) => (b.time ?? "").localeCompare(a.time ?? ""));
+    }
+    return matched;
 }
 
-function mapRecords(raws: any[]): TrafficRecord[] {
+export function mapRecords(raws: any[]): TrafficRecord[] {
   return raws.map((r: any) => {
     if ((r.type === "proxy" || r.type === "Proxy") && !r.request) {
       return {
@@ -246,6 +267,12 @@ function mapRecords(raws: any[]): TrafficRecord[] {
         inspectionMode: r.inspectionMode ?? undefined,
         graphqlOperation: r.graphqlOperation ?? undefined,
         ws_frame: r.wsFrame ?? r.ws_frame ?? undefined,
+        requestSize: r.request_size ?? r.requestSize ?? undefined,
+        time: r.time ?? undefined,
+        statusText: r.status_text ?? undefined,
+        replay: (r.replayOf ?? r.replay_of)
+          ? { originId: r.replayOf ?? r.replay_of, seq: 0, deltaMs: 0 }
+          : undefined,
       };
     }
     if (r.type === "proxy" || r.type === "Proxy") {
@@ -256,6 +283,8 @@ function mapRecords(raws: any[]): TrafficRecord[] {
       const sourceType = source === "tunnel" || r.metadata?.device_id
         ? "tunnel"
         : "proxy";
+      const replayOf: string | undefined =
+        r.replayOf ?? r.replay_of ?? r.metadata?.replay_of ?? undefined;
       return {
         id: r.id || r.request?.uri || "",
         type: "Proxy" as const,
@@ -276,30 +305,101 @@ function mapRecords(raws: any[]): TrafficRecord[] {
         inspectionMode: r.metadata?.inspection_mode ?? undefined,
         graphqlOperation: gqlOp,
         ws_frame: r.ws_frame ?? undefined,
+        ws_frames: r.ws_frames?.length ? r.ws_frames : undefined,
+        statusText: r.status_text ?? r.response?.status_text,
+        requestSize: r.request?.content_length,
+        time: r.time,
+        replay: replayOf
+          ? { originId: replayOf, seq: 0, deltaMs: 0 }
+          : undefined,
       };
     }
-    // Pcap / Vpn raw records
+    // Capture / Vpn raw records
     const raw = r.raw || r;
     return {
       id: r.id || `raw_${raw.timestamp || Date.now()}`,
-      type: r.type === "vpn" || r.type === "Vpn" ? "Vpn" : ("Pcap" as const),
+      type: r.type === "vpn" || r.type === "Vpn" ? "Vpn" : ("Capture" as const),
       title: raw.destination || raw.protocol || "Unknown",
       protocol: raw.protocol || "",
-      sourceType: r.type === "vpn" || r.type === "Vpn" ? "vpn" : "pcap",
+      sourceType: r.type === "vpn" || r.type === "Vpn" ? "vpn" : "capture",
       raw,
     };
   });
 }
 
-const initialRecords = createFixtureRecords();
+const initialRecords = createDesignRecords();
+
+// ─── Live replay thread aggregation ────────────────────────────────────
+// Backend replay records are flat rows carrying `replay.originId` (the
+// design corpus is already nested and never passes through here). Group
+// them under their origin, oldest child first, mirroring the prototype's
+// REPLIES threads. Children whose origin left the retention window stay
+// visible as ordinary rows instead of being filtered out as orphans.
+export function nestReplayThreads(records: TrafficRecord[]): TrafficRecord[] {
+  // Backend replay rows arrive as flat rows carrying `replay.originId`;
+  // attach each to its origin's `replies` thread. Like the design corpus,
+  // children stay present at the top level (with their `replay` marker, so
+  // filterRecords hides them from flat lists/tree while detail lookup by id
+  // still resolves them) and render via each parent's `replies`. The pass is
+  // idempotent across reloads and live "traffic-record" events.
+  const originIds = new Set(
+    records.filter((record) => !record.replay).map((record) => record.id),
+  );
+  const newcomersByOrigin = new Map<string, TrafficRecord[]>();
+  for (const record of records) {
+    const originId = record.replay?.originId;
+    if (!originId || !originIds.has(originId)) continue;
+    const parent = records.find((item) => item.id === originId);
+    if (parent?.replies?.some((kid) => kid.id === record.id)) continue;
+    const list = newcomersByOrigin.get(originId) ?? [];
+    list.push(record);
+    newcomersByOrigin.set(originId, list);
+  }
+  if (newcomersByOrigin.size === 0) {
+    // Still normalize orphaned children (origin aged out) so they stay
+    // visible as standalone rows.
+    return records.map((record) => {
+      if (record.replay && !originIds.has(record.replay.originId)) {
+        const { replay, ...standalone } = record;
+        void replay;
+        return standalone;
+      }
+      return record;
+    });
+  }
+
+  return records.map((record) => {
+    if (record.replay && !originIds.has(record.replay.originId)) {
+      const { replay, ...standalone } = record;
+      void replay;
+      return standalone;
+    }
+    const newcomers = newcomersByOrigin.get(record.id);
+    if (!newcomers?.length) return record;
+    // Flat rows are newest-first; reverse so seqs stay chronological after
+    // the already ordered seeded children.
+    const baseMs = record.durationMs ?? 0;
+    const replies = [...(record.replies ?? []), ...newcomers.reverse()].map(
+      (child, index) => ({
+        ...child,
+        replies: undefined,
+        replay: {
+          originId: record.id,
+          seq: index + 1,
+          deltaMs: (child.durationMs ?? baseMs) - baseMs,
+        },
+      }),
+    );
+    return { ...record, replies };
+  });
+}
 
 export const trafficStore = createStore<TrafficStore>((set, get) => ({
   records: initialRecords,
   filteredRecords: initialRecords,
-  selectedId: firstFixtureRecordId,
-  diffIds: null,
+  selectedId: firstDesignRecordId,
   filter: {},
-  viewMode: "tree",
+  viewMode: "list",
   treeData: buildTree(initialRecords),
   unlisten: null,
   recordsLoaded: false,
@@ -322,7 +422,10 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
         `records=${raws.length}`,
       );
       const mapStart = startupNow();
-      const records = mapRecords(raws).slice(0, MAX_FRONTEND_RECORDS);
+      const records = nestReplayThreads(mapRecords(raws)).slice(
+        0,
+        MAX_FRONTEND_RECORDS,
+      );
       startupMark(
         "traffic_load_records_map_complete",
         mapStart,
@@ -343,7 +446,7 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
         treeData,
         selectedId: records.some((record) => record.id === state.selectedId)
           ? state.selectedId
-          : (records[0]?.id ?? null),
+          : (records.find((record) => !record.replay)?.id ?? null),
       }));
       startupMark("traffic_load_records_state_set", setStart);
       startupMark(
@@ -367,44 +470,91 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
   },
 
   loadMockData: () => {
-    const records = createFixtureRecords();
+    const records = createDesignRecords();
     const filteredRecords = filterRecords(records, get().filter);
     set({
       records,
       filteredRecords,
       treeData: buildTree(filteredRecords),
-      selectedId: firstFixtureRecordId,
+      selectedId: firstDesignRecordId,
     });
   },
 
   selectRecord: (id) => set({ selectedId: id }),
 
-  toggleDiffSelect: (id) => {
-    const { diffIds, selectedId } = get();
-    if (!diffIds) {
-      // Start diff mode: use current selection as first, clicked as second
-      const first = selectedId;
-      if (!first || first === id) return; // need two different records
-      set({ diffIds: [first, id] });
-    } else {
-      // Already in diff mode: clicking one of the two clears diff
-      if (diffIds[0] === id || diffIds[1] === id) {
-        set({ diffIds: null });
-      } else {
-        // Replace the second
-        set({ diffIds: [diffIds[0], id] });
-      }
-    }
-  },
-
-  clearDiffSelect: (selectId) => {
-    const patch: { diffIds: null; selectedId?: string | null } = {
-      diffIds: null,
+  previewReplay: (sourceId, edited) => {
+    if (isTauri()) return null;
+    const records = get().records;
+    const source = records.find((r) => r.id === sourceId);
+    if (!source) return null;
+    const originId = source.replay?.originId ?? source.id;
+    const origin = records.find((r) => r.id === originId);
+    if (!origin) return null;
+    const siblings = origin.replies ?? [];
+    const seq = (siblings.length ? Math.max(...siblings.map((k) => k.replay?.seq ?? 0)) : 0) + 1;
+    // Prototype replay ids: 200 + origin*10 + seq, but stay in the design
+    // namespace so the detail router keeps resolving them.
+    const childId = `design-${200 + Number(originId.replace("design-", "")) * 10 + seq}`;
+    const baseMs = origin.durationMs ?? 120;
+    const ms = Math.max(40, Math.round(baseMs * (0.6 + Math.random() * 0.9)));
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    // Mirror the prototype: replaying a WebSocket upgrade as plain HTTP
+    // uses GET (the backend does the same for the pseudo-method "WS").
+    const rawMethod = edited?.method?.trim() || origin.method;
+    const method = rawMethod === "WS" ? "GET" : rawMethod;
+    const child: TrafficRecord = {
+      ...origin,
+      id: childId,
+      method,
+      statusCode: 200,
+      statusText: "OK",
+      durationMs: ms,
+      time,
+      replies: undefined,
+      replay: { originId, seq, deltaMs: ms - (origin.durationMs ?? 0) },
     };
-    if (selectId !== undefined) {
-      patch.selectedId = selectId;
-    }
-    set(patch);
+    const updatedParents = records.map((r) =>
+      r.id === originId ? { ...r, replies: [...(r.replies ?? []), child] } : r,
+    );
+    if (!records.some((r) => r.id === childId)) updatedParents.push(child);
+    registerDesignReplay(childId, {
+      status: 200,
+      statusText: "OK",
+      ms,
+      size: origin.responseSize ?? 0,
+      timing: {
+        dns: 0,
+        tcp: 0,
+        tls: 0,
+        ttfb: 96 + Math.round(Math.random() * 80),
+        dl: 30 + Math.round(Math.random() * 40),
+      },
+      method,
+      originId: Number(originId.replace("design-", "")),
+      ...(edited?.headers && typeof edited.headers === "object"
+        ? {
+            reqHeaders: Object.fromEntries(
+              Object.entries(
+                edited.headers as Record<string, string[] | string>,
+              ).map(([key, value]) => [
+                key,
+                Array.isArray(value) ? value.join(", ") : String(value),
+              ]),
+            ),
+          }
+        : {}),
+      ...(edited?.body !== undefined ? { reqBody: edited.body } : {}),
+    });
+    const filteredRecords = filterRecords(updatedParents, get().filter);
+    set({
+      records: updatedParents,
+      filteredRecords,
+      treeData: buildTree(filteredRecords),
+      selectedId: childId,
+    });
+    return childId;
   },
 
   setFilter: (filter) => {
@@ -437,7 +587,6 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
       filteredRecords: [],
       treeData: [],
       selectedId: null,
-      diffIds: null,
     });
     try {
       await invoke("clear_traffic");
@@ -470,7 +619,7 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
     if (!isTauri()) return 0;
     const count: number = await invoke("import_traffic_har", { content });
     const raws: any[] = await invoke("get_traffic_records");
-    const records = mapRecords(raws);
+    const records = nestReplayThreads(mapRecords(raws));
     const { filter } = get();
     set({
       records,
@@ -482,7 +631,8 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
 
   addRecord: (record) => {
     const { records, filter } = get();
-    const updated = [record, ...records];
+    const withoutDuplicate = records.filter((item) => item.id !== record.id);
+    const updated = nestReplayThreads([record, ...withoutDuplicate]);
     const bounded = updated.slice(0, MAX_FRONTEND_RECORDS);
     const filteredRecords = filterRecords(bounded, filter);
     set({

@@ -44,7 +44,7 @@ impl ProxyEngine {
         }
 
         let server = server_builder.build();
-        let traffic_rx = server.start(self.cancel_token.clone()).await?;
+        let (traffic_rx, _notice_rx) = server.start(self.cancel_token.clone()).await?;
 
         info!(
             "ProxyEngine started: http={:?}, https={:?}, middlewares={}, protocols={}",

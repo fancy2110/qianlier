@@ -10,7 +10,8 @@ use anyhow::Error;
 use tokio::sync::broadcast;
 use tracing::{debug, error, info, warn};
 
-use crate::model::traffic::{RawTraffic, TrafficRecord};
+use crate::model::traffic::TrafficRecord;
+use crate::service::capture_parser::parse_packet;
 use crate::service::{
     agent::NetAgent, capture_context::CaptureContext, capture_source::CaptureSource,
     device::DeviceInfo,
@@ -19,28 +20,45 @@ use crate::service::{
 pub(crate) const DEFAULT_LIVE_SNAPLEN: i32 = 65_535;
 
 #[derive(Clone)]
-pub(crate) struct PcapStartOptions {
+pub(crate) struct CaptureStartOptions {
     source: CaptureSource,
     bpf_filter: Option<String>,
+    promiscuous: bool,
     snaplen: i32,
 }
 
-impl PcapStartOptions {
-    pub(crate) fn new(device: DeviceInfo, bpf_filter: Option<String>) -> Self {
+impl CaptureStartOptions {
+    pub(crate) fn new(device: DeviceInfo, bpf_filter: Option<String>, promiscuous: bool) -> Self {
         Self {
             source: CaptureSource::Device(device),
             bpf_filter: bpf_filter.and_then(|filter| {
                 let trimmed = filter.trim();
                 (!trimmed.is_empty()).then(|| trimmed.to_string())
             }),
+            promiscuous,
             snaplen: DEFAULT_LIVE_SNAPLEN,
         }
     }
+
+    /// Capture through the macOS Network Extension (system-level, no BPF).
+    pub(crate) fn system_extension() -> Self {
+        Self {
+            source: CaptureSource::SystemExtension,
+            bpf_filter: None,
+            promiscuous: false,
+            snaplen: DEFAULT_LIVE_SNAPLEN,
+        }
+    }
+
+    pub(crate) fn is_system_extension(&self) -> bool {
+        matches!(self.source, CaptureSource::SystemExtension)
+    }
 }
 
-pub(crate) struct PcapService {
+pub(crate) struct CaptureService {
     target_device: Mutex<CaptureSource>,
     bpf_filter: Option<String>,
+    promiscuous: bool,
     snaplen: i32,
     capture_running: Arc<AtomicBool>,
     capture_cancel: Mutex<Option<Arc<AtomicBool>>>,
@@ -48,12 +66,13 @@ pub(crate) struct PcapService {
     traffic_tx: broadcast::Sender<TrafficRecord>,
 }
 
-impl PcapService {
-    pub fn new(options: PcapStartOptions) -> Self {
+impl CaptureService {
+    pub fn new(options: CaptureStartOptions) -> Self {
         let (traffic_tx, _) = broadcast::channel(1024);
-        PcapService {
+        CaptureService {
             target_device: Mutex::new(options.source),
             bpf_filter: options.bpf_filter,
+            promiscuous: options.promiscuous,
             snaplen: options.snaplen,
             capture_running: Arc::new(AtomicBool::new(false)),
             capture_cancel: Mutex::new(None),
@@ -75,12 +94,16 @@ impl PcapService {
 
         match &*target {
             CaptureSource::Device(device_info) => {
-                let Some(pcap_dev) = device_info.clone().into_pcap() else {
-                    anyhow::bail!("Not a pcap device");
+                let Some(capture_dev) = device_info.clone().into_capture() else {
+                    anyhow::bail!("Not a capture device");
                 };
-                info!("Connecting to pcap device: {}", pcap_dev.name);
-                let context =
-                    CaptureContext::from_source(&target, self.snaplen, self.bpf_filter.as_deref())?;
+                info!("Connecting to capture device: {}", capture_dev.name);
+                let context = CaptureContext::from_source(
+                    &target,
+                    self.snaplen,
+                    self.bpf_filter.as_deref(),
+                    self.promiscuous,
+                )?;
 
                 match context {
                     CaptureContext::Live(live) => {
@@ -99,7 +122,7 @@ impl PcapService {
                             anyhow::anyhow!("Failed to lock capture handle: {}", err)
                         })?;
                         *guard = Some(handle);
-                        info!("Pcap capture loop started on device: {}", pcap_dev.name);
+                        info!("Capture loop started on device: {}", capture_dev.name);
                     }
                     CaptureContext::Offline(offline) => {
                         let traffic_tx = self.traffic_tx.clone();
@@ -117,14 +140,18 @@ impl PcapService {
                             anyhow::anyhow!("Failed to lock capture handle: {}", err)
                         })?;
                         *guard = Some(handle);
-                        info!("Offline pcap capture loop started");
+                        info!("Offline capture loop started");
                     }
                 }
             }
             CaptureSource::File(file_source) => {
                 info!("Opening pcap file: {}", file_source.path);
-                let context =
-                    CaptureContext::from_source(&target, self.snaplen, self.bpf_filter.as_deref())?;
+                let context = CaptureContext::from_source(
+                    &target,
+                    self.snaplen,
+                    self.bpf_filter.as_deref(),
+                    self.promiscuous,
+                )?;
 
                 match context {
                     CaptureContext::Offline(offline) => {
@@ -151,7 +178,10 @@ impl PcapService {
                 }
             }
             CaptureSource::None => {
-                anyhow::bail!("PCAP capture requires a selected source")
+                anyhow::bail!("Capture requires a selected source")
+            }
+            CaptureSource::SystemExtension => {
+                anyhow::bail!("System Extension capture is handled by its own agent")
             }
         }
 
@@ -159,7 +189,7 @@ impl PcapService {
     }
 }
 
-impl NetAgent for PcapService {
+impl NetAgent for CaptureService {
     fn start(&mut self) -> Result<(), anyhow::Error> {
         if self.capture_running.load(Ordering::SeqCst) {
             return Ok(());
@@ -204,12 +234,12 @@ impl NetAgent for PcapService {
     }
 
     fn name(&self) -> &'static str {
-        "Pcap"
+        "Capture"
     }
 }
 
-pub(crate) fn factory_pcap(options: PcapStartOptions) -> Box<dyn NetAgent> {
-    Box::new(PcapService::new(options))
+pub(crate) fn factory_capture(options: CaptureStartOptions) -> Box<dyn NetAgent> {
+    Box::new(CaptureService::new(options))
 }
 
 fn capture_loop_live(
@@ -227,9 +257,9 @@ fn capture_loop_live(
             Ok(packet) => {
                 debug!("Captured packet: {} bytes from device", packet.data.len());
                 let record =
-                    TrafficRecord::Pcap(parse_packet(packet.data, packet.header.len as u64));
+                    TrafficRecord::Capture(parse_packet(packet.data, packet.header.len as u64));
                 if let Err(err) = traffic_tx.send(record) {
-                    debug!("No pcap traffic subscribers available: {}", err);
+                    debug!("No capture traffic subscribers available: {}", err);
                 }
             }
             Err(pcap::Error::TimeoutExpired) => {
@@ -270,9 +300,9 @@ fn capture_loop_offline(
                     packet.data.len()
                 );
                 let record =
-                    TrafficRecord::Pcap(parse_packet(packet.data, packet.header.len as u64));
+                    TrafficRecord::Capture(parse_packet(packet.data, packet.header.len as u64));
                 if let Err(err) = traffic_tx.send(record) {
-                    debug!("No pcap traffic subscribers available: {}", err);
+                    debug!("No capture traffic subscribers available: {}", err);
                 }
             }
             Err(pcap::Error::NoMorePackets) => {
@@ -295,247 +325,14 @@ fn capture_loop_offline(
     running.store(false, Ordering::SeqCst);
 }
 
-/// Parse Ethernet/IP/TCP/UDP packet headers to extract source, destination, protocol, and size.
-/// Falls back gracefully on parse errors — returns empty strings for unparseable fields.
-const MAX_PACKET_BYTES: usize = 16 * 1024;
-
-fn parse_packet(data: &[u8], original_length: u64) -> RawTraffic {
-    use crate::model::traffic::{PacketField, ProtocolLayer};
-    let bytes = &data[..data.len().min(MAX_PACKET_BYTES)];
-    let mut traffic = RawTraffic {
-        timestamp: chrono::Utc::now().timestamp_millis(),
-        source: String::new(),
-        destination: String::new(),
-        protocol: "RAW".to_string(),
-        size: original_length,
-        metadata: std::collections::HashMap::new(),
-        raw_bytes: bytes.to_vec(),
-        captured_length: bytes.len() as u64,
-        truncated: original_length > bytes.len() as u64,
-        layers: Vec::new(),
-    };
-    if bytes.len() < 14 {
-        return traffic;
-    }
-    let ethertype = u16::from_be_bytes([bytes[12], bytes[13]]);
-    traffic.layers.push(ProtocolLayer {
-        name: "Ethernet".to_string(),
-        summary: format!("EtherType 0x{ethertype:04x}"),
-        offset: 0,
-        length: 14,
-        fields: vec![
-            PacketField {
-                name: "Destination MAC".to_string(),
-                value: mac(&bytes[0..6]),
-                offset: 0,
-                length: 6,
-            },
-            PacketField {
-                name: "Source MAC".to_string(),
-                value: mac(&bytes[6..12]),
-                offset: 6,
-                length: 6,
-            },
-            PacketField {
-                name: "EtherType".to_string(),
-                value: format!("0x{ethertype:04x}"),
-                offset: 12,
-                length: 2,
-            },
-        ],
-    });
-    match ethertype {
-        0x0800 => parse_ipv4(bytes, &mut traffic),
-        0x86dd => parse_ipv6(bytes, &mut traffic),
-        0x0806 => traffic.protocol = "ARP".to_string(),
-        _ => traffic.protocol = "L2".to_string(),
-    }
-    traffic
-}
-
-fn parse_ipv4(bytes: &[u8], traffic: &mut RawTraffic) {
-    use crate::model::traffic::{PacketField, ProtocolLayer};
-    let offset = 14;
-    if bytes.len() < offset + 20 {
-        traffic.protocol = "Malformed IPv4".to_string();
-        return;
-    }
-    let header_len = usize::from(bytes[offset] & 0x0f) * 4;
-    if header_len < 20 || bytes.len() < offset + header_len {
-        traffic.protocol = "Malformed IPv4".to_string();
-        return;
-    }
-    let source = std::net::Ipv4Addr::new(
-        bytes[offset + 12],
-        bytes[offset + 13],
-        bytes[offset + 14],
-        bytes[offset + 15],
-    )
-    .to_string();
-    let destination = std::net::Ipv4Addr::new(
-        bytes[offset + 16],
-        bytes[offset + 17],
-        bytes[offset + 18],
-        bytes[offset + 19],
-    )
-    .to_string();
-    let protocol = bytes[offset + 9];
-    traffic.source = source.clone();
-    traffic.destination = destination.clone();
-    traffic.layers.push(ProtocolLayer {
-        name: "IPv4".to_string(),
-        summary: format!("{source} -> {destination}"),
-        offset,
-        length: header_len,
-        fields: vec![
-            PacketField {
-                name: "Source".to_string(),
-                value: source,
-                offset: offset + 12,
-                length: 4,
-            },
-            PacketField {
-                name: "Destination".to_string(),
-                value: destination,
-                offset: offset + 16,
-                length: 4,
-            },
-            PacketField {
-                name: "Protocol".to_string(),
-                value: protocol.to_string(),
-                offset: offset + 9,
-                length: 1,
-            },
-        ],
-    });
-    parse_transport(bytes, offset + header_len, protocol, traffic);
-}
-
-fn parse_ipv6(bytes: &[u8], traffic: &mut RawTraffic) {
-    use crate::model::traffic::{PacketField, ProtocolLayer};
-    let offset = 14;
-    if bytes.len() < offset + 40 {
-        traffic.protocol = "Malformed IPv6".to_string();
-        return;
-    }
-    let source = std::net::Ipv6Addr::from(
-        <[u8; 16]>::try_from(&bytes[offset + 8..offset + 24]).unwrap_or([0; 16]),
-    )
-    .to_string();
-    let destination = std::net::Ipv6Addr::from(
-        <[u8; 16]>::try_from(&bytes[offset + 24..offset + 40]).unwrap_or([0; 16]),
-    )
-    .to_string();
-    let next = bytes[offset + 6];
-    traffic.source = source.clone();
-    traffic.destination = destination.clone();
-    traffic.layers.push(ProtocolLayer {
-        name: "IPv6".to_string(),
-        summary: format!("{source} -> {destination}"),
-        offset,
-        length: 40,
-        fields: vec![
-            PacketField {
-                name: "Source".to_string(),
-                value: source,
-                offset: offset + 8,
-                length: 16,
-            },
-            PacketField {
-                name: "Destination".to_string(),
-                value: destination,
-                offset: offset + 24,
-                length: 16,
-            },
-            PacketField {
-                name: "Next Header".to_string(),
-                value: next.to_string(),
-                offset: offset + 6,
-                length: 1,
-            },
-        ],
-    });
-    parse_transport(bytes, offset + 40, next, traffic);
-}
-
-fn parse_transport(bytes: &[u8], offset: usize, protocol: u8, traffic: &mut RawTraffic) {
-    use crate::model::traffic::{PacketField, ProtocolLayer};
-    let (name, minimum) = match protocol {
-        6 => ("TCP", 20),
-        17 => ("UDP", 8),
-        1 => ("ICMP", 4),
-        58 => ("ICMPv6", 4),
-        _ => {
-            traffic.protocol = if traffic.layers.last().is_some_and(|l| l.name == "IPv6") {
-                "IPv6"
-            } else {
-                "IPv4"
-            }
-            .to_string();
-            return;
-        }
-    };
-    traffic.protocol = name.to_string();
-    if bytes.len() < offset + minimum {
-        traffic.protocol = format!("Malformed {name}");
-        return;
-    }
-    let mut fields = Vec::new();
-    let summary = if protocol == 6 || protocol == 17 {
-        let source = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
-        let destination = u16::from_be_bytes([bytes[offset + 2], bytes[offset + 3]]);
-        fields.push(PacketField {
-            name: "Source Port".to_string(),
-            value: source.to_string(),
-            offset,
-            length: 2,
-        });
-        fields.push(PacketField {
-            name: "Destination Port".to_string(),
-            value: destination.to_string(),
-            offset: offset + 2,
-            length: 2,
-        });
-        format!("{source} -> {destination}")
-    } else {
-        fields.push(PacketField {
-            name: "Type".to_string(),
-            value: bytes[offset].to_string(),
-            offset,
-            length: 1,
-        });
-        fields.push(PacketField {
-            name: "Code".to_string(),
-            value: bytes[offset + 1].to_string(),
-            offset: offset + 1,
-            length: 1,
-        });
-        format!("Type {}, code {}", bytes[offset], bytes[offset + 1])
-    };
-    traffic.layers.push(ProtocolLayer {
-        name: name.to_string(),
-        summary,
-        offset,
-        length: minimum,
-        fields,
-    });
-}
-
-fn mac(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<Vec<_>>()
-        .join(":")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::device::PcapDevice;
+    use crate::service::capture_parser::MAX_PACKET_BYTES;
+    use crate::service::device::CaptureDevice;
 
     fn test_device() -> DeviceInfo {
-        DeviceInfo::Pcap(PcapDevice {
+        DeviceInfo::Capture(CaptureDevice {
             name: "test0".to_string(),
             desc: None,
             addresses: Vec::new(),
@@ -545,16 +342,19 @@ mod tests {
     }
 
     #[test]
-    fn pcap_start_options_trim_filter_and_use_full_snaplen() {
-        let options = PcapStartOptions::new(test_device(), Some("  tcp port 443  ".to_string()));
+    fn capture_start_options_trim_filter_and_use_full_snaplen() {
+        let options =
+            CaptureStartOptions::new(test_device(), Some("  tcp port 443  ".to_string()), true);
         assert_eq!(options.bpf_filter.as_deref(), Some("tcp port 443"));
+        assert!(options.promiscuous);
         assert_eq!(options.snaplen, DEFAULT_LIVE_SNAPLEN);
     }
 
     #[test]
-    fn pcap_start_options_drop_empty_filter() {
-        let options = PcapStartOptions::new(test_device(), Some("  ".to_string()));
+    fn capture_start_options_drop_empty_filter() {
+        let options = CaptureStartOptions::new(test_device(), Some("  ".to_string()), false);
         assert_eq!(options.bpf_filter, None);
+        assert!(!options.promiscuous);
     }
 
     #[test]

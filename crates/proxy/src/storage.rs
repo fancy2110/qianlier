@@ -569,6 +569,13 @@ impl TrafficStorage {
 
         let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
 
+        // Persisted rows predate the dedicated `replay_of` column; the link
+        // lives in the `replay-source:<id>` tag, so restore it on read.
+        let replay_of = tags
+            .iter()
+            .find_map(|tag| tag.strip_prefix("replay-source:"))
+            .map(str::to_string);
+
         let metadata = MetadataRecord {
             source,
             client_addr,
@@ -584,6 +591,7 @@ impl TrafficStorage {
             connection_id,
             tunnel_type,
             inspection_mode,
+            replay_of,
         };
 
         Ok(TrafficRecord {

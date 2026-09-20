@@ -3,7 +3,7 @@ use std::fmt::Display;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PcapDevice {
+pub struct CaptureDevice {
     pub name: String,
     pub desc: Option<String>,
     pub addresses: Vec<String>,
@@ -11,9 +11,9 @@ pub struct PcapDevice {
     pub version: String,
 }
 
-impl PcapDevice {
-    pub(crate) fn from_pcap_device(device: pcap::Device) -> Self {
-        PcapDevice {
+impl CaptureDevice {
+    pub(crate) fn from_device(device: pcap::Device) -> Self {
+        CaptureDevice {
             name: device.name,
             desc: device.desc,
             addresses: device
@@ -29,13 +29,14 @@ impl PcapDevice {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DeviceInfo {
-    Pcap(PcapDevice),
+    #[serde(alias = "Pcap")]
+    Capture(CaptureDevice),
 }
 
 impl DeviceInfo {
-    pub fn into_pcap(self) -> Option<PcapDevice> {
+    pub fn into_capture(self) -> Option<CaptureDevice> {
         match self {
-            DeviceInfo::Pcap(d) => Some(d),
+            DeviceInfo::Capture(d) => Some(d),
         }
     }
 }
@@ -43,7 +44,7 @@ impl DeviceInfo {
 impl Display for DeviceInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DeviceInfo::Pcap(d) => {
+            DeviceInfo::Capture(d) => {
                 writeln!(f, "Device: {}", d.name)?;
                 if let Some(desc) = &d.desc {
                     writeln!(f, "  Description: {}", desc)?;

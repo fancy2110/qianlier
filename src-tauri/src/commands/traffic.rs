@@ -73,7 +73,7 @@ pub async fn get_traffic_detail(
 /// Export the current proxy traffic records as a HAR 1.2 document.
 ///
 /// `ids` optionally restricts the export to a specific set of record ids; when
-/// empty, every proxy record in the store is exported. PCAP/VPN records are
+/// empty, every proxy record in the store is exported. Capture/VPN records are
 /// skipped because HAR only models HTTP transactions.
 #[tauri::command]
 pub async fn export_traffic_har(

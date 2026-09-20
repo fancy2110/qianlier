@@ -203,6 +203,7 @@ fn parse_bypass_domains(output: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn parses_networksetup_proxy_output() {
@@ -246,5 +247,70 @@ mod tests {
     #[test]
     fn parses_empty_bypass_list() {
         assert!(parse_bypass_domains("There aren't any bypass domains set.\n").is_empty());
+    }
+
+    struct RecordingRunner {
+        calls: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+    }
+
+    impl CommandRunner for RecordingRunner {
+        fn run(&self, args: &[String]) -> anyhow::Result<String> {
+            self.calls.lock().unwrap().push(args.to_vec());
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn apply_state_writes_web_secure_and_bypass_in_order() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let backend = NetworkSetupBackend {
+            runner: Box::new(RecordingRunner {
+                calls: Arc::clone(&calls),
+            }),
+        };
+        let state = NetworkServiceProxyState {
+            service: "Wi-Fi".to_string(),
+            web: ProxyEndpointState {
+                enabled: true,
+                server: "127.0.0.1".to_string(),
+                port: 8080,
+                authenticated: false,
+            },
+            secure_web: ProxyEndpointState {
+                enabled: true,
+                server: "127.0.0.1".to_string(),
+                port: 8443,
+                authenticated: false,
+            },
+            environment: ProxyEnvironmentState {
+                socks_enabled: false,
+                pac_enabled: false,
+                auto_discovery_enabled: false,
+                bypass_domains: vec![
+                    "127.0.0.1".to_string(),
+                    "localhost".to_string(),
+                    "*.local".to_string(),
+                ],
+            },
+        };
+
+        backend.apply_state(&state).expect("apply_state");
+
+        let joined: Vec<String> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|args| args.join(" "))
+            .collect();
+        assert_eq!(
+            joined,
+            vec![
+                "-setwebproxy Wi-Fi 127.0.0.1 8080 off".to_string(),
+                "-setwebproxystate Wi-Fi on".to_string(),
+                "-setsecurewebproxy Wi-Fi 127.0.0.1 8443 off".to_string(),
+                "-setsecurewebproxystate Wi-Fi on".to_string(),
+                "-setproxybypassdomains Wi-Fi 127.0.0.1 localhost *.local".to_string(),
+            ]
+        );
     }
 }

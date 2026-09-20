@@ -27,16 +27,17 @@ impl CaptureContext {
         source: &CaptureSource,
         snaplen: i32,
         bpf_filter: Option<&str>,
+        promiscuous: bool,
     ) -> Result<Self, Error> {
         match source {
             CaptureSource::Device(device_info) => {
-                let pcap_dev = device_info
+                let capture_device = device_info
                     .clone()
-                    .into_pcap()
-                    .ok_or_else(|| anyhow::anyhow!("Not a pcap device"))?;
-                let inactive = Capture::from_device(pcap_dev.name.as_str())?;
+                    .into_capture()
+                    .ok_or_else(|| anyhow::anyhow!("Not a capture device"))?;
+                let inactive = Capture::from_device(capture_device.name.as_str())?;
                 let mut cap = inactive
-                    .promisc(true)
+                    .promisc(promiscuous)
                     .buffer_size(2_000_000)
                     .snaplen(snaplen)
                     .immediate_mode(false)
@@ -49,12 +50,16 @@ impl CaptureContext {
                 Ok(CaptureContext::Live(Live { cap }))
             }
             CaptureSource::File(file_source) => {
-                let cap = Capture::from_file(&file_source.path)
-                    .with_context(|| format!("Failed to open pcap file: {}", file_source.path))?;
+                let cap = Capture::from_file(&file_source.path).with_context(|| {
+                    format!("Failed to open capture file: {}", file_source.path)
+                })?;
                 Ok(CaptureContext::Offline(Offline { cap }))
             }
             CaptureSource::None => {
                 anyhow::bail!("No capture source specified")
+            }
+            CaptureSource::SystemExtension => {
+                anyhow::bail!("System Extension capture does not use libpcap")
             }
         }
     }

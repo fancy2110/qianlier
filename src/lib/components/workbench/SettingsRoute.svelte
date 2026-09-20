@@ -6,39 +6,37 @@
     import { themeStore as theme } from "$lib/stores/theme.svelte";
     import { settingsStore } from "$lib/stores/settingsStore";
     import { toast } from "$lib/stores/toast.svelte";
-    import type { DaoSettings, SystemProxyStatus } from "$lib/types/settings";
+    import type { DaoSettings } from "$lib/types/settings";
+    import { systemProxy } from "$lib/stores/systemProxy.svelte";
 
     let settings = $state<DaoSettings>(settingsStore.getState().settings);
     const unsub = settingsStore.subscribe((s) => (settings = s.settings));
 
-    let sysStatus = $state<SystemProxyStatus | null>(null);
-    let sysService = $state("Wi-Fi");
-
-    onMount(async () => {
-        if (!isTauri()) return;
-        try {
-            sysStatus = await invoke<SystemProxyStatus>("get_system_proxy_status");
-            sysService =
-                sysStatus.managed?.service ?? sysStatus.services[0] ?? "Wi-Fi";
-        } catch {
-            sysStatus = null;
-        }
-    });
 
     const patch = (p: Partial<DaoSettings>) =>
         settingsStore.getState().updateSettings(p);
 
-    const sysManaged = $derived(!!sysStatus?.managed);
+    const sysManaged = $derived(systemProxy.managed);
+    const sysStatusKey = $derived.by(() => {
+        switch (systemProxy.statusDetail) {
+            case "recovery_stale": return "sysproxy.stale";
+            case "endpoint_unreachable": return "sysproxy.unreachable";
+            case "competing_proxy":
+            case "external_conflict": return "sysproxy.conflict";
+            case "managed_ready": return "sysproxy.ready";
+            default: return null;
+        }
+    });
 
     async function toggleSystemProxy() {
-        if (!isTauri()) return;
+        const next = !sysManaged;
         try {
-            if (sysManaged) {
-                await invoke("disable_system_proxy", { service: sysService });
-            } else {
-                await invoke("enable_system_proxy", { service: sysService });
-            }
-            sysStatus = await invoke<SystemProxyStatus>("get_system_proxy_status");
+            await systemProxy.setManaged(next);
+            toast(
+                next
+                    ? i18n.t("sysproxy.toastOn", { endpoint: systemProxy.endpoint })
+                    : i18n.t("sysproxy.toastOff"),
+            );
         } catch (cause) {
             toast(String(cause));
         }
@@ -51,6 +49,19 @@
         }
         try {
             const msg = await invoke<string>("copy_cert_to_downloads");
+            toast(msg);
+        } catch (cause) {
+            toast(String(cause));
+        }
+    }
+
+    async function installCa() {
+        if (!isTauri()) {
+            toast(i18n.t("set.caInstallPreview"));
+            return;
+        }
+        try {
+            const msg = await invoke<string>("install_ca_trust");
             toast(msg);
         } catch (cause) {
             toast(String(cause));
@@ -190,12 +201,16 @@
                         <div>
                             <div class="set-label">{i18n.t("set.sysproxy")}</div>
                             <div class="set-desc">{i18n.t("set.sysproxyDesc")}</div>
+                            {#if sysStatusKey}
+                                <div class="set-status" class:warn={systemProxy.hasConflict || !systemProxy.endpointReady}>{i18n.t(sysStatusKey)}</div>
+                            {/if}
                         </div>
                         <div class="set-control">
                             <label class="switch">
                                 <input
                                     type="checkbox"
                                     checked={sysManaged}
+                                    disabled={systemProxy.busy}
                                     onchange={toggleSystemProxy}
                                 />
                                 <span class="track"></span>
@@ -266,12 +281,15 @@
                                     <span
                                         style="width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:6px"
                                     ></span>
-                                    {sysStatus ? "~/.qianlier/ca/root-ca.pem" : "root-ca.pem"}
+                                    "~/.qianlier/ca/root-ca.pem"
                                 </span>
                             </div>
                         </div>
                         <div class="set-control">
                             <div class="ca-actions">
+                                <button class="tbtn primary" onclick={installCa}>
+                                    {i18n.t("set.caInstall")}
+                                </button>
                                 <button class="tbtn" onclick={exportCa}>
                                     {i18n.t("set.caExport")}
                                 </button>

@@ -23,10 +23,10 @@ Official Tauri APIs reviewed:
 
 - [x] Fix `serviceStore.setMode` so it does not call `update_settings` with a partial `DaoSettings`.
   - Implementation: frontend mode switching calls the dedicated `set_network_mode` command.
-  - Verify: switching Proxy/PCAP persists mode without backend deserialization failure.
+  - Verify: switching Proxy/Capture persists mode without backend deserialization failure.
 
 - [x] Split generic `serviceStore.start()` into mode-specific start flows.
-  - Implementation: Proxy starts from the toolbar; PCAP starts through the PCAP panel with device/filter arguments; VPN desktop capture is rejected as unsupported/read-only.
+  - Implementation: Proxy starts from the toolbar; Capture starts through the Capture panel with device/filter arguments; VPN desktop capture is rejected as unsupported/read-only.
   - Verify: clicking Start in each mode either starts correctly or shows a clear missing-input message.
 
 - [ ] Register or remove remaining unimplemented frontend command calls.
@@ -105,9 +105,9 @@ Official Tauri APIs reviewed:
   - Target actions: start/stop, list devices, replay, export, certificate copy, settings save.
   - Verify: repeated clicks do not duplicate requests or corrupt state.
 
-- [ ] Improve PCAP mode start flow.
+- [ ] Improve Capture mode start flow.
   - Target: device selection, optional BPF validation, empty-device state, permission/help state.
-  - Verify: PCAP cannot start with an empty device unless backend supports auto-selection.
+  - Verify: Capture cannot start with an empty device unless backend supports auto-selection.
 
 - [ ] Add backend-driven endpoint/status labels.
   - Current issue: Toolbar uses hardcoded endpoints such as `127.0.0.1:8080` and `en0`.
@@ -121,7 +121,7 @@ Official Tauri APIs reviewed:
 
 - [ ] Align empty states per mode.
   - Proxy: explain how to configure proxy endpoint.
-  - PCAP: explain device/permission requirements.
+  - Capture: explain device/permission requirements.
   - VPN: show detected interfaces and limitations.
   - Verify: first-run user can discover the next action without reading docs.
 
@@ -141,7 +141,7 @@ Official Tauri APIs reviewed:
   - Verify: README points to current architecture only.
 
 - [ ] Add screenshot review for key desktop states.
-  - Target states: Proxy empty, Proxy with traffic, PCAP device empty, Settings security page, failed start.
+  - Target states: Proxy empty, Proxy with traffic, Capture device empty, Settings security page, failed start.
   - Verify: Playwright/browser screenshots show no overlap at 1536x864 and 480x320.
 
 ## Native API Mapping Summary

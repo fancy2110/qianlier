@@ -11,10 +11,17 @@ interface ServiceStore {
   currentMode: NetworkMode;
   lastError: string | null;
   droppedCount: number;
+  captureDevice: string;
+  captureFilter: string;
+  capturePromiscuous: boolean;
   unlisten: UnlistenFn[];
 
   start: () => Promise<void>;
-  startPcap: (device: string, filter?: string) => Promise<void>;
+  setCaptureTarget: (device: string, filter?: string, promiscuous?: boolean) => void;
+  startCapture: (device: string, filter?: string, promiscuous?: boolean) => Promise<void>;
+  activateSystemCapture: () => Promise<void>;
+  getSystemCaptureStatus: () => Promise<boolean>;
+  stopCapture: () => Promise<void>;
   stop: () => Promise<void>;
   setMode: (mode: NetworkMode) => Promise<void>;
   startListening: () => Promise<void>;
@@ -54,18 +61,33 @@ function applyStatusPayload(payload: unknown): Partial<ServiceStore> {
 }
 
 export const serviceStore = createStore<ServiceStore>((set, get) => ({
-  isRunning: false,
-  status: "Idle",
+  // Browser/preview mode renders the design's running capture (prototype
+  // state.running = true); the Tauri build starts from Idle and tracks the
+  // real service-status events.
+  isRunning: !isTauri(),
+  status: isTauri() ? "Idle" : "Running",
   currentMode: "proxy",
   lastError: null,
   droppedCount: 0,
+  captureDevice: "",
+  captureFilter: "",
+  capturePromiscuous: true,
   unlisten: [],
 
   start: async () => {
     try {
       const mode = get().currentMode;
-      if (mode === "pcap") {
-        throw new Error("Select a capture device in the PCAP panel");
+      if (mode === "capture") {
+        const { captureDevice, captureFilter, capturePromiscuous } = get();
+        if (!captureDevice) {
+          throw new Error("Select a capture device in the Capture panel");
+        }
+        await get().startCapture(
+          captureDevice,
+          captureFilter || undefined,
+          capturePromiscuous,
+        );
+        return;
       }
       if (mode === "vpn") {
         throw new Error("VPN is a read-only system tunnel monitor");
@@ -81,19 +103,61 @@ export const serviceStore = createStore<ServiceStore>((set, get) => ({
     }
   },
 
-  startPcap: async (device, filter) => {
+  setCaptureTarget: (device, filter, promiscuous = true) => {
     set({
+      captureDevice: device,
+      captureFilter: filter ?? "",
+      capturePromiscuous: promiscuous,
+    });
+  },
+
+  startCapture: async (device, filter, promiscuous = true) => {
+    set((state) => ({
       status: "Starting",
       lastError: null,
-      isRunning: false,
+      isRunning: state.isRunning,
       droppedCount: 0,
+    }));
+    set({
+      captureDevice: device,
+      captureFilter: filter ?? "",
+      capturePromiscuous: promiscuous,
     });
     try {
-      await invoke("start_capture", { device, filter: filter || null });
+      await invoke("start_capture", {
+        device,
+        filter: filter || null,
+        promiscuous,
+      });
       set({ status: "Running", isRunning: true, lastError: null });
     } catch (e) {
       const msg = typeof e === "string" ? e : String(e);
       set({ status: "Failed", lastError: msg, isRunning: false });
+      throw e;
+    }
+  },
+
+  activateSystemCapture: async () => {
+    await invoke("activate_system_capture");
+  },
+
+  getSystemCaptureStatus: async () => {
+    try {
+      return await invoke<boolean>("get_system_capture_status");
+    } catch {
+      return false;
+    }
+  },
+
+  stopCapture: async () => {
+    set({ status: "Stopping" });
+    try {
+      await invoke("stop_capture");
+      set({ status: "Idle", isRunning: false });
+    } catch (e) {
+      const msg = typeof e === "string" ? e : String(e);
+      set({ status: "Failed", lastError: msg });
+      throw e;
     }
   },
 

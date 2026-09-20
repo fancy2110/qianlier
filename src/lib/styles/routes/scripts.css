@@ -103,6 +103,9 @@
 .event-seg .seg button {
     height: 26px;
 }
+.event-seg {
+    align-self: flex-start;
+}
 .method-chips {
     display: flex;
     gap: 4px;
@@ -192,4 +195,21 @@
     .editor-cols {
         grid-template-columns: 1fr;
     }
+}
+
+/* stacked label-above-control layout used by the script editor */
+.field-col {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+}
+.field-col .form-label,
+.field-col label {
+    margin-bottom: 0;
+}
+.field-col .seg button {
+    height: 26px;
+}
+.console-empty {
+    color: var(--faint);
 }

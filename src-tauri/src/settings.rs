@@ -188,6 +188,8 @@ pub struct BreakpointRule {
 pub enum BreakpointPhase {
     Request,
     Response,
+    /// Match both the request and response phase.
+    Both,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -231,10 +233,6 @@ fn default_body_spill_enabled() -> bool {
     true
 }
 
-fn default_auto_set_system_proxy() -> bool {
-    false
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaoSettings {
     pub http_port: Option<u16>,
@@ -269,10 +267,6 @@ pub struct DaoSettings {
     pub static_file_server_enabled: bool,
     pub static_file_root: String,
     pub default_internet_proxy_enabled: bool,
-    /// When true, starting the proxy also points macOS HTTP/HTTPS system proxy
-    /// at the local listener, and stopping it restores the prior state.
-    #[serde(default = "default_auto_set_system_proxy")]
-    pub auto_set_system_proxy: bool,
     pub network_mode: NetworkMode,
     pub ssl_proxying_enabled: bool,
     pub ssl_proxying_hosts: Vec<String>,
@@ -320,8 +314,7 @@ impl Default for DaoSettings {
             static_file_server_enabled: false,
             static_file_root: ".".to_string(),
             default_internet_proxy_enabled: false,
-            auto_set_system_proxy: false,
-            network_mode: NetworkMode::Pcap,
+            network_mode: NetworkMode::Capture,
             ssl_proxying_enabled: true,
             ssl_proxying_hosts: Vec::new(),
             breakpoints_enabled: false,

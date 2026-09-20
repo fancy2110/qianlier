@@ -7,6 +7,9 @@
         buildRecordUrl,
     } from "$lib/services/trafficRecordActions";
     import type { TrafficRecord } from "$lib/types/traffic";
+    import { dispatchAppCommand } from "$lib/services/appCommands";
+    import { i18n } from "$lib/i18n/index.svelte";
+    import { sessionMarks } from "$lib/stores/sessionMarks.svelte";
 
     let {
         record,
@@ -27,7 +30,7 @@
     let closeTimer: ReturnType<typeof setTimeout> | undefined;
 
     const menuWidth = 224;
-    const menuHeight = 266;
+    const menuHeight = 372;
     let adjustedX = $derived(
         Math.max(
             8,
@@ -77,6 +80,21 @@
     function focusHost() {
         trafficStore.getState().setSearch(record.host);
         onclose();
+    }
+
+    function replay() {
+        onclose();
+        dispatchAppCommand("replay-selected");
+    }
+
+    function toggleFav() {
+        sessionMarks.toggleFav(record.id);
+        onclose();
+    }
+
+    function openTags() {
+        onclose();
+        dispatchAppCommand("focus-notes");
     }
 
     function exportHar() {
@@ -182,8 +200,7 @@
             >
                 <span class="context-icon" aria-hidden="true">⧉</span>
                 <span class="context-label"
-                    ><strong>Copy URL</strong><small>Full request address</small
-                    ></span
+                    ><strong>{i18n.t("ctx.copyUrl")}</strong></span
                 >
             </button>
             <button
@@ -196,9 +213,7 @@
                     >›_</span
                 >
                 <span class="context-label"
-                    ><strong>Copy cURL</strong><small
-                        >Command line request</small
-                    ></span
+                    ><strong>{i18n.t("ctx.copyCurl")}</strong></span
                 >
             </button>
         </div>
@@ -210,12 +225,46 @@
                 class="context-item"
                 role="menuitem"
                 disabled={busy}
+                onclick={replay}
+            >
+                <span class="context-icon" aria-hidden="true">↻</span>
+                <span class="context-label"
+                    ><strong>{i18n.t("ctx.replay")}</strong></span
+                >
+            </button>
+            <button
+                class="context-item"
+                role="menuitem"
+                disabled={busy}
+                onclick={toggleFav}
+            >
+                <span class="context-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill={sessionMarks.isFav(record.id) ? "currentColor" : "none"} stroke="currentColor" stroke-width="1.7"><path d="M12 3.2l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.5l-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z" /></svg>
+                </span>
+                <span class="context-label"
+                    ><strong>{sessionMarks.isFav(record.id) ? i18n.t("ctx.unfav") : i18n.t("ctx.fav")}</strong></span
+                >
+            </button>
+            <button
+                class="context-item"
+                role="menuitem"
+                disabled={busy}
+                onclick={openTags}
+            >
+                <span class="context-icon" aria-hidden="true">#</span>
+                <span class="context-label"
+                    ><strong>{i18n.t("ctx.tag")}</strong></span
+                >
+            </button>
+            <button
+                class="context-item"
+                role="menuitem"
+                disabled={busy}
                 onclick={focusHost}
             >
                 <span class="context-icon" aria-hidden="true">◎</span>
                 <span class="context-label"
-                    ><strong>Focus Host</strong><small>Filter this domain</small
-                    ></span
+                    ><strong>{i18n.t("ctx.focusHost")}</strong></span
                 >
             </button>
             <button
@@ -226,8 +275,7 @@
             >
                 <span class="context-icon" aria-hidden="true">↓</span>
                 <span class="context-label"
-                    ><strong>Export HAR</strong><small>Save this session</small
-                    ></span
+                    ><strong>{i18n.t("ctx.exportHar")}</strong></span
                 >
             </button>
         </div>
@@ -363,8 +411,7 @@
         gap: 1px;
     }
 
-    .context-label strong,
-    .context-label small {
+    .context-label strong {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -373,16 +420,6 @@
     .context-label strong {
         font-size: 11px;
         font-weight: 650;
-    }
-
-    .context-label small {
-        color: var(--text-dim);
-        font-size: 9px;
-    }
-
-    .context-item:hover small,
-    .context-item:focus-visible small {
-        color: rgba(255, 255, 255, 0.72);
     }
 
     .context-divider {

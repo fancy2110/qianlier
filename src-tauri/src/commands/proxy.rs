@@ -9,10 +9,28 @@ pub struct ReplayRequestInput {
     pub source_id: String,
     pub method: Option<String>,
     pub url: Option<String>,
-    pub headers: Option<std::collections::HashMap<String, Vec<String>>>,
+    /// Header overrides. The dialog form sends single string values
+    /// (`{name: value}`); callers and tests may send arrays.
+    pub headers: Option<std::collections::HashMap<String, ReplayHeaderValue>>,
     pub body: Option<ReplayBodyInput>,
     #[serde(default)]
     pub include_sensitive_headers: bool,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(untagged)]
+pub enum ReplayHeaderValue {
+    Single(String),
+    Multi(Vec<String>),
+}
+
+impl ReplayHeaderValue {
+    fn into_values(self) -> Vec<String> {
+        match self {
+            ReplayHeaderValue::Single(value) => vec![value],
+            ReplayHeaderValue::Multi(values) => values,
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -59,14 +77,29 @@ fn prepare_replay(
     if !matches!(url.scheme(), "http" | "https") {
         anyhow::bail!("Replay URL must use http or https");
     }
-    let method = input
-        .method
-        .as_deref()
-        .unwrap_or(&original.method)
-        .parse::<reqwest::Method>()?;
-    let source_headers = input.headers.as_ref().unwrap_or(&original.headers);
+    let raw_method = input.method.as_deref().unwrap_or(&original.method);
+    // A captured WebSocket upgrade uses the pseudo-method "WS"; replay it as
+    // GET (the dialog defaults to GET) since HTTP replay cannot open a socket.
+    let method = if raw_method.eq_ignore_ascii_case("WS") {
+        reqwest::Method::GET
+    } else {
+        raw_method.parse::<reqwest::Method>()?
+    };
+    // Normalize overrides (string-or-array) and the original record
+    // (`HashMap<String, Vec<String>>`) into one `(name, values)` shape.
+    let source_headers: Vec<(String, Vec<String>)> = match input.headers.as_ref() {
+        Some(overrides) => overrides
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone().into_values()))
+            .collect(),
+        None => original
+            .headers
+            .iter()
+            .map(|(name, values)| (name.clone(), values.clone()))
+            .collect(),
+    };
     let mut headers = reqwest::header::HeaderMap::new();
-    for (name, values) in source_headers {
+    for (name, values) in &source_headers {
         let normalized = name.to_ascii_lowercase();
         if matches!(
             normalized.as_str(),
@@ -149,60 +182,29 @@ fn prepare_replay(
 #[tauri::command]
 pub async fn start_proxy(state: State<'_, AppState>) -> Result<(), String> {
     info!(target: "qianlier_ipc", command = "start_proxy", "ipc.command.start");
-    let (auto_system_proxy, http_port, https_port) = {
-        let mut service = state.service.lock().await;
-        let settings = state.settings.lock().await;
-        service.connect(&settings).await.map_err(|e| {
-            warn!(
-                target: "qianlier_ipc",
-                command = "start_proxy",
-                error = %e,
-                "ipc.command.failed"
-            );
-            e.to_string()
-        })?;
-        (
-            settings.auto_set_system_proxy,
-            settings.http_port.unwrap_or(8080),
-            settings.https_port.unwrap_or(8443),
-        )
-    };
-
-    if auto_system_proxy {
-        match state
-            .system_proxy
-            .lock()
-            .map_err(|error| error.to_string())?
-            .auto_enable("127.0.0.1", http_port, https_port)
-        {
-            Ok(Some(service)) => info!(
-                target: "qianlier_ipc",
-                command = "start_proxy",
-                service = %service,
-                "system_proxy.auto_enabled"
-            ),
-            Ok(None) => {}
-            Err(error) => warn!(
-                target: "qianlier_ipc",
-                command = "start_proxy",
-                error = %error,
-                "system_proxy.auto_enable_failed"
-            ),
-        }
-    }
-    Ok(())
+    // The system-proxy switch is an independent, explicit control: starting
+    // the proxy never rewrites macOS network settings. Users opt in through
+    // `enable_system_proxy`, which validates that this listener is reachable.
+    let mut service = state.service.lock().await;
+    let settings = state.settings.lock().await;
+    service.connect(&settings).await.map_err(|e| {
+        warn!(
+            target: "qianlier_ipc",
+            command = "start_proxy",
+            error = %e,
+            "ipc.command.failed"
+        );
+        e.to_string()
+    })
 }
 
 #[tauri::command]
 pub async fn stop_proxy(state: State<'_, AppState>) -> Result<(), String> {
     info!(target: "qianlier_ipc", command = "stop_proxy", "ipc.command.start");
+    // Stopping the proxy leaves the macOS system-proxy setting untouched; the
+    // dedicated system-proxy switch (and app-exit recovery) owns that state.
     state.service.lock().await.disconnect().await;
-    state
-        .system_proxy
-        .lock()
-        .map_err(|error| error.to_string())?
-        .restore()
-        .map_err(|error| error.to_string())
+    Ok(())
 }
 
 #[tauri::command]
@@ -265,6 +267,34 @@ pub async fn copy_cert_to_downloads(_state: State<'_, AppState>) -> Result<Strin
             ))
         }
     }
+}
+
+/// Persist captured text through a native save-as dialog.
+#[tauri::command]
+pub async fn save_text_file(
+    app: tauri::AppHandle,
+    default_name: String,
+    text: String,
+) -> Result<(), String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&default_name)
+        .save_file(move |path| {
+            let _ = tx.send(path);
+        });
+    let chosen = rx.await.map_err(|error| error.to_string())?;
+    let Some(file_path) = chosen else {
+        // User dismissed the dialog; nothing to save.
+        return Ok(());
+    };
+    let target = file_path.into_path().map_err(|error| error.to_string())?;
+    tokio::fs::write(&target, text.as_bytes())
+        .await
+        .map_err(|error| format!("Failed to write {}: {error}", target.display()))?;
+    Ok(())
 }
 
 /// Add and trust the MITM root CA in the user's keychain.
@@ -348,6 +378,15 @@ pub async fn replay_request(
         .ok_or_else(|| "Record is not a proxy record".to_string())?
         .clone();
     drop(store);
+    // Replaying a replay child always re-anchors the new child to the root
+    // request (mirrors the prototype's replayBase() normalization).
+    let input = match proxy_record.metadata.replay_of.as_ref() {
+        Some(root_id) if root_id != &input.source_id => ReplayRequestInput {
+            source_id: root_id.clone(),
+            ..input
+        },
+        _ => input,
+    };
     let max_body_size = state.settings.lock().await.max_body_capture_size;
     let prepared =
         prepare_replay(&proxy_record, input, max_body_size).map_err(|error| error.to_string())?;
@@ -372,7 +411,12 @@ pub async fn replay_request(
     })?;
     let duration_ms = start.elapsed().as_millis() as u64;
 
-    let status = response.status().as_u16();
+    let response_status = response.status();
+    let status = response_status.as_u16();
+    let status_text = response_status
+        .canonical_reason()
+        .unwrap_or("Unknown")
+        .to_string();
     let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -397,7 +441,7 @@ pub async fn replay_request(
         request: prepared.request,
         response: Some(proxy::ResponseRecord {
             status_code: status,
-            status_text: String::new(),
+            status_text,
             headers: response_headers,
             body: Some(proxy::BodyRecord::from_bytes(
                 &response_body,
@@ -437,6 +481,7 @@ pub async fn replay_request(
             connection_id: None,
             tunnel_type: None,
             inspection_mode: None,
+            replay_of: Some(prepared.source_id.clone()),
         },
         ws_frame: None,
         ws_frames: Vec::new(),
@@ -515,6 +560,38 @@ mod tests {
     }
 
     #[test]
+    fn replay_accepts_single_string_header_overrides_from_dialog() {
+        // The replay dialog form posts `{name: "value"}` (string, not array).
+        let source = source_record();
+        let prepared = prepare_replay(
+            &source,
+            ReplayRequestInput {
+                source_id: source.id.clone(),
+                method: None,
+                url: None,
+                headers: Some(std::collections::HashMap::from([(
+                    "x-form".to_string(),
+                    ReplayHeaderValue::Single("one".to_string()),
+                )])),
+                body: None,
+                include_sensitive_headers: false,
+            },
+            1024 * 1024,
+        )
+        .expect("prepare replay with string headers");
+
+        assert_eq!(
+            prepared
+                .headers
+                .get("x-form")
+                .and_then(|value| value.to_str().ok()),
+            Some("one")
+        );
+        // String overrides replace the whole original header set.
+        assert!(prepared.headers.get("authorization").is_none());
+    }
+
+    #[test]
     fn replay_overrides_method_url_headers_and_body() {
         let source = source_record();
         let prepared = prepare_replay(
@@ -525,7 +602,7 @@ mod tests {
                 url: Some("https://example.test/edited?q=1".to_string()),
                 headers: Some(std::collections::HashMap::from([(
                     "x-test".to_string(),
-                    vec!["yes".to_string()],
+                    ReplayHeaderValue::Single("yes".to_string()),
                 )])),
                 body: Some(ReplayBodyInput::Text {
                     data: "changed".to_string(),
@@ -609,7 +686,7 @@ mod tests {
                 url: Some(format!("http://{address}/edited")),
                 headers: Some(std::collections::HashMap::from([(
                     "x-replay".to_string(),
-                    vec!["yes".to_string()],
+                    ReplayHeaderValue::Single("yes".to_string()),
                 )])),
                 body: Some(ReplayBodyInput::Text {
                     data: "changed".to_string(),

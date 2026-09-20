@@ -10,8 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub enum TrafficSource {
     /// Regular explicit HTTP proxy or CONNECT.
     Proxy,
-    /// PCAP packet capture.
-    Pcap,
+    /// Raw packet capture.
+    #[serde(alias = "pcap")]
+    Capture,
     /// Tunneled from a mobile device.
     Tunnel,
 }
@@ -66,6 +67,7 @@ impl TrafficRecord {
                 connection_id: None,
                 tunnel_type: None,
                 inspection_mode: None,
+                replay_of: None,
             },
             ws_frame: None,
             ws_frames: Vec::new(),
@@ -127,6 +129,7 @@ impl TrafficRecord {
                 connection_id: Some(connection_id),
                 tunnel_type: Some(tunnel_type),
                 inspection_mode: None,
+                replay_of: None,
             },
             ws_frame: None,
             ws_frames: Vec::new(),
@@ -597,6 +600,11 @@ pub struct MetadataRecord {
     /// How the traffic was inspected (Phase 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspection_mode: Option<InspectionMode>,
+    /// Origin record id when this record was produced by a replay. Lets the
+    /// UI aggregate replay children into a thread; records restored from the
+    /// spill DB recover the same link via the `replay-source:<id>` tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_of: Option<String>,
 }
 
 /// How a tunnel connection reached the desktop gateway.
@@ -946,10 +954,22 @@ mod tests {
             connection_id: None,
             tunnel_type: None,
             inspection_mode: None,
+            replay_of: None,
         };
         let json = serde_json::to_string(&md).unwrap();
         assert!(!json.contains("inspection_mode"));
         let md2 = serde_json::from_str::<MetadataRecord>(&json).unwrap();
         assert!(md2.inspection_mode.is_none());
+    }
+
+    #[test]
+    fn legacy_pcap_traffic_source_still_deserializes() {
+        let source: TrafficSource =
+            serde_json::from_str("\"pcap\"").expect("legacy source reads back");
+        assert_eq!(source, TrafficSource::Capture);
+        assert_eq!(
+            serde_json::to_string(&TrafficSource::Capture).unwrap(),
+            "\"capture\""
+        );
     }
 }

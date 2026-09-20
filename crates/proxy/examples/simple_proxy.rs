@@ -32,7 +32,7 @@ async fn main() -> anyhow::Result<()> {
     let runtime = ProxyRuntime::new(options, None).await?;
     let cancel_token = runtime.cancel_token();
 
-    let mut traffic_receiver = runtime.run().await?;
+    let (mut traffic_receiver, _notice_receiver) = runtime.run().await?;
 
     let _cancel_token = cancel_token.clone();
     let traffic_task = tokio::spawn(async move {

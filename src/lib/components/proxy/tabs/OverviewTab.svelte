@@ -1,186 +1,155 @@
 <script lang="ts">
-    import { onDestroy } from "svelte";
-    import { trafficStore } from "$lib/stores/trafficStore";
-    import {
-        loadTrafficDetail,
-        getCachedTrafficDetail,
-    } from "$lib/services/trafficDetail";
-    import type { ProxyTrafficDetail, TrafficDetail } from "$lib/types/traffic";
+    import { detailStore } from "$lib/stores/detailStore.svelte";
+    import { sessionMarks } from "$lib/stores/sessionMarks.svelte";
+    import { i18n } from "$lib/i18n/index.svelte";
+    import type { ProxyTrafficDetail } from "$lib/types/traffic";
 
-    let selectedId = $state(trafficStore.getState().selectedId);
-    let records = $state(trafficStore.getState().records);
-    const unsubscribe = trafficStore.subscribe((state) => {
-        selectedId = state.selectedId;
-        records = state.records;
-    });
-    onDestroy(unsubscribe);
-
-    let record = $derived(
-        records.find((candidate) => candidate.id === selectedId),
+    const record = $derived(detailStore.record);
+    const detail = $derived(detailStore.detail as ProxyTrafficDetail | null);
+    const request = $derived(detail?.request ?? null);
+    const response = $derived(detail?.response ?? null);
+    const timing = $derived(detail?.timing ?? null);
+    const metadata = $derived(detail?.metadata ?? null);
+    const isWs = $derived(
+        !!record?.ws_frame || (record?.ws_frames?.length ?? 0) > 0,
     );
-    let detail = $state<TrafficDetail | null>(null);
-    let loading = $state(false);
-    let error = $state("");
-    let requestVersion = 0;
-
-    $effect(() => {
-        const id = selectedId;
-        const version = ++requestVersion;
-        if (!id || record?.type !== "Proxy") {
-            detail = null;
-            loading = false;
-            return;
-        }
-        // Render a cached detail immediately (no loading flash); only a
-        // never-seen record enters the loading state.
-        const cached = getCachedTrafficDetail(id);
-        if (cached !== undefined) {
-            detail = cached;
-            loading = false;
-            return;
-        }
-        detail = null;
-        loading = true;
-        error = "";
-        loadTrafficDetail(id)
-            .then((data) => {
-                if (version !== requestVersion) return;
-                detail = data;
-                loading = false;
-            })
-            .catch((cause) => {
-                if (version !== requestVersion) return;
-                error = String(cause);
-                loading = false;
-            });
-    });
-
-    let proxyDetail = $derived(detail as ProxyTrafficDetail | null);
-    let response = $derived(proxyDetail?.response ?? null);
-    let metadata = $derived(proxyDetail?.metadata ?? null);
-    let timing = $derived(proxyDetail?.timing ?? null);
 
     function formatSize(size: number | null | undefined): string {
-        if (size === null || size === undefined) return "—";
+        if (size == null) return "—";
         if (size < 1024) return `${size} B`;
         if (size < 1048576) return `${(size / 1024).toFixed(1)} KB`;
-        return `${(size / 1048576).toFixed(1)} MB`;
+        return `${(size / 1048576).toFixed(2)} MB`;
     }
+
+    const fullUrl = $derived(
+        request
+            ? `${request.scheme ?? "https"}://${request.host ?? ""}${record?.path ?? request.path}`
+            : "—",
+    );
+    const methodClass = $derived((record?.method ?? "get").toUpperCase());
+    const statusCell = $derived(
+        isWs
+            ? i18n.t("wb.wsOpen")
+            : response
+              ? `${response.status_code} ${response.status_text}`
+              : "—",
+    );
+    const durationCell = $derived(
+        record?.durationMs ? `${record.durationMs} ms` : i18n.t("wb.longDash"),
+    );
+    const alpn = $derived(
+        metadata?.alpn ??
+            (metadata?.http_version === "HTTP/2" ? "h2" : "http/1.1"),
+    );
+    const userTags = $derived(
+        record ? sessionMarks.tagsOf(record.id) : [],
+    );
+    const systemTags = $derived.by(() => {
+        if (metadata?.tags.length) return metadata.tags;
+        if (!record) return [] as string[];
+        if (isWs) {
+            return record.sourceType === "tunnel"
+                ? ["websocket", "tunnel"]
+                : ["websocket"];
+        }
+        return [
+            record.tlsEnabled ? "https" : "http",
+            ...(record.graphqlOperation ? ["graphql"] : []),
+        ];
+    });
+    const sourceLabel = $derived(
+        record?.sourceType === "tunnel"
+            ? `${i18n.t("src.device")}${record.deviceName ?? record.deviceId ?? ""}`
+            : i18n.t("src.local"),
+    );
 </script>
 
-{#if !record || record.type !== "Proxy"}
-    <div class="empty">Select a Proxy record to view details</div>
-{:else if loading}
-    <div class="empty">Loading overview…</div>
-{:else if error}
-    <div class="empty text-red">Error: {error}</div>
-{:else}
-    <div class="detail-stack overview-tab">
-        <section class="detail-section">
-            <header class="detail-section-heading"><h3>General</h3></header>
-            <div class="detail-rows">
-                <div class="detail-row detail-row-wide">
-                    <strong>Request URL</strong><code
-                        >{proxyDetail?.request.uri ?? "—"}</code
-                    >
-                </div>
-                <div class="detail-row">
-                    <strong>Method</strong><span
-                        >{proxyDetail?.request.method ??
-                            record.method ??
-                            "—"}</span
-                    >
-                </div>
-                <div class="detail-row">
-                    <strong>Status</strong><span
-                        >{response
-                            ? `${response.status_code} ${response.status_text}`
-                            : "Pending"}</span
-                    >
-                </div>
-                <div class="detail-row">
-                    <strong>HTTP Version</strong><span
-                        >{metadata?.http_version ?? "—"}</span
-                    >
-                </div>
-                <div class="detail-row">
-                    <strong>Total Duration</strong><span
-                        >{timing?.total_duration_ms ??
-                            record.durationMs ??
-                            0}ms</span
-                    >
-                </div>
-                <div class="detail-row">
-                    <strong>Response Size</strong><span
-                        >{formatSize(
-                            response?.content_length ?? response?.body?.size,
-                        )}</span
-                    >
-                </div>
+{#if record && detail && request && metadata}
+    <div class="dsec">
+        <h3>General</h3>
+        <div class="kv">
+            <div class="kv-row">
+                <span class="k">Request URL</span>
+                <span class="v"><code>{fullUrl}</code></span>
             </div>
-        </section>
+            <div class="kv-row">
+                <span class="k">Method</span>
+                <span class="v">
+                    <span class="method-tag {methodClass}">{record.method}</span>
+                </span>
+            </div>
+            <div class="kv-row">
+                <span class="k">Status</span>
+                <span class="v">{statusCell}</span>
+            </div>
+            <div class="kv-row">
+                <span class="k">HTTP Version</span>
+                <span class="v">{metadata.http_version}</span>
+            </div>
+            <div class="kv-row">
+                <span class="k">Total Duration</span>
+                <span class="v">{durationCell}</span>
+            </div>
+            <div class="kv-row">
+                <span class="k">Response Size</span>
+                <span class="v">{formatSize(record.responseSize)}</span>
+            </div>
+        </div>
+    </div>
 
-        <section class="detail-section">
-            <header class="detail-section-heading"><h3>Connection</h3></header>
-            <div class="detail-rows">
-                <div class="detail-row">
-                    <strong>Client</strong><code
-                        >{metadata?.client_addr ?? "—"}</code
-                    >
-                </div>
-                <div class="detail-row">
-                    <strong>Server</strong><code
-                        >{metadata?.server_addr ?? "—"}</code
-                    >
-                </div>
-                <div class="detail-row">
-                    <strong>TLS</strong><span
-                        >{metadata?.tls_enabled ? "Enabled" : "Disabled"}</span
-                    >
-                </div>
-                <div class="detail-row">
-                    <strong>TLS Version</strong><span
-                        >{metadata?.tls_version ?? "—"}</span
-                    >
-                </div>
-                <div class="detail-row">
-                    <strong>Cipher Suite</strong><code
-                        >{metadata?.cipher_suite ?? "—"}</code
-                    >
-                </div>
+    <div class="dsec">
+        <h3>Connection</h3>
+        <div class="kv">
+            <div class="kv-row">
+                <span class="k">Client</span>
+                <span class="v"><code>{metadata.client_addr}</code></span>
             </div>
-        </section>
+            <div class="kv-row">
+                <span class="k">Server</span>
+                <span class="v"><code>{metadata.server_addr}</code></span>
+            </div>
+            <div class="kv-row">
+                <span class="k">TLS</span>
+                <span class="v">{metadata.tls_enabled ? "Enabled" : "Disabled"}</span>
+            </div>
+            <div class="kv-row">
+                <span class="k">TLS Version</span>
+                <span class="v">{metadata.tls_version ?? "—"}</span>
+            </div>
+            <div class="kv-row">
+                <span class="k">Cipher Suite</span>
+                <span class="v"><code>{metadata.cipher_suite ?? "—"}</code></span>
+            </div>
+            <div class="kv-row">
+                <span class="k">ALPN</span>
+                <span class="v">{alpn}</span>
+            </div>
+        </div>
+    </div>
 
-        <section class="detail-section">
-            <header class="detail-section-heading"><h3>Capture</h3></header>
-            <div class="detail-rows">
-                <div class="detail-row">
-                    <strong>Request Body</strong><span
-                        >{formatSize(proxyDetail?.request.body?.size)}</span
-                    >
-                </div>
-                <div class="detail-row">
-                    <strong>Response Body</strong><span
-                        >{formatSize(response?.body?.size)}</span
-                    >
-                </div>
-                <div class="detail-row">
-                    <strong>Tags</strong><span
-                        >{metadata?.tags.length
-                            ? metadata.tags.join(", ")
-                            : "—"}</span
-                    >
-                </div>
-                <div class="detail-row">
-                    <strong>Notes</strong><span>{metadata?.notes || "—"}</span>
-                </div>
+    <div class="dsec">
+        <h3>Capture</h3>
+        <div class="kv">
+            <div class="kv-row">
+                <span class="k">Request Body</span>
+                <span class="v">{formatSize(request.body?.size)}</span>
             </div>
-        </section>
+            <div class="kv-row">
+                <span class="k">Response Body</span>
+                <span class="v">{formatSize(record.responseSize)}</span>
+            </div>
+            <div class="kv-row">
+                <span class="k">Source</span>
+                <span class="v">{sourceLabel}</span>
+            </div>
+            <div class="kv-row ov-tags-row">
+                <span class="k">{i18n.t("wb.tags")}</span>
+                <span class="v ov-tags">
+                    {#each userTags as tg (tg)}<span class="ov-tag">#{tg}</span>{/each}
+                    {#if userTags.length === 0}<span class="ov-tag-none">{i18n.t("wb.tagNone")}</span>{/if}
+                    {#each systemTags as tg (tg)}<span class="ov-tag-sys">{tg}</span>{/each}
+                </span>
+            </div>
+        </div>
     </div>
 {/if}
-
-<style>
-    .text-red {
-        color: var(--red);
-    }
-</style>

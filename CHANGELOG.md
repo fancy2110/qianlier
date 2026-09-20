@@ -19,6 +19,54 @@ All notable changes to Qianlier are documented here. Format follows
   `tauri.conf.json` so the pre-HTML window is no longer white. The splash fades
   only after both the shell mounts and the first session list settles, with an
   8s fallback.
+- **System Capture via macOS Network Extension**: the Capture device list now
+  offers a first-class `system-extension` device backed by a signed
+  `NEFilterPacketProvider` system extension, capturing system-wide L3 IP packets
+  over `/tmp/qianlier-packets.sock` without opening `/dev/bpf` (no root and no
+  `BPF device … Permission denied`). Adds the Swift extension, two-step
+  activation (`activate_system_capture`, also invoked by `start_capture`),
+  `get_system_capture_status` that loads NE preferences before reporting active
+  state, a shared `capture_parser` for the libpcap L2 and
+  NE L3 backends, interface/captured/original-length frame metadata, build/sign
+  scripts, and `docs/network-extension.md`. `build-macos.sh` now provides a one-command
+  debug loop: it validates matching profiles and signing identity, embeds/signs
+  the extension and app, replaces `/Applications/Qianlier.app`, launches it, and can
+  reuse an existing app bundle when iterating only on the extension. See that doc
+  for signing/profile requirements.
+- **System proxy diagnostics**: settings now reports live loopback endpoint
+  readiness, external PAC/SOCKS/HTTP configuration, and stale recovery-snapshot
+  state. Enabling snapshots/restores an ordinary existing HTTP/HTTPS proxy
+  instead of treating it as a blocker, while still refusing PAC/SOCKS modes.
+- **Capture controls**: the Capture device/filter target is shared through
+  `serviceStore`; starting system capture activates the extension automatically,
+  and the promiscuous-mode switch controls libpcap instead of remaining visual
+  only.
+- **HTTPS certificate-trust guidance**: when a TLS client rejects Qianlier's
+  MITM CA (`UnknownCA`/bad-certificate), the proxy emits a `proxy-notice` event
+  and the UI shows a dismissible banner with an inline "Install certificate"
+  action; Settings also gains an "Install & trust" button. Benign disconnects
+  (reset/EOF/timeout) do not trigger it.
+
+- **Native save-as for captured text**: a new `save_text_file` IPC
+  command opens the platform save dialog and writes the chosen body to disk,
+  backing the detail viewer's save-as action.
+
+- **Capture device and scope pickers**: the workbench toolbar now has the
+  prototype's device selector and capture-scope selector (`DevicePicker`,
+  `ScopePicker`, backed by the new `captureScope` runes store). The scope
+  popover lists the 7-app catalog and 3 devices, supports per-app/per-device
+  toggles, group select-all and quick filters; the session list re-filters by
+  the selected app scope, and offline emulator devices are shown disabled.
+  In Tauri the device list refreshes from the real tunnel gateway.
+- **Replay request editor**: the replay dialog now offers the prototype's
+  form/JSON header editing modes (key-value rows with add/delete, live JSON
+  validation), method/URL/body fields and a sensitive-header option, shared by
+  the browser and Tauri paths.
+- **Finder reveal**: large captured bodies add a "Reveal in Finder" action
+  (`revealItemInDir`) alongside the existing save-as action.
+- **TLS version and record timestamps**: the detail meta line shows the real
+  negotiated TLS version, and design records carry per-record capture time
+  used for ordering.
 
 ### Changed
 
@@ -30,14 +78,134 @@ All notable changes to Qianlier are documented here. Format follows
   variable) with a live percentage and stage label ("正在启动" → "正在加载会话"
   → "启动完成") as the shell mounts and the first session list settles. The
   animation is fully disabled under `prefers-reduced-motion`.
+- **PCAP mode renamed to Capture**: the packet-capture mode, route,
+  navigation label, i18n keys, service module (`service/capture.rs`,
+  `commands/capture.rs`), and store actions now use the Capture naming.
+  Serialized values (`network_mode = "capture"`, `TrafficRecord::Capture`,
+  proxy `TrafficSource::Capture`, route id `capture`) accept legacy `"pcap"`
+  inputs through serde aliases so existing settings and session caches keep
+  loading; the libpcap dependency and `.pcap` file format wording are
+  unchanged.
+- **Detail pane mirrors the prototype block-flow layout**: a `.detail-mount`
+  wrapper reproduces the prototype's unstyled mount, so every pane keeps its
+  natural height (HTML sandbox iframe stays 150px, image viewer and WS frames
+  size to content) instead of being stretched; the wrapper owns vertical
+  scrolling so long content stays reachable in the desktop shell.
+- **Design corpus aligned byte-for-byte**: the 17 sessions, four full bodies
+  (9.3 KB JSON, 37.8 KB JS, 7.3 KB SSE, 15 KB text), store SVG/CSS assets and
+  spilled-body previews now match the delivered prototype exactly, including
+  the GitHub release `[object Object]` quirk and the copyright wording.
+
+- **System proxy is an independent switch**: enabling/disabling the macOS system
+  proxy no longer starts or stops the proxy service. Enabling only validates the
+  local listener is reachable; stopping the proxy (or exiting) leaves macOS
+  proxy settings untouched. The removed `auto_set_system_proxy` setting reflects
+  this; docs (`architecture`, `ipc-protocol`, `settings-capabilities`) updated.
 - **Code-split route views**: `App.svelte` statically imported every route
-  (workbench, pcap, settings, breakpoints, rewrite, scripts, devices). Routes
+  (workbench, capture, settings, breakpoints, rewrite, scripts, devices). Routes
   are now dynamically imported; the entry JS chunk dropped from ~288 KB to
   ~153 KB (gzip 97 KB → 56 KB), and the 82 KB workbench view loads as its own
   chunk on demand.
 
 ### Fixed
 
+- **Replay ("重放") never executed in the desktop app**: the replay dialog's
+  form sent header overrides as `{name: "value"}` strings while the IPC
+  contract required arrays, so every "edit and replay" failed at serde
+  deserialization before the request left the app. `ReplayRequestInput` now
+  accepts either shape; the new record carries `metadata.replay_of`/list
+  `replayOf` and the frontend nests it under the origin thread (with
+  top-level retention for detail lookup), selects the new child, and dedups
+  the IPC result against the traffic-event relay. Replaying a child
+  re-anchors to the root request, the `WS` pseudo-method replays as `GET`,
+  and the response status text is populated. The detail header also guards
+  a missing cached detail instead of silently failing to open the dialog.
+- **Context menu lacked replay/compare/note actions**: right-clicking a
+  session now selects it first (matching the prototype) and the menu exposes
+  Replay, Add to compare, Add note, Focus host, and Export HAR with
+  bilingual labels; ⌘N focuses the Notes tab.
+- **System proxy switch blocked the UI**: `get/enable/disable_system_proxy`
+  ran synchronously on the main thread while shelling out to `networksetup`
+  repeatedly, freezing the switch and detail view. They are now async and run
+  on a blocking thread.
+- **Capture/session grouping uppercased hosts**: sessions aggregated by domain
+  now normalize the host to lower case in both the store tree builder and the
+  pane grouping, so `Example.com` and `example.com` collapse correctly.
+
+- **Spilled SSE/JS/text previews were blank**: sessions with a null response
+  body were not falling back to the captured preview head, so the unloaded
+  viewer showed only a dash. The projection now resolves null bodies to the
+  spilled preview and renders the truncated hint.
+- **HTML sandbox preview lost the hero image**: media-only sessions no longer
+  inline a response body, so the asset lookup returned null; it now resolves to
+  the captured store SVG.
+
+
+### Added
+
+- **Both-phase breakpoints**: a breakpoint rule can now match both the request
+  and the response phase (`phase: "both"`), mirroring the design's three-way
+  stage control. `BreakpointPhase::Both` is wired through the proxy matcher,
+  the Tauri settings DTO, and the launch-config mapping, with a unit test.
+
+### Changed
+
+- **Browser preview now renders the design-baseline sessions**: preview/non-Tauri
+  mode seeds the workbench from the delivered prototype's 17-session corpus
+  (`src/lib/fixtures/design`) — realistic hosts/status classes, rich request
+  and response headers/bodies, waterfall timings, a 7-frame WebSocket session
+  and an introspected GraphQL operation — instead of the generic verification
+  scenarios. The replay-verified `fixtures.rs`/`scenarios.json` corpus remains
+  the backend source of truth and the Tauri fallback.
+  The same design corpus now drives the Breakpoints, Rewrite, Scripts, Devices,
+  and PCAP routes in browser preview (rules/scripts/devices/packet fixtures
+  under `src/lib/fixtures/design`), all gated behind `!isTauri()` so the desktop
+  build keeps showing real services, settings, and devices. See
+  `docs/design-fidelity.md` for the alignment standard.
+- **Route visuals aligned to the delivered prototype**: Breakpoints (three-way
+  request/response/both stage, hit counts, waiting queue), Rewrite (pipeline
+  order, typed badges, arrow `from → to` flows for map and header rewrites,
+  DNS and preview throttle rows), Scripts (288px list with hit counts and
+  enable switch, event segment, method chips, code editor, hits/test console),
+  Devices (three device cards, real gateway/QR branch), and PCAP (toolbar
+  chips, packet table with metrics, decode tree and hex linked to selection).
+  The status bar is route-aware and mirrors each prototype footer.
+- **Browser-preview settings load and localize on demand**: `loadSettings` is
+  now actually invoked on startup, browser updates stay in memory, and a
+  `reseedPreview(lang)` action re-projects bilingual design-corpus names when
+  the language changes.
+
+### Fixed
+
+- **Rewrite map rows rendered an empty arrow**: a stray control byte in the
+  rule projection dropped the `from`/`to` fields the table reads, so map and
+  header-rewrite rows showed only "→". Map and rewrite rows now share the
+  prototype's `from → to` flow with both texts populated.
+- **Status bar groups spread across the window**: a legacy
+  `justify-content: space-between` rule in `app.css` (whose
+  `.statusbar-left/right/separator` classes no longer exist) forced the
+  route footer's groups to the far left and right. It is removed; groups now
+  sit consecutively as in the prototype, with only explicit `.sb-right`
+  groups pushed to the trailing edge.
+- **Scripts route controls and footer**: the enable toggle rendered both a
+  bare checkbox and a switch, the request/response segment stretched to full
+  width, and the app showed a proxy status bar even though the prototype's
+  Scripts page has none. The switch now wraps its input, the segment is
+  compact, and the shell collapses the status-bar row on that route.
+- **GraphQL sessions missing from the session tree**: `buildTree` moved
+  GraphQL records into `opGroups`, which the session pane never rendered, so
+  such records appeared in list view but vanished in tree view. Records now
+  always render as rows under their host while `opGroups` stays available.
+- **Mobile demo style leaked onto the desktop app**: `AndroidTunnelDemo`
+  declared `:global(html, body, #app) { background: #f3f4f6 !important }`,
+  which Svelte bundles unconditionally because the component is statically
+  imported, so even desktop routes inherited the forced light-gray backdrop
+  (visible as a light PCAP packet-list area). The forced global override is
+  removed; the mobile shell keeps its own light `color-scheme` and background.
+- **Empty-table placeholder stacked one glyph per column**: `.empty-state`
+  uses `display:grid`, which on a `<td>` shrinks the cell to fit-content and
+  renders "暂无…规则" vertically on the breakpoint/rewrite/pcap tables. A
+  `td.empty-state` rule now keeps table-cell layout and centers the message.
 - **Workbench layout stacked vertically**: the workspace grid in
   `WorkbenchRoute` used `clamp(MIN, var(--sessions-w), MAX)` where `MIN/MAX`
   are JS constants unknown to CSS, so the declaration was dropped and the

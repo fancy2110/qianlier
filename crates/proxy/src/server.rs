@@ -63,7 +63,10 @@ impl ProxyServer {
     pub async fn start(
         &self,
         cancel_token: CancellationToken,
-    ) -> ProxyResult<mpsc::UnboundedReceiver<TrafficRecord>> {
+    ) -> ProxyResult<(
+        mpsc::UnboundedReceiver<TrafficRecord>,
+        mpsc::UnboundedReceiver<crate::notice::ProxyNotice>,
+    )> {
         info!(
             target: "qianlier_proxy",
             http_port = ?self.config.http_port,
@@ -79,11 +82,14 @@ impl ProxyServer {
         debug!(target: "qianlier_proxy", "proxy.server.forwarder_ready");
 
         let (traffic_sender, traffic_receiver) = mpsc::unbounded_channel();
+        let (notice_sender, notice_receiver) =
+            mpsc::unbounded_channel::<crate::notice::ProxyNotice>();
 
         let mut handler_builder = HttpMessageHandlerBuilder::new()
             .config(self.config.clone())
             .forwarder(forwarder)
             .traffic_sender(traffic_sender)
+            .notice_sender(notice_sender)
             .policy(self.policy.clone());
 
         if let Some(ref cert_cache) = self.cert_cache {
@@ -219,7 +225,7 @@ impl ProxyServer {
             info!(target: "qianlier_proxy", "proxy.server.stopped");
         });
 
-        Ok(traffic_receiver)
+        Ok((traffic_receiver, notice_receiver))
     }
 
     fn build_connection_builder(&self) -> ConnectionBuilder<LocalExecutor> {

@@ -8,12 +8,13 @@ import { armSplashFallback } from "$lib/utils/splash";
 import "./app.css";
 import "./lib/styles/tokens.css";
 import "./lib/styles/base.css";
+import "./lib/styles/legacy.css";
 import "./lib/styles/routes/workbench.css";
 import "./lib/styles/routes/breakpoints.css";
 import "./lib/styles/routes/rewrite.css";
 import "./lib/styles/routes/scripts.css";
 import "./lib/styles/routes/devices.css";
-import "./lib/styles/routes/pcap.css";
+import "./lib/styles/routes/capture.css";
 import "./lib/styles/routes/settings.css";
 
 startupMark("main_entry");

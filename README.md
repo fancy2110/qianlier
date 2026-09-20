@@ -1,6 +1,6 @@
 # Qianlier — Traffic Inspector
 
-HTTP/HTTPS 网络流量代理调试工具，支持 MITM 代理抓包、实时 PCAP 抓包、VPN 状态监控。
+HTTP/HTTPS 网络流量代理调试工具，支持 MITM 代理抓包、实时数据包捕获（Capture）、VPN 状态监控。
 
 ## 技术栈
 
@@ -51,12 +51,12 @@ pnpm build
 
 ```
 src/                         # Svelte 5 前端
-├── lib/components/          # UI 组件 (proxy/pcap/vpn 三大面板)
+├── lib/components/          # UI 组件 (proxy/capture/vpn 三大面板)
 ├── lib/stores/              # Zustand stores (traffic/service/settings/vpn)
 └── lib/types/               # TypeScript 类型定义
 
 src-tauri/src/               # Tauri 2 Rust 后端
-├── commands/                # IPC 命令 (proxy/traffic/settings/pcap/vpn)
+├── commands/                # IPC 命令 (proxy/traffic/settings/capture/vpn)
 ├── service/                 # 核心服务编排 (NetAgent trait)
 ├── model/                   # 流量数据模型 + 持久化
 └── settings.rs              # 应用配置 (~/.qianlier/)
@@ -71,7 +71,7 @@ docs/                        # 架构、IPC、持久化与验证文档
 | 模式 | 状态 | 说明 |
 |------|------|------|
 | **Proxy** | 可用 | HTTP/HTTPS MITM 代理，支持 TLS 解密、请求/响应查看、cURL 导出、请求重放 |
-| **PCAP** | 可用 | 实时网络抓包，设备选择、数据包表格、协议解析、Hex dump |
+| **Capture** | 可用 | 实时数据包捕获（libpcap），设备选择、数据包表格、协议解析、Hex dump |
 | **VPN** | 基础 | VPN 接口检测 (WireGuard/IPSec)、连接追踪、DNS 泄露检测 |
 
 ## AI 开发辅助

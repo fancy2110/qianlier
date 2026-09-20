@@ -2,8 +2,6 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::settings::DaoSettings;
-
 use super::RECOVERY_FILE;
 use super::backend::{EnableSystemProxyRequest, SystemProxyBackend};
 use super::model::{
@@ -25,7 +23,7 @@ impl SystemProxyManager {
         Self::with_backend(
             Box::new(NetworkSetupBackend::new()),
             native_read_available(),
-            DaoSettings::config_dir().join(RECOVERY_FILE),
+            crate::settings::DaoSettings::config_dir().join(RECOVERY_FILE),
         )
     }
 
@@ -50,20 +48,50 @@ impl SystemProxyManager {
         Ok(())
     }
 
-    pub fn status(&self) -> anyhow::Result<SystemProxyStatus> {
+    pub fn status_for(
+        &self,
+        endpoint: Option<&AppliedProxyEndpoint>,
+    ) -> anyhow::Result<SystemProxyStatus> {
         let services = self.backend.list_services()?;
-        let managed = self
-            .recovery
+        let managed = endpoint
             .as_ref()
-            .map(|snapshot| self.backend.query_service(&snapshot.applied.service))
-            .transpose()?;
+            .zip(services.iter().next())
+            .and_then(|(endpoint, _)| {
+                services.iter().find_map(|service| {
+                    self.backend
+                        .query_service(service)
+                        .ok()
+                        .filter(|state| service_points_to_endpoint(state, endpoint))
+                })
+            });
+        let recovery_stale = self.recovery.is_some() && managed.is_none();
         let selected_service = managed
             .as_ref()
             .map(|state| state.service.clone())
+            .or_else(|| {
+                self.recovery
+                    .as_ref()
+                    .map(|snapshot| snapshot.applied.service.clone())
+            })
             .or_else(|| services.first().cloned());
-        let competing_proxy = managed
-            .as_ref()
-            .is_some_and(|state| state.environment.has_competing_proxy());
+
+        let mut queried_services: Vec<NetworkServiceProxyState> = Vec::new();
+        if endpoint.is_some() || self.recovery.is_some() {
+            queried_services = services
+                .iter()
+                .map(|service| self.backend.query_service(service))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+        }
+        let competing_proxy = queried_services
+            .iter()
+            .any(|state| state.environment.has_competing_proxy());
+        let external_conflict = endpoint.as_ref().is_some_and(|endpoint| {
+            queried_services
+                .iter()
+                .any(|state| has_external_endpoint(state, endpoint))
+        });
+        let endpoint_ready = endpoint.map(is_endpoint_ready).unwrap_or(false);
+
         Ok(SystemProxyStatus {
             services,
             managed,
@@ -72,7 +100,9 @@ impl SystemProxyManager {
                 native_read_available: self.native_read_available,
                 selected_service,
                 competing_proxy,
-                endpoint_ready: true,
+                external_conflict,
+                recovery_stale,
+                endpoint_ready,
             },
         })
     }
@@ -96,29 +126,6 @@ impl SystemProxyManager {
         self.enable_validated(request)
     }
 
-    /// Best-effort automatic enable used when the proxy starts and the user has
-    /// opted in. Picks the preferred network service (Wi-Fi first, then the
-    /// first enabled one) and is a no-op when already managing or off macOS.
-    pub fn auto_enable(
-        &mut self,
-        host: &str,
-        http_port: u16,
-        https_port: u16,
-    ) -> anyhow::Result<Option<String>> {
-        if self.recovery.is_some() {
-            return Ok(None);
-        }
-        if !cfg!(target_os = "macos") {
-            return Ok(None);
-        }
-        let services = self.backend.list_services()?;
-        let Some(service) = preferred_service(&services) else {
-            return Ok(None);
-        };
-        let status = self.enable(&service, host, http_port, https_port)?;
-        Ok(status.managed.map(|managed| managed.service))
-    }
-
     pub fn restore(&mut self) -> anyhow::Result<()> {
         let Some(snapshot) = self.recovery.clone() else {
             return Ok(());
@@ -139,6 +146,7 @@ impl SystemProxyManager {
         &mut self,
         request: EnableSystemProxyRequest,
     ) -> anyhow::Result<SystemProxyStatus> {
+        let managed_endpoint = request.endpoint.clone();
         if self.recovery.is_some() {
             anyhow::bail!(
                 "Restore the currently managed system proxy before selecting another service"
@@ -166,7 +174,6 @@ impl SystemProxyManager {
                 "This network service already has PAC or SOCKS proxy enabled; disable it manually before Qianlier manages HTTP/HTTPS proxy"
             );
         }
-
         let applied = NetworkServiceProxyState {
             service: request.service,
             web: ProxyEndpointState {
@@ -199,7 +206,7 @@ impl SystemProxyManager {
             return Err(error);
         }
         self.recovery = Some(snapshot);
-        self.status()
+        self.status_for(Some(&managed_endpoint))
     }
 
     fn validate_local_endpoint(&self, endpoint: &AppliedProxyEndpoint) -> anyhow::Result<()> {
@@ -222,19 +229,42 @@ fn check_port_ready(host: &str, port: u16) -> anyhow::Result<()> {
         })
 }
 
-/// Choose the network service Qianlier should manage automatically: prefer
-/// Wi-Fi/Ethernet by name, otherwise fall back to the first enabled service.
-fn preferred_service(services: &[String]) -> Option<String> {
-    const PREFERRED: &[&str] = &["Wi-Fi", "Wi Fi", "WLAN", "Ethernet"];
-    for wanted in PREFERRED {
-        if let Some(found) = services
-            .iter()
-            .find(|service| service.eq_ignore_ascii_case(wanted))
-        {
-            return Some(found.clone());
-        }
+fn is_endpoint_ready(endpoint: &AppliedProxyEndpoint) -> bool {
+    check_port_ready(&endpoint.host, endpoint.http_port).is_ok()
+        && check_port_ready(&endpoint.host, endpoint.https_port).is_ok()
+}
+
+fn service_points_to_endpoint(
+    state: &NetworkServiceProxyState,
+    endpoint: &AppliedProxyEndpoint,
+) -> bool {
+    endpoint_state_matches(&state.web, &endpoint.host, endpoint.http_port)
+        && endpoint_state_matches(&state.secure_web, &endpoint.host, endpoint.https_port)
+}
+
+fn endpoint_state_matches(state: &ProxyEndpointState, host: &str, port: u16) -> bool {
+    state.enabled && state.server == host && state.port == port
+}
+
+fn has_external_endpoint(
+    state: &NetworkServiceProxyState,
+    endpoint: &AppliedProxyEndpoint,
+) -> bool {
+    is_external_endpoint(&state.web, endpoint) || is_external_endpoint(&state.secure_web, endpoint)
+}
+
+fn is_external_endpoint(
+    state: &ProxyEndpointState,
+    managed_endpoint: &AppliedProxyEndpoint,
+) -> bool {
+    if !state.enabled {
+        return false;
     }
-    services.first().cloned()
+    let points_to_managed_http =
+        state.server == managed_endpoint.host && state.port == managed_endpoint.http_port;
+    let points_to_managed_https =
+        state.server == managed_endpoint.host && state.port == managed_endpoint.https_port;
+    !(points_to_managed_http || points_to_managed_https)
 }
 
 fn native_read_available() -> bool {
@@ -424,20 +454,52 @@ mod tests {
     }
 
     #[test]
-    fn prefers_wifi_then_ethernet_then_first() {
-        assert_eq!(
-            preferred_service(&["Thunderbolt Bridge".to_string(), "Wi-Fi".to_string()]),
-            Some("Wi-Fi".to_string())
-        );
-        assert_eq!(
-            preferred_service(&["Ethernet".to_string(), "USB LAN".to_string()]),
-            Some("Ethernet".to_string())
-        );
-        assert_eq!(
-            preferred_service(&["USB LAN".to_string()]),
-            Some("USB LAN".to_string())
-        );
-        assert_eq!(preferred_service(&[]), None);
+    fn status_reports_existing_http_proxy_as_external_conflict() {
+        let state = Arc::new(Mutex::new(original_state()));
+        let path = recovery_path("status-external");
+        let manager = manager_with_state(state.clone(), path.clone());
+        let http_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind HTTP");
+        let https_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind HTTPS");
+        let endpoint = AppliedProxyEndpoint {
+            host: "127.0.0.1".to_string(),
+            http_port: http_listener.local_addr().expect("HTTP addr").port(),
+            https_port: https_listener.local_addr().expect("HTTPS addr").port(),
+        };
+
+        let status = manager.status_for(Some(&endpoint)).expect("status");
+
+        assert!(status.diagnostics.endpoint_ready);
+        assert!(status.diagnostics.external_conflict);
+        assert!(!status.diagnostics.competing_proxy);
+        assert!(status.managed.is_none());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn status_reports_stale_recovery_snapshot() {
+        let state = Arc::new(Mutex::new(original_state()));
+        let path = recovery_path("status-stale");
+        let mut manager = manager_with_state(state.clone(), path.clone());
+        let endpoint = AppliedProxyEndpoint {
+            host: "127.0.0.1".to_string(),
+            http_port: 8080,
+            https_port: 8443,
+        };
+        manager
+            .enable_validated(EnableSystemProxyRequest {
+                service: "Wi-Fi".to_string(),
+                endpoint: endpoint.clone(),
+            })
+            .expect("enable");
+
+        // Simulate Qianlier disappearing and the original proxy being restored
+        // externally without deleting Qianlier's recovery snapshot.
+        *state.lock().expect("state") = original_state();
+        let status = manager.status_for(Some(&endpoint)).expect("status");
+
+        assert!(status.diagnostics.recovery_stale);
+        assert!(status.managed.is_none());
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

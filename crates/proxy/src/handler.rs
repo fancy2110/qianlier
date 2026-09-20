@@ -33,6 +33,7 @@ pub struct HttpMessageHandler {
     config: Arc<ProxyConfig>,
     forwarder: Arc<HttpsForwarder>,
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    notice_sender: Option<mpsc::UnboundedSender<crate::notice::ProxyNotice>>,
     cert_cache: Option<Arc<CertCache>>,
     breakpoint_engine: Arc<std::sync::Mutex<BreakpointEngine>>,
     breakpoint_coordinator: Arc<BreakpointCoordinator>,
@@ -53,6 +54,7 @@ impl HttpMessageHandler {
             config,
             forwarder,
             traffic_sender,
+            notice_sender: None,
             cert_cache: None,
             breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
             breakpoint_coordinator: Arc::new(BreakpointCoordinator::new(
@@ -69,6 +71,16 @@ impl HttpMessageHandler {
     pub fn with_cert_cache(mut self, cert_cache: Arc<CertCache>) -> Self {
         self.cert_cache = Some(cert_cache);
         self
+    }
+
+    /// Emit an out-of-band operational notice (e.g. MITM trust guidance) to the
+    /// host. Silently drops when no notice channel was configured.
+    pub fn notify(&self, notice: crate::notice::ProxyNotice) {
+        if let Some(sender) = &self.notice_sender {
+            if sender.send(notice).is_err() {
+                debug!("Proxy notice channel closed; dropping notice");
+            }
+        }
     }
 
     pub fn configure_throttle(&self, enabled: bool, profile_name: &str) {
@@ -301,6 +313,7 @@ impl HttpMessageHandler {
             config: self.config.clone(),
             forwarder: self.forwarder.clone(),
             traffic_sender: self.traffic_sender.clone(),
+            notice_sender: self.notice_sender.clone(),
             cert_cache: self.cert_cache.clone(),
             breakpoint_engine: self.breakpoint_engine.clone(),
             breakpoint_coordinator: self.breakpoint_coordinator.clone(),
@@ -997,6 +1010,7 @@ pub struct HttpMessageHandlerBuilder {
     config: Option<Arc<ProxyConfig>>,
     forwarder: Option<Arc<HttpsForwarder>>,
     traffic_sender: Option<mpsc::UnboundedSender<TrafficRecord>>,
+    notice_sender: Option<mpsc::UnboundedSender<crate::notice::ProxyNotice>>,
     cert_cache: Option<Arc<CertCache>>,
     throttle_engine: Option<Arc<std::sync::Mutex<ThrottleEngine>>>,
     policy: ProxyPolicyConfig,
@@ -1055,6 +1069,7 @@ impl HttpMessageHandlerBuilder {
             config: None,
             forwarder: None,
             traffic_sender: None,
+            notice_sender: None,
             cert_cache: None,
             throttle_engine: None,
             policy: ProxyPolicyConfig::default(),
@@ -1073,6 +1088,14 @@ impl HttpMessageHandlerBuilder {
 
     pub fn traffic_sender(mut self, sender: mpsc::UnboundedSender<TrafficRecord>) -> Self {
         self.traffic_sender = Some(sender);
+        self
+    }
+
+    pub fn notice_sender(
+        mut self,
+        sender: mpsc::UnboundedSender<crate::notice::ProxyNotice>,
+    ) -> Self {
+        self.notice_sender = Some(sender);
         self
     }
 
@@ -1118,6 +1141,7 @@ impl HttpMessageHandlerBuilder {
             config,
             forwarder,
             traffic_sender,
+            notice_sender: self.notice_sender,
             cert_cache: self.cert_cache,
             breakpoint_engine: Arc::new(std::sync::Mutex::new(breakpoint)),
             breakpoint_coordinator: Arc::new(BreakpointCoordinator::new(

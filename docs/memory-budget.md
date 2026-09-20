@@ -70,7 +70,7 @@ a handful of responses are multi-megabyte.
      cold list is capped at `MAX_COLD_RECORDS` (dropping a cold summary also
      deletes its spilled row, leaving no orphans).
    - With body spill disabled — the record is dropped outright (hot-only).
-   - PCAP/VPN raw packets are never spilled; they stay hot-only and are dropped
+   - Capture/VPN raw packets are never spilled; they stay hot-only and are dropped
      on eviction.
 5. Eviction never blocks the capture loop; size is computed from stored
    metadata (captured body sizes + header/string lengths) with no

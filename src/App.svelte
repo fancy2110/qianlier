@@ -3,6 +3,8 @@
     import { isTauri } from "@tauri-apps/api/core";
     import { trafficStore } from "$lib/stores/trafficStore";
     import { serviceStore } from "$lib/stores/serviceStore";
+    import { certNotice } from "$lib/stores/certNotice.svelte";
+    import { settingsStore } from "$lib/stores/settingsStore";
     import { themeStore } from "$lib/stores/theme.svelte";
     import { router } from "$lib/stores/router.svelte";
     import { i18n } from "$lib/i18n/index.svelte";
@@ -10,8 +12,8 @@
     import AppStatusBar from "$lib/components/shell/AppStatusBar.svelte";
     import NavRail from "$lib/components/shell/NavRail.svelte";
     import ToastHost from "$lib/components/ui/ToastHost.svelte";
+    import CertNoticeHost from "$lib/components/ui/CertNoticeHost.svelte";
     import ConfirmDialog from "$lib/components/ui/ConfirmDialog.svelte";
-    import DeviceConnectionDialog from "$lib/components/DeviceConnectionDialog.svelte";
     import BreakpointDialog from "$lib/components/BreakpointDialog.svelte";
     import AndroidTunnelDemo from "$lib/components/mobile/AndroidTunnelDemo.svelte";
     import {
@@ -25,7 +27,7 @@
     // the entry chunk; each other route loads its chunk on first navigation.
     const routeModules = {
         proxy: () => import("$lib/components/workbench/WorkbenchRoute.svelte"),
-        pcap: () => import("$lib/components/workbench/PcapRoute.svelte"),
+        capture: () => import("$lib/components/workbench/CaptureRoute.svelte"),
         settings: () => import("$lib/components/workbench/SettingsRoute.svelte"),
         breakpoints: () =>
             import("$lib/components/workbench/BreakpointsRoute.svelte"),
@@ -36,8 +38,7 @@
     let routeComponent = $state<Record<string, Component>>({});
 
     const isAndroid = /Android/i.test(navigator.userAgent);
-    let showDevices = $state(false);
-    let mode = $state<"proxy" | "pcap">("proxy");
+    let mode = $state<"proxy" | "capture">("proxy");
     let unsubRecordsReady: (() => void) | undefined;
     startupMark("app_module_evaluated");
 
@@ -56,6 +57,9 @@
         startupMark("app_on_mount_start", mountStart);
         themeStore.init();
         i18n.reflectDocument();
+        // Load persisted rules/preferences (browser preview seeds the design
+        // corpus; Tauri loads the real config via the get_settings command).
+        void settingsStore.getState().loadSettings();
         // Hide the prototype's decorative traffic lights inside the real
         // native window; macOS shows its own via titleBarStyle "Overlay".
         document.documentElement.classList.toggle("tauri", isTauri());
@@ -82,6 +86,7 @@
             .finally(() =>
                 startupMark("service_start_listening_returned", serviceStart),
             );
+        void certNotice.startListening();
         let stopBridge: (() => void) | undefined;
         const bridgeStart = startupNow();
         startAppCommandBridge().then((stop) => {
@@ -92,8 +97,8 @@
         const stopModeProxy = onAppCommand("mode-proxy", () =>
             serviceStore.getState().setMode("proxy"),
         );
-        const stopModePcap = onAppCommand("mode-pcap", () =>
-            serviceStore.getState().setMode("pcap"),
+        const stopModeCapture = onAppCommand("mode-capture", () =>
+            serviceStore.getState().setMode("capture"),
         );
         const stopStart = onAppCommand("tray-action-start", () => {
             if (!serviceStore.getState().isRunning)
@@ -105,14 +110,14 @@
         });
 
         const stopService = serviceStore.subscribe((s) => {
-            mode = s.currentMode === "pcap" ? "pcap" : "proxy";
+            mode = s.currentMode === "capture" ? "capture" : "proxy";
         });
         startupMark("app_on_mount_complete", mountStart);
         markShellReady();
         return () => {
             stopBridge?.();
             stopModeProxy();
-            stopModePcap();
+            stopModeCapture();
             stopStart();
             stopStop();
             stopService();
@@ -120,11 +125,18 @@
         };
     });
 
-    // Keep rail route and service capture mode in sync (proxy <-> pcap).
+    // Browser preview keeps bilingual design corpus names in sync with the
+    // active language (no-op in Tauri).
+    $effect(() => {
+        const lang = i18n.lang;
+        settingsStore.getState().reseedPreview(lang);
+    });
+
+    // Keep rail route and service capture mode in sync (proxy <-> capture).
     $effect(() => {
         const current = router.route;
-        if (current === "proxy" || current === "pcap") {
-            const want = current === "pcap" ? "pcap" : "proxy";
+        if (current === "proxy" || current === "capture") {
+            const want = current === "capture" ? "capture" : "proxy";
             if (serviceStore.getState().currentMode !== want && !isAndroid) {
                 void serviceStore.getState().setMode(want);
             }
@@ -136,30 +148,24 @@
 {#if isAndroid}
     <AndroidTunnelDemo />
 {:else}
-    <div class="app">
+    <div class="app" class:no-statusbar={router.route === "scripts"}>
         <AppTitleBar />
         <div class="shell">
             <NavRail />
             <div class="route-host">
                 {#if routeComponent[router.route]}
                     {@const CurrentRoute = routeComponent[router.route]}
-                    {#if router.route === "proxy"}
-                        <CurrentRoute
-                            ondevices={() => (showDevices = true)}
-                        />
-                    {:else}
-                        <CurrentRoute />
-                    {/if}
+                    <CurrentRoute />
                 {/if}
             </div>
         </div>
-        <AppStatusBar />
-
-        {#if showDevices}
-            <DeviceConnectionDialog onclose={() => (showDevices = false)} />
+        {#if router.route !== "scripts"}
+            <AppStatusBar />
         {/if}
+
         <BreakpointDialog />
         <ConfirmDialog />
         <ToastHost />
+        <CertNoticeHost />
     </div>
 {/if}

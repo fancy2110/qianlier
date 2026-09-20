@@ -73,7 +73,7 @@ impl BodySpillStore {
     }
 
     /// Persist one full record. Only proxy HTTP records carry spillable
-    /// bodies; callers should not spill PCAP/VPN records.
+    /// bodies; callers should not spill Capture/VPN records.
     pub fn put(&self, record: &proxy::TrafficRecord) -> std::io::Result<()> {
         let payload = serde_json::to_string(record)
             .map_err(|error| std::io::Error::other(format!("serialize spill record: {error}")))?;
@@ -167,8 +167,8 @@ impl BodySpillStore {
 pub fn cold_summary(record: &TrafficRecord) -> Option<TrafficListRecord> {
     match record {
         TrafficRecord::Proxy(_) => Some(TrafficListRecord::from_record(record)),
-        // PCAP/VPN raw packets are not spilled; they stay hot-only.
-        TrafficRecord::Pcap(_) | TrafficRecord::Vpn(_) => None,
+        // Capture/VPN raw packets are not spilled; they stay hot-only.
+        TrafficRecord::Capture(_) | TrafficRecord::Vpn(_) => None,
     }
 }
 

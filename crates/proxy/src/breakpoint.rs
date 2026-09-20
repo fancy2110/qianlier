@@ -28,7 +28,7 @@ impl BreakpointRule {
     }
 
     pub fn matches(&self, method: &str, url: &str, phase: BreakpointPhase) -> bool {
-        if !self.enabled || self.phase != phase {
+        if !self.enabled || !(self.phase == phase || self.phase == BreakpointPhase::Both) {
             return false;
         }
         if let Some(ref m) = self.method {
@@ -50,6 +50,9 @@ pub enum BreakpointPhase {
     Request,
     #[serde(alias = "Response")]
     Response,
+    /// Match both the request and response phase.
+    #[serde(alias = "Both")]
+    Both,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +195,15 @@ mod tests {
         );
         assert!(rule.matches("GET", "/api/v1/users", BreakpointPhase::Request));
         assert!(!rule.matches("GET", "/api/v1/users", BreakpointPhase::Response));
+        assert!(!rule.matches("GET", "/other", BreakpointPhase::Request));
+    }
+
+    #[test]
+    fn test_breakpoint_rule_both_phase() {
+        let rule =
+            BreakpointRule::new("test".to_string(), "api".to_string(), BreakpointPhase::Both);
+        assert!(rule.matches("GET", "/api/v1/users", BreakpointPhase::Request));
+        assert!(rule.matches("GET", "/api/v1/users", BreakpointPhase::Response));
         assert!(!rule.matches("GET", "/other", BreakpointPhase::Request));
     }
 

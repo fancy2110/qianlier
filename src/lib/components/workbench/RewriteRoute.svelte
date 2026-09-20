@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onDestroy } from "svelte";
+    import { isTauri } from "@tauri-apps/api/core";
     import { settingsStore } from "$lib/stores/settingsStore";
     import { i18n } from "$lib/i18n/index.svelte";
     import { toast } from "$lib/stores/toast.svelte";
@@ -10,21 +11,35 @@
         RewriteAction,
         RewriteRule,
     } from "$lib/types/settings";
+    import {
+        designName,
+        designThrottleRules,
+        type DesignThrottleRule,
+    } from "$lib/fixtures/design/rules";
 
     type RuleKind = "map-remote" | "map-local" | "rewrite" | "dns" | "throttle";
-    type FilterKey = "all" | Exclude<RuleKind, "throttle"> | "throttle";
+    type FilterKey = "all" | RuleKind;
 
     interface UnifiedRow {
         id: string;
         kind: RuleKind;
         name: string;
         enabled: boolean;
-        detail: string;
+        detail?: string;
+        /** Map source / target rendered with an arrow between them. */
+        from?: string;
+        to?: string;
+        /** Throttle preview row, not persisted in DaoSettings. */
+        throttle?: DesignThrottleRule;
     }
 
-    let mapRules = $state<MapRule[]>([]);
-    let rewriteRules = $state<RewriteRule[]>([]);
-    let dnsRules = $state<DnsSpoofRule[]>([]);
+    let mapRules = $state<MapRule[]>(settingsStore.getState().settings.map_rules ?? []);
+    let rewriteRules = $state<RewriteRule[]>(
+        settingsStore.getState().settings.rewrite_rules ?? [],
+    );
+    let dnsRules = $state<DnsSpoofRule[]>(
+        settingsStore.getState().settings.dns_spoof_rules ?? [],
+    );
     let filter = $state<FilterKey>("all");
 
     const unsub = settingsStore.subscribe((s) => {
@@ -55,51 +70,94 @@
         throttle: "rw.type.throttle",
     };
 
+    // Browser-preview-only throttle rules (no backend persistence yet).
+    let throttleRules = $state<DesignThrottleRule[]>(
+        isTauri() ? [] : designThrottleRules.map((r) => ({ ...r })),
+    );
+
+    function localizedName(id: string, fallback: string): string {
+        return isTauri() ? fallback : designName(id, fallback, i18n.lang);
+    }
+
     let rows = $derived.by<UnifiedRow[]>(() => {
         const out: UnifiedRow[] = [];
         for (const r of mapRules) {
             out.push({
                 id: `map:${r.id}`,
                 kind: r.type === "remote" ? "map-remote" : "map-local",
-                name: r.name,
+                name: localizedName(r.id, r.name),
                 enabled: r.enabled,
-                detail: `${r.url_pattern} → ${r.target}`,
+                from: r.url_pattern,
+                to: r.target,
             });
         }
         for (const r of rewriteRules) {
             out.push({
                 id: `rw:${r.id}`,
                 kind: "rewrite",
-                name: r.name,
+                name: localizedName(r.id, r.name),
                 enabled: r.enabled,
-                detail: r.actions
-                    .map((a) => describeAction(a))
-                    .join("; "),
+                from: r.url_pattern,
+                to: r.actions.map((a) => describeAction(a)).join("; "),
             });
         }
         for (const r of dnsRules) {
             out.push({
                 id: `dns:${r.id}`,
                 kind: "dns",
-                name: r.name,
+                name: localizedName(r.id, r.name),
                 enabled: r.enabled,
-                detail: `${r.host_pattern} → ${r.target_ip}`,
+                detail: i18n.t("rw.dnsRule", {
+                    host: r.host_pattern,
+                    ip: r.target_ip,
+                }),
             });
         }
-        return out;
+        for (const r of throttleRules) {
+            out.push({
+                id: `thr:${r.id}`,
+                kind: "throttle",
+                name: r.name[i18n.lang],
+                enabled: r.enabled,
+                detail: i18n.t("rw.thrRule", {
+                    down: r.down,
+                    up: r.up,
+                    lat: r.latency,
+                }),
+                throttle: r,
+            });
+        }
+        // Pipeline order from the prototype: maps, rewrite, dns, throttle,
+        // with the disabled CDN map rule trailing the throttle row.
+        return reorder(out);
     });
+
+    // Prototype order: map-1, map-2, rw-1, rw-2, dns-1, thr-1, map-3.
+    const PIPELINE_ORDER = [
+        "map:map-1",
+        "map:map-2",
+        "rw:rw-1",
+        "rw:rw-2",
+        "dns:dns-1",
+        "thr:thr-1",
+        "map:map-3",
+    ];
+    function reorder(rows: UnifiedRow[]): UnifiedRow[] {
+        return [...rows].sort((a, b) => {
+            const ai = PIPELINE_ORDER.indexOf(a.id);
+            const bi = PIPELINE_ORDER.indexOf(b.id);
+            if (ai === -1 && bi === -1) return 0;
+            if (ai === -1) return 1;
+            if (bi === -1) return -1;
+            return ai - bi;
+        });
+    }
 
     let visible = $derived(
         filter === "all" ? rows : rows.filter((r) => r.kind === filter),
     );
-    let activeCount = $derived(
-        mapRules.filter((r) => r.enabled).length +
-            rewriteRules.filter((r) => r.enabled).length +
-            dnsRules.filter((r) => r.enabled).length,
-    );
-    let totalCount = $derived(
-        mapRules.length + rewriteRules.length + dnsRules.length,
-    );
+    let activeCount = $derived(rows.filter((r) => r.enabled).length);
+    let totalCount = $derived(rows.length);
 
     function describeAction(a: RewriteAction): string {
         switch (a.type) {
@@ -108,7 +166,7 @@
             case "remove_header":
                 return `remove ${a.name}`;
             case "set_url":
-                return `url → ${a.url}`;
+                return `url ${a.url}`;
             case "set_body":
                 return "set body";
             case "set_status":
@@ -121,18 +179,7 @@
     }
 
     function kindLabel(k: RuleKind): string {
-        switch (k) {
-            case "map-remote":
-                return i18n.t("rw.type.mapRemote");
-            case "map-local":
-                return i18n.t("rw.type.mapLocal");
-            case "rewrite":
-                return i18n.t("rw.type.rewrite");
-            case "dns":
-                return i18n.t("rw.type.dns");
-            case "throttle":
-                return i18n.t("rw.type.throttle");
-        }
+        return i18n.t(filterLabel[k]);
     }
 
     // ── editor ──────────────────────────────────────────────────────────
@@ -144,8 +191,10 @@
     let fTo = $state("");
     let fHost = $state("");
     let fIp = $state("");
+    let fDown = $state(1000);
+    let fUp = $state(300);
+    let fLatency = $state(120);
     let fEnabled = $state(true);
-    // rewrite action pairs (set_header name/value)
     let pairs = $state<{ name: string; value: string }[]>([]);
 
     function reset() {
@@ -154,6 +203,9 @@
         fTo = "";
         fHost = "";
         fIp = "";
+        fDown = 1000;
+        fUp = 300;
+        fLatency = 120;
         fEnabled = true;
         pairs = [{ name: "", value: "" }];
     }
@@ -170,6 +222,10 @@
     }
 
     function openRow(row: UnifiedRow) {
+        if (row.kind === "throttle") {
+            toast(i18n.t("rw.unsupportedHint"));
+            return;
+        }
         const [bucket, id] = row.id.split(":");
         editId = id;
         editorKind = row.kind;
@@ -266,6 +322,24 @@
                 ? dnsRules.map((r) => (r.id === editId ? rule : r))
                 : [...dnsRules, rule];
             await patch({ dns_spoof_rules: next });
+        } else if (editorKind === "throttle") {
+            if (fDown <= 0 || fUp <= 0 || fLatency < 0) {
+                toast(i18n.t("rw.unsupportedHint"));
+                return;
+            }
+            if (!isTauri()) {
+                const rule: DesignThrottleRule = {
+                    id: editId ?? `thr-${crypto.randomUUID()}`,
+                    name: { "zh-CN": name, en: name },
+                    enabled: fEnabled,
+                    down: fDown,
+                    up: fUp,
+                    latency: fLatency,
+                };
+                throttleRules = editId
+                    ? throttleRules.map((r) => (r.id === editId ? rule : r))
+                    : [...throttleRules, rule];
+            }
         }
         toast(i18n.t("rw.saved"));
         editorOpen = false;
@@ -287,6 +361,8 @@
             });
         else if (bucket === "dns")
             await patch({ dns_spoof_rules: dnsRules.filter((r) => r.id !== id) });
+        else if (bucket === "thr")
+            throttleRules = throttleRules.filter((r) => r.id !== id);
         toast(i18n.t("rw.deleted"));
     }
 
@@ -310,6 +386,10 @@
                     r.id === id ? { ...r, enabled: !r.enabled } : r,
                 ),
             });
+        else if (bucket === "thr")
+            throttleRules = throttleRules.map((r) =>
+                r.id === id ? { ...r, enabled: !r.enabled } : r,
+            );
     }
 </script>
 
@@ -376,8 +456,8 @@
                 <thead>
                     <tr>
                         <th style="width:46px"></th>
-                        <th style="width:128px">{i18n.t("common.type")}</th>
-                        <th>{i18n.t("common.name")}</th>
+                        <th style="width:138px">{i18n.t("common.type")}</th>
+                        <th style="width:200px">{i18n.t("common.name")}</th>
                         <th>{i18n.t("rw.rules")}</th>
                         <th style="width:84px">{i18n.t("common.actions")}</th>
                     </tr>
@@ -395,27 +475,55 @@
                                     <span class="track"></span>
                                 </label>
                             </td>
-                            <td><span class="badge">{kindLabel(row.kind)}</span></td>
-                            <td>{row.name}</td>
                             <td>
-                                <span class="map-flow">
-                                    <span class="from">{row.detail}</span>
+                                <span class="badge {row.kind}">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                                        {#if row.kind === "map-remote"}
+                                            <path d="M4 12h13M13 7l5 5-5 5" />
+                                        {:else if row.kind === "map-local"}
+                                            <path d="M4 5h16v14H4z" /><path d="M4 9h16" />
+                                        {:else if row.kind === "rewrite"}
+                                            <path d="M4 7h13M4 12h9M4 17h13" /><path d="m17 4 3 3-3 3" />
+                                        {:else if row.kind === "dns"}
+                                            <circle cx="12" cy="12" r="8" /><path d="M4 12h16M12 4c2.5 2.3 2.5 13.7 0 16M12 4c-2.5 2.3-2.5 13.7 0 16" />
+                                        {:else}
+                                            <path d="M4 13h4l2-6 4 12 2-6h4" />
+                                        {/if}
+                                    </svg>
+                                    {kindLabel(row.kind)}
                                 </span>
+                            </td>
+                            <td><span class="cell-main">{row.name}</span></td>
+                            <td>
+                                {#if row.from !== undefined}
+                                    <span class="map-flow">
+                                        <span class="from">{row.from}</span>
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                                            <path d="M4 12h13M13 7l5 5-5 5" />
+                                        </svg>
+                                        <span class="to">{row.to}</span>
+                                    </span>
+                                {:else}
+                                    <span class="mono" style="font-size:11.5px;color:var(--muted)">
+                                        {row.detail}
+                                    </span>
+                                {/if}
                             </td>
                             <td>
                                 <div class="row-actions">
                                     <button
                                         class="hbtn"
-                                        aria-label="Edit"
+                                        title={i18n.t("common.edit")}
                                         onclick={() => openRow(row)}
                                     >
                                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
-                                            <path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17z" />
+                                            <path d="M4 20h4L19 9l-4-4L4 16v4z" />
+                                            <path d="m13.5 6.5 4 4" />
                                         </svg>
                                     </button>
                                     <button
                                         class="hbtn"
-                                        aria-label="Delete"
+                                        title={i18n.t("common.delete")}
                                         onclick={() => removeRow(row)}
                                     >
                                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
@@ -457,7 +565,7 @@
             </div>
             <div class="modal-body">
                 <div class="type-grid">
-                    {#each ["map-remote", "map-local", "rewrite", "dns"] as k (k)}
+                    {#each ["map-remote", "map-local", "rewrite", "dns", "throttle"] as k (k)}
                         <button
                             type="button"
                             class="type-card"
@@ -468,12 +576,13 @@
                                 {#if k === "map-remote"}
                                     <path d="M4 12h13M13 7l5 5-5 5" />
                                 {:else if k === "map-local"}
-                                    <path d="M4 5h16v14H4zM4 9h16" />
+                                    <path d="M4 5h16v14H4z" /><path d="M4 9h16" />
                                 {:else if k === "rewrite"}
-                                    <path d="M4 7h13M4 12h9M4 17h13M17 4l3 3-3 3" />
+                                    <path d="M4 7h13M4 12h9M4 17h13" /><path d="m17 4 3 3-3 3" />
+                                {:else if k === "dns"}
+                                    <circle cx="12" cy="12" r="8" /><path d="M4 12h16M12 4c2.5 2.3 2.5 13.7 0 16M12 4c-2.5 2.3-2.5 13.7 0 16" />
                                 {:else}
-                                    <circle cx="12" cy="12" r="8" />
-                                    <path d="M4 12h16M12 4c2.5 2.3 2.5 13.7 0 16M12 4c-2.5 2.3-2.5 13.7 0 16" />
+                                    <path d="M4 13h4l2-6 4 12 2-6h4" />
                                 {/if}
                             </svg>
                             <span>{kindLabel(k as RuleKind)}</span>
@@ -528,7 +637,7 @@
                                     type="button"
                                     class="kdel"
                                     aria-label="Remove"
-                                    onclick={() => pairs = pairs.filter((_, j) => j !== i)}
+                                    onclick={() => (pairs = pairs.filter((_, j) => j !== i))}
                                 >
                                     ×
                                 </button>
@@ -552,12 +661,27 @@
                         <label for="rw-ip">IP</label>
                         <input id="rw-ip" type="text" bind:value={fIp} placeholder="127.0.0.1" />
                     </div>
+                {:else if editorKind === "throttle"}
+                    {#if isTauri()}
+                        <p class="throttle-soon">{i18n.t("rw.unsupportedHint")}</p>
+                    {:else}
+                        <div class="form-grid">
+                            <label for="rw-down">{i18n.t("rw.f.down")}</label>
+                            <input id="rw-down" type="number" bind:value={fDown} min="1" />
+                            <label for="rw-up">{i18n.t("rw.f.up")}</label>
+                            <input id="rw-up" type="number" bind:value={fUp} min="1" />
+                            <label for="rw-lat">{i18n.t("rw.f.latency")}</label>
+                            <input id="rw-lat" type="number" bind:value={fLatency} min="0" />
+                        </div>
+                    {/if}
                 {/if}
 
-                <label class="check-row">
-                    <input type="checkbox" bind:checked={fEnabled} />
-                    <span>{i18n.t("rw.f.enabled")}</span>
-                </label>
+                {#if editorKind !== "throttle" || !isTauri()}
+                    <label class="check-row">
+                        <input type="checkbox" bind:checked={fEnabled} />
+                        <span>{i18n.t("rw.f.enabled")}</span>
+                    </label>
+                {/if}
             </div>
             <div class="modal-foot">
                 {#if editId}

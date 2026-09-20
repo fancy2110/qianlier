@@ -9,7 +9,7 @@
 Qianlier（千里耳）是 **macOS 优先的 Tauri 2 流量检查工具**，三条数据面：
 
 1. **HTTP/HTTPS MITM 代理**（`crates/proxy`，核心）——本机代理抓包。
-2. **PCAP 实时抓包**——链路层/网络层观测。
+2. **Capture 数据包捕获**——链路层/网络层观测（libpcap）。
 3. **VPN 状态监控**——只读观测系统隧道（不主动捕获）。
 
 差异化方向（已在代码中成形）：
@@ -51,12 +51,12 @@ Qianlier（千里耳）是 **macOS 优先的 Tauri 2 流量检查工具**，三�
 历史任务池 `.trae/documents/feature-gap-analysis.md`（FG-01～FG-15）经代码核验，
 **大部分 P0/P1 已完成**：
 
-- ✅ FG-01 PCAP 启动链路（`PcapStartOptions`、snaplen、BPF）— 见 `service/pcap.rs`
+- ✅ FG-01 Capture 启动链路（`CaptureStartOptions`、snaplen、BPF）— 见 `service/capture.rs`
 - ✅ FG-02 VPN 假 Running — 已改为返回 unsupported（有测试）
 - ✅ FG-03/04/05 配置映射 + 策略 DTO + 运行时注入 — `service/proxy.rs` 注入 rewrite/breakpoint/map/throttle/no_cache
 - ✅ FG-07 dropped 遥测 — `dropped_traffic_telemetry`
 - ✅ FG-09 断点 — 引擎 `BreakpointHit` + IPC `breakpoint_respond` + `BreakpointDialog.svelte`
-- ✅ FG-10 PCAP 协议树 — `ProtocolLayer`/`PacketField`
+- ✅ FG-10 Capture 协议树 — `ProtocolLayer`/`PacketField`
 - ✅ FG-11 Notes 持久化 — `update_traffic_notes`
 - ✅ FG-12 可编辑重放 — `replay_request` + override DTO（有测试）
 - ✅ FG-08 系统代理安全生命周期 — `service/system_proxy/`
@@ -200,7 +200,7 @@ Qianlier（千里耳）是 **macOS 优先的 Tauri 2 流量检查工具**，三�
 #### D3. 应用内快捷键层（FG-14 收尾）— ✅ 已完成
 - **结果**：File/Capture/View 原生菜单此前只有静态 `.text()`（无 accelerator、
   不响应）。现补齐 accelerator 并转发前端：⌘F 搜索、⌘K 清搜索、⌘L 清会话、⌘S 导
-  HAR、⌘T 切树/列表、⌘R 重放、⌘Enter/⌘. 启停、⌘1/⌘2 切 Proxy/PCAP；前端键盘桥
+  HAR、⌘T 切树/列表、⌘R 重放、⌘Enter/⌘. 启停、⌘1/⌘2 切 Proxy/Capture；前端键盘桥
   同步支持同一组按键。
 
 ### 批次 E：长时运行内存治理（P0，目标稳态 ≤ 512MB / 硬顶 1GB）— 核心已完成
@@ -249,7 +249,7 @@ D2 (证书引导, 与 C1 强相关)        │
 - **脚本/插件扩展系统**（类 mitmproxy Python、Whistle 规则语言）：先用内置规则能力覆盖。
 - **Postman/OpenAPI 导出、流量宏、PAC、统计仪表盘**：属新产品形态，先评审。
 - **独立 Cookies Tab、复杂多列排序、Method/Size 范围过滤**：与精简 Session/Detail 交互方向冲突。
-- **VPN 主动捕获**：VPN 模式定位为只读系统隧道监控；`utun + pcap` 是未定技术路线。
+- **VPN 主动捕获**：VPN 模式定位为只读系统隧道监控；`utun + libpcap` 是未定技术路线。
 - **GraphQL Schema 内省**：需授权/认证头/明确场景，非基础代理缺陷。
 
 > 规则：禁止「因为引擎里有模块就接出来」。每个能力产品化前，先写用户行为与验收契约。

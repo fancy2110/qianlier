@@ -5,11 +5,12 @@ export type AppCommand =
   | "focus-search"
   | "clear-search"
   | "replay-selected"
+  | "focus-notes"
   | "clear-sessions"
   | "export-har"
   | "toggle-tree"
   | "mode-proxy"
-  | "mode-pcap"
+  | "mode-capture"
   | "tray-action-start"
   | "tray-action-stop"
   | "escape";
@@ -70,9 +71,12 @@ export async function startAppCommandBridge(): Promise<() => void> {
     } else if (commandModifier && key === "t") {
       event.preventDefault();
       dispatchAppCommand("toggle-tree", event.target);
+    } else if (commandModifier && key === "n") {
+      event.preventDefault();
+      dispatchAppCommand("focus-notes", event.target);
     } else if (commandModifier && ["1", "2"].includes(key)) {
       event.preventDefault();
-      dispatchAppCommand(key === "1" ? "mode-proxy" : "mode-pcap");
+      dispatchAppCommand(key === "1" ? "mode-proxy" : "mode-capture");
     } else if (event.key === "Escape") {
       dispatchAppCommand("escape", event.target);
     }

@@ -1,287 +1,246 @@
 <script lang="ts">
+    import { detailStore } from "$lib/stores/detailStore.svelte";
+    import { i18n } from "$lib/i18n/index.svelte";
+    import { copyText } from "$lib/services/clipboard";
+    import { saveTextFile } from "$lib/services/saveFile";
+    import { toast } from "$lib/stores/toast.svelte";
+    import { renderCode } from "$lib/utils/codeHighlight";
     import type { WsFramePayload } from "$lib/types/traffic";
 
-    let {
-        ws_frame,
-        ws_frames,
-    }: { ws_frame: WsFramePayload; ws_frames?: WsFramePayload[] } =
-        $props();
-
-    // Connection-level frame stream when present; otherwise single frame.
-    let frames = $derived(
-        ws_frames && ws_frames.length > 0 ? ws_frames : [ws_frame],
-    );
+    type Filter = "all" | "down" | "sent";
+    let filter = $state<Filter>("all");
     let selectedSeq = $state<number | null>(null);
-    let active = $derived(
-        frames.find((f) => f.sequence === selectedSeq) ??
-            frames[frames.length - 1] ??
-            ws_frame,
+
+    const record = $derived(detailStore.record);
+    const frames = $derived<WsFramePayload[]>(
+        record?.ws_frames?.length
+            ? record.ws_frames
+            : record?.ws_frame
+              ? [record.ws_frame]
+              : [],
     );
 
-    function selectFrame(frame: WsFramePayload) {
+    interface Row extends WsFramePayload {
+        summary: string;
+    }
+    const frameLen = (f: WsFramePayload): number =>
+        f.declared_len ?? f.payload_bytes.length;
+    const rows = $derived.by<Row[]>(() =>
+        frames
+            .filter((f) =>
+                filter === "all"
+                    ? true
+                    : filter === "sent"
+                      ? f.from_client
+                      : !f.from_client,
+            )
+            .map((f) => ({
+                ...f,
+                summary:
+                    f.opcode === 2
+                        ? i18n.t("wb.wsBinary", { n: frameLen(f) })
+                        : f.payload_preview,
+            })),
+    );
+
+    // The drawer hides when the picked frame is filtered out (prototype
+    // renderDetail: sf = null unless it matches the active chip).
+    const active = $derived(
+        rows.find((f) => f.sequence === selectedSeq)
+            ? (frames.find((f) => f.sequence === selectedSeq) ?? null)
+            : null,
+    );
+
+    function select(frame: WsFramePayload) {
         selectedSeq = frame.sequence;
     }
 
-    let direction = $derived(active.from_client ? "→ sent" : "← received");
-    let directionClass = $derived(
-        active.from_client ? "dir-sent" : "dir-recv",
-    );
+    // Deterministic binary entropy mirrors the design fixture projection.
+    function binaryBytes(frame: WsFramePayload): number[] {
+        return frame.payload_bytes;
+    }
 
-    /**
-     * Build hex dump rows from payload bytes.
-     * Each row: offset (8 hex digits), 16 hex bytes, 16 ASCII chars.
-     */
-    let hexRows = $derived(() => {
-        const bytes = active.payload_bytes;
-        if (!bytes || bytes.length === 0) return [];
-        const rows: { offset: string; hex: string; ascii: string }[] = [];
-        const max = Math.min(bytes.length, 512);
-        for (let i = 0; i < max; i += 16) {
+    interface HexRow {
+        offset: string;
+        hex: string;
+        ascii: string;
+    }
+    function hexDump(frame: WsFramePayload): HexRow[] {
+        const bytes = binaryBytes(frame);
+        const out: HexRow[] = [];
+        for (let i = 0; i < bytes.length; i += 16) {
             const chunk = bytes.slice(i, i + 16);
-            const offset = i.toString(16).padStart(8, "0");
-            const hex = chunk
-                .map((b) => b.toString(16).padStart(2, "0"))
-                .join(" ");
-            const ascii = chunk
-                .map((b) =>
-                    b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ".",
-                )
-                .join("");
-            rows.push({ offset, hex, ascii });
+            out.push({
+                offset: String(i).padStart(4, "0"),
+                hex: chunk
+                    .map((b) => b.toString(16).padStart(2, "0"))
+                    .join(" "),
+                ascii: chunk
+                    .map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : "."))
+                    .join(""),
+            });
         }
-        return rows;
+        return out;
+    }
+
+    const isBinary = $derived(active?.opcode === 2);
+    const bodyHtml = $derived.by(() => {
+        if (!active) return "";
+        if (isBinary) {
+            return hexDump(active)
+                .map(
+                    (r) =>
+                        `<span class="hex-off">${r.offset}</span>  <span class="hex-bytes">${r.hex}</span>  <span class="hex-ascii">${r.ascii}</span>`,
+                )
+                .join("\n");
+        }
+        const text = active.payload_preview;
+        const looksJson = /^\s*[{[]/.test(text);
+        return looksJson ? renderCode(text, "json") : renderCode(text, "text");
     });
 
-    function opcodeColor(opcode: number): string {
-        switch (opcode) {
-            case 1:
-                return "var(--green)";
-            case 2:
-                return "var(--blue)";
-            case 8:
-                return "var(--amber)";
-            case 9:
-                return "var(--violet)";
-            case 10:
-                return "var(--cyan)";
-            default:
-                return "var(--text-muted)";
+    const drawerTitle = $derived(
+        active
+            ? `${active.from_client ? "↑" : "↓"} ${active.opcode_label} · #${active.sequence}`
+            : "",
+    );
+    const drawerFormat = $derived(isBinary ? i18n.t("wb.wsBinaryFmt") : "UTF-8");
+
+    async function copyFrame() {
+        if (!active) return;
+        try {
+            await copyText(
+                isBinary
+                    ? hexDump(active)
+                          .map((r) => `${r.offset}  ${r.hex}  ${r.ascii}`)
+                          .join("\n")
+                    : active.payload_preview,
+            );
+            toast(i18n.t("wb.copyBodyDone"));
+        } catch (error) {
+            toast(String(error));
+        }
+    }
+
+    async function saveFrame() {
+        if (!active) return;
+        try {
+            await saveTextFile(
+                `ws-frame-${active.sequence}.txt`,
+                isBinary
+                    ? hexDump(active)
+                          .map((r) => `${r.offset}  ${r.hex}  ${r.ascii}`)
+                          .join("\n")
+                    : active.payload_preview,
+            );
+            toast(i18n.t("cv.savedFile"));
+        } catch (error) {
+            toast(String(error));
         }
     }
 </script>
 
-<div class="ws-tab">
-    {#if frames.length > 1}
-        <!-- Connection-level frame timeline -->
-        <section class="card">
-            <h3 class="card-title">
-                Frames
-                <span class="text-dim">({frames.length} on this connection)</span>
-            </h3>
-            <div class="ws-frame-list">
-                {#each frames as frame (frame.sequence)}
-                    <button
-                        class="ws-frame-row {frame.from_client
-                            ? "dir-sent"
-                            : "dir-recv"}"
-                        class:active={frame.sequence === active.sequence}
-                        onclick={() => selectFrame(frame)}
+<div class="ws-wrap">
+    <div class="ws-toolbar">
+        <div class="chips">
+            <button type="button" class="chip" class:active={filter === "all"} onclick={() => (filter = "all")}>
+                {i18n.t("wb.framesAll")}
+            </button>
+            <button type="button" class="chip" class:active={filter === "down"} onclick={() => (filter = "down")}>
+                {i18n.t("wb.framesRecv")}
+            </button>
+            <button type="button" class="chip" class:active={filter === "sent"} onclick={() => (filter = "sent")}>
+                {i18n.t("wb.framesSent")}
+            </button>
+        </div>
+    </div>
+
+    <div class="ws-list">
+        <table class="ws-table">
+            <thead>
+                <tr>
+                    <th style="width:56px">{i18n.t("wb.col.dir")}</th>
+                    <th style="width:78px">{i18n.t("wb.col.type")}</th>
+                    <th style="width:88px">{i18n.t("wb.col.time")}</th>
+                    <th style="width:72px">{i18n.t("wb.col.len")}</th>
+                    <th>{i18n.t("wb.col.payload")}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {#each rows as frame (frame.sequence)}
+                    <tr
+                        class:selected={frame.sequence === selectedSeq}
+                        onclick={() => select(frame)}
                     >
-                        <span class="ws-frame-seq">#{frame.sequence}</span>
-                        <span
-                            class="ws-frame-op"
-                            style="color:{opcodeColor(frame.opcode)}"
-                            >{frame.opcode_label}</span
-                        >
-                        <span class="ws-frame-dir">
-                            {frame.from_client ? "→" : "←"}
-                        </span>
-                        <span class="ws-frame-size">
-                            {frame.payload_bytes.length} B
-                        </span>
+                        <td class="dir-arrow {frame.from_client ? "dir-up" : "dir-down"}">
+                            {frame.from_client ? "↑ OUT" : "↓ IN"}
+                        </td>
+                        <td>{frame.opcode_label}</td>
+                        <td>{frame.time ?? "—"}</td>
+                        <td>{frameLen(frame)} B</td>
+                        <td>
+                            <span class="ws-cell">
+                                <span class="ptext" title={frame.summary}>{frame.summary}</span>
+                                <button
+                                    type="button"
+                                    class="copy-mini hbtn"
+                                    title={i18n.t("cv.copy")}
+                                    aria-label={i18n.t("cv.copy")}
+                                    onclick={(e) => {
+                                        e.stopPropagation();
+                                        select(frame);
+                                        copyFrame();
+                                    }}
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                                        <rect x="9" y="9" width="11" height="11" rx="2" />
+                                        <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+                                    </svg>
+                                </button>
+                            </span>
+                        </td>
+                    </tr>
+                {/each}
+            </tbody>
+        </table>
+    </div>
+
+    <div class="ws-drawer">
+        {#if active}
+            <div class="ws-drawer-head">
+                <span class="fd-title">{drawerTitle}</span>
+                <span class="fd-sub">
+                    <span>{active.time ?? "—"}</span><span class="dot"></span>
+                    <span>{frameLen(active)} B</span><span class="dot"></span>
+                    <span>{drawerFormat}</span>
+                </span>
+                <span class="file-acts">
+                    <button type="button" class="text-btn" onclick={copyFrame}>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                            <rect x="9" y="9" width="11" height="11" rx="2" />
+                            <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+                        </svg>
+                        {i18n.t("cv.copyAll")}
                     </button>
-                {/each}
+                    <button type="button" class="text-btn" onclick={saveFrame}>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                            <path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+                        </svg>
+                        {i18n.t("cv.saveAs")}
+                    </button>
+                </span>
             </div>
-        </section>
-    {/if}
-
-    <!-- Frame info card -->
-    <section class="card">
-        <h3 class="card-title">Frame #{active.sequence}</h3>
-        <div class="kv-row">
-            <span class="kv-key">Opcode</span>
-            <span class="kv-val" style="color:{opcodeColor(active.opcode)}"
-                >{active.opcode_label} (0x{active.opcode
-                    .toString(16)
-                    .padStart(2, "0")})</span
-            >
-        </div>
-        <div class="kv-row">
-            <span class="kv-key">Direction</span>
-            <span class="kv-val {directionClass}">{direction}</span>
-        </div>
-        <div class="kv-row">
-            <span class="kv-key">FIN</span>
-            <span class="kv-val"
-                >{active.is_final ? "✓ Final" : "✗ Fragment"}</span
-            >
-        </div>
-        <div class="kv-row">
-            <span class="kv-key">Masked</span>
-            <span class="kv-val">{active.is_masked ? "✓ Yes" : "✗ No"}</span>
-        </div>
-    </section>
-
-    <!-- Payload preview -->
-    <section class="card">
-        <h3 class="card-title">
-            Payload
-            <span class="text-dim">({active.payload_bytes.length} bytes)</span>
-        </h3>
-        {#if hexRows().length > 0}
-            <div class="hex-dump">
-                {#each hexRows() as row}
-                    <div class="hex-line">
-                        <span class="hex-offset">{row.offset}</span>
-                        <code class="hex-bytes">{row.hex}</code>
-                        <span class="hex-ascii">{row.ascii}</span>
-                    </div>
-                {/each}
-                {#if active.payload_bytes.length > 512}
-                    <div class="hex-truncated">
-                        … truncated (showing first 512 of {active
-                            .payload_bytes.length} bytes)
-                    </div>
+            <div class="ws-frame-body">
+                {#if isBinary}
+                    <pre class="code fill-code code-src ws-frame-code hex-dump">{@html bodyHtml}</pre>
+                {:else}
+                    <pre class="code fill-code code-src ws-frame-code">{@html bodyHtml}</pre>
                 {/if}
             </div>
         {:else}
-            <div class="empty text-sm">No payload data</div>
+            <div class="ws-frame-body">
+                <div class="ws-empty">{i18n.t("wb.wsPickHint")}</div>
+            </div>
         {/if}
-    </section>
-
-    <!-- Text preview for text frames -->
-    {#if active.opcode === 1}
-        <section class="card">
-            <h3 class="card-title">Text Preview</h3>
-            <pre class="body-content"><code>{active.payload_preview}</code
-                ></pre>
-        </section>
-    {/if}
+    </div>
 </div>
-
-<style>
-    .ws-tab {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-    }
-
-    .dir-sent {
-        color: var(--blue);
-    }
-    .dir-recv {
-        color: var(--green);
-    }
-
-    .text-dim {
-        color: var(--text-dim);
-        font-weight: 400;
-        text-transform: none;
-    }
-    .text-sm {
-        font-size: 11px;
-    }
-
-    .ws-frame-list {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        max-height: 260px;
-        overflow: auto;
-    }
-    .ws-frame-row {
-        display: grid;
-        grid-template-columns: 56px minmax(0, 1fr) 24px 64px;
-        align-items: center;
-        gap: 8px;
-        padding: 4px 8px;
-        border: 1px solid transparent;
-        border-radius: var(--radius-sm);
-        background: var(--panel-soft);
-        font-family: var(--mono);
-        font-size: 11px;
-        text-align: left;
-        cursor: pointer;
-    }
-    .ws-frame-row:hover {
-        border-color: var(--border);
-    }
-    .ws-frame-row.active {
-        border-color: var(--blue);
-        background: var(--panel-raised);
-    }
-    .ws-frame-seq {
-        color: var(--text-dim);
-    }
-    .ws-frame-dir {
-        text-align: center;
-        font-weight: 700;
-    }
-    .ws-frame-size {
-        text-align: right;
-        color: var(--text-dim);
-    }
-
-    .hex-dump {
-        background: var(--panel-soft);
-        border-radius: var(--radius-sm);
-        padding: 10px;
-        max-height: 400px;
-        overflow: auto;
-        font-family: var(--mono);
-        font-size: 11px;
-        line-height: 1.5;
-    }
-    .hex-line {
-        display: grid;
-        grid-template-columns: 68px minmax(0, 1fr) 110px;
-        gap: 10px;
-        padding: 1px 0;
-    }
-    .hex-offset {
-        color: var(--text-dim);
-        text-align: right;
-    }
-    .hex-bytes {
-        color: var(--text);
-        font-family: var(--mono);
-    }
-    .hex-ascii {
-        color: var(--green);
-    }
-    .hex-truncated {
-        color: var(--text-dim);
-        font-size: 10px;
-        margin-top: 6px;
-        font-style: italic;
-    }
-
-    .body-content {
-        background: var(--panel-soft);
-        border-radius: var(--radius-sm);
-        padding: 10px;
-        max-height: 400px;
-        overflow: auto;
-        font-family: var(--mono);
-        font-size: 11px;
-        line-height: 1.5;
-        white-space: pre-wrap;
-        word-break: break-all;
-        color: var(--text);
-        margin: 0;
-    }
-    .body-content code {
-        font-family: inherit;
-        white-space: inherit;
-    }
-</style>

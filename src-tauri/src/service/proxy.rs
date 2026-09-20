@@ -127,6 +127,7 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
                     phase: match rule.phase {
                         BreakpointPhase::Request => proxy::breakpoint::BreakpointPhase::Request,
                         BreakpointPhase::Response => proxy::breakpoint::BreakpointPhase::Response,
+                        BreakpointPhase::Both => proxy::breakpoint::BreakpointPhase::Both,
                     },
                     enabled: settings.breakpoints_enabled && rule.enabled,
                 })
@@ -209,12 +210,14 @@ pub(crate) struct ProxyService {
     running: bool,
     traffic_tx: broadcast::Sender<TrafficRecord>,
     breakpoint_tx: broadcast::Sender<proxy::breakpoint::BreakpointHit>,
+    notice_tx: broadcast::Sender<proxy::ProxyNotice>,
 }
 
 impl ProxyService {
     pub fn new(
         config: ProxyLaunchConfig,
         breakpoint_tx: broadcast::Sender<proxy::breakpoint::BreakpointHit>,
+        notice_tx: broadcast::Sender<proxy::ProxyNotice>,
     ) -> Self {
         let (traffic_tx, _) = broadcast::channel(1024);
         Self {
@@ -228,6 +231,7 @@ impl ProxyService {
             running: false,
             traffic_tx,
             breakpoint_tx,
+            notice_tx,
         }
     }
 
@@ -276,6 +280,7 @@ impl NetAgent for ProxyService {
         let policy = self.policy.clone();
         let traffic_tx = self.traffic_tx.clone();
         let breakpoint_tx = self.breakpoint_tx.clone();
+        let notice_tx = self.notice_tx.clone();
         let proxy_rt_ref = self.proxy_runtime.clone();
         let (startup_tx, startup_rx) = mpsc::sync_channel(1);
         let (relay_stop_tx, mut relay_stop_rx) = oneshot::channel();
@@ -323,8 +328,8 @@ impl NetAgent for ProxyService {
                         }
                     };
 
-                    let receiver = match proxy_rt.run().await {
-                        Ok(rx) => rx,
+                    let (receiver, mut notice_rx) = match proxy_rt.run().await {
+                        Ok(channels) => channels,
                         Err(e) => {
                             let msg = format!("Failed to start proxy server: {}", e);
                             error!("{}", msg);
@@ -381,6 +386,22 @@ impl NetAgent for ProxyService {
                                 let record = Self::convert_record(proxy_record);
                                 if let Err(err) = traffic_tx.send(record) {
                                     debug!("Proxy traffic relay has no receivers: {}", err);
+                                }
+                            }
+                            notice = notice_rx.recv() => {
+                                match notice {
+                                    Some(proxy_notice) => {
+                                        debug!(
+                                            target: "qianlier_proxy",
+                                            "proxy.notice.emit"
+                                        );
+                                        if notice_tx.send(proxy_notice).is_err() {
+                                            debug!("Proxy notice relay has no subscribers");
+                                        }
+                                    }
+                                    // The mpsc notice channel closed when the server
+                                    // shut down; stop the relay instead of busy-looping.
+                                    None => break,
                                 }
                             }
                             hit = breakpoint_rx.recv() => {
@@ -526,8 +547,9 @@ impl NetAgent for ProxyService {
 pub(crate) fn factory_proxy(
     config: ProxyLaunchConfig,
     breakpoint_tx: broadcast::Sender<proxy::breakpoint::BreakpointHit>,
+    notice_tx: broadcast::Sender<proxy::ProxyNotice>,
 ) -> Box<dyn NetAgent> {
-    Box::new(ProxyService::new(config, breakpoint_tx))
+    Box::new(ProxyService::new(config, breakpoint_tx, notice_tx))
 }
 
 #[cfg(test)]
@@ -555,7 +577,8 @@ mod tests {
         settings.storage_enabled = false;
         let config = ProxyLaunchConfig::try_from(&settings).expect("valid launch config");
         let (breakpoint_tx, _) = broadcast::channel(4);
-        let mut service = ProxyService::new(config, breakpoint_tx);
+        let (notice_tx, _) = broadcast::channel(4);
+        let mut service = ProxyService::new(config, breakpoint_tx, notice_tx);
 
         service.start().expect("proxy should start");
         assert!(service.running);

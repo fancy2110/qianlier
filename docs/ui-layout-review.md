@@ -6,7 +6,7 @@ This review covers the current Svelte application shell and all primary workspac
 
 - Window chrome: `TitleBar`, `Toolbar`, `StatusBar`
 - Proxy: session sidebar, filters, session rows, request header, content tabs
-- PCAP: capture toolbar, packet table, detail and hex panes
+- Capture: capture toolbar, packet table, detail and hex panes
 - VPN: metric summary, tunnel cards, connections and DNS lists
 - Settings: dialog, navigation, forms and rule lists
 - Window constraints and narrow-window behavior
@@ -18,15 +18,15 @@ The reference is the current implementation plus `design-preview.html`. The goal
 ### P0: Layout can enter invalid states
 
 1. The Tauri window allows `480 x 320`, but the Proxy workspace always keeps a sidebar of at least `280px`, a splitter and the detail pane. At the configured minimum width, tabs, request actions and detail content cannot remain usable.
-2. The CSS breakpoint at `920px` only stacks overview and PCAP content. It does not define a narrow layout for the Proxy sidebar, request header, settings dialog, tabs or toolbar.
+2. The CSS breakpoint at `920px` only stacks overview and Capture content. It does not define a narrow layout for the Proxy sidebar, request header, settings dialog, tabs or toolbar.
 3. The Proxy drag logic clamps the sidebar to `200px`, while the inline style clamps it back to `280px`. The visible result and pointer behavior disagree.
 4. Several shell rows have no explicit stable height. The title bar is `38px`, but the toolbar and status bar derive height from their children. This makes the app frame differ from both `design-preview.html` and the documented `38/46/flexible/28` shell grid.
-5. The PCAP workspace does not grow to fill the main panel. In the empty state at `1280 x 720`, it occupies only `274px`: the table receives `54px`, the fixed detail pane receives `220px`, and the rest of the main area is unused.
+5. The Capture workspace does not grow to fill the main panel. In the empty state at `1280 x 720`, it occupies only `274px`: the table receives `54px`, the fixed detail pane receives `220px`, and the rest of the main area is unused.
 
 ### P1: Density is locally reasonable but globally inconsistent
 
 1. Controls use at least seven nearby heights: `20, 22, 24, 26, 28, 30, 32, 36px`. Most do not represent a meaningful semantic difference.
-2. Horizontal padding alternates among `6, 8, 10, 12, 14px`; section rhythm is therefore inconsistent between Proxy, PCAP, VPN and Settings.
+2. Horizontal padding alternates among `6, 8, 10, 12, 14px`; section rhythm is therefore inconsistent between Proxy, Capture, VPN and Settings.
 3. The UI mixes global CSS, component CSS, Tailwind utilities and inline style. Repeated dimensions cannot be changed or verified centrally.
 4. `12px` uppercase labels with heavy weight and `0.08em` tracking are visually louder than the `12px` body text, even though they should be secondary hierarchy.
 
@@ -51,7 +51,7 @@ Measurements were taken from the running Vite application with the current mock 
 | `480 x 640` | Proxy detail | `185px` wide | URL and overview values wrap one character per line |
 | `480 x 640` | Workspace | `480px` visible / `588px` required | Internal horizontal overflow and clipped detail content |
 | `480 x 640` | Toolbar | `480px` visible / `488px` required | Primary shell controls exceed the supported window width |
-| `1280 x 720` | PCAP workspace | `274px` high | Does not fill the available main area |
+| `1280 x 720` | Capture workspace | `274px` high | Does not fill the available main area |
 
 ## 3. Target layout system
 
@@ -87,7 +87,7 @@ Rules:
 | Icon button | `28 x 28px` | icon 14px; consistent hit area |
 | Detail tab | `32px` | reduce current 36px vertical cost |
 | Session row | `52px` list / `44px` tree | stable, content-independent height |
-| Table row | `28px` | PCAP and key/value tables |
+| Table row | `28px` | Capture and key/value tables |
 | Splitter hit area | `8px` | visual rule may remain 1px or 2px |
 
 Avoid `22px` interactive buttons. They are difficult to target and visually collide with 20px status pills. A compact button should still be 24px high.
@@ -175,7 +175,7 @@ Section labels should use normal letter spacing. Uppercase is acceptable for ver
 - Avoid cards around every subsection. Overview can use unframed two-column sections separated by borders; reserve cards for independently actionable blocks.
 - Replace viewport-derived table heights such as `calc(100vh - 220px)` with parent `min-height: 0` and container scrolling.
 
-### 4.3 PCAP workspace
+### 4.3 Capture workspace
 
 - Make `.pcap-workspace` fill the remaining panel height with `flex: 1; min-height: 0`; the packet table receives remaining space before any split refinements.
 - The capture toolbar must wrap or adapt; today device selector, BPF field, count and button compete in one row.
@@ -213,7 +213,7 @@ The current app declares a `480px` minimum window, so responsive behavior must b
 | Width | Contract |
 |---:|---|
 | `>= 1200px` | Full two-pane Proxy, all request tabs, one-row toolbars |
-| `900-1199px` | Two-pane Proxy with 280px sidebar, adaptive PCAP/VPN grids |
+| `900-1199px` | Two-pane Proxy with 280px sidebar, adaptive Capture/VPN grids |
 | `720-899px` | Two-pane Proxy with 240px sidebar, secondary toolbar data collapses |
 | `480-719px` | Single-pane Proxy drill-in, compact toolbar, Settings single navigation control |
 
@@ -316,11 +316,11 @@ Alternative: if a single-pane layout is not desired, raise Tauri `minWidth` to a
 - Each tab has exactly one intended scroll container.
 - JSON, binary fallback, long headers and empty bodies do not overflow the content width.
 
-### UI-07: Make PCAP splits and columns adaptive - P1
+### UI-07: Make Capture splits and columns adaptive - P1
 
 **Changes**
 
-- Make the PCAP workspace fill its parent and assign remaining height to the packet table.
+- Make the Capture workspace fill its parent and assign remaining height to the packet table.
 - Add adaptive toolbar tracks and explicit table columns.
 - Make vertical and horizontal detail splits resizable.
 - Add compact and stacked layouts at documented widths.
@@ -363,7 +363,7 @@ Alternative: if a single-pane layout is not desired, raise Tauri `minWidth` to a
 **Changes**
 
 - Add deterministic mocked traffic fixtures for UI preview/testing.
-- Capture dark/light snapshots for Proxy list/tree/detail, PCAP, VPN and Settings.
+- Capture dark/light snapshots for Proxy list/tree/detail, Capture, VPN and Settings.
 - Add DOM assertions for shell heights, overflow and panel bounds.
 
 **Verify**

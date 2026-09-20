@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildTree,
   filterRecords,
+  nestReplayThreads,
   patternMatches,
 } from "./trafficStore";
 import type { TrafficFilter, TrafficRecord } from "$lib/types/traffic";
@@ -138,6 +139,60 @@ describe("filterRecords", () => {
   });
 });
 
+describe("nestReplayThreads", () => {
+  function flatReplay(id: string, originId: string, ms?: number): TrafficRecord {
+    return makeRecord({
+      id,
+      replay: { originId, seq: 0, deltaMs: 0 },
+      durationMs: ms,
+    });
+  }
+
+  it("nests flat backend replay rows under their origin, oldest first", () => {
+    const origin = makeRecord({ id: "origin", durationMs: 100 });
+    const newer = flatReplay("kid-2", "origin", 140);
+    const older = flatReplay("kid-1", "origin", 120);
+    // Flat rows arrive newest-first, like get_traffic_records.
+    const result = nestReplayThreads([newer, older, origin]);
+    // Children stay at top level (hidden from lists by filterRecords, but
+    // resolvable by detail lookup) as well as inside the origin thread.
+    expect(result.map((r) => r.id)).toEqual(["kid-2", "kid-1", "origin"]);
+    const parent = result.find((r) => r.id === "origin")!;
+    expect(parent.replies?.map((r) => r.id)).toEqual(["kid-1", "kid-2"]);
+    expect(parent.replies?.map((r) => r.replay?.seq)).toEqual([1, 2]);
+    expect(parent.replies?.map((r) => r.replay?.deltaMs)).toEqual([20, 40]);
+  });
+
+  it("is idempotent across repeated calls (reload / live events)", () => {
+    const origin = makeRecord({ id: "origin" });
+    const kid = flatReplay("kid-1", "origin");
+    const once = nestReplayThreads([kid, origin]);
+    const twice = nestReplayThreads(once);
+    const parent = twice.find((r) => r.id === "origin")!;
+    expect(parent.replies?.map((r) => r.id)).toEqual(["kid-1"]);
+  });
+
+  it("keeps orphaned replay rows visible when the origin aged out", () => {
+    const kid = flatReplay("kid-orphan", "gone-origin");
+    const result = nestReplayThreads([kid]);
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe("kid-orphan");
+    expect(result[0].replay).toBeUndefined();
+  });
+
+  it("leaves the pre-nested design corpus untouched", () => {
+    const kid = makeRecord({
+      id: "seed-kid",
+      replay: { originId: "origin", seq: 1, deltaMs: 5 },
+    });
+    const origin = { ...makeRecord({ id: "origin" }), replies: [kid] };
+    const result = nestReplayThreads([origin, kid]);
+    expect(result.find((r) => r.id === "origin")?.replies?.map((r) => r.id)).toEqual([
+      "seed-kid",
+    ]);
+  });
+});
+
 describe("buildTree", () => {
   it("groups records by host", () => {
     const records = [
@@ -151,7 +206,7 @@ describe("buildTree", () => {
     expect(aGroup?.records.map((r) => r.id).sort()).toEqual(["a", "c"]);
   });
 
-  it("groups GraphQL operations separately under their host", () => {
+  it("keeps GraphQL operations as rows while also grouping them under their host", () => {
     const records = [
       makeRecord({ id: "g1", host: "api.test", graphqlOperation: "Query: me" }),
       makeRecord({ id: "g2", host: "api.test", graphqlOperation: "Query: me" }),
@@ -160,7 +215,8 @@ describe("buildTree", () => {
     const tree = buildTree(records);
     expect(tree).toHaveLength(1);
     const group = tree[0];
-    expect(group.records.map((r) => r.id)).toEqual(["p1"]);
+    // GraphQL records must still render as rows in the tree.
+    expect(group.records.map((r) => r.id).sort()).toEqual(["g1", "g2", "p1"]);
     expect(group.opGroups).toHaveLength(1);
     expect(group.opGroups[0].name).toBe("Query: me");
     expect(group.opGroups[0].records.map((r) => r.id).sort()).toEqual(["g1", "g2"]);

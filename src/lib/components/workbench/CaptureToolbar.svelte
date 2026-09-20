@@ -4,36 +4,20 @@
     import { i18n } from "$lib/i18n/index.svelte";
     import { toast } from "$lib/stores/toast.svelte";
     import { invoke } from "@tauri-apps/api/core";
-    import { onDestroy, onMount } from "svelte";
-    import type { SystemProxyStatus } from "$lib/types/settings";
+    import { onDestroy } from "svelte";
     import { settingsStore } from "$lib/stores/settingsStore";
-
-    let { ondevices }: { ondevices: () => void } = $props();
+    import { systemProxy } from "$lib/stores/systemProxy.svelte";
+    import DevicePicker from "./DevicePicker.svelte";
+    import ScopePicker from "./ScopePicker.svelte";
 
     let isRunning = $state(serviceStore.getState().isRunning);
     let status = $state(serviceStore.getState().status);
     let harBusy = $state(false);
     let fileInput = $state<HTMLInputElement | null>(null);
-    let sysProxyOn = $state(false);
-    let sysProxyBusy = $state(false);
-    let proxyService = $state("Wi-Fi");
 
     const unsubService = serviceStore.subscribe((s) => {
         isRunning = s.isRunning;
         status = s.status;
-    });
-
-    onMount(async () => {
-        try {
-            const sp = await invoke<SystemProxyStatus>(
-                "get_system_proxy_status",
-            );
-            sysProxyOn = !!sp.managed;
-            if (sp.managed?.service) proxyService = sp.managed.service;
-            else if (sp.services.length > 0) proxyService = sp.services[0];
-        } catch {
-            /* system proxy unavailable on this platform */
-        }
     });
 
     onDestroy(() => {
@@ -91,26 +75,24 @@
     }
 
     async function toggleSystemProxy() {
-        if (sysProxyBusy) return;
-        const next = !sysProxyOn;
-        sysProxyBusy = true;
+        const next = !systemProxy.managed;
         try {
-            if (next) {
-                await invoke("enable_system_proxy", {
-                    service: proxyService,
-                });
-                toast(i18n.t("sysproxy.toastOn"));
-            } else {
-                await invoke("disable_system_proxy");
-                toast(i18n.t("sysproxy.toastOff"));
-            }
-            sysProxyOn = next;
+            await systemProxy.setManaged(next);
+            toast(
+                next
+                    ? i18n.t("sysproxy.toastOn", { endpoint: systemProxy.endpoint })
+                    : i18n.t("sysproxy.toastOff"),
+            );
         } catch (e) {
             toast(String(e));
-        } finally {
-            sysProxyBusy = false;
         }
     }
+
+    const sysProxyTitle = $derived(
+        systemProxy.managed
+            ? i18n.t("sysproxy.on", { endpoint: systemProxy.endpoint })
+            : i18n.t("sysproxy.off"),
+    );
 
     const capLabel = $derived(
         isRunning ? i18n.t("cap.stop") : i18n.t("cap.start"),
@@ -126,6 +108,8 @@
         <span>{isRunning ? i18n.t("status.running") : i18n.t("status.idle")}</span>
         <code>{endpoint}</code>
     </span>
+    <DevicePicker />
+    <ScopePicker />
 
     <div class="toolbar-right">
         <button
@@ -152,24 +136,19 @@
             </svg>
             <span class="lbl">HAR</span>
         </button>
-        <button class="tbtn" onclick={ondevices} title={i18n.t("nav.devices")}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
-                <rect x="7" y="2.5" width="10" height="19" rx="2.2" />
-                <path d="M11 18.5h2" />
-            </svg>
-            <span class="lbl">{i18n.t("nav.devices")}</span>
-        </button>
-
         <span class="tb-sep" aria-hidden="true"></span>
 
-        <label class="sysmini" title={i18n.t("sysproxy.label")}>
-            <input
-                type="checkbox"
-                checked={sysProxyOn}
-                disabled={sysProxyBusy}
-                onchange={toggleSystemProxy}
-            />
-            <span class="switch" aria-hidden="true"><span class="track"></span></span>
+        <label class="sysmini" title={sysProxyTitle}>
+            <span class="switch">
+                <input
+                    type="checkbox"
+                    checked={systemProxy.managed}
+                    disabled={systemProxy.busy}
+                    onchange={toggleSystemProxy}
+                    aria-label={i18n.t("sysproxy.label")}
+                />
+                <span class="track"></span>
+            </span>
             <span class="sysmini-label">{i18n.t("sysproxy.short")}</span>
         </label>
 

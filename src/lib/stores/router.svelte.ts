@@ -7,7 +7,7 @@
  */
 export type Route =
     | "proxy"
-    | "pcap"
+    | "capture"
     | "breakpoints"
     | "rewrite"
     | "scripts"
@@ -16,7 +16,7 @@ export type Route =
 
 const ROUTES: Route[] = [
     "proxy",
-    "pcap",
+    "capture",
     "breakpoints",
     "rewrite",
     "scripts",

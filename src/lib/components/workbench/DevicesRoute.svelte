@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onDestroy, onMount } from "svelte";
     import QRCode from "qrcode";
+    import { isTauri } from "@tauri-apps/api/core";
     import { i18n } from "$lib/i18n/index.svelte";
     import { toast } from "$lib/stores/toast.svelte";
     import { confirmDialog } from "$lib/stores/confirm.svelte";
@@ -12,8 +13,18 @@
         revokeTunnelDevice,
         type TunnelGatewayStatus,
     } from "$lib/services/deviceGateway";
-    import { invoke, isTauri } from "@tauri-apps/api/core";
+    import { invoke } from "@tauri-apps/api/core";
     import DeviceConnectionDialog from "$lib/components/DeviceConnectionDialog.svelte";
+    import { deviceStatus } from "$lib/stores/deviceStatus.svelte";
+    import {
+        designDevices,
+        designGatewayPort,
+        designHttpPort,
+        designLanHost,
+        type DesignDevice,
+    } from "$lib/fixtures/design/devices";
+
+    const preview = !isTauri();
 
     let gateway = $state<TunnelGatewayStatus | null>(null);
     let error = $state("");
@@ -21,28 +32,25 @@
     let certQr = $state("");
     let timer: ReturnType<typeof setInterval> | undefined;
 
-    // Real primary LAN IPv4 detected on mount (the proxy HTTP port serves
-    // /cert). Null until detected; the UI shows a placeholder rather than a
-    // fabricated address that would point the device QR/cert URL nowhere.
-    const httpPort = 8080;
-    const gatewayPort = 9843;
-    let lanHost = $state<string | null>(null);
+    // Browser-preview fixture cards (mutated in memory only).
+    let previewDevices = $state<DesignDevice[]>(
+        designDevices.map((d) => ({ ...d })),
+    );
+
+    // Real detected LAN IPv4 in Tauri; preview pins the design address so the
+    // QR/cert URL matches the delivered mock.
+    let lanHost = $state<string | null>(preview ? designLanHost : null);
+    const httpPort = preview ? designHttpPort : 8080;
+    const gatewayPort = designGatewayPort;
     const certUrl = $derived(
         lanHost ? `http://${lanHost}:${httpPort}/cert` : "",
     );
-
-    function fmtBytes(n: number): string {
-        if (n >= 1_048_576) return `${(n / 1_048_576).toFixed(1)} MB`;
-        if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
-        return `${n} B`;
-    }
 
     async function refresh() {
         try {
             gateway = await getTunnelGatewayStatus();
             error = "";
         } catch (cause) {
-            // Non-Tauri preview: leave empty rather than throwing each poll.
             if (isTauri()) error = String(cause);
         }
     }
@@ -60,13 +68,20 @@
         }
     }
 
-    async function revoke(id: string, name: string) {
+    async function revokeDevice(id: string, name: string, sub = "") {
         const ok = await confirmDialog({
             title: i18n.t("dev.discTitle"),
-            message: `${name} — ${i18n.t("dev.discMsg")}`,
+            message: `${name}${sub ? ` · ${sub}` : ""}\n${i18n.t("dev.discMsg")}`,
             confirmText: i18n.t("dev.discOk"),
         });
         if (!ok) return;
+        if (preview) {
+            previewDevices = previewDevices.map((d) =>
+                d.id === id ? { ...d, connected: false } : d,
+            );
+            toast(i18n.t("dev.tunnelOff"));
+            return;
+        }
         try {
             await revokeTunnelDevice(id);
             await refresh();
@@ -75,12 +90,22 @@
         }
     }
 
+    function togglePreviewDevice(device: DesignDevice) {
+        previewDevices = previewDevices.map((d) =>
+            d.id === device.id ? { ...d, connected: !d.connected } : d,
+        );
+        toast(
+            device.connected
+                ? i18n.t("dev.tunnelOff")
+                : i18n.t("dev.tunnelOn"),
+        );
+    }
+
     async function copyGateway() {
-        if (!lanHost) return;
-        const text = `${lanHost}:${httpPort}`;
+        const text = `${lanHost ?? designLanHost}:${httpPort}`;
         try {
             await navigator.clipboard.writeText(text);
-            toast(`${i18n.t("dev.gwCopied")}: ${text}`);
+            toast(`${i18n.t("dev.gwCopied")}`);
         } catch {
             toast(text);
         }
@@ -99,16 +124,37 @@
         }
     }
 
+    function addDevice() {
+        if (preview) {
+            toast(i18n.t("dev.addTip"));
+            return;
+        }
+        showPairDialog = true;
+    }
+
     const gwRunning = $derived(
         ["listening", "pairing", "connected"].includes(gateway?.state ?? ""),
     );
-    const devices = $derived(gateway?.devices ?? []);
-    const onlineCount = $derived(devices.filter((d) => d.connected).length);
+    const liveDevices = $derived(gateway?.devices ?? []);
+    const onlineCount = $derived(
+        preview
+            ? previewDevices.filter((d) => d.connected).length
+            : liveDevices.filter((d) => d.connected).length,
+    );
+    const deviceTotal = $derived(
+        preview ? previewDevices.length : liveDevices.length,
+    );
+
+    $effect(() => {
+        deviceStatus.setStatus(onlineCount, deviceTotal);
+        deviceStatus.gatewayPort = gatewayPort;
+        deviceStatus.gatewayHost = "0.0.0.0";
+    });
 
     onMount(() => {
-        void refresh();
-        timer = setInterval(() => void refresh(), 3000);
-        if (isTauri()) {
+        if (!preview) {
+            void refresh();
+            timer = setInterval(() => void refresh(), 3000);
             getLocalLanIp()
                 .then((ip) => {
                     lanHost = ip;
@@ -120,7 +166,6 @@
     });
     onDestroy(() => timer && clearInterval(timer));
 
-    // Regenerate the cert QR whenever the detected LAN address changes.
     $effect(() => {
         const url = certUrl;
         if (!url) {
@@ -130,11 +175,19 @@
         QRCode.toDataURL(url, {
             width: 192,
             margin: 1,
-            color: { dark: "#16181d", light: "#ffffff" },
+            color: preview
+                ? { dark: "#000000", light: "#ffffff" }
+                : { dark: "#16181d", light: "#ffffff" },
         })
             .then((dataUrl) => (certQr = dataUrl))
             .catch(() => (certQr = ""));
     });
+
+    function fmtBytes(n: number): string {
+        if (n >= 1_048_576) return `${(n / 1_048_576).toFixed(1)} MB`;
+        if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+        return `${n} B`;
+    }
 </script>
 
 <div class="page">
@@ -151,14 +204,12 @@
                 </svg>
                 <span class="lbl">{i18n.t("dev.copyGw")}</span>
             </button>
-            <button
-                class="tbtn"
-                class:primary={!gwRunning}
-                onclick={toggleGateway}
-            >
-                {gwRunning ? i18n.t("dev.stopGw") : i18n.t("dev.startGw")}
-            </button>
-            <button class="tbtn primary" onclick={() => (showPairDialog = true)}>
+            {#if !preview}
+                <button class="tbtn" class:primary={!gwRunning} onclick={toggleGateway}>
+                    {gwRunning ? i18n.t("dev.stopGw") : i18n.t("dev.startGw")}
+                </button>
+            {/if}
+            <button class="tbtn primary" onclick={addDevice}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M12 5v14M5 12h14" />
                 </svg>
@@ -175,42 +226,115 @@
         {/if}
 
         <div class="dev-grid">
-            {#each devices as d (d.deviceId)}
-                <div class="dev-card">
-                    <div class="dev-top">
-                        <span class="dev-ico">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
-                                <rect x="6" y="2" width="12" height="20" rx="2.5" />
-                                <path d="M11 18h2" />
-                            </svg>
-                        </span>
-                        <div style="min-width:0">
-                            <div class="dev-name">{d.deviceName}</div>
-                            <div class="dev-sub">{d.deviceId}</div>
+            {#if preview}
+                {#each previewDevices as d (d.id)}
+                    <div class="dev-card">
+                        <div class="dev-top">
+                            <span class="dev-ico">
+                                {#if d.kind === "ios"}
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                                        <rect x="7.5" y="3" width="9" height="18" rx="2.4" />
+                                        <path d="M11.2 4.6h1.6" />
+                                    </svg>
+                                {:else if d.kind === "emulator"}
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                                        <rect x="3" y="4" width="18" height="14" rx="2" />
+                                        <path d="M8 21h8M12 18v3" />
+                                    </svg>
+                                {:else}
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                                        <rect x="7" y="2.5" width="10" height="19" rx="2.2" />
+                                        <path d="M11 18.5h2" />
+                                    </svg>
+                                {/if}
+                            </span>
+                            <div style="min-width:0">
+                                <div class="dev-name">{d.name}</div>
+                                <div class="dev-sub">{d.sub}</div>
+                            </div>
+                            <label class="switch" style="margin-left:auto">
+                                <input
+                                    type="checkbox"
+                                    checked={d.connected}
+                                    onchange={() => togglePreviewDevice(d)}
+                                />
+                                <span class="track"></span>
+                            </label>
                         </div>
-                        <span class="badge gateway-state" class:ok={d.connected}>
-                            {d.connected ? i18n.t("dev.online") : i18n.t("dev.offline")}
-                        </span>
-                    </div>
-                    <div class="dev-meta">
-                        <div class="dm">
-                            <span class="k">{i18n.t("dev.streams")}</span>
-                            <span class="v">{d.activeStreams}</span>
+                        <div class="dev-meta">
+                            <div class="dm">
+                                <span class="k">{i18n.t("dev.proxy")}</span>
+                                <span class="v">{d.proxy}</span>
+                            </div>
+                            <div class="dm">
+                                <span class="k">{i18n.t("dev.ca")}</span>
+                                <span class="ca-state {d.caTrusted ? "ok" : "no"}">
+                                    <span class="dot"></span>{d.caTrusted
+                                        ? i18n.t("dev.caOk")
+                                        : i18n.t("dev.caNo")}
+                                </span>
+                            </div>
+                            <div class="dm">
+                                <span class="k">{i18n.t("dev.traffic")}</span>
+                                <span class="v">{d.traffic}</span>
+                            </div>
+                            <div class="dm">
+                                <span class="k">{i18n.t("dev.requests")}</span>
+                                <span class="v">{d.requests}</span>
+                            </div>
                         </div>
-                        <div class="dm">
-                            <span class="k">{i18n.t("dev.traffic")}</span>
-                            <span class="v">↓{fmtBytes(d.bytesReceived)} ↑{fmtBytes(d.bytesSent)}</span>
+                        <div class="dev-foot">
+                            <button class="tbtn" disabled={!d.connected}>{i18n.t("dev.openSessions")}</button>
+                            <button
+                                class="tbtn danger"
+                                onclick={() => revokeDevice(d.id, d.name, d.sub)}
+                            >
+                                {i18n.t("dev.disconnect")}
+                            </button>
                         </div>
                     </div>
-                    <div class="dev-foot">
-                        <button class="tbtn danger" onclick={() => revoke(d.deviceId, d.deviceName)}>
-                            {i18n.t("dev.disconnect")}
-                        </button>
+                {/each}
+            {:else}
+                {#each liveDevices as d (d.deviceId)}
+                    <div class="dev-card">
+                        <div class="dev-top">
+                            <span class="dev-ico">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                                    <rect x="6" y="2" width="12" height="20" rx="2.5" />
+                                    <path d="M11 18h2" />
+                                </svg>
+                            </span>
+                            <div style="min-width:0">
+                                <div class="dev-name">{d.deviceName}</div>
+                                <div class="dev-sub">{d.deviceId}</div>
+                            </div>
+                            <span class="badge gateway-state" class:ok={d.connected}>
+                                {d.connected ? i18n.t("dev.online") : i18n.t("dev.offline")}
+                            </span>
+                        </div>
+                        <div class="dev-meta">
+                            <div class="dm">
+                                <span class="k">{i18n.t("dev.streams")}</span>
+                                <span class="v">{d.activeStreams}</span>
+                            </div>
+                            <div class="dm">
+                                <span class="k">{i18n.t("dev.traffic")}</span>
+                                <span class="v">↓{fmtBytes(d.bytesReceived)} ↑{fmtBytes(d.bytesSent)}</span>
+                            </div>
+                        </div>
+                        <div class="dev-foot">
+                            <button
+                                class="tbtn danger"
+                                onclick={() => revokeDevice(d.deviceId, d.deviceName)}
+                            >
+                                {i18n.t("dev.disconnect")}
+                            </button>
+                        </div>
                     </div>
-                </div>
-            {/each}
-            {#if devices.length === 0}
-                <div class="dev-empty">{i18n.t("dev.empty")}</div>
+                {/each}
+                {#if liveDevices.length === 0}
+                    <div class="dev-empty">{i18n.t("dev.empty")}</div>
+                {/if}
             {/if}
         </div>
 

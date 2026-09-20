@@ -102,6 +102,9 @@ h4 {
     grid-template-rows: var(--titlebar-h) 1fr var(--statusbar-h);
     height: 100vh;
 }
+.app.no-statusbar {
+    grid-template-rows: var(--titlebar-h) 1fr 0;
+}
 
 .titlebar {
     display: flex;
@@ -558,6 +561,7 @@ h4 {
     font-size: 11px;
     color: var(--muted);
     font-family: var(--font-mono);
+    white-space: nowrap;
 }
 
 .statusbar .sb-group {
@@ -643,16 +647,24 @@ h4 {
 /* ── switch ─────────────────────────────────────────────────────────── */
 .switch {
     position: relative;
+    display: inline-block;
     width: 34px;
     height: 20px;
     flex: none;
+    line-height: 0;
+    vertical-align: middle;
+    cursor: pointer;
 }
 
 .switch input {
     position: absolute;
+    z-index: 1;
     opacity: 0;
     inset: 0;
+    width: 100%;
+    height: 100%;
     margin: 0;
+    padding: 0;
     cursor: pointer;
 }
 
@@ -945,6 +957,23 @@ table.data tbody tr.selected {
     font-size: 11.5px;
     color: var(--faint);
     margin-top: 2px;
+}
+
+.setting-row .set-status {
+    display: inline-flex;
+    margin-top: 6px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in oklch, var(--ok) 35%, transparent);
+    color: var(--ok);
+    background: color-mix(in oklch, var(--ok) 10%, transparent);
+    font-size: 11px;
+}
+
+.setting-row .set-status.warn {
+    border-color: color-mix(in oklch, var(--warn) 45%, transparent);
+    color: var(--warn);
+    background: color-mix(in oklch, var(--warn) 10%, transparent);
 }
 
 .setting-row .set-control {

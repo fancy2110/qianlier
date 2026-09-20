@@ -8,7 +8,8 @@ use tracing::{debug, info, warn};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NetworkMode {
-    Pcap,
+    #[serde(alias = "pcap")]
+    Capture,
     Proxy,
     Vpn,
 }
@@ -16,7 +17,7 @@ pub enum NetworkMode {
 impl fmt::Display for NetworkMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NetworkMode::Pcap => write!(f, "pcap"),
+            NetworkMode::Capture => write!(f, "capture"),
             NetworkMode::Proxy => write!(f, "proxy"),
             NetworkMode::Vpn => write!(f, "vpn"),
         }
@@ -26,14 +27,14 @@ impl fmt::Display for NetworkMode {
 impl NetworkMode {
     pub fn label(&self) -> &'static str {
         match self {
-            NetworkMode::Pcap => "Pcap",
+            NetworkMode::Capture => "Capture",
             NetworkMode::Proxy => "Proxy",
             NetworkMode::Vpn => "Vpn",
         }
     }
 }
 
-/// 通用原始流量记录（Pcap/VPN 共用）
+/// 通用原始流量记录（Capture/VPN 共用）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawTraffic {
     /// Unix timestamp in milliseconds
@@ -73,7 +74,8 @@ pub struct PacketField {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TrafficRecord {
-    Pcap(RawTraffic),
+    #[serde(alias = "pcap")]
+    Capture(RawTraffic),
     Proxy(Box<proxy::TrafficRecord>),
     Vpn(RawTraffic),
 }
@@ -122,6 +124,9 @@ pub struct TrafficListRecord {
     pub inspection_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graphql_operation: Option<String>,
+    /// Origin record id for replay children (drives UI thread aggregation).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_of: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ws_frame: Option<proxy::websocket::WsFrame>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -134,7 +139,7 @@ impl TrafficListRecord {
     pub fn from_record(record: &TrafficRecord) -> Self {
         match record {
             TrafficRecord::Proxy(record) => Self::from_proxy(record),
-            TrafficRecord::Pcap(raw) => Self::from_raw("Pcap", "pcap", raw),
+            TrafficRecord::Capture(raw) => Self::from_raw("Capture", "capture", raw),
             TrafficRecord::Vpn(raw) => Self::from_raw("Vpn", "vpn", raw),
         }
     }
@@ -194,6 +199,7 @@ impl TrafficListRecord {
                 .and_then(|value| serde_json::to_value(value).ok())
                 .and_then(|value| value.as_str().map(str::to_string)),
             graphql_operation: detect_graphql_operation(record),
+            replay_of: record.metadata.replay_of.clone(),
             ws_frame: record.ws_frame.clone(),
             ws_frames: record.ws_frames.clone(),
             raw: None,
@@ -224,6 +230,7 @@ impl TrafficListRecord {
             tunnel_type: None,
             inspection_mode: None,
             graphql_operation: None,
+            replay_of: None,
             ws_frame: None,
             ws_frames: Vec::new(),
             raw: Some(raw.clone()),
@@ -234,8 +241,12 @@ impl TrafficListRecord {
 impl fmt::Display for TrafficRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TrafficRecord::Pcap(r) => {
-                write!(f, "[Pcap/{}] {} → {}", r.protocol, r.source, r.destination)
+            TrafficRecord::Capture(r) => {
+                write!(
+                    f,
+                    "[Capture/{}] {} → {}",
+                    r.protocol, r.source, r.destination
+                )
             }
             TrafficRecord::Proxy(record) => {
                 let status = record
@@ -567,6 +578,29 @@ impl TrafficStore {
     }
 
     pub fn add_traffic_record(&mut self, record: TrafficRecord) {
+        // Idempotent by id: the replay command seeds the store directly and
+        // the traffic relay may persist the same record again, so replace an
+        // existing entry instead of storing a duplicate (and double-counting
+        // its bytes).
+        let incoming_id = record_id(&record);
+        let existing = incoming_id.and_then(|id| {
+            self.hot
+                .iter()
+                .position(|item| record_id(item.as_ref()) == Some(id))
+        });
+        if let Some(existing) = existing {
+            let old_bytes = record_memory_estimate(self.hot[existing].as_ref());
+            let new_bytes = record_memory_estimate(&record);
+            self.hot[existing] = std::sync::Arc::new(record);
+            self.hot_bytes = self
+                .hot_bytes
+                .saturating_sub(old_bytes)
+                .saturating_add(new_bytes);
+            if self.full_persistence {
+                self.persist();
+            }
+            return;
+        }
         // Estimate before moving the record into the `Arc`, otherwise the
         // moved value reads as the empty/default enum and counts as zero.
         let record_bytes = record_memory_estimate(&record);
@@ -592,7 +626,7 @@ impl TrafficStore {
     /// Bound the hot window on both count and retained bytes. Records leaving
     /// the tail move to the cold tier: a body-less summary stays resident and
     /// the full payload is spilled to disk when available. Proxy records spill;
-    /// PCAP/VPN raw packets stay hot-only and are dropped on eviction.
+    /// Capture/VPN raw packets stay hot-only and are dropped on eviction.
     fn enforce_retention_limits(&mut self) {
         while self.hot.len() > MAX_RECORDS || self.hot_bytes > MAX_TRAFFIC_MEMORY_BYTES {
             // Keep at least the single newest record in the hot window.
@@ -776,7 +810,7 @@ impl TrafficStore {
 fn record_id(record: &TrafficRecord) -> Option<&str> {
     match record {
         TrafficRecord::Proxy(proxy) => Some(proxy.id.as_str()),
-        TrafficRecord::Pcap(_) | TrafficRecord::Vpn(_) => None,
+        TrafficRecord::Capture(_) | TrafficRecord::Vpn(_) => None,
     }
 }
 
@@ -786,7 +820,7 @@ fn record_id(record: &TrafficRecord) -> Option<&str> {
 fn record_memory_estimate(record: &TrafficRecord) -> usize {
     match record {
         TrafficRecord::Proxy(proxy) => proxy.retained_memory_bytes(),
-        TrafficRecord::Pcap(raw) | TrafficRecord::Vpn(raw) => {
+        TrafficRecord::Capture(raw) | TrafficRecord::Vpn(raw) => {
             const PER_PACKET_OVERHEAD: usize = 1024;
             let mut total = PER_PACKET_OVERHEAD + raw.raw_bytes.capacity();
             total += raw.source.len() + raw.destination.len() + raw.protocol.len();
@@ -864,6 +898,7 @@ mod tests {
                 connection_id: None,
                 tunnel_type: None,
                 inspection_mode: None,
+                replay_of: None,
             },
             ws_frame: None,
             ws_frames: Vec::new(),
@@ -1095,7 +1130,7 @@ mod tests {
             .clone()
         {
             TrafficRecord::Proxy(boxed) => *boxed,
-            TrafficRecord::Pcap(_) | TrafficRecord::Vpn(_) => unreachable!(),
+            TrafficRecord::Capture(_) | TrafficRecord::Vpn(_) => unreachable!(),
         };
         record.id = id.to_string();
         if response_body_len > 0 {
@@ -1170,6 +1205,27 @@ mod tests {
     }
 
     #[test]
+    fn legacy_pcap_network_mode_still_deserializes() {
+        let mode: NetworkMode =
+            serde_json::from_str("\"pcap\"").expect("legacy network mode reads back");
+        assert_eq!(mode, NetworkMode::Capture);
+        assert_eq!(
+            serde_json::to_string(&NetworkMode::Capture).unwrap(),
+            "\"capture\""
+        );
+    }
+
+    #[test]
+    fn legacy_pcap_traffic_record_still_deserializes() {
+        let legacy = r#"{"type":"pcap","timestamp":1,"source":"s","destination":"d","protocol":"TCP","size":10,"metadata":{},"raw_bytes":[],"captured_length":0,"truncated":false,"layers":[]}"#;
+        let raw: RawTraffic = match serde_json::from_str::<TrafficRecord>(legacy).unwrap() {
+            TrafficRecord::Capture(raw) => raw,
+            other => panic!("expected capture record, got {other:?}"),
+        };
+        assert_eq!(raw.protocol, "TCP");
+    }
+
+    #[test]
     fn store_clear_resets_retained_bytes() {
         let mut store = TrafficStore::new(false, false);
         store.add_traffic_record(owned_proxy_record("r0", 1024));
@@ -1238,6 +1294,7 @@ pub(crate) mod tests_support {
                 connection_id: None,
                 tunnel_type: None,
                 inspection_mode: None,
+                replay_of: None,
             },
             ws_frame: None,
             ws_frames: Vec::new(),
