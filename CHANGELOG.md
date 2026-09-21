@@ -7,6 +7,19 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Added
 
+- **Per-host HTTPS decryption**: right-click a session to toggle MITM for
+  that host without restarting the proxy. A new shared, runtime-updatable
+  policy (`crates/proxy/src/mitm_policy.rs`) decides per CONNECT whether to
+  decrypt or pass through; the master `ssl_proxying_enabled` switch decrypts
+  every host, while the persisted `ssl_proxying_hosts` allow-list selects
+  individual hosts with the switch off. The `set_ssl_proxying_for_host` IPC
+  command persists the host and hot-updates a running proxy; a CA is
+  provisioned whenever the allow-list is non-empty. Session rows show a lock
+  indicator (decrypted vs tunnelled). If a selected host's certificate cannot
+  be signed, the proxy degrades to passthrough instead of breaking the
+  request, and un-decrypted tunnels expose only CONNECT/metadata. The detail
+  pane now shows inline root-CA install guidance
+  (`DetailCertGuide.svelte`) when decryption is on but the CA is untrusted.
 - **Proactive root-CA trust check for HTTPS inspection**: a new
   `get_ca_status` IPC command (`src-tauri/src/commands/ca.rs`) generates the
   MITM root CA on demand and verifies it against the OS trust store via
@@ -88,8 +101,8 @@ All notable changes to Qianlier are documented here. Format follows
   variable) with a live percentage and stage label ("正在启动" → "正在加载会话"
   → "启动完成") as the shell mounts and the first session list settles. The
   animation is fully disabled under `prefers-reduced-motion`.
-- **HTTPS decryption is now opt-in**: `ssl_proxying_enabled` defaults to off.
-  Plain HTTP is still inspected as soon as the system proxy points at
+- **HTTPS decryption is now opt-in**: `ssl_proxying_enabled` defaults to
+  off. Plain HTTP is still inspected as soon as the system proxy points at
   Qianlier, but while HTTPS inspection is off every `CONNECT` tunnel is
   relayed untouched (passthrough), so browsers no longer fail with untrusted
   certificate errors before the root CA is installed. Enabling inspection
@@ -125,6 +138,35 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Fixed
 
+- **No HTTPS sessions appeared after enabling the system proxy**: the system
+  proxy pointed the Secure Web (HTTPS) slot at the internal direct-HTTPS
+  listener (`https_port`, 8443) instead of the plaintext proxy port (8080).
+  Browsers reach HTTPS through an explicit `CONNECT` to the proxy port — the
+  proxy port itself is never TLS — so probing and real CONNECT traffic sent to
+  8443 was never parsed or recorded (connections opened and closed with no
+  request bytes). Both the Web and Secure Web slots now bind to the single
+  proxy listener; endpoint readiness and managed/external matching use that
+  one port, and the obsolete `AppliedProxyEndpoint.https_port` field was
+  removed.
+- **Starting the HTTP proxy could launch the Capture agent ("Capture requires
+  a selected device")**: `start_proxy` and `start_capture` relied solely on
+  the separately-persisted network mode rather than binding the command to
+  its agent, so a stale mode made the proxy start button run Capture without a
+  device. Each start command now atomically binds the service to its own mode
+  (`start_proxy` → Proxy, `start_capture` → Capture), persists it, and only
+  then connects; the two agents remain mutually exclusive and mode switching
+  while a service is active is still rejected. Added service-level tests for
+  mode binding and capture-option cleanup.
+- **HTTPS interception failed for HTTP/2-only clients**: the MITM TLS
+  acceptor advertised only `http/1.1` in ALPN and the decrypted tunnel was
+  served by an HTTP/1-only hyper connection. Browsers silently downgraded,
+  but strict h2 clients (gRPC, Go's http2 transport, and many native apps)
+  aborted the TLS handshake, so those HTTPS sessions could never be
+  intercepted. The acceptor now offers both `h2` and `http/1.1` and the
+  tunnel serves the negotiated protocol via hyper-util's auto connection
+  builder (upgrades remain enabled for WebSocket-over-CONNECT). A new
+  `mitm_http2_test` drives a CONNECT tunnel with an h2-only client and
+  asserts the handshake selects `h2` and the request is served.
 - **Replay ("重放") never executed in the desktop app**: the replay dialog's
   form sent header overrides as `{name: "value"}` strings while the IPC
   contract required arrays, so every "edit and replay" failed at serde
