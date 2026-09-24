@@ -5,6 +5,7 @@
     import { serviceStore } from "$lib/stores/serviceStore";
     import { certNotice } from "$lib/stores/certNotice.svelte";
     import { settingsStore } from "$lib/stores/settingsStore";
+    import { sslProxying } from "$lib/stores/sslProxying.svelte";
     import { themeStore } from "$lib/stores/theme.svelte";
     import { router } from "$lib/stores/router.svelte";
     import { i18n } from "$lib/i18n/index.svelte";
@@ -63,7 +64,15 @@
         // Proactively warn when HTTPS inspection is on but the root CA is not
         // trusted (browsers fail closed without emitting any TLS alert).
         let lastSslProxying: boolean | undefined;
+        let lastHostsKey: string | undefined;
         const unsubSettings = settingsStore.subscribe((state) => {
+            if (!state.loading) {
+                const hostsKey = state.settings.ssl_proxying_hosts.join("\u0000");
+                if (hostsKey !== lastHostsKey) {
+                    lastHostsKey = hostsKey;
+                    sslProxying.seed(state.settings.ssl_proxying_hosts);
+                }
+            }
             if (state.loading || state.settings.ssl_proxying_enabled === lastSslProxying) {
                 return;
             }

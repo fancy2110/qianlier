@@ -31,6 +31,8 @@ export interface TrafficRecord {
   type: "Capture" | "Proxy" | "Vpn";
   method?: string;
   path?: string;
+  /** Query string without the leading "?" (backend splits it from path). */
+  query?: string;
   url?: string;
   host?: string;
   statusCode?: number;
@@ -44,6 +46,10 @@ export interface TrafficRecord {
   title: string;
   protocol: string;
   sourceType: string;
+  /** Stable id of the local app that opened the connection (bundle id or `pid:<n>`). */
+  appId?: string;
+  /** Human-readable name of the originating local application. */
+  appLabel?: string;
   /** Tunnel source metadata (Phase 3). */
   deviceId?: string;
   deviceName?: string;
@@ -59,10 +65,6 @@ export interface TrafficRecord {
   time?: string;
   /** Negotiated TLS version label for the detail header ("TLS 1.3"). */
   tlsVersion?: string;
-  /** Owning application id (bundle/package) for capture-scope attribution. */
-  appId?: string;
-  /** Short application label shown in the session row meta line. */
-  appLabel?: string;
   /** Set for a replay child record aggregated under its origin session. */
   replay?: { originId: string; seq: number; deltaMs: number };
   /** Same-URL replay children attached to the origin session record. */
@@ -99,6 +101,15 @@ export interface TrafficFilter {
   statusFilter?: number;
   search?: string;
   tlsFilter?: boolean;
+  /** Originating local application id (`appId`) to filter by. */
+  appFilter?: string;
+}
+
+/** One selectable originating application, aggregated from live records. */
+export interface TrafficAppOption {
+  appId: string;
+  appLabel: string;
+  count: number;
 }
 
 export type ViewMode = "tree" | "list";

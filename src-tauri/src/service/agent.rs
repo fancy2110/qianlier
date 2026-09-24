@@ -22,4 +22,10 @@ pub(crate) trait NetAgent: Send + Sync {
     ) -> Result<()> {
         anyhow::bail!("This capture agent does not support breakpoints")
     }
+
+    /// Toggle per-host HTTPS decryption, hot-updating a running proxy.
+    /// Returns the resulting decryption state.
+    fn set_host_decryption(&mut self, _host: &str, _enabled: bool) -> Result<bool> {
+        anyhow::bail!("This capture agent does not support per-host HTTPS decryption")
+    }
 }

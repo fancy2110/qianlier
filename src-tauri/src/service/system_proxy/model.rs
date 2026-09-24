@@ -80,11 +80,13 @@ pub struct NetworkServiceProxyState {
     pub environment: ProxyEnvironmentState,
 }
 
+/// The single plaintext proxy listener used for both the Web and Secure Web
+/// system-proxy slots. HTTPS is handled inside the proxy via an explicit
+/// `CONNECT`, so the system proxy never needs the direct-HTTPS listener port.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppliedProxyEndpoint {
     pub host: String,
     pub http_port: u16,
-    pub https_port: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

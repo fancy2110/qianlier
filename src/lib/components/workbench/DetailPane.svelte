@@ -11,6 +11,7 @@
     import WsTab from "$lib/components/proxy/tabs/WsTab.svelte";
     import GraphQLTab from "$lib/components/proxy/tabs/GraphQLTab.svelte";
     import ReplayThreadBar from "$lib/components/proxy/ReplayThreadBar.svelte";
+    import DetailCertGuide from "$lib/components/proxy/DetailCertGuide.svelte";
     import { onAppCommand } from "$lib/services/appCommands";
 
     let { onback }: { onback?: () => void } = $props();
@@ -52,6 +53,7 @@
     {#if record}
         <ReplayThreadBar />
         <RecordHeader {onback} />
+        <DetailCertGuide />
         {#if isWs}
             <div class="tabbar">
                 <button class="tab active">WebSocket</button>

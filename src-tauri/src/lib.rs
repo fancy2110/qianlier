@@ -292,6 +292,7 @@ pub fn run() {
             commands::system_proxy::get_system_proxy_status,
             commands::system_proxy::enable_system_proxy,
             commands::system_proxy::disable_system_proxy,
+            commands::ssl_proxying::set_ssl_proxying_for_host,
             commands::tunnel::get_tunnel_gateway_status,
             commands::tunnel::get_local_lan_ip,
             commands::tunnel::start_tunnel_gateway,

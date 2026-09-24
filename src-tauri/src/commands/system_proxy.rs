@@ -34,7 +34,6 @@ pub async fn get_system_proxy_status(
         let endpoint = crate::service::system_proxy::AppliedProxyEndpoint {
             host: "127.0.0.1".to_string(),
             http_port: settings.http_port.unwrap_or(8080),
-            https_port: settings.https_port.unwrap_or(8443),
         };
         manager
             .status_for(Some(&endpoint))
@@ -48,16 +47,13 @@ pub async fn enable_system_proxy(
     service: String,
     state: State<'_, AppState>,
 ) -> Result<SystemProxyStatus, String> {
-    let (http_port, https_port) = {
+    let http_port = {
         let settings = state.settings.lock().await.clone();
-        (
-            settings.http_port.unwrap_or(8080),
-            settings.https_port.unwrap_or(8443),
-        )
+        settings.http_port.unwrap_or(8080)
     };
     with_manager(&state, move |manager, _settings| {
         manager
-            .enable(&service, "127.0.0.1", http_port, https_port)
+            .enable(&service, "127.0.0.1", http_port)
             .map_err(|error| error.to_string())
     })
     .await

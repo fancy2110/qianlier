@@ -22,6 +22,7 @@ pub(crate) mod ne_activation;
 #[cfg(target_os = "macos")]
 pub(crate) mod ne_capture;
 pub(crate) mod proxy;
+pub(crate) mod source_app;
 pub(crate) mod system_proxy;
 pub(crate) mod tunnel;
 
@@ -208,6 +209,20 @@ impl Service {
             agent.respond_breakpoint(id, decision)
         } else {
             anyhow::bail!("No active proxy service")
+        }
+    }
+
+    /// Toggle per-host HTTPS decryption on the active proxy, persisting nothing
+    /// here (the caller updates `DaoSettings`).
+    pub(crate) fn set_host_decryption(
+        &mut self,
+        host: &str,
+        enabled: bool,
+    ) -> anyhow::Result<bool> {
+        if let Some(ref mut agent) = self.agent {
+            agent.set_host_decryption(host, enabled)
+        } else {
+            anyhow::bail!("Start the proxy before enabling HTTPS for a host")
         }
     }
 
@@ -433,6 +448,38 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_mode_clears_capture_options_when_leaving_capture() {
+        let (traffic_tx, _) = broadcast::channel(4);
+        let (status_tx, _) = broadcast::channel(4);
+        let mut service = Service::new(NetworkMode::Capture, traffic_tx, status_tx);
+
+        // Seed capture options, then bind to Proxy: they must be dropped so a
+        // later connect cannot reuse a stale device under the wrong agent.
+        service
+            .configure_capture(CaptureStartOptions::system_extension())
+            .expect("seed capture options");
+        assert!(service.capture_options.is_some());
+
+        service.set_mode(NetworkMode::Proxy).expect("bind to proxy");
+        assert_eq!(service.current_mode, NetworkMode::Proxy);
+        assert!(service.capture_options.is_none());
+    }
+
+    #[test]
+    fn set_mode_is_rejected_while_service_active() {
+        let (traffic_tx, _) = broadcast::channel(4);
+        let (status_tx, _) = broadcast::channel(4);
+        let mut service = Service::new(NetworkMode::Proxy, traffic_tx, status_tx);
+        service.is_active = true;
+
+        let error = service
+            .set_mode(NetworkMode::Capture)
+            .expect_err("mode switch must be rejected while active");
+        assert!(error.to_string().contains("Stop the active service"));
+        assert_eq!(service.current_mode, NetworkMode::Proxy);
+    }
 
     #[tokio::test]
     async fn vpn_connect_reports_unsupported_instead_of_running() {

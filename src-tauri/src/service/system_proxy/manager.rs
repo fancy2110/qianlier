@@ -112,14 +112,12 @@ impl SystemProxyManager {
         service: &str,
         host: &str,
         http_port: u16,
-        https_port: u16,
     ) -> anyhow::Result<SystemProxyStatus> {
         let request = EnableSystemProxyRequest {
             service: service.to_string(),
             endpoint: AppliedProxyEndpoint {
                 host: host.to_string(),
                 http_port,
-                https_port,
             },
         };
         self.validate_local_endpoint(&request.endpoint)?;
@@ -182,10 +180,17 @@ impl SystemProxyManager {
                 port: request.endpoint.http_port,
                 authenticated: false,
             },
+            // Both the Web (HTTP) and Secure Web (HTTPS) system-proxy slots
+            // point at Qianlier's *plaintext* proxy listener: clients send an
+            // explicit `CONNECT host:443` to the proxy port for HTTPS, so the
+            // proxy port itself is never TLS. Pointing secure_web at the
+            // internal direct-HTTPS listener (`https_port`) made browsers
+            // probe/connect to a port that never speaks CONNECT, so no HTTPS
+            // session was ever intercepted or recorded.
             secure_web: ProxyEndpointState {
                 enabled: true,
                 server: request.endpoint.host,
-                port: request.endpoint.https_port,
+                port: request.endpoint.http_port,
                 authenticated: false,
             },
             // Merge loopback bypass now so the persisted snapshot matches what
@@ -210,8 +215,9 @@ impl SystemProxyManager {
     }
 
     fn validate_local_endpoint(&self, endpoint: &AppliedProxyEndpoint) -> anyhow::Result<()> {
-        check_port_ready(&endpoint.host, endpoint.http_port)?;
-        check_port_ready(&endpoint.host, endpoint.https_port)
+        // Both the Web and Secure Web slots bind to the single plaintext proxy
+        // listener, so only that port must be reachable.
+        check_port_ready(&endpoint.host, endpoint.http_port)
     }
 }
 
@@ -230,8 +236,8 @@ fn check_port_ready(host: &str, port: u16) -> anyhow::Result<()> {
 }
 
 fn is_endpoint_ready(endpoint: &AppliedProxyEndpoint) -> bool {
+    // Secure web shares the plaintext proxy listener (CONNECT for HTTPS).
     check_port_ready(&endpoint.host, endpoint.http_port).is_ok()
-        && check_port_ready(&endpoint.host, endpoint.https_port).is_ok()
 }
 
 fn service_points_to_endpoint(
@@ -239,7 +245,7 @@ fn service_points_to_endpoint(
     endpoint: &AppliedProxyEndpoint,
 ) -> bool {
     endpoint_state_matches(&state.web, &endpoint.host, endpoint.http_port)
-        && endpoint_state_matches(&state.secure_web, &endpoint.host, endpoint.https_port)
+        && endpoint_state_matches(&state.secure_web, &endpoint.host, endpoint.http_port)
 }
 
 fn endpoint_state_matches(state: &ProxyEndpointState, host: &str, port: u16) -> bool {
@@ -260,11 +266,10 @@ fn is_external_endpoint(
     if !state.enabled {
         return false;
     }
-    let points_to_managed_http =
+    // Both managed slots use the single plaintext proxy port.
+    let points_to_managed =
         state.server == managed_endpoint.host && state.port == managed_endpoint.http_port;
-    let points_to_managed_https =
-        state.server == managed_endpoint.host && state.port == managed_endpoint.https_port;
-    !(points_to_managed_http || points_to_managed_https)
+    !points_to_managed
 }
 
 fn native_read_available() -> bool {
@@ -374,7 +379,6 @@ mod tests {
                 endpoint: AppliedProxyEndpoint {
                     host: "127.0.0.1".to_string(),
                     http_port: 8080,
-                    https_port: 8443,
                 },
             })
             .expect("enable");
@@ -396,7 +400,6 @@ mod tests {
                 endpoint: AppliedProxyEndpoint {
                     host: "127.0.0.1".to_string(),
                     http_port: 8080,
-                    https_port: 8443,
                 },
             })
             .expect("enable");
@@ -423,7 +426,6 @@ mod tests {
                 endpoint: AppliedProxyEndpoint {
                     host: "127.0.0.1".to_string(),
                     http_port: 8080,
-                    https_port: 8443,
                 },
             })
             .expect_err("PAC should be preserved instead of replaced");
@@ -459,11 +461,9 @@ mod tests {
         let path = recovery_path("status-external");
         let manager = manager_with_state(state.clone(), path.clone());
         let http_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind HTTP");
-        let https_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind HTTPS");
         let endpoint = AppliedProxyEndpoint {
             host: "127.0.0.1".to_string(),
             http_port: http_listener.local_addr().expect("HTTP addr").port(),
-            https_port: https_listener.local_addr().expect("HTTPS addr").port(),
         };
 
         let status = manager.status_for(Some(&endpoint)).expect("status");
@@ -483,7 +483,6 @@ mod tests {
         let endpoint = AppliedProxyEndpoint {
             host: "127.0.0.1".to_string(),
             http_port: 8080,
-            https_port: 8443,
         };
         manager
             .enable_validated(EnableSystemProxyRequest {
@@ -518,7 +517,6 @@ mod tests {
                 endpoint: AppliedProxyEndpoint {
                     host: "127.0.0.1".to_string(),
                     http_port: 8080,
-                    https_port: 8443,
                 },
             })
             .expect("enable");

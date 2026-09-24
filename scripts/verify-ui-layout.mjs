@@ -93,9 +93,15 @@ check("resize affordance is a centered 1px bar with hit area",
 
 // ── Session rows ────────────────────────────────────────────────────────
 check(
-    "srow is a 3-column grid (method / main / status), star overlays the path",
-    workbench.includes(
-        ".srow {") && workbench.includes("grid-template-columns: 42px minmax(0,1fr) 38px"),
+    "list srow: method + full URL (scheme://host+path+query) + status only; size/dur/app/time in a hover bar beneath, tree child compact",
+    workbench.includes(".srow.row-list") &&
+        workbench.includes(".li-main") &&
+        workbench.includes(".li-scheme") &&
+        workbench.includes(".li-loc") &&
+        workbench.includes(".li-query") &&
+        workbench.includes(".li-status") &&
+        workbench.includes(".li-hoverbar") &&
+        workbench.includes(".row-compact"),
 );
 check("srow favorite star is an overlay (no dedicated column)",
     workbench.includes(".fav-star"));

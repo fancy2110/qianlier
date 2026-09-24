@@ -185,8 +185,29 @@ pub async fn start_proxy(state: State<'_, AppState>) -> Result<(), String> {
     // The system-proxy switch is an independent, explicit control: starting
     // the proxy never rewrites macOS network settings. Users opt in through
     // `enable_system_proxy`, which validates that this listener is reachable.
+    // The HTTP proxy and packet Capture are mutually exclusive agents. Bind
+    // this command to Proxy regardless of any stale persisted mode so starting
+    // the proxy never accidentally launches the Capture agent.
+    let settings = {
+        let mut locked = state.settings.lock().await;
+        if locked.network_mode != crate::settings::NetworkMode::Proxy {
+            locked.network_mode = crate::settings::NetworkMode::Proxy;
+            locked.save_to_file();
+        }
+        locked.clone()
+    };
     let mut service = state.service.lock().await;
-    let settings = state.settings.lock().await;
+    service
+        .set_mode(crate::model::traffic::NetworkMode::Proxy)
+        .map_err(|e| {
+            warn!(
+                target: "qianlier_ipc",
+                command = "start_proxy",
+                error = %e,
+                "ipc.command.failed"
+            );
+            e.to_string()
+        })?;
     service.connect(&settings).await.map_err(|e| {
         warn!(
             target: "qianlier_ipc",

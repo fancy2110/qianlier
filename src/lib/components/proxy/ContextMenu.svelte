@@ -10,6 +10,7 @@
     import { dispatchAppCommand } from "$lib/services/appCommands";
     import { i18n } from "$lib/i18n/index.svelte";
     import { sessionMarks } from "$lib/stores/sessionMarks.svelte";
+    import { sslProxying } from "$lib/stores/sslProxying.svelte";
 
     let {
         record,
@@ -95,6 +96,29 @@
     function openTags() {
         onclose();
         dispatchAppCommand("focus-notes");
+    }
+
+    let isHttps = $derived(
+        Boolean(record.tlsEnabled) ||
+            Boolean(record.tlsVersion) ||
+            buildRecordUrl(record).startsWith("https://") ||
+            record.method === "CONNECT",
+    );
+    let hostDecrypted = $derived(
+        sslProxying.isDecrypted(record.host || ""),
+    );
+
+    async function toggleHostDecryption() {
+        busy = true;
+        feedback = "";
+        try {
+            await sslProxying.toggleHost(record.host || "");
+            onclose();
+        } catch (error) {
+            feedback = `Failed: ${String(error)}`;
+            feedbackIsError = true;
+            busy = false;
+        }
     }
 
     function exportHar() {
@@ -217,6 +241,29 @@
                 >
             </button>
         </div>
+
+        {#if isHttps}
+            <div class="context-divider"></div>
+            <div class="context-group" aria-label="HTTPS decryption">
+                <button
+                    class="context-item"
+                    role="menuitem"
+                    disabled={busy}
+                    onclick={toggleHostDecryption}
+                >
+                    <span class="context-icon" aria-hidden="true">
+                        {#if hostDecrypted}
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>
+                        {:else}
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /><path d="M9.9 13.9l4.2 4.2M14.1 13.9l-4.2 4.2" /></svg>
+                        {/if}
+                    </span>
+                    <span class="context-label">
+                        <strong>{hostDecrypted ? i18n.t("ctx.sslDisable") : i18n.t("ctx.sslEnable")}</strong>
+                    </span>
+                </button>
+            </div>
+        {/if}
 
         <div class="context-divider"></div>
 

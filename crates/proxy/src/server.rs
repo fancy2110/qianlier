@@ -6,6 +6,7 @@ use crate::executor::{LocalExecutor, TokioTimer};
 use crate::forwarder::create_forwarder;
 use crate::handler::{HttpMessageHandler, HttpMessageHandlerBuilder};
 use crate::record::TrafficRecord;
+use crate::source_app::{ClientAppResolver, NoopClientAppResolver, SharedClientAppResolver};
 use crate::storage::TrafficStorage;
 use http::Request;
 use hyper::body::Incoming;
@@ -26,10 +27,12 @@ pub struct ProxyServer {
     config: Arc<ProxyConfig>,
     storage: Option<Arc<TrafficStorage>>,
     cert_cache: Option<Arc<crate::ca::CertCache>>,
+    mitm_policy: Option<crate::mitm_policy::SharedMitmPolicy>,
     request_count: Arc<AtomicUsize>,
     runtime_handle: tokio::runtime::Handle,
     breakpoint_coordinator: Arc<BreakpointCoordinator>,
     policy: ProxyPolicyConfig,
+    client_app_resolver: SharedClientAppResolver,
 }
 
 impl ProxyServer {
@@ -38,11 +41,18 @@ impl ProxyServer {
             config: Arc::new(config),
             storage: None,
             cert_cache: None,
+            mitm_policy: None,
             request_count: Arc::new(AtomicUsize::new(0)),
             runtime_handle: tokio::runtime::Handle::current(),
             breakpoint_coordinator: Arc::new(BreakpointCoordinator::new(Duration::from_secs(60))),
             policy: ProxyPolicyConfig::default(),
+            client_app_resolver: Arc::new(NoopClientAppResolver),
         }
+    }
+
+    pub fn with_client_app_resolver(mut self, resolver: Arc<dyn ClientAppResolver>) -> Self {
+        self.client_app_resolver = resolver;
+        self
     }
 
     pub fn with_storage(mut self, storage: Arc<TrafficStorage>) -> Self {
@@ -52,6 +62,11 @@ impl ProxyServer {
 
     pub fn with_cert_cache(mut self, cert_cache: Arc<crate::ca::CertCache>) -> Self {
         self.cert_cache = Some(cert_cache);
+        self
+    }
+
+    pub fn with_mitm_policy(mut self, policy: crate::mitm_policy::SharedMitmPolicy) -> Self {
+        self.mitm_policy = Some(policy);
         self
     }
 
@@ -95,10 +110,14 @@ impl ProxyServer {
         if let Some(ref cert_cache) = self.cert_cache {
             handler_builder = handler_builder.cert_cache(cert_cache.clone());
         }
+        if let Some(ref policy) = self.mitm_policy {
+            handler_builder = handler_builder.mitm_policy(policy.clone());
+        }
 
         let mut handler = handler_builder.build()?;
         handler.set_breakpoint_coordinator(self.breakpoint_coordinator.clone());
         let handler = Arc::new(handler);
+        let client_app_resolver = self.client_app_resolver.clone();
 
         let connection_builder = Arc::new(self.build_connection_builder());
 
@@ -119,6 +138,7 @@ impl ProxyServer {
                 connection_builder.clone(),
                 handler.clone(),
                 cancel_token.clone(),
+                client_app_resolver.clone(),
             );
             join_handles.push(handle);
         }
@@ -146,6 +166,7 @@ impl ProxyServer {
                     connection_builder.clone(),
                     handler.clone(),
                     cancel_token.clone(),
+                    client_app_resolver.clone(),
                 );
                 join_handles.push(handle);
             }
@@ -174,6 +195,7 @@ impl ProxyServer {
                     connection_builder.clone(),
                     handler.clone(),
                     cancel_token.clone(),
+                    client_app_resolver.clone(),
                 );
                 join_handles.push(handle);
             }
@@ -194,6 +216,7 @@ impl ProxyServer {
                 connection_builder,
                 handler,
                 cancel_token.clone(),
+                client_app_resolver,
             );
             join_handles.push(handle);
         }
@@ -262,6 +285,7 @@ impl ProxyServer {
         connection_builder: Arc<ConnectionBuilder<LocalExecutor>>,
         handler: Arc<HttpMessageHandler>,
         cancel_token: CancellationToken,
+        client_app_resolver: SharedClientAppResolver,
     ) -> tokio::task::JoinHandle<ProxyResult<()>> {
         let config = self.config.clone();
         let request_count = self.request_count.clone();
@@ -280,6 +304,16 @@ impl ProxyServer {
                     accept_result = listener.accept() => {
                         match accept_result {
                             Ok((stream, peer_addr)) => {
+                                // libproc scans can enumerate hundreds of
+                                // processes; resolve once per connection on a
+                                // blocking pool, before any request is served.
+                                let resolver = client_app_resolver.clone();
+                                let source_app =
+                                    tokio::task::spawn_blocking(move || {
+                                        resolver.resolve(peer_addr, addr)
+                                    })
+                                    .await
+                                    .unwrap_or(None);
                                 let current_count = request_count.fetch_add(1, Ordering::SeqCst);
                                 if current_count >= config.max_clients {
                                     request_count.fetch_sub(1, Ordering::SeqCst);
@@ -313,9 +347,16 @@ impl ProxyServer {
 
                                     let service = service_fn(move |req: Request<Incoming>| {
                                         let handler = handler.clone();
+                                        let source_app = source_app.clone();
                                         async move {
                                             handler
-                                                .handle_request(req, peer_addr, server_addr, tls_enabled)
+                                                .handle_request(
+                                                    req,
+                                                    peer_addr,
+                                                    server_addr,
+                                                    tls_enabled,
+                                                    source_app,
+                                                )
                                                 .await
                                         }
                                     });
@@ -424,6 +465,8 @@ pub struct ProxyServerBuilder {
     cert_cache: Option<Arc<crate::ca::CertCache>>,
     runtime_handle: Option<tokio::runtime::Handle>,
     policy: ProxyPolicyConfig,
+    mitm_policy: Option<crate::mitm_policy::SharedMitmPolicy>,
+    client_app_resolver: Option<SharedClientAppResolver>,
 }
 
 impl ProxyServerBuilder {
@@ -434,6 +477,8 @@ impl ProxyServerBuilder {
             cert_cache: None,
             runtime_handle: None,
             policy: ProxyPolicyConfig::default(),
+            mitm_policy: None,
+            client_app_resolver: None,
         }
     }
 
@@ -462,6 +507,16 @@ impl ProxyServerBuilder {
         self
     }
 
+    pub fn mitm_policy(mut self, policy: crate::mitm_policy::SharedMitmPolicy) -> Self {
+        self.mitm_policy = Some(policy);
+        self
+    }
+
+    pub fn client_app_resolver(mut self, resolver: SharedClientAppResolver) -> Self {
+        self.client_app_resolver = Some(resolver);
+        self
+    }
+
     pub fn build(self) -> ProxyServer {
         let mut server = ProxyServer::new(self.config);
         server.policy = self.policy;
@@ -474,8 +529,16 @@ impl ProxyServerBuilder {
             server = server.with_cert_cache(cert_cache);
         }
 
+        if let Some(policy) = self.mitm_policy {
+            server = server.with_mitm_policy(policy);
+        }
+
         if let Some(handle) = self.runtime_handle {
             server = server.with_runtime_handle(handle);
+        }
+
+        if let Some(resolver) = self.client_app_resolver {
+            server = server.with_client_app_resolver(resolver);
         }
 
         server

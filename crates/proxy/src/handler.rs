@@ -16,6 +16,7 @@ use crate::record::{
     BodyRecord, RequestRecord, ResponseRecord, TrafficRecord, current_timestamp_millis,
 };
 use crate::rewrite::RewriteEngine;
+use crate::source_app::SourceApp;
 use crate::throttle::ThrottleEngine;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode, Uri};
@@ -35,6 +36,7 @@ pub struct HttpMessageHandler {
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
     notice_sender: Option<mpsc::UnboundedSender<crate::notice::ProxyNotice>>,
     cert_cache: Option<Arc<CertCache>>,
+    mitm_policy: crate::mitm_policy::SharedMitmPolicy,
     breakpoint_engine: Arc<std::sync::Mutex<BreakpointEngine>>,
     breakpoint_coordinator: Arc<BreakpointCoordinator>,
     rewrite_engine: Arc<std::sync::Mutex<RewriteEngine>>,
@@ -56,6 +58,7 @@ impl HttpMessageHandler {
             traffic_sender,
             notice_sender: None,
             cert_cache: None,
+            mitm_policy: crate::mitm_policy::SharedMitmPolicy::new(false, Vec::new()),
             breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
             breakpoint_coordinator: Arc::new(BreakpointCoordinator::new(
                 std::time::Duration::from_secs(60),
@@ -70,6 +73,11 @@ impl HttpMessageHandler {
 
     pub fn with_cert_cache(mut self, cert_cache: Arc<CertCache>) -> Self {
         self.cert_cache = Some(cert_cache);
+        self
+    }
+
+    pub fn with_mitm_policy(mut self, policy: crate::mitm_policy::SharedMitmPolicy) -> Self {
+        self.mitm_policy = policy;
         self
     }
 
@@ -109,6 +117,7 @@ impl HttpMessageHandler {
         client_addr: SocketAddr,
         server_addr: SocketAddr,
         tls_enabled: bool,
+        source_app: Option<SourceApp>,
     ) -> ProxyResult<Response<ResponseBody>> {
         debug!(
             target: "qianlier_proxy",
@@ -120,9 +129,11 @@ impl HttpMessageHandler {
             "proxy.request.received"
         );
         if req.method() == http::Method::CONNECT {
-            return self.handle_connect(req, client_addr, server_addr).await;
+            return self
+                .handle_connect(req, client_addr, server_addr, source_app)
+                .await;
         }
-        self.handle_http_request(req, client_addr, server_addr, tls_enabled)
+        self.handle_http_request(req, client_addr, server_addr, tls_enabled, source_app)
             .await
     }
 
@@ -131,8 +142,9 @@ impl HttpMessageHandler {
         req: Request<Incoming>,
         client_addr: SocketAddr,
         server_addr: SocketAddr,
+        source_app: Option<SourceApp>,
     ) -> ProxyResult<Response<ResponseBody>> {
-        self.handle_http_request(req, client_addr, server_addr, true)
+        self.handle_http_request(req, client_addr, server_addr, true, source_app)
             .await
     }
 
@@ -142,9 +154,13 @@ impl HttpMessageHandler {
         client_addr: SocketAddr,
         server_addr: SocketAddr,
         tls_enabled: bool,
+        source_app: Option<SourceApp>,
     ) -> ProxyResult<Response<ResponseBody>> {
         let request_record = RequestRecord::from_request(&req);
         let mut traffic_record = TrafficRecord::new(request_record, client_addr, server_addr);
+        if let Some(app) = source_app {
+            traffic_record.set_source_app(app);
+        }
         let started_at = std::time::Instant::now();
         traffic_record.set_tls_info(tls_enabled, None);
         traffic_record.set_http_version(&req.version());
@@ -211,30 +227,78 @@ impl HttpMessageHandler {
         req: Request<Incoming>,
         client_addr: SocketAddr,
         server_addr: SocketAddr,
+        source_app: Option<SourceApp>,
     ) -> ProxyResult<Response<ResponseBody>> {
-        let authority = req.uri().authority().map(|authority| authority.to_string());
-        if let Some(ref cert_cache) = self.cert_cache {
+        let authority = req
+            .uri()
+            .authority()
+            .map(|authority| authority.to_string())
+            .unwrap_or_default();
+
+        // Decide per-host at runtime. MITM requires both a policy that selects
+        // this host and an available cert cache; otherwise passthrough. A host
+        // explicitly enabled from the UI must work even with the global switch
+        // off, so the service always provisions a CA whenever the allow-list
+        // is non-empty.
+        let decrypt = self
+            .cert_cache
+            .as_ref()
+            .map(|_| self.mitm_policy.should_decrypt(&authority))
+            .unwrap_or(false);
+
+        // A host selected for interception whose certificate we cannot sign
+        // (e.g. an unusual name) must not break the request: pre-sign now so
+        // a failure falls back to passthrough before the CONNECT is consumed.
+        let cert_cache = if decrypt {
+            let cache = self.cert_cache.clone();
+            match cache {
+                Some(cache) => {
+                    let host = authority
+                        .rfind(':')
+                        .map(|index| &authority[..index])
+                        .filter(|_| authority.matches(':').count() == 1)
+                        .unwrap_or(&authority);
+                    match cache.get_or_sign(host) {
+                        Ok(_) => Some(cache),
+                        Err(error) => {
+                            warn!(
+                                target: "qianlier_proxy",
+                                authority = %authority,
+                                error = %error,
+                                "proxy.connect.cert_sign_failed_passthrough"
+                            );
+                            None
+                        }
+                    }
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        if let Some(cert_cache) = cert_cache {
             info!(
                 target: "qianlier_proxy",
-                authority = ?authority,
+                authority = %authority,
                 client = %client_addr,
                 "proxy.connect.mitm.start"
             );
-            let result = tunnel::handle_connect_tunnel(
+            match tunnel::handle_connect_tunnel(
                 req,
                 client_addr,
                 server_addr,
-                cert_cache.clone(),
+                cert_cache,
                 self.traffic_sender.clone(),
                 Arc::new(self.clone_handler()),
+                source_app,
             )
-            .await;
-
-            match result {
+            .await
+            {
                 Ok(response) => {
                     debug!(
                         target: "qianlier_proxy",
-                        authority = ?authority,
+                        authority = %authority,
                         status = %response.status(),
                         "proxy.connect.mitm.accepted"
                     );
@@ -244,13 +308,12 @@ impl HttpMessageHandler {
                         .await
                         .map(|b| b.to_bytes())
                         .unwrap_or_default();
-                    let resp_body = ResponseBody::from_bytes(bytes);
-                    Ok(Response::from_parts(parts, resp_body))
+                    Ok(Response::from_parts(parts, ResponseBody::from_bytes(bytes)))
                 }
                 Err(e) => {
                     error!(
                         target: "qianlier_proxy",
-                        authority = ?authority,
+                        authority = %authority,
                         error = %e,
                         "proxy.connect.mitm.failed"
                     );
@@ -261,49 +324,64 @@ impl HttpMessageHandler {
                 }
             }
         } else {
-            info!(
-                target: "qianlier_proxy",
-                authority = ?authority,
-                client = %client_addr,
-                "proxy.connect.passthrough.start"
-            );
-            let result = tunnel::handle_connect_passthrough(
-                req,
-                client_addr,
-                server_addr,
-                self.traffic_sender.clone(),
-            )
-            .await;
+            self.run_passthrough(req, client_addr, server_addr, source_app)
+                .await
+        }
+    }
 
-            match result {
-                Ok(response) => {
-                    debug!(
-                        target: "qianlier_proxy",
-                        authority = ?authority,
-                        status = %response.status(),
-                        "proxy.connect.passthrough.accepted"
-                    );
-                    let (parts, body) = response.into_parts();
-                    let bytes = body
-                        .collect()
-                        .await
-                        .map(|b| b.to_bytes())
-                        .unwrap_or_default();
-                    let resp_body = ResponseBody::from_bytes(bytes);
-                    Ok(Response::from_parts(parts, resp_body))
-                }
-                Err(e) => {
-                    error!(
-                        target: "qianlier_proxy",
-                        authority = ?authority,
-                        error = %e,
-                        "proxy.connect.passthrough.failed"
-                    );
-                    Err(ProxyError::FailedToUpgrade(format!(
-                        "CONNECT passthrough error: {}",
-                        e
-                    )))
-                }
+    async fn run_passthrough(
+        &self,
+        req: Request<Incoming>,
+        client_addr: SocketAddr,
+        server_addr: SocketAddr,
+        source_app: Option<SourceApp>,
+    ) -> ProxyResult<Response<ResponseBody>> {
+        let authority = req
+            .uri()
+            .authority()
+            .map(|authority| authority.to_string())
+            .unwrap_or_default();
+        info!(
+            target: "qianlier_proxy",
+            authority = %authority,
+            client = %client_addr,
+            "proxy.connect.passthrough.start"
+        );
+        match tunnel::handle_connect_passthrough(
+            req,
+            client_addr,
+            server_addr,
+            self.traffic_sender.clone(),
+            source_app,
+        )
+        .await
+        {
+            Ok(response) => {
+                debug!(
+                    target: "qianlier_proxy",
+                    authority = %authority,
+                    status = %response.status(),
+                    "proxy.connect.passthrough.accepted"
+                );
+                let (parts, body) = response.into_parts();
+                let bytes = body
+                    .collect()
+                    .await
+                    .map(|b| b.to_bytes())
+                    .unwrap_or_default();
+                Ok(Response::from_parts(parts, ResponseBody::from_bytes(bytes)))
+            }
+            Err(e) => {
+                error!(
+                    target: "qianlier_proxy",
+                    authority = %authority,
+                    error = %e,
+                    "proxy.connect.passthrough.failed"
+                );
+                Err(ProxyError::FailedToUpgrade(format!(
+                    "CONNECT passthrough error: {}",
+                    e
+                )))
             }
         }
     }
@@ -315,6 +393,7 @@ impl HttpMessageHandler {
             traffic_sender: self.traffic_sender.clone(),
             notice_sender: self.notice_sender.clone(),
             cert_cache: self.cert_cache.clone(),
+            mitm_policy: self.mitm_policy.clone(),
             breakpoint_engine: self.breakpoint_engine.clone(),
             breakpoint_coordinator: self.breakpoint_coordinator.clone(),
             rewrite_engine: self.rewrite_engine.clone(),
@@ -1012,6 +1091,7 @@ pub struct HttpMessageHandlerBuilder {
     traffic_sender: Option<mpsc::UnboundedSender<TrafficRecord>>,
     notice_sender: Option<mpsc::UnboundedSender<crate::notice::ProxyNotice>>,
     cert_cache: Option<Arc<CertCache>>,
+    mitm_policy: Option<crate::mitm_policy::SharedMitmPolicy>,
     throttle_engine: Option<Arc<std::sync::Mutex<ThrottleEngine>>>,
     policy: ProxyPolicyConfig,
 }
@@ -1071,6 +1151,7 @@ impl HttpMessageHandlerBuilder {
             traffic_sender: None,
             notice_sender: None,
             cert_cache: None,
+            mitm_policy: None,
             throttle_engine: None,
             policy: ProxyPolicyConfig::default(),
         }
@@ -1101,6 +1182,11 @@ impl HttpMessageHandlerBuilder {
 
     pub fn cert_cache(mut self, cert_cache: Arc<CertCache>) -> Self {
         self.cert_cache = Some(cert_cache);
+        self
+    }
+
+    pub fn mitm_policy(mut self, policy: crate::mitm_policy::SharedMitmPolicy) -> Self {
+        self.mitm_policy = Some(policy);
         self
     }
 
@@ -1143,6 +1229,9 @@ impl HttpMessageHandlerBuilder {
             traffic_sender,
             notice_sender: self.notice_sender,
             cert_cache: self.cert_cache,
+            mitm_policy: self
+                .mitm_policy
+                .unwrap_or_else(|| crate::mitm_policy::SharedMitmPolicy::new(false, Vec::new())),
             breakpoint_engine: Arc::new(std::sync::Mutex::new(breakpoint)),
             breakpoint_coordinator: Arc::new(BreakpointCoordinator::new(
                 std::time::Duration::from_secs(60),

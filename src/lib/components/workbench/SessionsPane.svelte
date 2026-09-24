@@ -1,6 +1,9 @@
 <script lang="ts">
     import { onDestroy } from "svelte";
-    import { trafficStore } from "$lib/stores/trafficStore";
+    import {
+        trafficStore,
+        collectAppOptions,
+    } from "$lib/stores/trafficStore";
     import { i18n } from "$lib/i18n/index.svelte";
     import { confirmDialog } from "$lib/stores/confirm.svelte";
     import { sessionMarks } from "$lib/stores/sessionMarks.svelte";
@@ -47,6 +50,17 @@
     let expandedHosts = $state(
         new Set<string>(trafficStore.getState().treeData.map((g) => g.host)),
     );
+    // New arrivals while a host group is collapsed: never auto-expand, just
+    // flag the label. Counts the records added since the host was last viewed.
+    let unseenByHost = $state<Map<string, number>>(new Map());
+    // Previous per-host record-id sets, used to detect genuinely new rows
+    // (records are newest-first, so we diff rather than trusting length).
+    let seenIdsByHost = new Map<string, Set<string>>(
+        trafficStore.getState().treeData.map((g) => [
+            g.host,
+            new Set(g.records.map((r) => r.id)),
+        ]),
+    );
 
     const unsub = trafficStore.subscribe((s) => {
         records = s.records;
@@ -56,12 +70,39 @@
         searchInputValue = s.filter.search ?? "";
         if (s.treeData !== treeData) {
             const collapsed = new Set(
-                treeData.map((g) => g.host).filter((h) => !expandedHosts.has(h)),
+                treeData
+                    .map((g) => g.host)
+                    .filter((h) => !expandedHosts.has(h)),
             );
             treeData = s.treeData;
+            // Preserve each host's expand state; brand-new hosts default to
+            // expanded. Collapsed hosts stay collapsed even with new traffic.
             expandedHosts = new Set(
                 s.treeData.map((g) => g.host).filter((h) => !collapsed.has(h)),
             );
+
+            // Count newly arrived rows for hosts that are currently collapsed.
+            const nextUnseen = new Map(unseenByHost);
+            const nextSeen = new Map<string, Set<string>>();
+            for (const group of s.treeData) {
+                const current = new Set(group.records.map((r) => r.id));
+                const previous = seenIdsByHost.get(group.host);
+                if (!expandedHosts.has(group.host) && previous) {
+                    let added = 0;
+                    for (const id of current) {
+                        if (!previous.has(id)) added += 1;
+                    }
+                    if (added > 0) {
+                        nextUnseen.set(
+                            group.host,
+                            (nextUnseen.get(group.host) ?? 0) + added,
+                        );
+                    }
+                }
+                nextSeen.set(group.host, current);
+            }
+            seenIdsByHost = nextSeen;
+            unseenByHost = nextUnseen;
         }
     });
     onDestroy(unsub);
@@ -70,6 +111,18 @@
     let contextX = $state(0);
     let contextY = $state(0);
     let collapsedThreads = $state<Set<string>>(new Set());
+
+    // Originating-application filter options, aggregated from all live
+    // records (not the already-filtered list, so switching apps stays
+    // possible while a filter is active).
+    let appOptions = $derived(collectAppOptions(records));
+    let activeAppFilter = $derived(
+        trafficStore.getState().filter.appFilter ?? "",
+    );
+    function onAppFilterChange(e: Event) {
+        const value = (e.currentTarget as HTMLSelectElement).value;
+        trafficStore.getState().setAppFilter(value || undefined);
+    }
 
     // Tags available over the scope-filtered corpus, occurrence-sorted.
     let scopedRowsAll = $derived(
@@ -104,13 +157,24 @@
     });
 
     let treeGroups = $derived.by(() => {
-        const groups: { host: string; records: TrafficRecord[] }[] = [];
-        const index = new Map<string, { host: string; records: TrafficRecord[] }>();
+        const groups: {
+            host: string;
+            scheme: string;
+            records: TrafficRecord[];
+        }[] = [];
+        const index = new Map<
+            string,
+            { host: string; scheme: string; records: TrafficRecord[] }
+        >();
         for (const row of scopedRows) {
             const host = (row.host || row.title || "unknown").toLowerCase();
             let group = index.get(host);
             if (!group) {
-                group = { host, records: [] };
+                group = {
+                    host,
+                    scheme: row.tlsEnabled ? "https" : "http",
+                    records: [],
+                };
                 index.set(host, group);
                 groups.push(group);
             }
@@ -264,9 +328,11 @@
         // Keep the current free-text + tag chips: tag chips live in
         // sessionMarks, only free text rides in the traffic filter.
         const currentSearch = stripTagToken(searchInputValue) || undefined;
+        const currentAppFilter = activeAppFilter || undefined;
         trafficStore.getState().setFilter({
             ...chip.filter,
             ...(currentSearch ? { search: currentSearch } : {}),
+            ...(currentAppFilter ? { appFilter: currentAppFilter } : {}),
         } as TrafficFilter);
     }
 
@@ -302,8 +368,15 @@
 
     function toggleHost(host: string) {
         const next = new Set(expandedHosts);
-        if (next.has(host)) next.delete(host);
-        else next.add(host);
+        if (next.has(host)) {
+            next.delete(host);
+        } else {
+            next.add(host);
+            // Viewing the host clears its new-arrival highlight.
+            const nextUnseen = new Map(unseenByHost);
+            nextUnseen.delete(host);
+            unseenByHost = nextUnseen;
+        }
         expandedHosts = next;
     }
 
@@ -429,6 +502,20 @@
                     {chip.label}
                 </button>
             {/each}
+            {#if appOptions.length > 0}
+                <select
+                    class="app-filter"
+                    aria-label={i18n.t("wb.appFilter")}
+                    title={i18n.t("wb.appFilter")}
+                    value={activeAppFilter}
+                    onchange={onAppFilterChange}
+                >
+                    <option value="">{i18n.t("wb.appFilterAll")}</option>
+                    {#each appOptions as app (app.appId)}
+                        <option value={app.appId}>{app.appLabel} · {app.count}</option>
+                    {/each}
+                </select>
+            {/if}
         </div>
     </div>
 
@@ -439,43 +526,60 @@
             </div>
         {:else if viewMode === "tree"}
             {#each treeGroups as group (group.host)}
+                {@const hostExpanded = expandedHosts.has(group.host)}
+                {@const unseen = unseenByHost.get(group.host) ?? 0}
                 <button
                     type="button"
                     class="tree-group-label"
-                    aria-expanded="true"
+                    class:has-new={!hostExpanded && unseen > 0}
+                    aria-expanded={hostExpanded}
                     onclick={() => toggleHost(group.host)}
                     onkeydown={(e) => e.key === "Enter" && toggleHost(group.host)}
                 >
                     <svg
+                        class="tree-chevron"
+                        class:open={hostExpanded}
                         viewBox="0 0 24 24"
                         fill="none"
                         stroke="currentColor"
                         stroke-width="2"
-                        style="transform:rotate(90deg)"
                     >
                         <path d="M9 6l6 6-6 6" />
                     </svg>
-                    {group.host} · {group.records.length}
+                    <span class="tree-group-name">{group.scheme}://{group.host}</span>
+                    <span class="tree-group-count">{group.records.length}</span>
+                    {#if !hostExpanded && unseen > 0}
+                        <span class="tree-unseen" title={i18n.t("wb.newRequests", { n: unseen })}>
+                            <span class="tree-unseen-dot" aria-hidden="true"></span>
+                            {unseen}
+                        </span>
+                    {/if}
                 </button>
-                {#each group.records as record (record.id)}
-                    <SessionRow
-                        {record}
-                        selected={record.id === selectedId}
-                        collapsed={collapsedThreads.has(record.id)}
-                        onclick={() => handleClick(record.id)}
-                        ontoggle={() => toggleThread(record.id)}
-                        onfav={toggleFav}
-                        oncontextmenu={(e) => onContext(record, e)}
-                    />
-                    {#each visibleReplies(record) as child (child.id)}
+                {#if hostExpanded}
+                    {#each group.records as record (record.id)}
                         <SessionRow
-                            record={child}
-                            selected={child.id === selectedId}
-                            onclick={() => handleClick(child.id)}
-                            oncontextmenu={(e) => onContext(child, e)}
+                            {record}
+                            showHost={false}
+                            compact
+                            selected={record.id === selectedId}
+                            collapsed={collapsedThreads.has(record.id)}
+                            onclick={() => handleClick(record.id)}
+                            ontoggle={() => toggleThread(record.id)}
+                            onfav={toggleFav}
+                            oncontextmenu={(e) => onContext(record, e)}
                         />
+                        {#each visibleReplies(record) as child (child.id)}
+                            <SessionRow
+                                record={child}
+                                showHost={false}
+                                compact
+                                selected={child.id === selectedId}
+                                onclick={() => handleClick(child.id)}
+                                oncontextmenu={(e) => onContext(child, e)}
+                            />
+                        {/each}
                     {/each}
-                {/each}
+                {/if}
             {/each}
         {:else}
             {#each scopedRows as record (record.id)}

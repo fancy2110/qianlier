@@ -127,6 +127,13 @@ pub struct TrafficListRecord {
     /// Origin record id for replay children (drives UI thread aggregation).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replay_of: Option<String>,
+    /// Stable id of the local application that opened the connection:
+    /// bundle id for packaged macOS apps, otherwise `pid:<pid>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    /// Human-readable application name for the originating app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ws_frame: Option<proxy::websocket::WsFrame>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -200,6 +207,16 @@ impl TrafficListRecord {
                 .and_then(|value| value.as_str().map(str::to_string)),
             graphql_operation: detect_graphql_operation(record),
             replay_of: record.metadata.replay_of.clone(),
+            app_id: record.metadata.source_app.as_ref().map(|app| {
+                app.bundle_id
+                    .clone()
+                    .unwrap_or_else(|| format!("pid:{}", app.pid.unwrap_or(0)))
+            }),
+            app_label: record
+                .metadata
+                .source_app
+                .as_ref()
+                .and_then(|app| app.name.clone()),
             ws_frame: record.ws_frame.clone(),
             ws_frames: record.ws_frames.clone(),
             raw: None,
@@ -231,6 +248,8 @@ impl TrafficListRecord {
             inspection_mode: None,
             graphql_operation: None,
             replay_of: None,
+            app_id: None,
+            app_label: None,
             ws_frame: None,
             ws_frames: Vec::new(),
             raw: Some(raw.clone()),
@@ -899,6 +918,7 @@ mod tests {
                 tunnel_type: None,
                 inspection_mode: None,
                 replay_of: None,
+                source_app: None,
             },
             ws_frame: None,
             ws_frames: Vec::new(),
@@ -1295,6 +1315,7 @@ pub(crate) mod tests_support {
                 tunnel_type: None,
                 inspection_mode: None,
                 replay_of: None,
+                source_app: None,
             },
             ws_frame: None,
             ws_frames: Vec::new(),

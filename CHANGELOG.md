@@ -93,6 +93,18 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Changed
 
+- **Session row layout by view**: the URL is now the undisputed focus. In
+  list mode the resident row shows only `method · scheme://host + path?query
+  · status-pill`, so the URL spans nearly the full list width at 12px;
+  size / duration / originating-app / time move to a meta bar that slides in
+  *below* the row on hover (absolutely positioned, so it never covers the
+  URL and doesn't reflow the list). The favorite star sits in the left
+  gutter instead of floating over the URL. Tree mode keeps its compact
+  indented child line under the lowercase `scheme://host` label.
+  tree mode groups sessions under a lowercase `scheme://host` label, and each
+  child session is a single indented line showing `method + status` followed
+  by `path + query`. The front-end maps the backend-split `request.query`
+  field (`TrafficRecord.query`).
 - **Animated splash progress mark**: the inline splash replaced its plain
   brand dot and CSS spinner with an inline SVG adapted from the app radar
   icon — a simplified radar dish with pulsing signal waves inside a circular
@@ -138,6 +150,19 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Fixed
 
+- **CONNECT tunnels vanished from the session list when the client rejected
+  the MITM certificate**: the CONNECT record was emitted only *after* a
+  successful client TLS handshake, so when the client aborted negotiation
+  because it did not trust the proxy CA (`CertificateUnknown`), the logs
+  showed `proxy.request.received method=CONNECT` but no session reached the
+  UI. The tunnel record is now sent *before* the TLS handshake with a stable
+  per-tunnel id; a handshake failure re-emits the same id flagged as not
+  decrypted (525 SSL Handshake Failed + the rustls error), and a blind relay
+  is marked as tunnel-without-decryption. The frontend upserts by id, so the
+  row updates in place and the host/URL are always visible even when content
+  cannot be parsed. A new `connect_record_on_tls_failure_test` drives a
+  CONNECT with a client that trusts no CA and asserts the record still
+  appears.
 - **No HTTPS sessions appeared after enabling the system proxy**: the system
   proxy pointed the Secure Web (HTTPS) slot at the internal direct-HTTPS
   listener (`https_port`, 8443) instead of the plaintext proxy port (8080).

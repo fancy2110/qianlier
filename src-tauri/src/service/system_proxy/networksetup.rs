@@ -279,7 +279,7 @@ mod tests {
             secure_web: ProxyEndpointState {
                 enabled: true,
                 server: "127.0.0.1".to_string(),
-                port: 8443,
+                port: 8080,
                 authenticated: false,
             },
             environment: ProxyEnvironmentState {
@@ -307,7 +307,7 @@ mod tests {
             vec![
                 "-setwebproxy Wi-Fi 127.0.0.1 8080 off".to_string(),
                 "-setwebproxystate Wi-Fi on".to_string(),
-                "-setsecurewebproxy Wi-Fi 127.0.0.1 8443 off".to_string(),
+                "-setsecurewebproxy Wi-Fi 127.0.0.1 8080 off".to_string(),
                 "-setsecurewebproxystate Wi-Fi on".to_string(),
                 "-setproxybypassdomains Wi-Fi 127.0.0.1 localhost *.local".to_string(),
             ]

@@ -592,6 +592,8 @@ impl TrafficStorage {
             tunnel_type,
             inspection_mode,
             replay_of,
+            // The persistence schema predates per-connection app attribution.
+            source_app: None,
         };
 
         Ok(TrafficRecord {

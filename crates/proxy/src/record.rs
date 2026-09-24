@@ -68,10 +68,18 @@ impl TrafficRecord {
                 tunnel_type: None,
                 inspection_mode: None,
                 replay_of: None,
+                source_app: None,
             },
             ws_frame: None,
             ws_frames: Vec::new(),
         }
+    }
+
+    /// Attach the local application that owns the connection. Called once
+    /// when a client connection is accepted and inherited by every record
+    /// produced over that connection (HTTP, CONNECT-MITM, WebSocket frames).
+    pub fn set_source_app(&mut self, app: crate::source_app::SourceApp) {
+        self.metadata.source_app = Some(app);
     }
 
     pub fn new_tunneled(
@@ -130,6 +138,7 @@ impl TrafficRecord {
                 tunnel_type: Some(tunnel_type),
                 inspection_mode: None,
                 replay_of: None,
+                source_app: None,
             },
             ws_frame: None,
             ws_frames: Vec::new(),
@@ -605,6 +614,10 @@ pub struct MetadataRecord {
     /// spill DB recover the same link via the `replay-source:<id>` tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_of: Option<String>,
+    /// Local application that opened the proxied connection, when the host
+    /// resolver could attribute it (macOS `libproc` scan).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_app: Option<crate::source_app::SourceApp>,
 }
 
 /// How a tunnel connection reached the desktop gateway.
@@ -955,6 +968,7 @@ mod tests {
             tunnel_type: None,
             inspection_mode: None,
             replay_of: None,
+            source_app: None,
         };
         let json = serde_json::to_string(&md).unwrap();
         assert!(!json.contains("inspection_mode"));

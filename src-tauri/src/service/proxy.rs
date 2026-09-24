@@ -18,6 +18,7 @@ use crate::settings::{BreakpointPhase, DaoSettings, MapType, RewriteAction};
 pub(crate) struct ProxyLaunchConfig {
     engine: ProxyConfig,
     ssl_proxying_enabled: bool,
+    ssl_hosts: Vec<String>,
     storage_enabled: bool,
     policy: proxy::ProxyPolicyConfig,
 }
@@ -193,6 +194,7 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
         Ok(Self {
             engine,
             ssl_proxying_enabled: settings.ssl_proxying_enabled,
+            ssl_hosts: settings.ssl_proxying_hosts.clone(),
             storage_enabled,
             policy,
         })
@@ -205,6 +207,8 @@ pub(crate) struct ProxyService {
     relay_stop: Option<oneshot::Sender<()>>,
     config: ProxyConfig,
     ssl_proxying_enabled: bool,
+    ssl_hosts: Vec<String>,
+    mitm_policy: Option<proxy::mitm_policy::SharedMitmPolicy>,
     storage_enabled: bool,
     policy: proxy::ProxyPolicyConfig,
     running: bool,
@@ -226,6 +230,8 @@ impl ProxyService {
             relay_stop: None,
             config: config.engine,
             ssl_proxying_enabled: config.ssl_proxying_enabled,
+            ssl_hosts: config.ssl_hosts,
+            mitm_policy: None,
             storage_enabled: config.storage_enabled,
             policy: config.policy,
             running: false,
@@ -238,9 +244,33 @@ impl ProxyService {
     fn convert_record(record: proxy::TrafficRecord) -> TrafficRecord {
         TrafficRecord::Proxy(Box::new(record))
     }
+
+    /// Flip per-host HTTPS interception, updating the live policy without a
+    /// restart. Returns the resulting decryption state for the host. Also
+    /// tracks the host set so a later start rebuilds the same policy.
+    pub(crate) fn set_host_decryption(&mut self, host: &str, enabled: bool) -> Result<bool> {
+        if enabled {
+            let normalized = host.trim().to_lowercase();
+            if !self.ssl_hosts.iter().any(|entry| entry == &normalized) {
+                self.ssl_hosts.push(normalized);
+            }
+        } else {
+            let target = host.trim().to_lowercase();
+            self.ssl_hosts.retain(|entry| entry != &target);
+        }
+        let state = match &self.mitm_policy {
+            Some(policy) => policy.set_host(host, enabled),
+            None => self.ssl_proxying_enabled || enabled,
+        };
+        Ok(state)
+    }
 }
 
 impl NetAgent for ProxyService {
+    fn set_host_decryption(&mut self, host: &str, enabled: bool) -> Result<bool> {
+        ProxyService::set_host_decryption(self, host, enabled)
+    }
+
     fn start(&mut self) -> Result<()> {
         if self.running {
             info!(target: "qianlier_proxy", "proxy.service.restart_requested");
@@ -257,13 +287,20 @@ impl NetAgent for ProxyService {
             "proxy.service.start"
         );
 
-        let cert_cache = if self.ssl_proxying_enabled {
+        // Provision a CA when interception is on globally OR for an explicit
+        // per-host allow-list, so right-click "decrypt this host" works with
+        // the master switch off.
+        let ssl_hosts = self.ssl_hosts.clone();
+        let mitm_policy =
+            proxy::mitm_policy::SharedMitmPolicy::new(self.ssl_proxying_enabled, ssl_hosts.clone());
+        let cert_cache = if self.ssl_proxying_enabled || !ssl_hosts.is_empty() {
             let ca = proxy::ca::RootCa::load_or_create(proxy::ca::CaAlgorithm::EcdsaP256)
                 .map_err(|e| anyhow!("Failed to load/create Root CA: {}", e))?;
             let cert_cache = Arc::new(proxy::ca::CertCache::new(ca, 256));
             info!(
                 target: "qianlier_proxy",
                 cert_path = %cert_cache.ca().cert_path().display(),
+                host_allowlist = ssl_hosts.len(),
                 "proxy.ca.ready"
             );
             Some(cert_cache)
@@ -282,6 +319,7 @@ impl NetAgent for ProxyService {
         let breakpoint_tx = self.breakpoint_tx.clone();
         let notice_tx = self.notice_tx.clone();
         let proxy_rt_ref = self.proxy_runtime.clone();
+        let policy_for_runtime = mitm_policy.clone();
         let (startup_tx, startup_rx) = mpsc::sync_channel(1);
         let (relay_stop_tx, mut relay_stop_rx) = oneshot::channel();
 
@@ -307,7 +345,11 @@ impl NetAgent for ProxyService {
                 runtime.block_on(async move {
                     let options = ProxyOptions::new(config.clone())
                         .with_storage(storage_enabled)
-                        .with_policy(policy);
+                        .with_policy(policy)
+                        .with_mitm_policy(policy_for_runtime)
+                        .with_client_app_resolver(
+                            crate::service::source_app::default_resolver(),
+                        );
                     info!(
                         target: "qianlier_proxy",
                         http_port = ?config.http_port,
@@ -465,6 +507,7 @@ impl NetAgent for ProxyService {
 
         self.relay_thread = Some(handle);
         self.relay_stop = Some(relay_stop_tx);
+        self.mitm_policy = Some(mitm_policy);
         self.running = true;
         info!(
             target: "qianlier_proxy",
@@ -502,6 +545,7 @@ impl NetAgent for ProxyService {
         }
 
         self.running = false;
+        self.mitm_policy = None;
 
         info!(
             target: "qianlier_proxy",

@@ -2,6 +2,7 @@ pub mod ca;
 pub mod capture;
 pub mod proxy;
 pub mod settings;
+pub mod ssl_proxying;
 pub mod startup;
 pub mod system_proxy;
 pub mod traffic;

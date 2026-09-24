@@ -1,12 +1,14 @@
 use crate::ca::{CertCache, GeneratedCert};
 use crate::handler::HttpMessageHandler;
 use crate::record::TrafficRecord;
+use crate::source_app::SourceApp;
 use crate::websocket::WsFrame;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use hyper_util::server::conn::auto::Builder as AutoConnectionBuilder;
 use rustls::ServerConfig;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -23,6 +25,7 @@ pub async fn handle_connect_tunnel(
     cert_cache: Arc<CertCache>,
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
     handler: Arc<HttpMessageHandler>,
+    source_app: Option<SourceApp>,
 ) -> Result<Response<http_body_util::Full<Bytes>>, hyper::Error> {
     use http_body_util::Full;
 
@@ -77,6 +80,7 @@ pub async fn handle_connect_tunnel(
                     server_addr,
                     traffic_sender,
                     handler,
+                    source_app,
                 )
                 .await;
             }
@@ -97,6 +101,7 @@ pub async fn handle_connect_passthrough(
     client_addr: SocketAddr,
     server_addr: SocketAddr,
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    source_app: Option<SourceApp>,
 ) -> Result<Response<http_body_util::Full<Bytes>>, hyper::Error> {
     use http_body_util::Full;
 
@@ -124,6 +129,7 @@ pub async fn handle_connect_passthrough(
                     client_addr,
                     server_addr,
                     traffic_sender,
+                    source_app,
                 )
                 .await;
             }
@@ -159,7 +165,11 @@ fn build_tls_config(cert: &GeneratedCert) -> Result<ServerConfig, rustls::Error>
         .with_no_client_auth()
         .with_single_cert(cert_chain.into_iter().flatten().collect(), key)?;
 
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    // Advertise both HTTP/2 and HTTP/1.1. Browsers quietly fall back when h2
+    // is absent, but strict h2 clients (gRPC, Go's http2 transport, some native
+    // apps) abort the TLS handshake when no matching ALPN protocol is offered,
+    // which made every such HTTPS session fail MITM interception.
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
 }
 
@@ -170,6 +180,7 @@ async fn passthrough_relay<I>(
     client_addr: SocketAddr,
     server_addr: SocketAddr,
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    source_app: Option<SourceApp>,
 ) where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -185,7 +196,16 @@ async fn passthrough_relay<I>(
         }
     };
 
-    send_connect_record(&hostname, client_addr, server_addr, false, &traffic_sender);
+    let connect_id = connect_record_id(&hostname, client_addr);
+    send_connect_record(
+        &connect_id,
+        &hostname,
+        client_addr,
+        server_addr,
+        ConnectStatus::TunnelPassthrough,
+        &traffic_sender,
+        source_app,
+    );
 
     if let Err(err) = tokio::io::copy_bidirectional(&mut client_io, &mut upstream_tcp).await {
         debug!("CONNECT passthrough relay closed for {}: {}", hostname, err);
@@ -203,9 +223,25 @@ async fn mitm_relay<I>(
     server_addr: SocketAddr,
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
     handler: Arc<HttpMessageHandler>,
+    source_app: Option<SourceApp>,
 ) where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    // Emit the CONNECT tunnel record *before* the TLS handshake so the host
+    // shows up even when the client aborts negotiation (e.g. it does not
+    // trust the proxy CA). A stable id lets the failure/ success update below
+    // replace this row on the frontend rather than creating a duplicate.
+    let connect_id = connect_record_id(&hostname, client_addr);
+    send_connect_record(
+        &connect_id,
+        &hostname,
+        client_addr,
+        server_addr,
+        ConnectStatus::Accepted,
+        &traffic_sender,
+        source_app.clone(),
+    );
+
     // ── Step 1: Accept TLS from client with our signed cert ──
     let client_tls = match acceptor.accept(client_io).await {
         Ok(s) => s,
@@ -217,6 +253,17 @@ async fn mitm_relay<I>(
                 "Client TLS handshake failed for {} from {}: {}. \
                  Install the proxy CA certificate on the client to fix this.",
                 hostname, client_addr, e
+            );
+            // Keep the tunnel row visible, but mark that content could not be
+            // decrypted and why, so the detail pane can guide CA installation.
+            send_connect_record(
+                &connect_id,
+                &hostname,
+                client_addr,
+                server_addr,
+                ConnectStatus::TlsFailed(format!("{e}")),
+                &traffic_sender,
+                source_app.clone(),
             );
             if let Some(notice) = crate::notice::ProxyNotice::client_cert_untrusted(
                 hostname.as_str(),
@@ -241,23 +288,22 @@ async fn mitm_relay<I>(
         hostname, client_addr, alpn
     );
 
-    // Record the CONNECT handshake, then parse decrypted HTTP messages so the
-    // normal handler can capture headers and bodies before forwarding upstream.
-    send_connect_record(&hostname, client_addr, server_addr, true, &traffic_sender);
-
     let service = service_fn(move |request: Request<Incoming>| {
         let handler = handler.clone();
+        let source_app = source_app.clone();
         async move {
             handler
-                .handle_decrypted_request(request, client_addr, server_addr)
+                .handle_decrypted_request(request, client_addr, server_addr, source_app)
                 .await
         }
     });
 
-    let connection = hyper::server::conn::http1::Builder::new()
-        .keep_alive(true)
-        .serve_connection(TokioIo::new(client_tls), service)
-        .with_upgrades();
+    // Serve the HTTP version negotiated during TLS: the auto builder runs
+    // HTTP/2 when ALPN selected `h2` and HTTP/1.1 otherwise. Upgrades are kept
+    // so WebSocket-over-CONNECT continues to work.
+    let mut builder = AutoConnectionBuilder::new(crate::executor::LocalExecutor::current());
+    builder.http1().keep_alive(true);
+    let connection = builder.serve_connection_with_upgrades(TokioIo::new(client_tls), service);
 
     if let Err(err) = connection.await {
         debug!(
@@ -267,12 +313,33 @@ async fn mitm_relay<I>(
     }
 }
 
+/// Lifecycle state carried by a CONNECT tunnel record. Drives both the
+/// response status and the tunnel marker shown on the row / detail pane.
+#[derive(Debug, Clone)]
+enum ConnectStatus {
+    /// CONNECT 200 sent, TLS not negotiated yet (about to MITM).
+    Accepted,
+    /// CONNECT tunnel established as a blind (non-decrypted) relay.
+    TunnelPassthrough,
+    /// CONNECT 200 sent but the client TLS handshake failed; content was not
+    /// decrypted. Holds the rustls error for the detail pane.
+    TlsFailed(String),
+}
+
+/// Deterministic record id for one CONNECT tunnel so the initial row and a
+/// later failure/ state update collapse to the same frontend row.
+fn connect_record_id(hostname: &str, client_addr: SocketAddr) -> String {
+    format!("connect-{}-{}", hostname, client_addr)
+}
+
 fn send_connect_record(
+    record_id: &str,
     hostname: &str,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
-    tls_enabled: bool,
+    status: ConnectStatus,
     traffic_sender: &mpsc::UnboundedSender<TrafficRecord>,
+    source_app: Option<SourceApp>,
 ) {
     use crate::record::{RequestRecord, ResponseRecord};
     let mut request_headers = std::collections::HashMap::new();
@@ -290,15 +357,37 @@ fn send_connect_record(
         content_length: None,
         content_type: None,
     };
+
+    let (status_code, status_text, tunnel_note): (u16, &str, &str) = match &status {
+        ConnectStatus::Accepted => (
+            200,
+            "Connection Established",
+            "CONNECT established; negotiating TLS",
+        ),
+        ConnectStatus::TunnelPassthrough => (
+            200,
+            "Connection Established",
+            "Tunnel relayed without decryption",
+        ),
+        ConnectStatus::TlsFailed(_) => (
+            525,
+            "SSL Handshake Failed",
+            "TLS handshake failed; content not decrypted",
+        ),
+    };
+
     let mut response_headers = std::collections::HashMap::new();
     response_headers.insert(
         "X-Qianlier-Tunnel".to_string(),
-        vec!["TLS decrypted; HTTP messages inspected by Qianlier".to_string()],
+        vec![tunnel_note.to_string()],
     );
+    if let ConnectStatus::TlsFailed(error) = &status {
+        response_headers.insert("X-Qianlier-Tls-Error".to_string(), vec![error.clone()]);
+    }
 
     let response_record = ResponseRecord {
-        status_code: 200,
-        status_text: "Connection Established".to_string(),
+        status_code,
+        status_text: status_text.to_string(),
         headers: response_headers,
         body: None,
         content_type: None,
@@ -306,8 +395,14 @@ fn send_connect_record(
         body_omitted: false,
     };
     let mut traffic = TrafficRecord::new(request_record, client_addr, server_addr);
+    traffic.id = record_id.to_string();
     traffic.set_response(response_record);
-    traffic.set_tls_info(tls_enabled, None);
+    // Mark the tunnel row with TLS intent regardless of outcome; the response
+    // status above distinguishes decrypted from failed/passthrough.
+    traffic.set_tls_info(true, None);
+    if let Some(app) = source_app {
+        traffic.set_source_app(app);
+    }
     if traffic_sender.send(traffic).is_err() {
         debug!("CONNECT traffic receiver dropped");
     }
@@ -325,17 +420,24 @@ pub struct WsConnectionTracker {
     hostname: String,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
+    source_app: Option<SourceApp>,
     finished: bool,
 }
 
 impl WsConnectionTracker {
-    pub fn new(hostname: String, client_addr: SocketAddr, server_addr: SocketAddr) -> Self {
+    pub fn new(
+        hostname: String,
+        client_addr: SocketAddr,
+        server_addr: SocketAddr,
+        source_app: Option<SourceApp>,
+    ) -> Self {
         Self {
             frames: Vec::new(),
             sequence: 0,
             hostname,
             client_addr,
             server_addr,
+            source_app,
             finished: false,
         }
     }
@@ -381,12 +483,15 @@ impl WsConnectionTracker {
         if self.frames.is_empty() {
             return;
         }
-        let record = TrafficRecord::from_ws_frames(
+        let mut record = TrafficRecord::from_ws_frames(
             self.frames,
             self.client_addr,
             self.server_addr,
             &self.hostname,
         );
+        if let Some(app) = self.source_app {
+            record.set_source_app(app);
+        }
         if traffic_sender.send(record).is_err() {
             debug!("WS frame traffic sender closed for {}", self.hostname);
         }
@@ -405,6 +510,7 @@ fn sniff_ws_frames(
     client_addr: SocketAddr,
     server_addr: SocketAddr,
     traffic_sender: &mpsc::UnboundedSender<TrafficRecord>,
+    source_app: &Option<SourceApp>,
 ) {
     if data.len() < 2 {
         return;
@@ -427,7 +533,11 @@ fn sniff_ws_frames(
 
         if let Some(frame) = WsFrame::parse(&data[offset..], from_client, *sequence) {
             *sequence += 1;
-            let record = TrafficRecord::from_ws_frame(frame, client_addr, server_addr, hostname);
+            let mut record =
+                TrafficRecord::from_ws_frame(frame, client_addr, server_addr, hostname);
+            if let Some(app) = source_app {
+                record.set_source_app(app.clone());
+            }
             if traffic_sender.send(record).is_err() {
                 debug!("WS frame traffic sender closed for {}", hostname);
             }
@@ -459,6 +569,7 @@ mod tests {
             test_addr(),
             test_addr(),
             &tx,
+            &None,
         );
 
         let record = rx.try_recv().unwrap();
@@ -490,6 +601,7 @@ mod tests {
             test_addr(),
             test_addr(),
             &tx,
+            &None,
         );
 
         let record = rx.try_recv().unwrap();
@@ -505,7 +617,7 @@ mod tests {
     }
 
     #[test]
-    fn test_sniff_ws_control_frames() {
+    fn test_sniff_control_frames() {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut seq: u64 = 0;
 
@@ -518,6 +630,7 @@ mod tests {
             test_addr(),
             test_addr(),
             &tx,
+            &None,
         );
         assert_eq!(rx.len(), 1);
 
@@ -530,6 +643,7 @@ mod tests {
             test_addr(),
             test_addr(),
             &tx,
+            &None,
         );
         assert_eq!(rx.len(), 2);
 
@@ -542,6 +656,7 @@ mod tests {
             test_addr(),
             test_addr(),
             &tx,
+            &None,
         );
         assert_eq!(rx.len(), 3);
     }
@@ -561,6 +676,7 @@ mod tests {
             test_addr(),
             test_addr(),
             &tx,
+            &None,
         );
         // 'H' (0x48) has opcode nibble 0x08 but FIN bit is not set (0x48 & 0x80 == 0)
         assert!(rx.is_empty());
@@ -579,6 +695,7 @@ mod tests {
             test_addr(),
             test_addr(),
             &tx,
+            &None,
         );
         assert!(rx.is_empty());
 
@@ -590,6 +707,7 @@ mod tests {
             test_addr(),
             test_addr(),
             &tx,
+            &None,
         );
         assert!(rx.is_empty());
     }
@@ -611,6 +729,7 @@ mod tests {
             test_addr(),
             test_addr(),
             &tx,
+            &None,
         );
         assert_eq!(rx.len(), 1);
         let record = rx.try_recv().unwrap();
@@ -621,7 +740,7 @@ mod tests {
     fn test_ws_connection_tracker_aggregates_frames() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut tracker =
-            WsConnectionTracker::new("ws.example.com".to_string(), test_addr(), test_addr());
+            WsConnectionTracker::new("ws.example.com".to_string(), test_addr(), test_addr(), None);
 
         // Client text frame (masked, payload "Hello").
         tracker.observe(b"\x81\x85\x37\xFA\x21\x3D\x7F\x9F\x4D\x51\x58", true);
@@ -647,7 +766,7 @@ mod tests {
     #[test]
     fn test_ws_connection_tracker_finishes_on_close() {
         let mut tracker =
-            WsConnectionTracker::new("ws.example.com".to_string(), test_addr(), test_addr());
+            WsConnectionTracker::new("ws.example.com".to_string(), test_addr(), test_addr(), None);
         let closed = tracker.observe(b"\x88\x00", false);
         assert!(closed);
         // Further frames are ignored after close.

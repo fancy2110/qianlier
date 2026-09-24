@@ -56,8 +56,21 @@ pub async fn start_capture(
         )
     };
 
-    let settings = state.settings.lock().await.clone();
+    // Capture and the HTTP proxy are mutually exclusive. Bind this command to
+    // the Capture agent before configuring the selected device so a stale
+    // persisted Proxy mode cannot make capture launch the wrong agent.
+    let settings = {
+        let mut locked = state.settings.lock().await;
+        if locked.network_mode != crate::settings::NetworkMode::Capture {
+            locked.network_mode = crate::settings::NetworkMode::Capture;
+            locked.save_to_file();
+        }
+        locked.clone()
+    };
     let mut service = state.service.lock().await;
+    service
+        .set_mode(crate::model::traffic::NetworkMode::Capture)
+        .map_err(|e| e.to_string())?;
     service
         .configure_capture(options)
         .map_err(|e| e.to_string())?;

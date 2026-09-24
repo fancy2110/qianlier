@@ -125,6 +125,7 @@ interface TrafficStore {
   previewReplay: (sourceId: string, edited?: PreviewReplayEdits) => string | null;
   setFilter: (filter: TrafficFilter) => void;
   setSearch: (query: string | undefined) => void;
+  setAppFilter: (appId: string | undefined) => void;
   setViewMode: (mode: ViewMode) => void;
   updateNote: (id: string, note: string) => Promise<void>;
   clearAll: () => Promise<void>;
@@ -218,6 +219,7 @@ export function filterRecords(
         return false;
     }
     if (filter.tlsFilter && !record.tlsEnabled) return false;
+    if (filter.appFilter && record.appId !== filter.appFilter) return false;
     if (query) {
       const fields = [
         record.method,
@@ -252,6 +254,7 @@ export function mapRecords(raws: any[]): TrafficRecord[] {
         type: "Proxy" as const,
         method: r.method || "",
         path: r.path || "",
+        query: r.query || "",
         url: r.url || "",
         host: r.host || "",
         statusCode: r.statusCode,
@@ -261,6 +264,8 @@ export function mapRecords(raws: any[]): TrafficRecord[] {
         title: r.title || r.host || r.path || "",
         protocol: r.protocol || (r.tlsEnabled ? "HTTPS" : "HTTP"),
         sourceType: r.sourceType || "proxy",
+        appId: r.appId ?? r.app_id ?? undefined,
+        appLabel: r.appLabel ?? r.app_label ?? undefined,
         deviceId: r.deviceId ?? undefined,
         deviceName: r.deviceName ?? undefined,
         tunnelType: r.tunnelType ?? undefined,
@@ -290,6 +295,7 @@ export function mapRecords(raws: any[]): TrafficRecord[] {
         type: "Proxy" as const,
         method: r.request?.method || "",
         path: r.request?.path || "",
+        query: r.request?.query || "",
         url: r.request?.uri || "",
         host: r.request?.host || r.metadata?.host || "",
         statusCode: r.response?.status_code,
@@ -299,6 +305,8 @@ export function mapRecords(raws: any[]): TrafficRecord[] {
         title: r.request?.host || r.request?.path || "",
         protocol: r.metadata?.tls_enabled ? "HTTPS" : "HTTP",
         sourceType,
+        appId: r.app_id ?? undefined,
+        appLabel: r.app_label ?? undefined,
         deviceId: r.metadata?.device_id ?? undefined,
         deviceName: r.metadata?.device_name ?? undefined,
         tunnelType: r.metadata?.tunnel_type ?? undefined,
@@ -328,6 +336,33 @@ export function mapRecords(raws: any[]): TrafficRecord[] {
 }
 
 const initialRecords = createDesignRecords();
+
+// ─── Originating-application aggregation ───────────────────────────────
+
+/**
+ * Aggregate distinct originating applications from records (newest first in
+ * `records`); first occurrence wins for the display label. Records without
+ * app attribution (capture rows, unresolved connections) are excluded.
+ */
+export function collectAppOptions(
+  records: TrafficRecord[],
+): import("$lib/types/traffic").TrafficAppOption[] {
+  const apps = new Map<string, import("$lib/types/traffic").TrafficAppOption>();
+  for (const record of records) {
+    if (!record.appId) continue;
+    const existing = apps.get(record.appId);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      apps.set(record.appId, {
+        appId: record.appId,
+        appLabel: record.appLabel || record.appId,
+        count: 1,
+      });
+    }
+  }
+  return [...apps.values()].sort((a, b) => b.count - a.count);
+}
 
 // ─── Live replay thread aggregation ────────────────────────────────────
 // Backend replay records are flat rows carrying `replay.originId` (the
@@ -569,6 +604,17 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
       set({ filter: { ...filter, search: query } });
     } else {
       const { search, ...rest } = filter;
+      set({ filter: rest });
+    }
+    get().setFilter(get().filter);
+  },
+
+  setAppFilter: (appId) => {
+    const filter = get().filter;
+    if (appId) {
+      set({ filter: { ...filter, appFilter: appId } });
+    } else {
+      const { appFilter, ...rest } = filter;
       set({ filter: rest });
     }
     get().setFilter(get().filter);

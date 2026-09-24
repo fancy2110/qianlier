@@ -22,6 +22,7 @@ pub mod ingress;
 mod load_balance;
 mod map;
 pub mod metrics;
+pub mod mitm_policy;
 pub mod mock;
 mod no_cache;
 pub mod notice;
@@ -34,6 +35,7 @@ mod repeat;
 mod reverse_proxy;
 mod rewrite;
 mod server;
+pub mod source_app;
 mod storage;
 mod throttle;
 mod transport;
@@ -72,6 +74,7 @@ pub use record::{
 pub use reverse_proxy::{ReverseProxyHandler, StaticFileServer, UpstreamHealth};
 pub use rewrite::{RewriteAction, RewriteRule};
 pub use server::{ProxyServer, ProxyServerBuilder};
+pub use source_app::{ClientAppResolver, NoopClientAppResolver, SourceApp};
 pub use storage::TrafficStorage;
 
 pub mod reexports {
@@ -105,6 +108,11 @@ pub struct ProxyOptions {
     pub config: ProxyConfig,
     pub storage_enabled: bool,
     pub policy: ProxyPolicyConfig,
+    /// Runtime per-host decryption policy; defaults to global off.
+    pub mitm_policy: Option<mitm_policy::SharedMitmPolicy>,
+    /// Optional platform resolver attributing each connection to its local
+    /// originating application (macOS `libproc`); defaults to no-op.
+    pub client_app_resolver: Option<std::sync::Arc<dyn ClientAppResolver>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -125,6 +133,8 @@ impl Default for ProxyOptions {
             config: ProxyConfig::default(),
             storage_enabled: true,
             policy: ProxyPolicyConfig::default(),
+            mitm_policy: None,
+            client_app_resolver: None,
         }
     }
 }
@@ -135,7 +145,17 @@ impl ProxyOptions {
             config,
             storage_enabled: true,
             policy: ProxyPolicyConfig::default(),
+            mitm_policy: None,
+            client_app_resolver: None,
         }
+    }
+
+    pub fn with_client_app_resolver(
+        mut self,
+        resolver: std::sync::Arc<dyn ClientAppResolver>,
+    ) -> Self {
+        self.client_app_resolver = Some(resolver);
+        self
     }
 
     pub fn with_storage(mut self, enabled: bool) -> Self {
@@ -145,6 +165,11 @@ impl ProxyOptions {
 
     pub fn with_policy(mut self, policy: ProxyPolicyConfig) -> Self {
         self.policy = policy;
+        self
+    }
+
+    pub fn with_mitm_policy(mut self, policy: mitm_policy::SharedMitmPolicy) -> Self {
+        self.mitm_policy = Some(policy);
         self
     }
 }
@@ -173,6 +198,12 @@ impl ProxyRuntime {
             .policy(options.policy);
         if let Some(cc) = cert_cache {
             builder = builder.cert_cache(cc);
+        }
+        if let Some(policy) = options.mitm_policy {
+            builder = builder.mitm_policy(policy);
+        }
+        if let Some(resolver) = options.client_app_resolver {
+            builder = builder.client_app_resolver(resolver);
         }
         let server = builder.build();
 
