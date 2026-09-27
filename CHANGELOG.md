@@ -93,6 +93,11 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Changed
 
+- **Color-coded host groups in the session tree**: each host label now
+  carries a deterministic per-host accent (new `hostHue` helper), rendered as
+  a tinted sticky background, a colored left bar, matching chevron, and a
+  count pill, so adjacent host groups are easy to tell apart at a glance in
+  both themes.
 - **Session row layout by view**: the URL is now the undisputed focus. In
   list mode the resident row shows only `method · scheme://host + path?query
   · status-pill`, so the URL spans nearly the full list width at 12px;

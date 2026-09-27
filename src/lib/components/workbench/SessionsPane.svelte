@@ -11,6 +11,7 @@
     import SessionRow from "./SessionRow.svelte";
     import ContextMenu from "$lib/components/proxy/ContextMenu.svelte";
     import { captureScope } from "$lib/stores/captureScope.svelte";
+    import { hostHue } from "$lib/utils/hostColor";
 
     type ChipKey = "all" | "2xx" | "3xx" | "4xx" | "5xx" | "https";
     const chips: { key: ChipKey; label: string; filter: Partial<TrafficFilter> }[] =
@@ -532,6 +533,7 @@
                     type="button"
                     class="tree-group-label"
                     class:has-new={!hostExpanded && unseen > 0}
+                    style="--host-hue: {hostHue(group.host)}"
                     aria-expanded={hostExpanded}
                     onclick={() => toggleHost(group.host)}
                     onkeydown={(e) => e.key === "Enter" && toggleHost(group.host)}
