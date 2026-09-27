@@ -90,6 +90,7 @@
   --host-accent: oklch(0.70 0.13 var(--host-hue, 250));
   --host-accent-soft: color-mix(in oklch, var(--host-accent) 14%, transparent);
   display: flex; align-items: center; gap: 6px;
+  width: 100%; text-align: left;
   padding: 5px 10px 4px 12px; font-size: 10.5px; font-family: var(--font-mono);
   color: var(--faint);
   position: sticky; top: 0; z-index: 1;

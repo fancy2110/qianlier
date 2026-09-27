@@ -156,6 +156,10 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Fixed
 
+- **Tree host labels no longer overlap row content**: the sticky host label
+  was shrinking to its content width in Chromium (a `<button>` sizing quirk),
+  so scrolling rows — including favorite stars and paths — showed through
+  underneath it. Labels now explicitly span the full pane width.
 - **CONNECT tunnels vanished from the session list when the client rejected
   the MITM certificate**: the CONNECT record was emitted only *after* a
   successful client TLS handshake, so when the client aborted negotiation
