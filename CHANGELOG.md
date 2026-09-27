@@ -104,19 +104,15 @@ All notable changes to Qianlier are documented here. Format follows
   a tinted sticky background, a colored left bar, matching chevron, and a
   count pill, so adjacent host groups are easy to tell apart at a glance in
   both themes.
-- **Session row layout by view**: the URL is now the undisputed focus. In
-  list mode the resident row leads with `scheme://host + path?query` (plus
-  badges/tags) and anchors `method + status` at the row tail, so the URL
-  spans nearly the full list width at 12px;
-  size / duration / originating-app / time move to a meta bar that slides in
-  *below* the row on hover (absolutely positioned, so it never covers the
-  URL and doesn't reflow the list). The favorite star sits in the left
-  gutter instead of floating over the URL. Tree mode keeps its compact
-  indented child line under the lowercase `scheme://host` label.
-  tree mode groups sessions under a lowercase `scheme://host` label, and each
-  child session is a single indented line showing `method + status` followed
-  by `path + query`. The front-end maps the backend-split `request.query`
-  field (`TrafficRecord.query`).
+- **Session row layout by view**: list mode is two lines — line 1 is the
+  pure URL (`scheme://host + path?query`) across the full width; line 2
+  carries the tunnel/WS/GraphQL badge, `method + status`, tags and
+  replay count on the left, with size / duration / originating-app / time
+  fading in on the right on hover (in normal flow, no overlay). The favorite
+  star stays in the left gutter. Tree mode groups sessions under a lowercase
+  `scheme://host` label, and each child session is a single indented line
+  showing `method + status` followed by `path + query`. The front-end maps
+  the backend-split `request.query` field (`TrafficRecord.query`).
 - **Animated splash progress mark**: the inline splash replaced its plain
   brand dot and CSS spinner with an inline SVG adapted from the app radar
   icon — a simplified radar dish with pulsing signal waves inside a circular

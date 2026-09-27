@@ -144,7 +144,7 @@
 }
 .srow.row-list {
   display: block;
-  padding: 5px 12px 5px 30px;
+  padding: 6px 12px 6px 30px;
   font-family: var(--font-mono);
 }
 .srow:hover { background: var(--surface-2); }
@@ -165,18 +165,14 @@
 .fav-star.on { opacity: 1; color: var(--warn); }
 .fav-star svg { width: 11px; height: 11px; }
 
-/* resident line: thread · URL(flex:1) · method + status tail anchor */
-.li-main {
-  display: flex; align-items: center; gap: 9px; min-width: 0;
+/* Line 1: thread arrow + pure URL across the full width */
+.li-line1 {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
 }
 .li-thread { display: inline-flex; flex: none; width: 12px; height: 12px; color: var(--faint); }
 .li-thread svg { width: 12px; height: 12px; transition: transform 150ms ease; }
 .li-thread.open svg { transform: rotate(-90deg); }
 
-/* method + status grouped together, anchored at the row tail */
-.li-tag {
-  flex: none; display: inline-flex; align-items: baseline; gap: 6px;
-}
 .li-method {
   font-size: 10px; font-weight: 700;
   letter-spacing: .03em; color: var(--muted);
@@ -223,25 +219,24 @@
 .li-status.sc-4 { color: var(--warn); }
 .li-status.sc-5 { color: var(--err); }
 
-/* hover meta bar: absolutely positioned BELOW the row so it never covers the
-   URL and doesn't reflow the list. */
-.li-hoverbar {
-  position: absolute; top: 100%; left: 30px; right: 0; z-index: 4;
-  display: flex; gap: 12px; align-items: center;
-  padding: 3px 12px 4px 48px;
-  font-size: 10px; color: var(--faint); font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  background: var(--surface-2);
-  opacity: 0; visibility: hidden; transform: translateY(-3px);
-  transition: opacity 130ms ease, transform 130ms ease, visibility 0s 130ms;
-  pointer-events: none;
+/* Line 2: tunnel/method/status/tags on the left; detailed meta on the
+   right fades in on hover (in normal flow, never covers anything). */
+.li-line2 {
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+  margin-top: 3px; white-space: nowrap;
 }
-.srow:hover .li-hoverbar {
-  opacity: 1; visibility: visible; transform: translateY(0);
-  transition: opacity 130ms ease, transform 130ms ease, visibility 0s 0s;
+.li-meta-left {
+  display: inline-flex; align-items: center; gap: 8px; flex: none;
 }
+.li-meta-right {
+  display: inline-flex; align-items: center; gap: 10px; flex: 1 1 auto;
+  justify-content: flex-end; min-width: 0; overflow: hidden;
+  font-size: 10px; color: var(--faint); font-variant-numeric: tabular-nums;
+  opacity: 0; transition: opacity 140ms ease;
+}
+.srow:hover .li-meta-right { opacity: 1; }
 .li-hb-app {
-  color: var(--muted); max-width: 200px; overflow: hidden;
+  color: var(--muted); max-width: 120px; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap;
 }
 /* ── Tree compact child row ───────────────────────────────────────────── */

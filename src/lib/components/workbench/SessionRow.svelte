@@ -167,9 +167,9 @@
             {/if}
         </span>
     {:else}
-        <!-- List mode: URL owns the row. Method + status anchor the tail;
-             size/duration/app/time live in a hover bar below, never covering URL. -->
-        <span class="li-main">
+        <!-- List mode: two lines. Line 1 is the pure URL; line 2 carries
+             the tunnel badge, method/status and all other metadata. -->
+        <span class="li-line1">
             {#if replyCount > 0}
                 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
                 <span
@@ -189,15 +189,22 @@
                 </span>
             {/if}
 
+            {#if isReplay}<span class="rp-seq">#{record.replay?.seq}</span>{/if}
             <span class="li-url">
-                {#if isReplay}<span class="rp-seq">#{record.replay?.seq}</span>{/if}
                 {#if showHost && host}
                     <span class="li-scheme">{scheme}://</span><span class="li-host">{host}</span>
                 {/if}
                 <span class="li-loc">{path}{#if query}<span class="li-query">?{query}</span>{/if}</span>
+            </span>
+        </span>
+
+        <span class="li-line2">
+            <span class="li-meta-left">
                 {#if isWs}<span class="li-mini violet">WS</span>{/if}
                 {#if isTunnel}<span class="li-mini info">{i18n.t("wb.tunnel")}</span>{/if}
                 {#if isGql}<span class="li-mini violet">GraphQL</span>{/if}
+                <span class="li-method {method}">{method || "•"}</span>
+                <span class="li-status {statusClass}">{statusLabel}</span>
                 {#if replyCount > 0}<span class="li-replay" title={i18n.t("wb.replayCount")}>↻{replyCount}</span>{/if}
                 {#if visibleTags.length > 0}
                     <span class="li-tags">
@@ -206,18 +213,12 @@
                     </span>
                 {/if}
             </span>
-
-            <span class="li-tag">
-                <span class="li-method {method}">{method || "•"}</span>
-                <span class="li-status {statusClass}">{statusLabel}</span>
+            <span class="li-meta-right">
+                {#if appTag}<span class="li-hb-app" title={appTagTitle}>{appTag}</span>{/if}
+                {#if formatSize(record.responseSize)}<span>{formatSize(record.responseSize)}</span>{/if}
+                {#if formatDuration(record.durationMs)}<span>{formatDuration(record.durationMs)}</span>{/if}
+                {#if record.time}<span>{record.time}</span>{/if}
             </span>
-        </span>
-
-        <span class="li-hoverbar" aria-hidden="true">
-            {#if appTag}<span class="li-hb-app" title={appTagTitle}>{appTag}</span>{/if}
-            {#if formatSize(record.responseSize)}<span>{formatSize(record.responseSize)}</span>{/if}
-            {#if formatDuration(record.durationMs)}<span>{formatDuration(record.durationMs)}</span>{/if}
-            {#if record.time}<span>{record.time}</span>{/if}
         </span>
     {/if}
 </button>

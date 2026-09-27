@@ -93,14 +93,15 @@ check("resize affordance is a centered 1px bar with hit area",
 
 // ── Session rows ────────────────────────────────────────────────────────
 check(
-    "list srow: method + full URL (scheme://host+path+query) + status only; size/dur/app/time in a hover bar beneath, tree child compact",
+    "list srow is two lines: pure URL (scheme://host+path+query) on line 1, tunnel/method/status + detail meta on line 2; tree child compact",
     workbench.includes(".srow.row-list") &&
-        workbench.includes(".li-main") &&
+        workbench.includes(".li-line1") &&
+        workbench.includes(".li-line2") &&
         workbench.includes(".li-scheme") &&
         workbench.includes(".li-loc") &&
         workbench.includes(".li-query") &&
         workbench.includes(".li-status") &&
-        workbench.includes(".li-hoverbar") &&
+        workbench.includes(".li-meta-right") &&
         workbench.includes(".row-compact"),
 );
 check("srow favorite star is an overlay (no dedicated column)",
