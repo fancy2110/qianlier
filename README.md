@@ -6,7 +6,7 @@ HTTP/HTTPS 网络流量代理调试工具，支持 MITM 代理抓包、实时数
 
 | 层 | 技术 |
 |---|------|
-| 桌面壳 | Tauri 2 (Rust) |
+| 桌面壳 | Tauri 3 (Rust) |
 | 前端 UI | Svelte 5 + Tailwind CSS 4 |
 | 状态管理 | Zustand v5 (vanilla) |
 | 代理引擎 | crates/proxy (MITM TLS) |
@@ -55,7 +55,7 @@ src/                         # Svelte 5 前端
 ├── lib/stores/              # Zustand stores (traffic/service/settings/vpn)
 └── lib/types/               # TypeScript 类型定义
 
-src-tauri/src/               # Tauri 2 Rust 后端
+src-tauri/src/               # Tauri 3 Rust 后端
 ├── commands/                # IPC 命令 (proxy/traffic/settings/capture/vpn)
 ├── service/                 # 核心服务编排 (NetAgent trait)
 ├── model/                   # 流量数据模型 + 持久化

@@ -1,6 +1,6 @@
 # Qianlier Architecture
 
-Qianlier is a Tauri 2 desktop application with a Svelte 5 webview frontend and a Rust backend. The active application lives in `src/` and `src-tauri/`.
+Qianlier is a Tauri 3 desktop application with a Svelte 5 webview frontend and a Rust backend. The active application lives in `src/` and `src-tauri/`.
 
 ## Runtime Shape
 

@@ -6,7 +6,7 @@
 
 ## 1. 项目定位
 
-Qianlier（千里耳）是 **macOS 优先的 Tauri 2 流量检查工具**，三条数据面：
+Qianlier（千里耳）是 **macOS 优先的 Tauri 3 流量检查工具**，三条数据面：
 
 1. **HTTP/HTTPS MITM 代理**（`crates/proxy`，核心）——本机代理抓包。
 2. **Capture 数据包捕获**——链路层/网络层观测（libpcap）。

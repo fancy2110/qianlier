@@ -5,6 +5,23 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Upgraded Tauri 2 to Tauri 3 (3.0.0-alpha.2)**: the runtime is now an
+  explicit build-time dependency instead of a Cargo feature of the `tauri`
+  crate — the app depends on `tauri-runtime-wry` 3.0.0-alpha.2 and selects it
+  via `Builder::runtime(tauri_runtime_wry::Wry::default())`; building without a
+  selected runtime now fails with `RuntimeNotConfigured`. `tauri-build` and the
+  plugin author crate `tauri-plugin` move to 3.0.0-alpha.1, and all official
+  plugins (shell, dialog, notification, opener, clipboard-manager,
+  window-state, global-shortcut) move to 3.0.0-alpha.1. The internal
+  `tauri-plugin-tunnel` crate and its `rust-version` bump to match (MSRV 1.95).
+  On the frontend, `@tauri-apps/api` moves to 3.0.0-alpha.2, the JS plugins to
+  3.0.0-alpha.1, and `@tauri-apps/cli` to 3.0.0-alpha.2. v3 materializes the
+  `allow-$command`/`deny-$command` ACL permissions on demand, so per-command
+  permission TOML files are no longer generated; the regenerated ACL/capability
+  schemas under `src-tauri/gen/schemas/` are committed.
+
 ### Added
 
 - **Per-host HTTPS decryption**: right-click a session to toggle MITM for

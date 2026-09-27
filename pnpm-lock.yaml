@@ -9,26 +9,26 @@ importers:
   .:
     dependencies:
       '@tauri-apps/api':
-        specifier: ^2
-        version: 2.11.0
+        specifier: 3.0.0-alpha.2
+        version: 3.0.0-alpha.2
       '@tauri-apps/plugin-clipboard-manager':
-        specifier: ^2
-        version: 2.3.2
+        specifier: 3.0.0-alpha.1
+        version: 3.0.0-alpha.1
       '@tauri-apps/plugin-dialog':
-        specifier: ^2
-        version: 2.7.1
+        specifier: 3.0.0-alpha.1
+        version: 3.0.0-alpha.1
       '@tauri-apps/plugin-global-shortcut':
-        specifier: ^2
-        version: 2.3.2
+        specifier: 3.0.0-alpha.1
+        version: 3.0.0-alpha.1
       '@tauri-apps/plugin-notification':
-        specifier: ^2.4.0
-        version: 2.4.0
+        specifier: 3.0.0-alpha.1
+        version: 3.0.0-alpha.1
       '@tauri-apps/plugin-opener':
-        specifier: ^2
-        version: 2.5.4
+        specifier: 3.0.0-alpha.1
+        version: 3.0.0-alpha.1
       '@tauri-apps/plugin-shell':
-        specifier: ^2
-        version: 2.3.5
+        specifier: 3.0.0-alpha.1
+        version: 3.0.0-alpha.1
       qrcode:
         specifier: ^1.5.4
         version: 1.5.4
@@ -42,6 +42,9 @@ importers:
       '@tailwindcss/vite':
         specifier: ^4
         version: 4.3.0(vite@6.4.3(@types/node@22.20.1)(jiti@2.7.0)(lightningcss@1.32.0))
+      '@tauri-apps/cli':
+        specifier: 3.0.0-alpha.2
+        version: 3.0.0-alpha.2
       '@tsconfig/svelte':
         specifier: ^5.0.8
         version: 5.0.8
@@ -497,26 +500,105 @@ packages:
     peerDependencies:
       vite: ^5.2.0 || ^6 || ^7 || ^8
 
-  '@tauri-apps/api@2.11.0':
-    resolution: {integrity: sha512-7CinYODhky9lmO23xHnUFv0Xt43fbtWMyxZcLcRBlFkcgXKuEirBvHpmtJ89YMhyeGcq20Wuc47Fa4XjyniywA==}
+  '@tauri-apps/api@3.0.0-alpha.1':
+    resolution: {integrity: sha512-ZbpbBlsiX/RH4ovDYhpqM3pelFvxi39ZMu+q7fjhn0C6jHP3Rm9gRrMZQL6egqpkevDlWw2waEnh5GOeHEGkQw==}
 
-  '@tauri-apps/plugin-clipboard-manager@2.3.2':
-    resolution: {integrity: sha512-CUlb5Hqi2oZbcZf4VUyUH53XWPPdtpw43EUpCza5HWZJwxEoDowFzNUDt1tRUXA8Uq+XPn17Ysfptip33sG4eQ==}
+  '@tauri-apps/api@3.0.0-alpha.2':
+    resolution: {integrity: sha512-W5MTTRAsbNqxSO5hf6U6gHwtTfW0ZnEyIWkmn9L6XYWFcSi0n1JtVQAIsJ6EZHLpJkchGEFwSeVBy+IcrtXl4g==}
 
-  '@tauri-apps/plugin-dialog@2.7.1':
-    resolution: {integrity: sha512-OK1UBXYt+ojcmxMktzzuyonYIFta8CmAASpX+CA+DTGK24KlHjhYI6x2iOJ/TjZF4N7/ACK1oFmEOjIY9IhzOQ==}
+  '@tauri-apps/cli-darwin-arm64@3.0.0-alpha.2':
+    resolution: {integrity: sha512-/5CfV6pE22NUW+Q8bTZKzdrbQa8SL4WoGe+f+Kcut3ndqiOFD4aX0eLtipmN6R3ua3OvQJD6LS55RGKaT3ciYw==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [darwin]
 
-  '@tauri-apps/plugin-global-shortcut@2.3.2':
-    resolution: {integrity: sha512-UReHNXrLvpEjylE4jb4oCYiy96uRykPUthoCQCmRXYrd5hs5X9DrW+qOn7GLW57EJN4tdK8bgK5twBTz2NOxzA==}
+  '@tauri-apps/cli-darwin-x64@3.0.0-alpha.2':
+    resolution: {integrity: sha512-k+K6Hgknj1Pjuy5sxlerJ9hFSFMdSDSZ+RkK9yUkxDIpfZDp3hdqCGyUOe4TaIdYHJ3rB9P4YlFdUaXq9ldtng==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [darwin]
 
-  '@tauri-apps/plugin-notification@2.4.0':
-    resolution: {integrity: sha512-xlJXMcUoKOjNupzDue5wrEsa1wytf+l/2gCAPhafHyP683Y3N7J/8clUWLZ3vpnwkpT2C1zcLMMQFjjecIG2xg==}
+  '@tauri-apps/cli-linux-arm-gnueabihf@3.0.0-alpha.2':
+    resolution: {integrity: sha512-EBGzHMA34MCVpeKBMbGW1h5MQ2jt2a+f5wufSng0WMPjHYejnFIx5ueG0ICP2LHBcwS83yAjcc94e17UtXc8VA==}
+    engines: {node: '>= 10'}
+    cpu: [arm]
+    os: [linux]
 
-  '@tauri-apps/plugin-opener@2.5.4':
-    resolution: {integrity: sha512-1HnPkb+AmgO29HBazm4uPLKB+r7zzcTBW1d0fyYp1uP+jwtpoiNDGKMMzz58SFp49nOIrxdE3aUJtT57lfO9CQ==}
+  '@tauri-apps/cli-linux-arm64-gnu@3.0.0-alpha.2':
+    resolution: {integrity: sha512-tHo0n5dR9rM0n1I5JtEFE+lni+3h0dqwUc+Wu6qkMvGy3+scx4JNPz579WexMMGI3U6SPoGtB9FmvA89Fxz5/Q==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
 
-  '@tauri-apps/plugin-shell@2.3.5':
-    resolution: {integrity: sha512-jewtULhiQ7lI7+owCKAjc8tYLJr92U16bPOeAa472LHJdgaibLP83NcfAF2e+wkEcA53FxKQAZ7byDzs2eeizg==}
+  '@tauri-apps/cli-linux-arm64-musl@3.0.0-alpha.2':
+    resolution: {integrity: sha512-Tho8GOAcod66H2x6vAfzU9rjPh/LV+Aq8yUNzdp+gDNwhNITXO/Fpyb3yPI8ZvguJwacVMfcDxQSEMf6ivhCuA==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@tauri-apps/cli-linux-riscv64-gnu@3.0.0-alpha.2':
+    resolution: {integrity: sha512-ma89TaqHmxels6ZHmnY1okPnAD92koGhC6n/ACnDCNZcI+YI+KN7le2IbxP4y/FOmw/8qYAgxVj3TWLDGa4FGw==}
+    engines: {node: '>= 10'}
+    cpu: [riscv64]
+    os: [linux]
+    libc: [glibc]
+
+  '@tauri-apps/cli-linux-x64-gnu@3.0.0-alpha.2':
+    resolution: {integrity: sha512-bQKFW3KePN2/SKLVBZBjWoNx3tjNosi076BlrLp2aYvq0h6FSv3yB/NGShu+GYeBIriL5HjaIUZ5O4juXzDDbw==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@tauri-apps/cli-linux-x64-musl@3.0.0-alpha.2':
+    resolution: {integrity: sha512-Ycp11ZoVCO3VHySrEP3yeKbRBKTfLwr1QcX3u9WX0pCTsU1Bvk2bAVPiwo+pipO5BFIFXj15dnNa0kFcq3905g==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@tauri-apps/cli-win32-arm64-msvc@3.0.0-alpha.2':
+    resolution: {integrity: sha512-dZKS2z0/OurXnAcTk4MWGpUaYaE1nC+rnA/CB/x9CdbiER6I1EEyl+mmOIzO6wsTUHwX6p3CKofAvkvy/dN0zg==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@tauri-apps/cli-win32-ia32-msvc@3.0.0-alpha.2':
+    resolution: {integrity: sha512-F1gTvcqYyjDBqXhGTrpJs/vLqJuaJo2ueZCWiwm5tmkHJKPTHbA4zW8IBOOyzLaSRChW6YUN4wiIJphlS9o9wA==}
+    engines: {node: '>= 10'}
+    cpu: [ia32]
+    os: [win32]
+
+  '@tauri-apps/cli-win32-x64-msvc@3.0.0-alpha.2':
+    resolution: {integrity: sha512-dpJmdCYUFID6/KI/8QL9bRWftk5PBq8OqQOiPxyJosA9/qgQaCuQtSaBAUlP7OaDWjWWJEj7bJ9uZwadu0vwKg==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [win32]
+
+  '@tauri-apps/cli@3.0.0-alpha.2':
+    resolution: {integrity: sha512-kr21wM4q3XZ7lYzukyt5jVnEv9X4s2ijo7RY3phSxlHKPs4pvI44hIk1IIAhPu4i0FUiJYTkMEoDBynoKjm4dw==}
+    engines: {node: '>= 10'}
+    hasBin: true
+
+  '@tauri-apps/plugin-clipboard-manager@3.0.0-alpha.1':
+    resolution: {integrity: sha512-dUAFgB8BMjzINHucy4an7O/pcBqtNUFmmc+VvOe6y2Bdz4mmIq2R7rEN7GINu7yO7SrcJCo+TVa2hFYjGURd2A==}
+
+  '@tauri-apps/plugin-dialog@3.0.0-alpha.1':
+    resolution: {integrity: sha512-h3rLSJ96HG94KC04B4uf1xqVONkmc3ruhg5evGjhvFGqOsRKtZEqttPU6qL8Bz5z5L3ZVgmbMp/y/Hy2NmSNWg==}
+
+  '@tauri-apps/plugin-global-shortcut@3.0.0-alpha.1':
+    resolution: {integrity: sha512-oafji5xnZOznsj0LIyqJrVsadOH1A/Tyqlik9DzBkVexPVKcdihRQMyOxJBPcieDGsTNtggEeX97cdyJp+fJwg==}
+
+  '@tauri-apps/plugin-notification@3.0.0-alpha.1':
+    resolution: {integrity: sha512-Va/ZFHICjOh0RPMTC/BD6F9bGdfvTE8FKHSQI5aeTopN0I0C385yc5ImPTFiTcliBpjtDRO++QK5melBrnPmjQ==}
+
+  '@tauri-apps/plugin-opener@3.0.0-alpha.1':
+    resolution: {integrity: sha512-3QTvnEqaVXhDrf5N5rmoghReOc0kuSPHpNDgX6R3oWbOdwQBTCriCb2DIkE6uSukuHKFRCx2bjmHcQbr1Gb6GQ==}
+
+  '@tauri-apps/plugin-shell@3.0.0-alpha.1':
+    resolution: {integrity: sha512-1uOlIoVQ4eBHXrjheK9SPxdqyb+u5M83n7nmVOcLxO18ew9d2hz5pWg1y9GFaGWso23p9CDE2i5dQO/AiWoETw==}
 
   '@tsconfig/svelte@5.0.8':
     resolution: {integrity: sha512-UkNnw1/oFEfecR8ypyHIQuWYdkPvHiwcQ78sh+ymIiYoF+uc5H1UBetbjyqT+vgGJ3qQN6nhucJviX6HesWtKQ==}
@@ -1333,31 +1415,80 @@ snapshots:
       tailwindcss: 4.3.0
       vite: 6.4.3(@types/node@22.20.1)(jiti@2.7.0)(lightningcss@1.32.0)
 
-  '@tauri-apps/api@2.11.0': {}
+  '@tauri-apps/api@3.0.0-alpha.1': {}
 
-  '@tauri-apps/plugin-clipboard-manager@2.3.2':
-    dependencies:
-      '@tauri-apps/api': 2.11.0
+  '@tauri-apps/api@3.0.0-alpha.2': {}
 
-  '@tauri-apps/plugin-dialog@2.7.1':
-    dependencies:
-      '@tauri-apps/api': 2.11.0
+  '@tauri-apps/cli-darwin-arm64@3.0.0-alpha.2':
+    optional: true
 
-  '@tauri-apps/plugin-global-shortcut@2.3.2':
-    dependencies:
-      '@tauri-apps/api': 2.11.0
+  '@tauri-apps/cli-darwin-x64@3.0.0-alpha.2':
+    optional: true
 
-  '@tauri-apps/plugin-notification@2.4.0':
-    dependencies:
-      '@tauri-apps/api': 2.11.0
+  '@tauri-apps/cli-linux-arm-gnueabihf@3.0.0-alpha.2':
+    optional: true
 
-  '@tauri-apps/plugin-opener@2.5.4':
-    dependencies:
-      '@tauri-apps/api': 2.11.0
+  '@tauri-apps/cli-linux-arm64-gnu@3.0.0-alpha.2':
+    optional: true
 
-  '@tauri-apps/plugin-shell@2.3.5':
+  '@tauri-apps/cli-linux-arm64-musl@3.0.0-alpha.2':
+    optional: true
+
+  '@tauri-apps/cli-linux-riscv64-gnu@3.0.0-alpha.2':
+    optional: true
+
+  '@tauri-apps/cli-linux-x64-gnu@3.0.0-alpha.2':
+    optional: true
+
+  '@tauri-apps/cli-linux-x64-musl@3.0.0-alpha.2':
+    optional: true
+
+  '@tauri-apps/cli-win32-arm64-msvc@3.0.0-alpha.2':
+    optional: true
+
+  '@tauri-apps/cli-win32-ia32-msvc@3.0.0-alpha.2':
+    optional: true
+
+  '@tauri-apps/cli-win32-x64-msvc@3.0.0-alpha.2':
+    optional: true
+
+  '@tauri-apps/cli@3.0.0-alpha.2':
+    optionalDependencies:
+      '@tauri-apps/cli-darwin-arm64': 3.0.0-alpha.2
+      '@tauri-apps/cli-darwin-x64': 3.0.0-alpha.2
+      '@tauri-apps/cli-linux-arm-gnueabihf': 3.0.0-alpha.2
+      '@tauri-apps/cli-linux-arm64-gnu': 3.0.0-alpha.2
+      '@tauri-apps/cli-linux-arm64-musl': 3.0.0-alpha.2
+      '@tauri-apps/cli-linux-riscv64-gnu': 3.0.0-alpha.2
+      '@tauri-apps/cli-linux-x64-gnu': 3.0.0-alpha.2
+      '@tauri-apps/cli-linux-x64-musl': 3.0.0-alpha.2
+      '@tauri-apps/cli-win32-arm64-msvc': 3.0.0-alpha.2
+      '@tauri-apps/cli-win32-ia32-msvc': 3.0.0-alpha.2
+      '@tauri-apps/cli-win32-x64-msvc': 3.0.0-alpha.2
+
+  '@tauri-apps/plugin-clipboard-manager@3.0.0-alpha.1':
     dependencies:
-      '@tauri-apps/api': 2.11.0
+      '@tauri-apps/api': 3.0.0-alpha.1
+
+  '@tauri-apps/plugin-dialog@3.0.0-alpha.1':
+    dependencies:
+      '@tauri-apps/api': 3.0.0-alpha.1
+
+  '@tauri-apps/plugin-global-shortcut@3.0.0-alpha.1':
+    dependencies:
+      '@tauri-apps/api': 3.0.0-alpha.1
+
+  '@tauri-apps/plugin-notification@3.0.0-alpha.1':
+    dependencies:
+      '@tauri-apps/api': 3.0.0-alpha.1
+
+  '@tauri-apps/plugin-opener@3.0.0-alpha.1':
+    dependencies:
+      '@tauri-apps/api': 3.0.0-alpha.1
+
+  '@tauri-apps/plugin-shell@3.0.0-alpha.1':
+    dependencies:
+      '@tauri-apps/api': 3.0.0-alpha.1
 
   '@tsconfig/svelte@5.0.8': {}
 
