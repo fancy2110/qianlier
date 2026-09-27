@@ -86,8 +86,11 @@ pub fn run() {
             }
 
             // ── System Tray ──
-            let icon_bytes: &[u8] = include_bytes!("../icons/icon.png");
-            let show_hide = tauri::image::Image::new(icon_bytes, 32, 32);
+            // `Image::new` expects raw RGBA pixels; the bundled asset is an
+            // encoded PNG, so decode it via `from_bytes` (requires image-png).
+            let icon_bytes: &[u8] = include_bytes!("../icons/32x32.png");
+            let show_hide = tauri::image::Image::from_bytes(icon_bytes)
+                .map_err(|e| anyhow::anyhow!("failed to decode tray icon PNG: {e}"))?;
 
             let tray_menu = SubmenuBuilder::new(app, "Qianlier")
                 .text("show_hide", "Show/Hide")
