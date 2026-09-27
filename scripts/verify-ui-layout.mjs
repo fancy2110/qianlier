@@ -108,8 +108,12 @@ check("srow favorite star is an overlay (no dedicated column)",
 check("srow selected uses accent", workbench.includes(".srow.selected"));
 check("srow status color buckets exist",
     [".sc-2", ".sc-3", ".sc-4", ".sc-5"].every((s) => workbench.includes(s)));
-check("method color coding exists",
-    workbench.includes(".mtd.GET") && workbench.includes(".mtd.POST"));
+check("tree child method/status use a single neutral color, no per-method hues",
+    workbench.includes(".row-compact .mtd") &&
+        workbench.includes("color: var(--muted);") &&
+        !/\.row-compact \.mtd\.GET/.test(workbench));
+check("rows have no left accent bar",
+    !/\.srow[^\n]*\{[^}]*border-left/.test(workbench));
 check("tree group label exists", workbench.includes(".tree-group-label"));
 
 // ── Detail / record header / tabs ───────────────────────────────────────

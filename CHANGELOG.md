@@ -93,6 +93,12 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Changed
 
+- **Neutral tree child rows**: sessions under a tree host no longer use
+  per-method/status semantic colors — method, status, query, and the
+  tunnel/GraphQL badges all render in a single neutral `--muted` value with
+  `--surface-2` badge backgrounds. The per-row left accent bar was removed;
+  selection is indicated only by the tinted background. (The lock still
+  turns accent-colored when the host is decrypted.)
 - **Color-coded host groups in the session tree**: each host label now
   carries a deterministic per-host accent (new `hostHue` helper), rendered as
   a tinted sticky background, a colored left bar, matching chevron, and a
