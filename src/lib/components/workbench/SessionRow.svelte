@@ -167,7 +167,7 @@
             {/if}
         </span>
     {:else}
-        <!-- List mode: URL owns the row. Only method + status stay resident;
+        <!-- List mode: URL owns the row. Method + status anchor the tail;
              size/duration/app/time live in a hover bar below, never covering URL. -->
         <span class="li-main">
             {#if replyCount > 0}
@@ -189,11 +189,6 @@
                 </span>
             {/if}
 
-            <span class="li-tag">
-                <span class="li-method {method}">{method || "•"}</span>
-                <span class="li-status {statusClass}">{statusLabel}</span>
-            </span>
-
             <span class="li-url">
                 {#if isReplay}<span class="rp-seq">#{record.replay?.seq}</span>{/if}
                 {#if showHost && host}
@@ -210,6 +205,11 @@
                         {#if hiddenTagCount > 0}<span class="li-more">+{hiddenTagCount}</span>{/if}
                     </span>
                 {/if}
+            </span>
+
+            <span class="li-tag">
+                <span class="li-method {method}">{method || "•"}</span>
+                <span class="li-status {statusClass}">{statusLabel}</span>
             </span>
         </span>
 

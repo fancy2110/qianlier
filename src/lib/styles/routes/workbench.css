@@ -165,7 +165,7 @@
 .fav-star.on { opacity: 1; color: var(--warn); }
 .fav-star svg { width: 11px; height: 11px; }
 
-/* resident line: method · URL(flex:1) · status */
+/* resident line: thread · URL(flex:1) · method + status tail anchor */
 .li-main {
   display: flex; align-items: center; gap: 9px; min-width: 0;
 }
@@ -173,7 +173,7 @@
 .li-thread svg { width: 12px; height: 12px; transition: transform 150ms ease; }
 .li-thread.open svg { transform: rotate(-90deg); }
 
-/* method + status grouped together before the URL */
+/* method + status grouped together, anchored at the row tail */
 .li-tag {
   flex: none; display: inline-flex; align-items: baseline; gap: 6px;
 }

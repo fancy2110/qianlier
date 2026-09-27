@@ -99,8 +99,9 @@ All notable changes to Qianlier are documented here. Format follows
   count pill, so adjacent host groups are easy to tell apart at a glance in
   both themes.
 - **Session row layout by view**: the URL is now the undisputed focus. In
-  list mode the resident row shows only `method · scheme://host + path?query
-  · status-pill`, so the URL spans nearly the full list width at 12px;
+  list mode the resident row leads with `scheme://host + path?query` (plus
+  badges/tags) and anchors `method + status` at the row tail, so the URL
+  spans nearly the full list width at 12px;
   size / duration / originating-app / time move to a meta bar that slides in
   *below* the row on hover (absolutely positioned, so it never covers the
   URL and doesn't reflow the list). The favorite star sits in the left
