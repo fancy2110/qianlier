@@ -140,11 +140,10 @@
     {/if}
 
     {#if compact}
-        <!-- Tree child: one line, method + status then path/query -->
+        <!-- Tree child: path leads; method + status collapse at the tail
+             and expand only when the row is hovered or keyboard-focused. -->
         <span class="row-compact">
             {#if isReplay}<span class="rp-seq">#{record.replay?.seq}</span>{/if}
-            <span class="mtd {method}">{method || "•"}</span>
-            <span class="srow-status {statusClass}">{statusLabel}</span>
             {#if isHttpsRow}
                 <span
                     class="ssl-lock"
@@ -165,6 +164,10 @@
                     {#if hiddenTagCount > 0}<span class="r-dim">+{hiddenTagCount}</span>{/if}
                 </span>
             {/if}
+            <span class="compact-tail" aria-hidden="true">
+                <span class="mtd {method}">{method || "•"}</span>
+                <span class="srow-status {statusClass}">{statusLabel}</span>
+            </span>
         </span>
     {:else}
         <!-- List mode: two lines. Line 1 is the pure URL; line 2 carries

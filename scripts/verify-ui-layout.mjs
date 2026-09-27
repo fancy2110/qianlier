@@ -122,6 +122,10 @@ check("tree group label exists", workbench.includes(".tree-group-label"));
 check("tree groups are neutral with a divider at each group bottom, no per-host hue",
     workbench.includes(".tree-group { border-bottom: 1px solid var(--border); }") &&
         !workbench.includes("--host-accent"));
+check("tree child method/status collapse at the tail and expand on hover/focus",
+    workbench.includes(".compact-tail") &&
+        workbench.includes("max-width: 0") &&
+        workbench.includes(".srow:focus-within .compact-tail"));
 check("replayed list rows have a tinted background",
     workbench.includes(".srow.replay-child.row-list") &&
         workbench.includes("box-shadow: inset 2px 0 0 var(--border)"));

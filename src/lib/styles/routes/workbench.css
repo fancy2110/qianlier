@@ -243,6 +243,18 @@
 .row-compact .mini-badge.tunnel,
 .row-compact .mini-badge.gql { background: var(--surface-2); color: var(--muted); }
 
+/* method + status: collapsed at the tail; expand on row hover/focus */
+.compact-tail {
+  margin-left: auto; flex: none; display: inline-flex; align-items: baseline;
+  gap: 7px; max-width: 0; opacity: 0; overflow: hidden;
+  transition: max-width 160ms ease, opacity 140ms ease;
+}
+.srow:hover .compact-tail,
+.srow:focus-within .compact-tail,
+.srow:focus-visible .compact-tail { max-width: 110px; opacity: 1; }
+.row-compact .compact-tail .mtd { flex: none; font-size: 10px; font-weight: 700; letter-spacing: .02em; color: var(--muted); }
+.row-compact .compact-tail .srow-status { flex: none; min-width: 30px; text-align: right; font-size: 10.5px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+
 /* Replayed requests in list mode: tinted, indented block to set the replay
    thread apart from the original request. */
 .srow.replay-child.row-list {
