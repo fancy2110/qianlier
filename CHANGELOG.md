@@ -104,11 +104,12 @@ All notable changes to Qianlier are documented here. Format follows
   `--surface-2` badge backgrounds. The per-row left accent bar was removed;
   selection is indicated only by the tinted background. (The lock still
   turns accent-colored when the host is decrypted.)
-- **Color-coded host groups in the session tree**: each host label now
-  carries a deterministic per-host accent (new `hostHue` helper), rendered as
-  a tinted sticky background, a colored left bar, matching chevron, and a
-  count pill, so adjacent host groups are easy to tell apart at a glance in
-  both themes.
+- **Neutral host groups in the session tree**: each host label no longer
+  gets its own color — the sticky label is neutral and adjacent groups are
+  separated by a bottom divider line. The per-host `hostHue`/`hostColor`
+  helper and its test were removed (no remaining callers). Replayed requests
+  in list mode now render as an indented, tinted block (`--surface-2` with an
+  inset edge) so the replay thread is easy to distinguish from the original.
 - **Session row layout by view**: list mode is two lines — line 1 is the
   pure URL (`scheme://host + path?query`) across the full width; line 2
   carries the tunnel/WS/GraphQL badge, `method + status`, tags and

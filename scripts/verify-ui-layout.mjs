@@ -119,6 +119,12 @@ check("tree child method/status use a single neutral color, no per-method hues",
 check("rows have no left accent bar",
     !/\.srow[^\n]*\{[^}]*border-left/.test(workbench));
 check("tree group label exists", workbench.includes(".tree-group-label"));
+check("tree groups are neutral and separated by a divider, no per-host hue",
+    workbench.includes("border-bottom: 1px solid var(--border)") &&
+        !workbench.includes("--host-accent"));
+check("replayed list rows have a tinted background",
+    workbench.includes(".srow.replay-child.row-list") &&
+        workbench.includes("box-shadow: inset 2px 0 0 var(--border)"));
 
 // ── Detail / record header / tabs ───────────────────────────────────────
 includesAll("detail chrome", workbench, [

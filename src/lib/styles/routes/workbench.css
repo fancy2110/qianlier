@@ -84,34 +84,18 @@
 .app-filter:focus-visible { outline: 1px solid var(--border); outline-offset: 1px; }
 
 .session-scroll { flex: 1; overflow-y: auto; min-height: 0; }
-/* Per-host accent: the hue (--host-hue) is set inline from hostHue();
-   lightness/chroma are derived here so theming stays in CSS. */
+/* Host groups are neutral; groups are separated by a divider line only. */
 .tree-group-label {
-  --host-accent: oklch(0.70 0.13 var(--host-hue, 250));
-  --host-accent-soft: color-mix(in oklch, var(--host-accent) 14%, transparent);
   display: flex; align-items: center; gap: 6px;
   width: 100%; text-align: left;
-  padding: 5px 10px 4px 12px; font-size: 10.5px; font-family: var(--font-mono);
+  padding: 6px 10px 5px 12px; font-size: 10.5px; font-family: var(--font-mono);
   color: var(--faint);
   position: sticky; top: 0; z-index: 1;
-  background:
-    linear-gradient(var(--host-accent-soft), var(--host-accent-soft)),
-    var(--surface);
-  box-shadow:
-    inset 2.5px 0 0 var(--host-accent),
-    inset 0 -1px 0 color-mix(in oklch, var(--host-accent) 22%, var(--border));
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
 }
-:root[data-theme="light"] .tree-group-label {
-  --host-accent: oklch(0.55 0.14 var(--host-hue, 250));
-  --host-accent-soft: color-mix(in oklch, var(--host-accent) 10%, transparent);
-}
-.tree-group-label:hover {
-  --host-accent-soft: color-mix(in oklch, var(--host-accent) 22%, transparent);
-}
-:root[data-theme="light"] .tree-group-label:hover {
-  --host-accent-soft: color-mix(in oklch, var(--host-accent) 16%, transparent);
-}
-.tree-group-label svg { width: 10px; height: 10px; color: var(--host-accent); }
+.tree-group-label:hover { background: var(--surface-2); }
+.tree-group-label svg { width: 10px; height: 10px; color: var(--faint); }
 .tree-chevron { transition: transform 150ms ease; transform: rotate(0deg); flex: none; }
 .tree-chevron.open { transform: rotate(90deg); }
 .tree-group-name {
@@ -123,8 +107,8 @@
   margin-left: auto; flex: none; min-width: 19px; padding: 0 5px;
   border-radius: 999px; text-align: center;
   font-size: 9.5px; font-weight: 700;
-  color: var(--host-accent);
-  background: color-mix(in oklch, var(--host-accent) 16%, transparent);
+  color: var(--faint);
+  background: var(--surface-2);
 }
 .tree-group-label.has-new .tree-group-name { color: var(--fg); }
 .tree-unseen {
@@ -258,8 +242,15 @@
 .row-compact .mini-badge.tunnel,
 .row-compact .mini-badge.gql { background: var(--surface-2); color: var(--muted); }
 
-/* replay thread children */
-.srow.replay-child .row-list { padding-left: 22px; }
+/* Replayed requests in list mode: tinted, indented block to set the replay
+   thread apart from the original request. */
+.srow.replay-child.row-list {
+  background: var(--surface-2);
+  padding-left: 46px;
+  box-shadow: inset 2px 0 0 var(--border);
+}
+.srow.replay-child.row-list:hover { background: var(--surface); }
+.srow.replay-child.row-list.selected { background: var(--accent-mix); }
 .rp-seq {
   flex: none; font-family: var(--font-mono); font-size: 10px; font-weight: 600;
   color: var(--violet); background: var(--violet-soft);
