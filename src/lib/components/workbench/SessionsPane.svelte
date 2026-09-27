@@ -528,6 +528,7 @@
             {#each treeGroups as group (group.host)}
                 {@const hostExpanded = expandedHosts.has(group.host)}
                 {@const unseen = unseenByHost.get(group.host) ?? 0}
+                <div class="tree-group">
                 <button
                     type="button"
                     class="tree-group-label"
@@ -580,6 +581,7 @@
                         {/each}
                     {/each}
                 {/if}
+                </div>
             {/each}
         {:else}
             {#each scopedRows as record (record.id)}
