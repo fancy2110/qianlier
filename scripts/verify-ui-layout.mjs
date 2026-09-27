@@ -56,7 +56,7 @@ includesAll("base shell", base, [
     ".titlebar {",
     ".shell {",
     ".rail {",
-    ".rail-item.active::before",
+    ".rail-item.active",
     ".badge-dot",
     ".route-host {",
     ".statusbar {",
@@ -66,6 +66,9 @@ includesAll("base shell", base, [
     ".seg",
 ]);
 check("rail width follows token", base.includes("grid-template-columns: var(--rail-w) 1fr"));
+check("rail icons share one color and active has no accent bar",
+    /\.rail-item\s*\{[^}]*color: var\(--muted\)/.test(base) &&
+        !base.includes(".rail-item.active::before"));
 
 // ── Workbench three-pane layout ─────────────────────────────────────────
 check(

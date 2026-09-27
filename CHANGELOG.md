@@ -93,6 +93,11 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Changed
 
+- **Unified navigation-rail color**: all rail icons now use a single neutral
+  `--muted` value regardless of state, and the active item is indicated only
+  by a neutral `--surface-2` fill. The accent-tinted active background and
+  the left accent bar were removed; the breakpoint badge dot keeps its
+  functional `--warn` color.
 - **Neutral tree child rows**: sessions under a tree host no longer use
   per-method/status semantic colors — method, status, query, and the
   tunnel/GraphQL badges all render in a single neutral `--muted` value with
