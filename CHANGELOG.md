@@ -168,12 +168,16 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Fixed
 
-- **Tray icon did not render**: the tray was built with `Image::new(..)`
-  passing PNG-encoded bytes where raw RGBA pixels are required (and a 32×32
-  claim for a 512×512 asset), so the image could not be decoded and the tray
-  showed a blank/missing icon. It now decodes the bundled 32×32 PNG via
-  `Image::from_bytes` (the `image-png` Tauri feature is enabled) and surfaces
-  a decode error instead of silently rendering nothing.
+- **Tray icon missing and too small**: the tray was built with
+  `Image::new(..)` passing PNG-encoded bytes where raw RGBA pixels are
+  required (and a 32×32 claim for a 512×512 asset), so the image could not be
+  decoded and the tray showed a blank icon; the small colored app icon was
+  also below the standard menu-bar size. It now uses a dedicated monochrome
+  **template** glyph — a simplified radar matching the brand — rendered at
+  the standard 22pt menu-bar height (44px Retina, new `tray-icon.svg` source
+  plus 1x/2x/3x exports). Black + alpha lets macOS auto-tint it for light/dark
+  mode; the PNG is decoded via `Image::from_bytes` (the `image-png` Tauri
+  feature is enabled) and decode errors are surfaced instead of silent blanks.
 - **Tree host labels no longer overlap row content**: the sticky host label
   was shrinking to its content width in Chromium (a `<button>` sizing quirk),
   so scrolling rows — including favorite stars and paths — showed through

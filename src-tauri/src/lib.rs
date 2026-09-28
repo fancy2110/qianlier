@@ -86,9 +86,12 @@ pub fn run() {
             }
 
             // ── System Tray ──
-            // `Image::new` expects raw RGBA pixels; the bundled asset is an
-            // encoded PNG, so decode it via `from_bytes` (requires image-png).
-            let icon_bytes: &[u8] = include_bytes!("../icons/32x32.png");
+            // macOS menu bars render a monochrome *template* image: black
+            // glyph + alpha, auto-tinted for light/dark mode at the standard
+            // height. Ship a dedicated 22pt radar glyph (44px for Retina)
+            // instead of the small colored app icon. Decode the PNG via
+            // `from_bytes` (`Image::new` would expect raw RGBA pixels).
+            let icon_bytes: &[u8] = include_bytes!("../icons/tray-template@2x.png");
             let show_hide = tauri::image::Image::from_bytes(icon_bytes)
                 .map_err(|e| anyhow::anyhow!("failed to decode tray icon PNG: {e}"))?;
 
