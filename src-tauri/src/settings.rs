@@ -233,7 +233,12 @@ fn default_body_spill_enabled() -> bool {
     true
 }
 
+// Container-level default: fields added after a settings file was written are
+// filled from `Default` instead of failing the whole parse (which silently
+// wiped user config). Keep `#[serde(default = "...")]` on fields whose default
+// differs from `Default::default()`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DaoSettings {
     pub http_port: Option<u16>,
     pub https_port: Option<u16>,

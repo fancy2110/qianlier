@@ -2,7 +2,7 @@
     import { onDestroy, onMount } from "svelte";
     import { trafficStore } from "$lib/stores/trafficStore";
     import { serviceStore } from "$lib/stores/serviceStore";
-    import { invoke, isTauri } from "@tauri-apps/api/core";
+    import { invoke, isTauri } from "$lib/utils/ipc";
     import { i18n } from "$lib/i18n/index.svelte";
     import { toast } from "$lib/stores/toast.svelte";
     import {

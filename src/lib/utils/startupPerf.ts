@@ -1,4 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "$lib/utils/ipc";
 
 /**
  * Startup marks are emitted both to the console (`startup.ui.*`) and, inside

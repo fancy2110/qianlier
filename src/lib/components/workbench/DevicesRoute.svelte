@@ -13,7 +13,7 @@
         revokeTunnelDevice,
         type TunnelGatewayStatus,
     } from "$lib/services/deviceGateway";
-    import { invoke } from "@tauri-apps/api/core";
+    import { invoke } from "$lib/utils/ipc";
     import DeviceConnectionDialog from "$lib/components/DeviceConnectionDialog.svelte";
     import { deviceStatus } from "$lib/stores/deviceStatus.svelte";
     import {

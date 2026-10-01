@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onMount } from "svelte";
-    import { invoke, isTauri } from "@tauri-apps/api/core";
+    import { invoke, isTauri } from "$lib/utils/ipc";
     import { getVersion } from "@tauri-apps/api/app";
     import { i18n } from "$lib/i18n/index.svelte";
     import { themeStore as theme } from "$lib/stores/theme.svelte";

@@ -1,5 +1,5 @@
 import { createStore } from "zustand/vanilla";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "$lib/utils/ipc";
 import type { DaoSettings, SettingsUpdateResult } from "$lib/types/settings";
 import {
     designBreakpointRules,

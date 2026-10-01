@@ -1,5 +1,5 @@
 import { createStore } from "zustand/vanilla";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "$lib/utils/ipc";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { NetworkMode, ServiceStatus } from "$lib/types/traffic";
 import { settingsStore } from "$lib/stores/settingsStore";

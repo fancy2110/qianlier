@@ -5453,6 +5453,7 @@ dependencies = [
  "tauri-utils",
  "thiserror 2.0.20",
  "tokio",
+ "tracing",
  "tray-icon",
  "url",
  "window-vibrancy",

@@ -1,5 +1,5 @@
 import { createStore } from "zustand/vanilla";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "$lib/utils/ipc";
 
 export interface VpnMetrics {
   upload_speed: number;

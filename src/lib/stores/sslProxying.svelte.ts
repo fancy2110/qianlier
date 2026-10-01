@@ -6,7 +6,7 @@
  * `ssl_proxying_enabled` switch (global intercept) is read from the settings
  * store.
  */
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "$lib/utils/ipc";
 import { settingsStore } from "./settingsStore";
 
 /** Trim, drop a port/IPv6 brackets, lowercase (mirror of the backend rule). */

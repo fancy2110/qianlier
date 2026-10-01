@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onDestroy, onMount } from "svelte";
     import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-    import { invoke, isTauri } from "@tauri-apps/api/core";
+    import { invoke, isTauri } from "$lib/utils/ipc";
     import { settingsStore } from "$lib/stores/settingsStore";
     import { i18n } from "$lib/i18n/index.svelte";
     import { toast } from "$lib/stores/toast.svelte";

@@ -5,7 +5,7 @@
      * trusted. Surfaces the install action where the user is looking instead
      * of relying solely on the global banner.
      */
-    import { invoke, isTauri } from "@tauri-apps/api/core";
+    import { invoke, isTauri } from "$lib/utils/ipc";
     import { certNotice } from "$lib/stores/certNotice.svelte";
     import { settingsStore } from "$lib/stores/settingsStore";
     import { i18n } from "$lib/i18n/index.svelte";

@@ -3,6 +3,8 @@ mod commands;
 #[cfg(desktop)]
 mod logging;
 #[cfg(desktop)]
+mod method_perf;
+#[cfg(desktop)]
 mod model;
 #[cfg(desktop)]
 mod service;
@@ -308,6 +310,7 @@ pub fn run() {
             commands::tunnel::confirm_tunnel_pairing,
             commands::tunnel::revoke_tunnel_device,
             commands::startup::startup_stage,
+            commands::startup::get_perf_snapshot,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {
