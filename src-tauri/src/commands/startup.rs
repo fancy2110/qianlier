@@ -24,3 +24,10 @@ pub fn startup_stage(
     }
     timeline.ui(&stage, ui_elapsed_ms, mark_wall_ms, invoke_wall_ms);
 }
+
+/// Aggregate per-method timing collected process-wide (backing the in-app
+/// performance viewer). Returns methods slowest-first.
+#[tauri::command]
+pub fn get_perf_snapshot() -> Vec<crate::method_perf::MethodPerfStats> {
+    crate::method_perf::snapshot()
+}

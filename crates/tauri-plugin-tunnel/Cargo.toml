@@ -5,15 +5,15 @@ authors = [ "Fancy2110" ]
 license.workspace = true
 description = "Qianlier native packet tunnel bridge"
 edition = "2024"
-rust-version = "1.85.0"
+rust-version = "1.95.0"
 exclude = ["/examples", "/dist-js", "/guest-js", "/node_modules"]
 links = "tauri-plugin-tunnel"
 
 [dependencies]
-tauri = { version = "2.11.2" }
+tauri = { version = "=3.0.0-alpha.2" }
 serde = "1.0"
 thiserror = "2"
 tracing = "0.1"
 
 [build-dependencies]
-tauri-plugin = { version = "2.6.2", features = ["build"] }
+tauri-plugin = { version = "=3.0.0-alpha.1", features = ["build"] }

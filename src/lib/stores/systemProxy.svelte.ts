@@ -9,7 +9,8 @@
  * enabling never starts the proxy, and stopping the proxy never restores
  * macOS settings; the status refreshes alongside service state changes.
  */
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "$lib/utils/ipc";
+import { whenIdle } from "$lib/utils/idle";
 import type { SystemProxyStatus } from "$lib/types/settings";
 import { serviceStore } from "$lib/stores/serviceStore";
 import { settingsStore } from "$lib/stores/settingsStore";
@@ -24,7 +25,9 @@ class SystemProxyStore {
 
     constructor() {
         if (isTauri()) {
-            void this.refresh();
+            // Initial status shells out to networksetup (~hundreds of ms); it is
+            // not needed for first paint, so defer it to an idle period.
+            whenIdle(() => void this.refresh());
             serviceStore.subscribe(({ isRunning }) => {
                 if (this.lastRunning !== null && this.lastRunning !== isRunning) {
                     void this.refresh();

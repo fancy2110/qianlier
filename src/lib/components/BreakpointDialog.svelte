@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { invoke, isTauri } from "@tauri-apps/api/core";
+    import { invoke, isTauri } from "$lib/utils/ipc";
     import { listen, type UnlistenFn } from "@tauri-apps/api/event";
     import { onDestroy, onMount } from "svelte";
     import { serviceStore } from "$lib/stores/serviceStore";

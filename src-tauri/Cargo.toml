@@ -10,23 +10,24 @@ name = "qianlier_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "=3.0.0-alpha.1", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "=3.0.0-alpha.2", features = ["tray-icon", "image-png", "tracing"] }
+tauri-runtime-wry = "=3.0.0-alpha.2"
 tauri-plugin-tunnel = { path = "../crates/tauri-plugin-tunnel" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ts-rs = { version = "12.0.1", features = ["serde-compat"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri-plugin-shell = "2"
-tauri-plugin-clipboard-manager = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-notification = "2"
-tauri-plugin-opener = "2"
-tauri-plugin-window-state = "2"
-tauri-plugin-global-shortcut = "2"
+tauri-plugin-shell = "=3.0.0-alpha.1"
+tauri-plugin-clipboard-manager = "=3.0.0-alpha.1"
+tauri-plugin-dialog = "=3.0.0-alpha.1"
+tauri-plugin-notification = "=3.0.0-alpha.1"
+tauri-plugin-opener = "=3.0.0-alpha.1"
+tauri-plugin-window-state = "=3.0.0-alpha.1"
+tauri-plugin-global-shortcut = "=3.0.0-alpha.1"
 tokio = { version = "1", features = ["full"] }
 anyhow.workspace = true
 tracing.workspace = true

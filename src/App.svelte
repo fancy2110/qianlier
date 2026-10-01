@@ -15,6 +15,7 @@
     import ToastHost from "$lib/components/ui/ToastHost.svelte";
     import CertNoticeHost from "$lib/components/ui/CertNoticeHost.svelte";
     import ConfirmDialog from "$lib/components/ui/ConfirmDialog.svelte";
+    import PerfOverlay from "$lib/components/ui/PerfOverlay.svelte";
     import BreakpointDialog from "$lib/components/BreakpointDialog.svelte";
     import AndroidTunnelDemo from "$lib/components/mobile/AndroidTunnelDemo.svelte";
     import {
@@ -186,6 +187,7 @@
         <BreakpointDialog />
         <ConfirmDialog />
         <ToastHost />
+        <PerfOverlay />
         <CertNoticeHost />
     </div>
 {/if}

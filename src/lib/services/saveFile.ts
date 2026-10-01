@@ -1,4 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "$lib/utils/ipc";
 
 /**
  * Save captured text to a user-chosen location. Browser preview triggers a

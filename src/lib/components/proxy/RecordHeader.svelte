@@ -6,7 +6,7 @@
         buildRecordCurl,
         buildRecordUrl,
     } from "$lib/services/trafficRecordActions";
-    import { invoke, isTauri } from "@tauri-apps/api/core";
+    import { invoke, isTauri } from "$lib/utils/ipc";
     import { loadTrafficDetail } from "$lib/services/trafficDetail";
     import { bodyContentText } from "$lib/utils/bodyContent";
     import type { ProxyTrafficDetail } from "$lib/types/traffic";

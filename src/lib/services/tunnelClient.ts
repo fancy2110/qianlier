@@ -1,4 +1,5 @@
-import { addPluginListener, invoke, type PluginListener } from "@tauri-apps/api/core";
+import { addPluginListener, type PluginListener } from "@tauri-apps/api/core";
+import { invoke } from "$lib/utils/ipc";
 
 export interface DeviceNetworkInfo {
   interfaceName: string;

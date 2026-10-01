@@ -4,7 +4,7 @@ This task list captures the non-icon findings from the Tauri-native API and inte
 
 ## Context
 
-Current app stack: Tauri 2 + Svelte 5 + Zustand + Rust service runtime.
+Current app stack: Tauri 3 + Svelte 5 + Zustand + Rust service runtime.
 
 Official Tauri APIs reviewed:
 

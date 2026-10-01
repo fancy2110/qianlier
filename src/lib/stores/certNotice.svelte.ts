@@ -9,7 +9,7 @@
  *    against the OS trust settings. Browsers often fail closed without any
  *    TLS alert, so the proactive check is what reliably guides installation.
  */
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "$lib/utils/ipc";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type CertNoticeKind = "handshake" | "untrusted";

@@ -3,7 +3,7 @@
     import { trafficStore } from "$lib/stores/trafficStore";
     import { i18n } from "$lib/i18n/index.svelte";
     import { toast } from "$lib/stores/toast.svelte";
-    import { invoke } from "@tauri-apps/api/core";
+    import { invoke } from "$lib/utils/ipc";
     import { onDestroy } from "svelte";
     import { settingsStore } from "$lib/stores/settingsStore";
     import { systemProxy } from "$lib/stores/systemProxy.svelte";

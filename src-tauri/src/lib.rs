@@ -3,6 +3,8 @@ mod commands;
 #[cfg(desktop)]
 mod logging;
 #[cfg(desktop)]
+mod method_perf;
+#[cfg(desktop)]
 mod model;
 #[cfg(desktop)]
 mod service;
@@ -54,6 +56,7 @@ pub fn run() {
     // state even though the setup hook has not run yet.
     let page_load_timeline = startup_timeline.clone();
     let app = tauri::Builder::default()
+        .runtime(tauri_runtime_wry::Wry::default())
         .manage(startup_timeline.clone())
         .on_page_load(move |_webview, payload| {
             use tauri::webview::PageLoadEvent;
@@ -307,6 +310,7 @@ pub fn run() {
             commands::tunnel::confirm_tunnel_pairing,
             commands::tunnel::revoke_tunnel_device,
             commands::startup::startup_stage,
+            commands::startup::get_perf_snapshot,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {

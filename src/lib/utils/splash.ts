@@ -10,7 +10,8 @@ import { startupMark } from "./startupPerf";
 const SPLASH_ID = "app-splash";
 /** Safety net: never trap the user behind the splash if readiness stalls. */
 const FALLBACK_TIMEOUT_MS = 8000;
-const FADE_OUT_MS = 200;
+// Keep in sync with the `#app-splash` opacity transition in index.html.
+const FADE_OUT_MS = 140;
 
 let shellReady = false;
 let recordsReady = false;
