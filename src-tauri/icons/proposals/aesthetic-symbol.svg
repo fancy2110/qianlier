@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Qianlier Aesthetic Symbol</title>
+  <desc id="desc">Transparent aurora radar symbol.</desc>
+  <defs>
+    <linearGradient id="aurora-sym" x1="232" y1="210" x2="820" y2="790" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#d8fffb"/>
+      <stop offset="0.38" stop-color="#67e8f9"/>
+      <stop offset="0.72" stop-color="#34d399"/>
+      <stop offset="1" stop-color="#a7f3d0"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke="url(#aurora-sym)" stroke-width="38" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M306 708a230 230 0 0 0 412 0"/>
+    <path d="M512 706V474"/>
+    <path d="M438 776h148"/>
+    <path d="M592 376a126 126 0 0 1 126 126"/>
+    <path d="M656 312a192 192 0 0 1 192 192" opacity="0.72"/>
+  </g>
+  <circle cx="512" cy="454" r="34" fill="#d8fffb"/>
+</svg>

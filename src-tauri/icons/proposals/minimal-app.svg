@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Qianlier Minimal App Icon</title>
+  <desc id="desc">Clean minimal icon with monoline radar ear and signal waves.</desc>
+  <defs>
+    <linearGradient id="bg-min" x1="0" y1="0" x2="1024" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f8fafc"/>
+      <stop offset="1" stop-color="#e2e8f0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#bg-min)"/>
+  <g fill="none" stroke="#0f172a" stroke-width="42" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M330 720a220 220 0 0 0 364 0"/>
+    <path d="M512 720V470"/>
+    <path d="M430 760h164"/>
+    <path d="M580 400a120 120 0 0 1 120 120"/>
+    <path d="M640 340a180 180 0 0 1 180 180" opacity="0.55"/>
+  </g>
+  <circle cx="512" cy="470" r="28" fill="#0f172a"/>
+</svg>

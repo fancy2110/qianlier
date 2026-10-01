@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Qianlier Tech App Icon</title>
+  <desc id="desc">Futuristic neon radar icon with scan grid and signal arcs on dark canvas.</desc>
+  <defs>
+    <radialGradient id="bg-tech" cx="50%" cy="42%" r="75%">
+      <stop offset="0" stop-color="#0e2438"/>
+      <stop offset="0.55" stop-color="#071522"/>
+      <stop offset="1" stop-color="#030a10"/>
+    </radialGradient>
+    <linearGradient id="neon" x1="280" y1="240" x2="820" y2="800" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#67e8f9"/>
+      <stop offset="0.5" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="dish-tech" x1="300" y1="560" x2="724" y2="760" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0ea5e9"/>
+      <stop offset="1" stop-color="#10b981"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="12" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#bg-tech)"/>
+  <g opacity="0.18" stroke="#22d3ee" stroke-width="2">
+    <path d="M128 256h768M128 384h768M128 512h768M128 640h768M128 768h768"/>
+    <path d="M256 128v768M384 128v768M512 128v768M640 128v768M768 128v768"/>
+  </g>
+  <circle cx="512" cy="512" r="286" fill="none" stroke="#22d3ee" stroke-width="3" opacity="0.18"/>
+  <circle cx="512" cy="512" r="198" fill="none" stroke="#34d399" stroke-width="3" opacity="0.16"/>
+  <path d="M512 512 L748 356" stroke="url(#neon)" stroke-width="8" opacity="0.65" filter="url(#glow)"/>
+  <g filter="url(#glow)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M318 724a224 224 0 0 0 388 0" stroke="url(#dish-tech)" stroke-width="56"/>
+    <path d="M512 724V476" stroke="url(#neon)" stroke-width="48"/>
+    <path d="M424 770h176" stroke="url(#neon)" stroke-width="48"/>
+    <path d="M586 392a132 132 0 0 1 132 132" stroke="url(#neon)" stroke-width="42"/>
+    <path d="M650 328a196 196 0 0 1 196 196" stroke="url(#neon)" stroke-width="38" opacity="0.72"/>
+  </g>
+  <circle cx="512" cy="476" r="30" fill="#cffafe"/>
+  <circle cx="512" cy="476" r="14" fill="#34d399"/>
+</svg>

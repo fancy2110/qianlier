@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Qianlier Oracle Ting Glyph</title>
+  <desc id="desc">Symmetric geometric oracle-bone Ting: an upright ear above a mouth.</desc>
+  <defs>
+    <style>
+      .ear { fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; }
+    </style>
+  </defs>
+
+  <!-- upright ear: symmetric outer contour (helix) -->
+  <path class="ear" stroke-width="60"
+        d="M512 214
+           C648 214 716 300 716 424
+           C716 540 640 600 512 600
+           C384 600 308 540 308 424
+           C308 300 376 214 512 214 Z"/>
+
+  <!-- inner ear ridges (the horizontal bars identifying oracle 耳), also scan lines -->
+  <path class="ear" stroke-width="34" d="M392 372 C452 348 572 348 632 372"/>
+  <path class="ear" stroke-width="34" opacity="0.7" d="M384 464 C448 444 576 444 640 464"/>
+
+  <!-- signal rising from mouth into the ear: one short arc -->
+  <path class="ear" stroke-width="32" opacity="0.55" d="M420 668 C470 648 554 648 604 668"/>
+
+  <!-- oracle mouth: rounded square, also the network source node -->
+  <rect x="426" y="736" width="172" height="128" rx="32" fill="currentColor"/>
+</svg>

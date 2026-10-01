@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Qianlier Tech Symbol</title>
+  <desc id="desc">Transparent neon radar symbol.</desc>
+  <defs>
+    <linearGradient id="neon-sym" x1="280" y1="240" x2="820" y2="800" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#67e8f9"/>
+      <stop offset="0.5" stop-color="#22d3ee"/>
+      <stop offset="1" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke="url(#neon-sym)" stroke-width="46" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M318 724a224 224 0 0 0 388 0"/>
+    <path d="M512 724V476"/>
+    <path d="M424 770h176"/>
+    <path d="M586 392a132 132 0 0 1 132 132"/>
+    <path d="M650 328a196 196 0 0 1 196 196" opacity="0.72"/>
+  </g>
+  <circle cx="512" cy="476" r="28" fill="#67e8f9"/>
+</svg>
