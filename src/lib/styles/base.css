@@ -226,7 +226,7 @@ h4 {
     border-radius: 9px;
     display: grid;
     place-items: center;
-    color: var(--faint);
+    color: var(--muted);
     position: relative;
     background: none;
 }
@@ -241,20 +241,10 @@ h4 {
     background: var(--surface-2);
 }
 
+/* active uses the same icon color; state is conveyed only by a neutral fill */
 .rail-item.active {
-    color: var(--fg);
-    background: var(--accent-mix);
-}
-
-.rail-item.active::before {
-    content: "";
-    position: absolute;
-    left: -10px;
-    top: 9px;
-    bottom: 9px;
-    width: 2.5px;
-    border-radius: 2px;
-    background: var(--accent);
+    color: var(--muted);
+    background: var(--surface-2);
 }
 
 .rail-item .badge-dot {

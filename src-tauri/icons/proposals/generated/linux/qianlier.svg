@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Qianlier Aesthetic App Icon</title>
+  <desc id="desc">Elegant aurora glass radar listening to distant network signals.</desc>
+  <defs>
+    <radialGradient id="bg-aes" cx="48%" cy="36%" r="82%">
+      <stop offset="0" stop-color="#20344f"/>
+      <stop offset="0.48" stop-color="#101d2d"/>
+      <stop offset="1" stop-color="#050b12"/>
+    </radialGradient>
+    <linearGradient id="aurora" x1="232" y1="210" x2="820" y2="790" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#d8fffb"/>
+      <stop offset="0.38" stop-color="#67e8f9"/>
+      <stop offset="0.72" stop-color="#34d399"/>
+      <stop offset="1" stop-color="#a7f3d0"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="286" y1="520" x2="738" y2="760" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#e0f2fe" stop-opacity="0.92"/>
+      <stop offset="0.42" stop-color="#38bdf8" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#34d399" stop-opacity="0.78"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="300" y1="560" x2="724" y2="730" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f0fdff"/>
+      <stop offset="0.52" stop-color="#7dd3fc"/>
+      <stop offset="1" stop-color="#6ee7b7"/>
+    </linearGradient>
+    <radialGradient id="pearl" cx="38%" cy="30%" r="72%">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.48" stop-color="#dbeafe"/>
+      <stop offset="1" stop-color="#67e8f9"/>
+    </radialGradient>
+    <filter id="soft-glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="18" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="fine-shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="20" stdDeviation="24" flood-color="#020617" flood-opacity="0.38"/>
+    </filter>
+  </defs>
+
+  <rect width="1024" height="1024" rx="224" fill="url(#bg-aes)"/>
+
+  <circle cx="512" cy="500" r="304" fill="none" stroke="#bae6fd" stroke-width="4" opacity="0.13"/>
+  <circle cx="512" cy="500" r="214" fill="none" stroke="#a7f3d0" stroke-width="3" opacity="0.12"/>
+  <path d="M512 500L760 320" stroke="#d8fffb" stroke-width="5" opacity="0.2" stroke-linecap="round"/>
+
+  <path d="M164 838c96-62 184-82 276-72 94 10 154 64 232 58 70-6 116-56 188-46v246H164z" fill="#08111f" opacity="0.32"/>
+  <path d="M190 810c104-62 206-70 296-42 82 26 152 28 234-16 54-28 102-30 154-4" fill="none" stroke="url(#aurora)" stroke-width="18" opacity="0.5" stroke-linecap="round"/>
+
+  <g filter="url(#fine-shadow)">
+    <path d="M306 708a230 230 0 0 0 412 0c-8 58-92 92-206 92s-198-34-206-92z" fill="url(#glass)"/>
+    <path d="M306 708a230 230 0 0 0 412 0" fill="none" stroke="url(#rim)" stroke-width="30" stroke-linecap="round"/>
+    <path d="M372 674a156 156 0 0 0 280 0" fill="none" stroke="#e0ffff" stroke-width="10" opacity="0.36" stroke-linecap="round"/>
+    <path d="M512 706V474" stroke="url(#aurora)" stroke-width="34" stroke-linecap="round"/>
+    <path d="M438 776h148" stroke="url(#aurora)" stroke-width="34" stroke-linecap="round"/>
+    <circle cx="512" cy="454" r="52" fill="url(#pearl)" filter="url(#soft-glow)"/>
+  </g>
+
+  <g fill="none" stroke-linecap="round" filter="url(#soft-glow)">
+    <path d="M592 376a126 126 0 0 1 126 126" stroke="url(#aurora)" stroke-width="34"/>
+    <path d="M656 312a192 192 0 0 1 192 192" stroke="url(#aurora)" stroke-width="30" opacity="0.72"/>
+  </g>
+</svg>

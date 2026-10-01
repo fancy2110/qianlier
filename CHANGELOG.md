@@ -110,18 +110,36 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Changed
 
-- **Session row layout by view**: the URL is now the undisputed focus. In
-  list mode the resident row shows only `method · scheme://host + path?query
-  · status-pill`, so the URL spans nearly the full list width at 12px;
-  size / duration / originating-app / time move to a meta bar that slides in
-  *below* the row on hover (absolutely positioned, so it never covers the
-  URL and doesn't reflow the list). The favorite star sits in the left
-  gutter instead of floating over the URL. Tree mode keeps its compact
-  indented child line under the lowercase `scheme://host` label.
-  tree mode groups sessions under a lowercase `scheme://host` label, and each
-  child session is a single indented line showing `method + status` followed
-  by `path + query`. The front-end maps the backend-split `request.query`
-  field (`TrafficRecord.query`).
+- **Unified navigation-rail color**: all rail icons now use a single neutral
+  `--muted` value regardless of state, and the active item is indicated only
+  by a neutral `--surface-2` fill. The accent-tinted active background and
+  the left accent bar were removed; the breakpoint badge dot keeps its
+  functional `--warn` color.
+- **Neutral tree child rows**: sessions under a tree host no longer use
+  per-method/status semantic colors — method, status, query, and the
+  tunnel/GraphQL badges all render in a single neutral `--muted` value with
+  `--surface-2` badge backgrounds. The per-row left accent bar was removed;
+  selection is indicated only by the tinted background. (The lock still
+  turns accent-colored when the host is decrypted.)
+- **Neutral host groups in the session tree**: each host label no longer
+  gets its own color — the sticky label is neutral and adjacent groups are
+  separated by a divider line at the bottom of each group (after its child
+  rows), not on the label. On each child row the method and status now sit at
+  the tail and are hidden by default, expanding only when the row is hovered
+  or keyboard-focused, so the path gets the full width. The per-host
+  `hostHue`/`hostColor` helper and its
+  test were removed (no remaining callers). Replayed requests in list mode
+  now render as an indented, tinted block (`--surface-2` with an inset edge)
+  so the replay thread is easy to distinguish from the original.
+- **Session row layout by view**: list mode is two lines — line 1 is the
+  pure URL (`scheme://host + path?query`) across the full width; line 2
+  carries the tunnel/WS/GraphQL badge, `method + status`, tags and
+  replay count on the left, with size / duration / originating-app / time
+  fading in on the right on hover (in normal flow, no overlay). The favorite
+  star stays in the left gutter. Tree mode groups sessions under a lowercase
+  `scheme://host` label, and each child session is a single indented line
+  showing `method + status` followed by `path + query`. The front-end maps
+  the backend-split `request.query` field (`TrafficRecord.query`).
 - **Animated splash progress mark**: the inline splash replaced its plain
   brand dot and CSS spinner with an inline SVG adapted from the app radar
   icon — a simplified radar dish with pulsing signal waves inside a circular
@@ -167,6 +185,20 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Fixed
 
+- **Tray icon missing and too small**: the tray was built with
+  `Image::new(..)` passing PNG-encoded bytes where raw RGBA pixels are
+  required (and a 32×32 claim for a 512×512 asset), so the image could not be
+  decoded and the tray showed a blank icon; the small colored app icon was
+  also below the standard menu-bar size. It now uses a dedicated monochrome
+  **template** glyph — a simplified radar matching the brand — rendered at
+  the standard 22pt menu-bar height (44px Retina, new `tray-icon.svg` source
+  plus 1x/2x/3x exports). Black + alpha lets macOS auto-tint it for light/dark
+  mode; the PNG is decoded via `Image::from_bytes` (the `image-png` Tauri
+  feature is enabled) and decode errors are surfaced instead of silent blanks.
+- **Tree host labels no longer overlap row content**: the sticky host label
+  was shrinking to its content width in Chromium (a `<button>` sizing quirk),
+  so scrolling rows — including favorite stars and paths — showed through
+  underneath it. Labels now explicitly span the full pane width.
 - **CONNECT tunnels vanished from the session list when the client rejected
   the MITM certificate**: the CONNECT record was emitted only *after* a
   successful client TLS handshake, so when the client aborted negotiation

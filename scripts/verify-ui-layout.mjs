@@ -56,7 +56,7 @@ includesAll("base shell", base, [
     ".titlebar {",
     ".shell {",
     ".rail {",
-    ".rail-item.active::before",
+    ".rail-item.active",
     ".badge-dot",
     ".route-host {",
     ".statusbar {",
@@ -66,6 +66,9 @@ includesAll("base shell", base, [
     ".seg",
 ]);
 check("rail width follows token", base.includes("grid-template-columns: var(--rail-w) 1fr"));
+check("rail icons share one color and active has no accent bar",
+    /\.rail-item\s*\{[^}]*color: var\(--muted\)/.test(base) &&
+        !base.includes(".rail-item.active::before"));
 
 // ── Workbench three-pane layout ─────────────────────────────────────────
 check(
@@ -93,14 +96,15 @@ check("resize affordance is a centered 1px bar with hit area",
 
 // ── Session rows ────────────────────────────────────────────────────────
 check(
-    "list srow: method + full URL (scheme://host+path+query) + status only; size/dur/app/time in a hover bar beneath, tree child compact",
+    "list srow is two lines: pure URL (scheme://host+path+query) on line 1, tunnel/method/status + detail meta on line 2; tree child compact",
     workbench.includes(".srow.row-list") &&
-        workbench.includes(".li-main") &&
+        workbench.includes(".li-line1") &&
+        workbench.includes(".li-line2") &&
         workbench.includes(".li-scheme") &&
         workbench.includes(".li-loc") &&
         workbench.includes(".li-query") &&
         workbench.includes(".li-status") &&
-        workbench.includes(".li-hoverbar") &&
+        workbench.includes(".li-meta-right") &&
         workbench.includes(".row-compact"),
 );
 check("srow favorite star is an overlay (no dedicated column)",
@@ -108,9 +112,23 @@ check("srow favorite star is an overlay (no dedicated column)",
 check("srow selected uses accent", workbench.includes(".srow.selected"));
 check("srow status color buckets exist",
     [".sc-2", ".sc-3", ".sc-4", ".sc-5"].every((s) => workbench.includes(s)));
-check("method color coding exists",
-    workbench.includes(".mtd.GET") && workbench.includes(".mtd.POST"));
+check("tree child method/status use a single neutral color, no per-method hues",
+    workbench.includes(".row-compact .mtd") &&
+        workbench.includes("color: var(--muted);") &&
+        !/\.row-compact \.mtd\.GET/.test(workbench));
+check("rows have no left accent bar",
+    !/\.srow[^\n]*\{[^}]*border-left/.test(workbench));
 check("tree group label exists", workbench.includes(".tree-group-label"));
+check("tree groups are neutral with a divider at each group bottom, no per-host hue",
+    workbench.includes(".tree-group { border-bottom: 1px solid var(--border); }") &&
+        !workbench.includes("--host-accent"));
+check("tree child method/status collapse at the tail and expand on hover/focus",
+    workbench.includes(".compact-tail") &&
+        workbench.includes("max-width: 0") &&
+        workbench.includes(".srow:focus-within .compact-tail"));
+check("replayed list rows have a tinted background",
+    workbench.includes(".srow.replay-child.row-list") &&
+        workbench.includes("box-shadow: inset 2px 0 0 var(--border)"));
 
 // ── Detail / record header / tabs ───────────────────────────────────────
 includesAll("detail chrome", workbench, [

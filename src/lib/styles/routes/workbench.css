@@ -84,21 +84,34 @@
 .app-filter:focus-visible { outline: 1px solid var(--border); outline-offset: 1px; }
 
 .session-scroll { flex: 1; overflow-y: auto; min-height: 0; }
+/* Host groups are neutral; a divider sits at the BOTTOM of each group
+   (after its child rows), not on the sticky label. */
+.tree-group { border-bottom: 1px solid var(--border); }
 .tree-group-label {
   display: flex; align-items: center; gap: 6px;
-  padding: 7px 12px 3px; font-size: 10.5px; font-family: var(--font-mono);
-  color: var(--faint); letter-spacing: .03em; text-transform: uppercase;
-  position: sticky; top: 0; background: var(--surface);
+  width: 100%; text-align: left;
+  padding: 6px 10px 5px 12px; font-size: 10.5px; font-family: var(--font-mono);
+  color: var(--faint);
+  position: sticky; top: 0; z-index: 1;
+  background: var(--surface);
 }
-.tree-group-label svg { width: 10px; height: 10px; }
+.tree-group-label:hover { background: var(--surface-2); }
+.tree-group-label svg { width: 10px; height: 10px; color: var(--faint); }
 .tree-chevron { transition: transform 150ms ease; transform: rotate(0deg); flex: none; }
 .tree-chevron.open { transform: rotate(90deg); }
 .tree-group-name {
   min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; flex: 0 1 auto; text-transform: none; letter-spacing: 0;
+  white-space: nowrap; flex: 0 1 auto;
+  color: var(--fg); font-size: 11px; font-weight: 600;
 }
-.tree-group-count { color: var(--faint); font-weight: 500; }
-.tree-group-label.has-new { color: var(--fg); }
+.tree-group-count {
+  margin-left: auto; flex: none; min-width: 19px; padding: 0 5px;
+  border-radius: 999px; text-align: center;
+  font-size: 9.5px; font-weight: 700;
+  color: var(--faint);
+  background: var(--surface-2);
+}
+.tree-group-label.has-new .tree-group-name { color: var(--fg); }
 .tree-unseen {
   display: inline-flex; align-items: center; gap: 4px; margin-left: auto;
   padding: 1px 7px; border-radius: 999px; font-size: 9.5px; font-weight: 700;
@@ -113,15 +126,14 @@
 /* ── Rows ─────────────────────────────────────────────────────────────── */
 .srow {
   width: 100%; text-align: left; position: relative;
-  border-left: 2.5px solid transparent;
 }
 .srow.row-list {
   display: block;
-  padding: 5px 12px 5px 30px;
+  padding: 6px 12px 6px 30px;
   font-family: var(--font-mono);
 }
 .srow:hover { background: var(--surface-2); }
-.srow.selected { background: var(--accent-mix); border-left-color: var(--accent); }
+.srow.selected { background: var(--accent-mix); }
 
 /* favorite star: left gutter, inline-feel, never overlaps the URL */
 .fav-star {
@@ -138,18 +150,14 @@
 .fav-star.on { opacity: 1; color: var(--warn); }
 .fav-star svg { width: 11px; height: 11px; }
 
-/* resident line: method · URL(flex:1) · status */
-.li-main {
-  display: flex; align-items: center; gap: 9px; min-width: 0;
+/* Line 1: thread arrow + pure URL across the full width */
+.li-line1 {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
 }
 .li-thread { display: inline-flex; flex: none; width: 12px; height: 12px; color: var(--faint); }
 .li-thread svg { width: 12px; height: 12px; transition: transform 150ms ease; }
 .li-thread.open svg { transform: rotate(-90deg); }
 
-/* method + status grouped together before the URL */
-.li-tag {
-  flex: none; display: inline-flex; align-items: baseline; gap: 6px;
-}
 .li-method {
   font-size: 10px; font-weight: 700;
   letter-spacing: .03em; color: var(--muted);
@@ -196,25 +204,24 @@
 .li-status.sc-4 { color: var(--warn); }
 .li-status.sc-5 { color: var(--err); }
 
-/* hover meta bar: absolutely positioned BELOW the row so it never covers the
-   URL and doesn't reflow the list. */
-.li-hoverbar {
-  position: absolute; top: 100%; left: 30px; right: 0; z-index: 4;
-  display: flex; gap: 12px; align-items: center;
-  padding: 3px 12px 4px 48px;
-  font-size: 10px; color: var(--faint); font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  background: var(--surface-2);
-  opacity: 0; visibility: hidden; transform: translateY(-3px);
-  transition: opacity 130ms ease, transform 130ms ease, visibility 0s 130ms;
-  pointer-events: none;
+/* Line 2: tunnel/method/status/tags on the left; detailed meta on the
+   right fades in on hover (in normal flow, never covers anything). */
+.li-line2 {
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+  margin-top: 3px; white-space: nowrap;
 }
-.srow:hover .li-hoverbar {
-  opacity: 1; visibility: visible; transform: translateY(0);
-  transition: opacity 130ms ease, transform 130ms ease, visibility 0s 0s;
+.li-meta-left {
+  display: inline-flex; align-items: center; gap: 8px; flex: none;
 }
+.li-meta-right {
+  display: inline-flex; align-items: center; gap: 10px; flex: 1 1 auto;
+  justify-content: flex-end; min-width: 0; overflow: hidden;
+  font-size: 10px; color: var(--faint); font-variant-numeric: tabular-nums;
+  opacity: 0; transition: opacity 140ms ease;
+}
+.srow:hover .li-meta-right { opacity: 1; }
 .li-hb-app {
-  color: var(--muted); max-width: 200px; overflow: hidden;
+  color: var(--muted); max-width: 120px; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap;
 }
 /* ── Tree compact child row ───────────────────────────────────────────── */
@@ -223,28 +230,40 @@
   white-space: nowrap; overflow: hidden; font-family: var(--font-mono);
   padding: 6px 12px 6px 30px;
 }
-.row-compact .mtd { flex: none; font-size: 10px; font-weight: 700; letter-spacing: .02em; }
-.row-compact .mtd.GET { color: var(--info); } .row-compact .mtd.POST { color: var(--ok); }
-.row-compact .mtd.PUT, .row-compact .mtd.PATCH { color: var(--warn); }
-.row-compact .mtd.DELETE { color: var(--err); }
-.row-compact .mtd.WS { color: var(--violet); }
-.row-compact .srow-status { flex: none; min-width: 30px; text-align: right; font-size: 10.5px; font-weight: 700; }
-.row-compact .sc-2 { color: var(--ok); } .row-compact .sc-3 { color: var(--info); }
-.row-compact .sc-4 { color: var(--warn); } .row-compact .sc-5 { color: var(--err); }
-.row-compact .sc-0 { color: var(--faint); }
+.row-compact .mtd { flex: none; font-size: 10px; font-weight: 700; letter-spacing: .02em; color: var(--muted); }
+.row-compact .srow-status { flex: none; min-width: 30px; text-align: right; font-size: 10.5px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
 .row-compact .r-path { flex: 0 1 auto; min-width: 0; font-size: 11px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; }
-.row-compact .r-query { flex: none; font-size: 10.5px; color: var(--accent); }
+.row-compact .r-query { flex: none; font-size: 10.5px; color: var(--muted); }
 .row-compact .ssl-lock { display:inline-flex; flex: none; width: 11px; height: 11px; color: var(--faint); opacity: 0.6; }
 .row-compact .ssl-lock svg { width: 11px; height: 11px; }
 .row-compact .ssl-lock.on { color: var(--accent); opacity: 1; }
 .row-compact .r-tags { display: inline-flex; gap: 3px; align-items: center; flex: none; }
 .row-compact .replay-count { flex: none; font-size: 10px; color: var(--faint); }
 .row-compact .mini-badge { flex: none; font-size: 9px; padding: 0 4px; border-radius: 3px; line-height: 14px; letter-spacing: .02em; }
-.row-compact .mini-badge.tunnel { background: var(--info-soft); color: var(--info); }
-.row-compact .mini-badge.gql { background: var(--violet-soft); color: var(--violet); }
+.row-compact .mini-badge.tunnel,
+.row-compact .mini-badge.gql { background: var(--surface-2); color: var(--muted); }
 
-/* replay thread children */
-.srow.replay-child .row-list { padding-left: 22px; }
+/* method + status: collapsed at the tail; expand on row hover/focus */
+.compact-tail {
+  margin-left: auto; flex: none; display: inline-flex; align-items: baseline;
+  gap: 7px; max-width: 0; opacity: 0; overflow: hidden;
+  transition: max-width 160ms ease, opacity 140ms ease;
+}
+.srow:hover .compact-tail,
+.srow:focus-within .compact-tail,
+.srow:focus-visible .compact-tail { max-width: 110px; opacity: 1; }
+.row-compact .compact-tail .mtd { flex: none; font-size: 10px; font-weight: 700; letter-spacing: .02em; color: var(--muted); }
+.row-compact .compact-tail .srow-status { flex: none; min-width: 30px; text-align: right; font-size: 10.5px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* Replayed requests in list mode: tinted, indented block to set the replay
+   thread apart from the original request. */
+.srow.replay-child.row-list {
+  background: var(--surface-2);
+  padding-left: 46px;
+  box-shadow: inset 2px 0 0 var(--border);
+}
+.srow.replay-child.row-list:hover { background: var(--surface); }
+.srow.replay-child.row-list.selected { background: var(--accent-mix); }
 .rp-seq {
   flex: none; font-family: var(--font-mono); font-size: 10px; font-weight: 600;
   color: var(--violet); background: var(--violet-soft);

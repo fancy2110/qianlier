@@ -87,8 +87,14 @@ pub fn run() {
             }
 
             // ── System Tray ──
-            let icon_bytes: &[u8] = include_bytes!("../icons/icon.png");
-            let show_hide = tauri::image::Image::new(icon_bytes, 32, 32);
+            // macOS menu bars render a monochrome *template* image: black
+            // glyph + alpha, auto-tinted for light/dark mode at the standard
+            // height. Ship a dedicated 22pt radar glyph (44px for Retina)
+            // instead of the small colored app icon. Decode the PNG via
+            // `from_bytes` (`Image::new` would expect raw RGBA pixels).
+            let icon_bytes: &[u8] = include_bytes!("../icons/tray-template@2x.png");
+            let show_hide = tauri::image::Image::from_bytes(icon_bytes)
+                .map_err(|e| anyhow::anyhow!("failed to decode tray icon PNG: {e}"))?;
 
             let tray_menu = SubmenuBuilder::new(app, "Qianlier")
                 .text("show_hide", "Show/Hide")

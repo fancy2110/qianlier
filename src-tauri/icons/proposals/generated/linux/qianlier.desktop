@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Qianlier
+Comment=Inspect HTTP and HTTPS network traffic
+Exec=qianlier %U
+Icon=qianlier
+Terminal=false
+Type=Application
+Categories=Development;Network;
+StartupWMClass=Qianlier
