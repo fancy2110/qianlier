@@ -45,10 +45,16 @@ pub async fn start_capture(
         }
     } else {
         let selected = pcap::Device::list()
-            .map_err(|error| format!("Failed to list capture devices: {error}"))?
+            .map_err(|error| {
+                warn!(target: "qianlier_ipc", command = "start_capture", %error, "ipc.command.failed");
+                format!("Failed to list capture devices: {error}")
+            })?
             .into_iter()
             .find(|candidate| candidate.name == device)
-            .ok_or_else(|| format!("Capture device is unavailable: {device}"))?;
+            .ok_or_else(|| {
+                warn!(target: "qianlier_ipc", command = "start_capture", %device, "ipc.capture.device_unavailable");
+                format!("Capture device is unavailable: {device}")
+            })?;
         CaptureStartOptions::new(
             DeviceInfo::Capture(CaptureDevice::from_device(selected)),
             filter,
@@ -70,12 +76,19 @@ pub async fn start_capture(
     let mut service = state.service.lock().await;
     service
         .set_mode(crate::model::traffic::NetworkMode::Capture)
-        .map_err(|e| e.to_string())?;
-    service
-        .configure_capture(options)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            warn!(target: "qianlier_ipc", command = "start_capture", error = %e, "ipc.command.failed");
+            e.to_string()
+        })?;
+    service.configure_capture(options).map_err(|e| {
+        warn!(target: "qianlier_ipc", command = "start_capture", error = %e, "ipc.command.failed");
+        e.to_string()
+    })?;
 
-    service.connect(&settings).await.map_err(|e| e.to_string())
+    service.connect(&settings).await.map_err(|e| {
+        warn!(target: "qianlier_ipc", command = "start_capture", error = %e, "ipc.command.failed");
+        e.to_string()
+    })
 }
 
 #[tauri::command]

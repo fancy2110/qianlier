@@ -1,5 +1,7 @@
 use std::process::Command;
 
+use tracing::debug;
+
 use super::backend::SystemProxyBackend;
 use super::model::{
     NetworkServiceProxyState, ProxyEndpointState, ProxyEnvironmentState, SystemProxyBackendKind,
@@ -16,6 +18,13 @@ impl CommandRunner for NetworkSetupRunner {
         let output = Command::new("/usr/sbin/networksetup").args(args).output()?;
         if !output.status.success() {
             let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            debug!(
+                target: "qianlier_system_proxy",
+                args = ?args,
+                exit = ?output.status.code(),
+                stderr = %error,
+                "system_proxy.networksetup_failed"
+            );
             anyhow::bail!(if error.is_empty() {
                 "networksetup failed; check macOS permissions or managed network policy".to_string()
             } else {
@@ -24,6 +33,11 @@ impl CommandRunner for NetworkSetupRunner {
         }
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         if stdout.contains("AuthorizationCreate() failed") || stdout.contains("You must be root") {
+            debug!(
+                target: "qianlier_system_proxy",
+                args = ?args,
+                "system_proxy.networksetup_denied"
+            );
             anyhow::bail!(
                 "macOS denied access to network settings; check application permissions or managed network policy"
             );
