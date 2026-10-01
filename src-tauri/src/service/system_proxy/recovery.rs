@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use tracing::{debug, warn};
 
 use super::model::NetworkServiceProxyState;
 
@@ -13,9 +14,31 @@ pub struct RecoverySnapshot {
 }
 
 pub fn load(path: &Path) -> Option<RecoverySnapshot> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|json| serde_json::from_str(&json).ok())
+    let json = match std::fs::read_to_string(path) {
+        Ok(json) => json,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            warn!(
+                target: "qianlier_system_proxy",
+                path = %path.display(),
+                %error,
+                "system_proxy.recovery_read_failed"
+            );
+            return None;
+        }
+    };
+    match serde_json::from_str(&json) {
+        Ok(snapshot) => Some(snapshot),
+        Err(error) => {
+            warn!(
+                target: "qianlier_system_proxy",
+                path = %path.display(),
+                %error,
+                "system_proxy.recovery_parse_failed"
+            );
+            None
+        }
+    }
 }
 
 pub fn persist(path: &Path, snapshot: &RecoverySnapshot) -> anyhow::Result<()> {
@@ -25,12 +48,24 @@ pub fn persist(path: &Path, snapshot: &RecoverySnapshot) -> anyhow::Result<()> {
     let temporary = path.with_extension("json.tmp");
     std::fs::write(&temporary, serde_json::to_vec_pretty(snapshot)?)?;
     std::fs::rename(temporary, path)?;
+    debug!(
+        target: "qianlier_system_proxy",
+        path = %path.display(),
+        "system_proxy.recovery_persisted"
+    );
     Ok(())
 }
 
 pub fn clear(path: &Path) -> anyhow::Result<()> {
     match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            debug!(
+                target: "qianlier_system_proxy",
+                path = %path.display(),
+                "system_proxy.recovery_cleared"
+            );
+            Ok(())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
     }

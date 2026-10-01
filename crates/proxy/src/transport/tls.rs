@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector as TokioTlsConnector;
 use tokio_rustls::rustls;
+use tracing::{debug, warn};
 
 /// TLS-encrypted stream wrapper
 pub struct TlsStreamWrapper {
@@ -62,18 +63,52 @@ impl TlsConnector {
 impl UpstreamConnector for TlsConnector {
     async fn connect(&self, target: &TargetAddr) -> ProxyResult<Box<dyn UpstreamStream>> {
         let addr = format!("{}:{}", target.host, target.port);
-        let tcp = TcpStream::connect(&addr)
-            .await
-            .map_err(|e| ProxyError::Io(e))?;
+        debug!(
+            target: "qianlier_proxy",
+            host = %target.host,
+            port = target.port,
+            "proxy.upstream.tcp_connect.start"
+        );
+        let tcp = TcpStream::connect(&addr).await.map_err(|e| {
+            warn!(
+                target: "qianlier_proxy",
+                host = %target.host,
+                port = target.port,
+                error = %e,
+                "proxy.upstream.tcp_connect.failed"
+            );
+            ProxyError::Io(e)
+        })?;
 
-        let server_name = rustls::pki_types::ServerName::try_from(target.host.clone())
-            .map_err(|_| ProxyError::InvalidHostInRequestHeader)?;
+        let server_name =
+            rustls::pki_types::ServerName::try_from(target.host.clone()).map_err(|_| {
+                warn!(
+                    target: "qianlier_proxy",
+                    host = %target.host,
+                    "proxy.upstream.invalid_server_name"
+                );
+                ProxyError::InvalidHostInRequestHeader
+            })?;
 
-        let tls_stream = self
-            .inner
-            .connect(server_name, tcp)
-            .await
-            .map_err(|e| ProxyError::FailedToTlsHandshake(e.to_string()))?;
+        debug!(
+            target: "qianlier_proxy",
+            host = %target.host,
+            "proxy.upstream.tls_handshake.start"
+        );
+        let tls_stream = self.inner.connect(server_name, tcp).await.map_err(|e| {
+            warn!(
+                target: "qianlier_proxy",
+                host = %target.host,
+                error = %e,
+                "proxy.upstream.tls_handshake.failed"
+            );
+            ProxyError::FailedToTlsHandshake(e.to_string())
+        })?;
+        debug!(
+            target: "qianlier_proxy",
+            host = %target.host,
+            "proxy.upstream.tls_handshake.complete"
+        );
 
         Ok(Box::new(TlsStreamWrapper { inner: tls_stream }))
     }

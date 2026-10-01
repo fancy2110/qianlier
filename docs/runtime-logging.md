@@ -2,12 +2,18 @@
 
 Qianlier uses structured `tracing` logs on the desktop runtime. Logs are designed to identify runtime state, stability issues, and performance bottlenecks without recording request bodies or sensitive headers.
 
-## Enable Logs
+## Console vs File
 
-Desktop builds initialize a tracing subscriber before Tauri setup. Override verbosity with `RUST_LOG`:
+Two tracing layers run side by side with independent level filters:
+
+| Layer | Env variable | Default level |
+|---|---|---|
+| Console (stdout) | `RUST_LOG` | `info` for third-party targets, `debug` for `qianlier_*` targets |
+| Daily rolling file | `QIANLIER_FILE_LOG` | `debug` (postmortem detail is always recorded) |
 
 ```bash
 RUST_LOG=info,qianlier=debug,tunnel_gateway=debug,proxy=debug cargo tauri dev
+QIANLIER_FILE_LOG=info cargo tauri dev   # quieter file
 ```
 
 High-volume packet and byte-flow logs use `trace` and should be enabled only for focused debugging:
@@ -16,15 +22,35 @@ High-volume packet and byte-flow logs use `trace` and should be enabled only for
 RUST_LOG=info,qianlier_tunnel=trace,qianlier_proxy=debug cargo tauri dev
 ```
 
+## Log Files
+
+Logs are written to the OS-conventional per-user directory:
+
+| Platform | Path |
+|---|---|
+| macOS | `~/Library/Logs/qianlier/` |
+| Windows | `%LOCALAPPDATA%\com.fancy2110.qianlier\logs\` |
+| Linux | `${XDG_STATE_HOME:-~/.local/state}/qianlier/logs/` |
+
+- Files are named `qianlier.log.YYYY-MM-DD` and roll automatically at local midnight.
+- Rotated files older than **14 days** are pruned at startup.
+- Writes are non-blocking; if the directory cannot be created, the app keeps running with console output alone.
+- **Help → Open Logs** reveals the directory in Finder/Explorer. Help → Certificate Guide opens the CA directory.
+
+Panics on any thread are logged as `runtime.panic` (payload, source location, backtrace) before the standard stderr output. Frontend uncaught errors and unhandled promise rejections are forwarded to the file under `qianlier_frontend` (throttled); ordinary `console.log` output is not.
+
 ## Targets
 
 | Target | Purpose |
 |---|---|
-| `qianlier_runtime` | App setup, event relays, shutdown, traffic relay health. |
+| `qianlier_runtime` | App setup, event relays, shutdown, traffic relay health, panics. |
 | `qianlier_startup` | Startup phase timings with `startup.backend.*` messages. |
 | `qianlier_ipc` | Tauri command entry points and command-level failures. |
 | `qianlier_service` | Capture service state, mode changes, agent lifecycle, dropped relay counts. |
 | `qianlier_proxy` | Proxy listener, request handling, CONNECT MITM/passthrough, policy actions, records. |
+| `qianlier_system_proxy` | System proxy enable/restore, recovery snapshots, rollbacks. |
+| `qianlier_nepacket` | Packet-filter system extension activation and the NE socket relay. |
+| `qianlier_frontend` | Webview uncaught errors and unhandled promise rejections. |
 | `qianlier_tunnel` | Desktop gateway lifecycle, pairing, device sessions, tunnel streams, TCP relay. |
 
 ## Key Events
@@ -35,6 +61,8 @@ RUST_LOG=info,qianlier_tunnel=trace,qianlier_proxy=debug cargo tauri dev
 - `runtime.setup.start`
 - `runtime.setup.complete`
 - `runtime.exit.requested`
+- `runtime.panic`
+- `runtime.build_failed`
 - `app.init.start`
 - `app.init.complete`
 - `traffic_event_relay.started`
@@ -68,6 +96,20 @@ RUST_LOG=info,qianlier_tunnel=trace,qianlier_proxy=debug cargo tauri dev
 - `proxy.rewrite.request_applied`
 - `proxy.map_remote.applied`
 - `proxy.record.emit`
+
+### System proxy
+
+- `system_proxy.enable.start` / `system_proxy.enable.complete`
+- `system_proxy.restore.start` / `system_proxy.restore.complete`
+- `system_proxy.restore.external_change_detected`
+- `system_proxy.recovery.start` / `system_proxy.recovery.complete`
+- `system_proxy.recovery_read_failed` / `system_proxy.recovery_parse_failed`
+- `system_proxy.apply_failed_rolling_back` / `system_proxy.rollback_failed`
+- `system_proxy.networksetup_failed`
+
+### Frontend
+
+- `qianlier_frontend` error/warn events (`{message}` fields, source `webview` / `unhandledrejection`)
 
 ### Tunnel
 

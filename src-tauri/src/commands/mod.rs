@@ -1,5 +1,6 @@
 pub mod ca;
 pub mod capture;
+pub mod log;
 pub mod proxy;
 pub mod settings;
 pub mod ssl_proxying;

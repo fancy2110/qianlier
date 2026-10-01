@@ -2,7 +2,7 @@ use crate::settings::DaoSettings;
 use crate::settings::NetworkMode;
 use crate::state::AppState;
 use tauri::State;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SettingsUpdateResult {
@@ -74,7 +74,10 @@ pub async fn set_network_mode(state: State<'_, AppState>, mode: NetworkMode) -> 
         .lock()
         .await
         .set_mode(service_mode)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            warn!(target: "qianlier_ipc", command = "set_network_mode", error = %e, "ipc.command.failed");
+            e.to_string()
+        })?;
 
     let mut settings = state.settings.lock().await;
     settings.network_mode = mode;

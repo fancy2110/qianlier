@@ -24,6 +24,22 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Added
 
+- **OS-conventional runtime log files with independent console/file levels**:
+  runtime logs now roll daily under `~/Library/Logs/qianlier/` (macOS),
+  `%LOCALAPPDATA%\com.fancy2110.qianlier\logs\` (Windows), and
+  `${XDG_STATE_HOME:-~/.local/state}/qianlier/logs/` (Linux); rotated files
+  older than 14 days are pruned at startup. The console layer keeps its
+  `RUST_LOG` defaults while the file layer is filtered separately by
+  `QIANLIER_FILE_LOG` (default `debug`), writes are non-blocking, and a panic
+  hook records every thread's panics (payload, location, backtrace) as
+  `runtime.panic`. Previously silent error paths — system-proxy enable/restore
+  rollbacks and recovery snapshots, all command failure branches, settings
+  migrations, proxy upstream connect/TLS handshake failures — now emit
+  `warn!`/`error!`, key lifecycle points emit `info!`, and core proxy flows
+  gained `debug!` detail (`qianlier_system_proxy`, `qianlier_frontend`,
+  `qianlier_nepacket` targets). The webview forwards uncaught errors and
+  unhandled promise rejections (throttled) to the file; Help → Open Logs and
+  Help → Certificate Guide reveal the log/CA directories.
 - **Per-host HTTPS decryption**: right-click a session to toggle MITM for
   that host without restarting the proxy. A new shared, runtime-updatable
   policy (`crates/proxy/src/mitm_policy.rs`) decides per CONNECT whether to

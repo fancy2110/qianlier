@@ -2,6 +2,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use tracing::{debug, info, warn};
+
 use super::RECOVERY_FILE;
 use super::backend::{EnableSystemProxyRequest, SystemProxyBackend};
 use super::model::{
@@ -43,7 +45,15 @@ impl SystemProxyManager {
 
     pub fn recover_after_unclean_exit(&mut self) -> anyhow::Result<()> {
         if self.recovery.is_some() {
+            info!(
+                target: "qianlier_system_proxy",
+                "system_proxy.recovery.start"
+            );
             self.restore()?;
+            info!(
+                target: "qianlier_system_proxy",
+                "system_proxy.recovery.complete"
+            );
         }
         Ok(())
     }
@@ -60,6 +70,14 @@ impl SystemProxyManager {
                 services.iter().find_map(|service| {
                     self.backend
                         .query_service(service)
+                        .inspect_err(|error| {
+                            debug!(
+                                target: "qianlier_system_proxy",
+                                %service,
+                                %error,
+                                "system_proxy.status_query_failed"
+                            );
+                        })
                         .ok()
                         .filter(|state| service_points_to_endpoint(state, endpoint))
                 })
@@ -120,16 +138,39 @@ impl SystemProxyManager {
                 http_port,
             },
         };
+        info!(
+            target: "qianlier_system_proxy",
+            %service,
+            %host,
+            http_port,
+            "system_proxy.enable.start"
+        );
         self.validate_local_endpoint(&request.endpoint)?;
-        self.enable_validated(request)
+        let status = self.enable_validated(request)?;
+        info!(
+            target: "qianlier_system_proxy",
+            %service,
+            "system_proxy.enable.complete"
+        );
+        Ok(status)
     }
 
     pub fn restore(&mut self) -> anyhow::Result<()> {
         let Some(snapshot) = self.recovery.clone() else {
             return Ok(());
         };
+        info!(
+            target: "qianlier_system_proxy",
+            service = %snapshot.applied.service,
+            "system_proxy.restore.start"
+        );
         let current = self.backend.query_service(&snapshot.applied.service)?;
         if !matches_applied_snapshot(&current, &snapshot) {
+            warn!(
+                target: "qianlier_system_proxy",
+                service = %snapshot.applied.service,
+                "system_proxy.restore.external_change_detected"
+            );
             anyhow::bail!(
                 "System proxy changed outside Qianlier; refusing to overwrite the newer configuration"
             );
@@ -137,6 +178,11 @@ impl SystemProxyManager {
         self.backend.apply_state(&snapshot.original)?;
         recovery::clear(&self.recovery_path)?;
         self.recovery = None;
+        info!(
+            target: "qianlier_system_proxy",
+            service = %snapshot.applied.service,
+            "system_proxy.restore.complete"
+        );
         Ok(())
     }
 
@@ -198,8 +244,21 @@ impl SystemProxyManager {
             // check would reject the externally-visible state.
             environment: original.environment.with_managed_bypass(),
         };
-        self.backend.apply_state(&applied).inspect_err(|_| {
-            let _ = self.backend.apply_state(&original);
+        self.backend.apply_state(&applied).inspect_err(|error| {
+            warn!(
+                target: "qianlier_system_proxy",
+                service = %applied.service,
+                %error,
+                "system_proxy.apply_failed_rolling_back"
+            );
+            if let Err(rollback_error) = self.backend.apply_state(&original) {
+                warn!(
+                    target: "qianlier_system_proxy",
+                    service = %applied.service,
+                    %rollback_error,
+                    "system_proxy.rollback_failed"
+                );
+            }
         })?;
         let snapshot = RecoverySnapshot {
             original,
@@ -207,7 +266,20 @@ impl SystemProxyManager {
             environment_known: true,
         };
         if let Err(error) = recovery::persist(&self.recovery_path, &snapshot) {
-            let _ = self.backend.apply_state(&snapshot.original);
+            warn!(
+                target: "qianlier_system_proxy",
+                path = %self.recovery_path.display(),
+                %error,
+                "system_proxy.persist_failed_rolling_back"
+            );
+            if let Err(rollback_error) = self.backend.apply_state(&snapshot.original) {
+                warn!(
+                    target: "qianlier_system_proxy",
+                    service = %snapshot.applied.service,
+                    %rollback_error,
+                    "system_proxy.rollback_failed"
+                );
+            }
             return Err(error);
         }
         self.recovery = Some(snapshot);

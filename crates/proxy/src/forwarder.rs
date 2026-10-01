@@ -7,9 +7,7 @@ use http::{Request, Response, Version};
 use hyper::body::{Body, Incoming};
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use std::sync::Arc;
-#[cfg(feature = "rustls-backend")]
-use tracing::info;
-use tracing::warn;
+use tracing::{info, warn};
 
 #[async_trait]
 pub trait ForwardRequest<B1, B2> {
@@ -46,11 +44,22 @@ where
     <B1 as Body>::Error: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
 {
     async fn request_directly(&self, req: Request<B1>) -> ProxyResult<Response<Incoming>> {
-        match req.version() {
+        let version = req.version();
+        let host = req.uri().host().unwrap_or("").to_string();
+        let result = match version {
             Version::HTTP_2 => self.inner_h2.request(req).await,
             _ => self.inner.request(req).await,
-        }
-        .map_err(|e| ProxyError::FailedToFetchFromUpstream(e.to_string()))
+        };
+        result.map_err(|e| {
+            warn!(
+                target: "qianlier_proxy",
+                %host,
+                ?version,
+                error = %e,
+                "proxy.upstream.fetch_failed"
+            );
+            ProxyError::FailedToFetchFromUpstream(e.to_string())
+        })
     }
 }
 
@@ -62,6 +71,7 @@ where
 {
     pub async fn try_new_http_only(config: &Arc<ProxyConfig>) -> ProxyResult<Self> {
         warn!(
+            target: "qianlier_proxy",
             "Request forwarder is working without TLS support! \
              This mode is intended for testing only."
         );
@@ -89,7 +99,7 @@ where
     <B1 as Body>::Error: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
 {
     pub async fn try_new(config: &Arc<ProxyConfig>) -> ProxyResult<Self> {
-        info!("Rustls backend: Platform verifier used for backend connections");
+        info!(target: "qianlier_proxy", "Rustls backend: Platform verifier used for backend connections");
 
         let executor = LocalExecutor::current();
 
@@ -128,7 +138,7 @@ where
     <B1 as Body>::Error: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
 {
     pub async fn try_new(config: &Arc<ProxyConfig>) -> ProxyResult<Self> {
-        info!("Native TLS support enabled for backend connections (native-tls)");
+        info!(target: "qianlier_proxy", "Native TLS support enabled for backend connections (native-tls)");
 
         let executor = LocalExecutor::current();
 

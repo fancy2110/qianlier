@@ -403,7 +403,11 @@ pub async fn reset_root_ca(state: State<'_, AppState>) -> Result<String, String>
         }
     }
     let algo_path = proxy::ca::RootCa::ca_dir_path().join("ca-algorithm.txt");
-    let _ = tokio::fs::remove_file(algo_path).await;
+    if let Err(error) = tokio::fs::remove_file(&algo_path).await {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            warn!(target: "qianlier_ipc", path = %algo_path.display(), %error, "ca.reset_remove_algo_failed");
+        }
+    }
 
     let ca = ensure_root_ca()?;
     info!(

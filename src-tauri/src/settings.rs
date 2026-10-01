@@ -37,9 +37,18 @@ pub(crate) fn migrate_zed_session_store(new_dir: &Path, legacy_file: &Path) {
         return;
     }
     if let Some(parent) = new_dir.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        if let Err(error) = std::fs::create_dir_all(parent) {
+            warn!(
+                "Failed to create parent directory {:?} for legacy session migration: {}",
+                parent, error
+            );
+        }
     }
-    if std::fs::create_dir_all(new_dir).is_err() {
+    if let Err(error) = std::fs::create_dir_all(new_dir) {
+        warn!(
+            "Failed to create directory {:?} for legacy session migration: {}",
+            new_dir, error
+        );
         return;
     }
     match std::fs::rename(legacy_file, &target) {
@@ -70,7 +79,11 @@ fn platform_config_dir() -> PathBuf {
 /// (`~/.config/zed/session_store.json`). Files are moved individually so a
 /// partial new directory does not block the move.
 fn migrate_legacy_dirs(new_dir: &Path) {
-    if std::fs::create_dir_all(new_dir).is_err() {
+    if let Err(error) = std::fs::create_dir_all(new_dir) {
+        warn!(
+            "Failed to create settings directory {:?}: {}",
+            new_dir, error
+        );
         return;
     }
 
@@ -93,7 +106,13 @@ fn migrate_legacy_dirs(new_dir: &Path) {
         }
         move_dir_contents(legacy, new_dir);
         // Remove the legacy directory once emptied (best effort).
-        let _ = std::fs::remove_dir(legacy);
+        if let Err(error) = std::fs::remove_dir(legacy) {
+            tracing::debug!(
+                "Legacy directory {:?} not removed after migration: {}",
+                legacy,
+                error
+            );
+        }
     }
 
     // First-build location: session_store.json alone under ~/.config/zed.
@@ -106,8 +125,12 @@ fn migrate_legacy_dirs(new_dir: &Path) {
 }
 
 fn move_dir_contents(from: &Path, to: &Path) {
-    let Ok(entries) = std::fs::read_dir(from) else {
-        return;
+    let entries = match std::fs::read_dir(from) {
+        Ok(entries) => entries,
+        Err(error) => {
+            warn!("Failed to read legacy directory {:?}: {}", from, error);
+            return;
+        }
     };
     for entry in entries.flatten() {
         let src = entry.path();

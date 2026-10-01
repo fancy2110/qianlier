@@ -190,13 +190,14 @@ pub async fn start_tunnel_gateway(
         host: input.host.trim().to_string(),
         port: input.port,
     };
-    service
-        .set_bind_policy(bind_policy)
-        .map_err(|e| format!("Invalid gateway bind address: {}", e))?;
-    service
-        .start()
-        .await
-        .map_err(|e| format!("Failed to start gateway: {}", e))?;
+    service.set_bind_policy(bind_policy).map_err(|e| {
+        warn!(target: "qianlier_ipc", command = "start_tunnel_gateway", error = %e, "ipc.command.failed");
+        format!("Invalid gateway bind address: {}", e)
+    })?;
+    service.start().await.map_err(|e| {
+        warn!(target: "qianlier_ipc", command = "start_tunnel_gateway", error = %e, "ipc.command.failed");
+        format!("Failed to start gateway: {}", e)
+    })?;
     Ok(build_status_dto(&service, &sessions))
 }
 
@@ -269,7 +270,10 @@ pub async fn confirm_tunnel_pairing(
             input.device_name.clone(),
             input.public_key_hex.clone(),
         )
-        .map_err(|e| format!("Pairing failed: {}", e))?;
+        .map_err(|e| {
+            warn!(target: "qianlier_ipc", command = "confirm_tunnel_pairing", device_id = %input.device_id, error = %e, "ipc.command.failed");
+            format!("Pairing failed: {}", e)
+        })?;
 
     Ok(TunnelDeviceDto {
         device_id: info.device_id.0,
