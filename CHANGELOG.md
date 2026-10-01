@@ -107,6 +107,17 @@ All notable changes to Qianlier are documented here. Format follows
 - **TLS version and record timestamps**: the detail meta line shows the real
   negotiated TLS version, and design records carry per-record capture time
   used for ordering.
+- **Root-CA trust lifecycle**: new `uninstall_ca_trust` and `reset_root_ca`
+  commands remove keychain trust and rotate the CA; settings exposes
+  "Remove trust" and "Reset". First-use generation is serialised by an
+  advisory `flock` and writes via temp-file + rename, so concurrent status
+  queries and proxy starts can no longer produce two different CAs or a
+  half-written pair. Partial cert/key state is quarantined with a
+  `.partial-<ts>` backup instead of silently overwriting the surviving file;
+  the private key is born with 0600 permissions. `get_ca_status` is now a
+  pure read with no key-generation side effect, and cert guidance explains
+  that OpenSSL-based CLI tools (curl, git, npm, pip) need the exported PEM
+  via `NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE`.
 
 ### Changed
 
@@ -263,6 +274,11 @@ All notable changes to Qianlier are documented here. Format follows
 - **Capture/session grouping uppercased hosts**: sessions aggregated by domain
   now normalize the host to lower case in both the store tree builder and the
   pane grouping, so `Example.com` and `example.com` collapse correctly.
+- **Re-clicking "Install & trust" showed a raw "item already exists" error**
+  when the cert was in the keychain but its trust settings were missing; the
+  installer now detects that state and returns "set it to Always Trust"
+  guidance instead. Exporting the cert no longer fails with a missing-file
+  error before the CA was ever generated — it provisions the CA first.
 
 - **Spilled SSE/JS/text previews were blank**: sessions with a null response
   body were not falling back to the captured preview head, so the unloaded

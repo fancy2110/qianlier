@@ -279,6 +279,8 @@ pub fn run() {
             commands::proxy::save_text_file,
             commands::ca::get_ca_status,
             commands::ca::install_ca_trust,
+            commands::ca::uninstall_ca_trust,
+            commands::ca::reset_root_ca,
             commands::proxy::replay_request,
             commands::traffic::get_traffic_records,
             commands::traffic::get_traffic_detail,

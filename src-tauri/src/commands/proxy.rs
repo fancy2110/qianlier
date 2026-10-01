@@ -253,19 +253,22 @@ pub async fn breakpoint_respond(
         .map_err(|error| error.to_string())
 }
 
-/// Resolve the on-disk MITM root CA certificate path.
-fn root_ca_path() -> std::path::PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join(".qianlier")
-        .join("ca")
-        .join("root-ca.pem")
-}
-
 #[tauri::command]
 pub async fn copy_cert_to_downloads(_state: State<'_, AppState>) -> Result<String, String> {
     info!(target: "qianlier_ipc", command = "copy_cert_to_downloads", "ipc.command.start");
-    let cert_path = root_ca_path();
+    // Generate on first use so the export never fails with a raw missing-file
+    // error; path resolution stays in `proxy::ca` (the single source).
+    let ca =
+        proxy::ca::RootCa::load_or_create(proxy::ca::CaAlgorithm::EcdsaP256).map_err(|error| {
+            warn!(
+                target: "qianlier_ipc",
+                command = "copy_cert_to_downloads",
+                error = %error,
+                "ipc.command.failed"
+            );
+            format!("Failed to generate root CA: {error}")
+        })?;
+    let cert_path = ca.cert_path();
     let downloads = dirs::home_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("Downloads")
