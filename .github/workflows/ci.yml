@@ -126,7 +126,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # ts-rs regenerates src/lib/types/generated/ from #[ts(export)] DTOs;
-      # the script fails when tracked generated files change.
+      # the script fails when tracked generated files change. The script
+      # compiles the full qianlier lib, so it needs the Tauri system libraries.
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl wget file \
+            libglib2.0-dev libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev libxdo-dev libpcap-dev
       - run: ./scripts/verify_ts_bindings.sh
 
   traffic:
