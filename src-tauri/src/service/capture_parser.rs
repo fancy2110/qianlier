@@ -51,6 +51,7 @@ pub(crate) fn parse_packet(data: &[u8], original_length: u64) -> RawTraffic {
 
 /// Parse an IP packet delivered by `NEFilterPacketProvider`. Unlike libpcap,
 /// that API provides the network-layer packet rather than an Ethernet frame.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn parse_ip_packet(data: &[u8], original_length: u64) -> RawTraffic {
     let bytes = &data[..data.len().min(MAX_PACKET_BYTES)];
     let mut traffic = new_raw_traffic(bytes, original_length);

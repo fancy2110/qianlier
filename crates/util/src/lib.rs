@@ -76,11 +76,11 @@ pub fn os_name() -> String {
     }
     #[cfg(target_os = "linux")]
     {
-        format!("Linux {}", gpui::guess_compositor())
+        "Linux".to_string()
     }
     #[cfg(target_os = "freebsd")]
     {
-        format!("FreeBSD {}", gpui::guess_compositor())
+        "FreeBSD".to_string()
     }
 
     #[cfg(target_os = "windows")]
@@ -139,7 +139,7 @@ pub fn os_version() -> String {
         } else if let Ok(file) = std::fs::read_to_string(&Path::new("/var/run/os-release")) {
             file
         } else {
-            log::error!(
+            tracing::error!(
                 "Failed to load /etc/os-release, /usr/lib/os-release, or /var/run/os-release"
             );
             "".to_string()

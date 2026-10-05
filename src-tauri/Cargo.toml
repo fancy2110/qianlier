@@ -31,6 +31,7 @@ tauri-plugin-global-shortcut = "=3.0.0-alpha.1"
 tokio = { version = "1", features = ["full"] }
 anyhow.workspace = true
 tracing.workspace = true
+tracing-appender.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 chrono.workspace = true
 pcap = "2.3.0"
@@ -39,15 +40,6 @@ dirs = "5.0"
 base64.workspace = true
 reqwest.workspace = true
 uuid.workspace = true
-core-foundation = "0.9"
-core-foundation-sys = "0.8"
-system-configuration = "0.7"
-system-configuration-sys = "0.6"
-objc2 = "0.6"
-objc2-foundation.workspace = true
-objc2-system-extensions = { version = "0.3", features = ["dispatch2"] }
-block2 = "0.6"
-dispatch2 = "0.3"
 
 # 引用内部 crates
 proxy = { path = "../crates/proxy" }
@@ -61,6 +53,22 @@ rustls = "0.23"
 rustls-pemfile = "2"
 rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
 tokio-util = "0.7"
+
+# Apple-only crates (SystemExtension/NetworkExtension and the CoreFoundation
+# system-proxy backend); the corresponding modules are cfg-gated in source.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.9"
+core-foundation-sys = "0.8"
+system-configuration = "0.7"
+system-configuration-sys = "0.6"
+objc2 = "0.6"
+objc2-foundation.workspace = true
+objc2-system-extensions = { version = "0.3", features = ["dispatch2"] }
+block2 = "0.6"
+dispatch2 = "0.3"
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

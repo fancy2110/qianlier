@@ -68,7 +68,13 @@ impl Middleware for RecordMiddleware {
             record.add_tag("error".to_string());
         }
 
-        let _ = self.traffic_sender.send(record);
+        if let Err(error) = self.traffic_sender.send(record) {
+            tracing::warn!(
+                target: "qianlier_proxy",
+                %error,
+                "proxy.record.middleware_send_failed"
+            );
+        }
         response
     }
 }

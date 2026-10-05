@@ -13,6 +13,14 @@ Status: implemented and covered by proxy integration tests.
    trusted (`security verify-cert` on macOS) and surfaces an install-the-CA
    notice before clients hit handshake failures; handshake-time
    `ClientCertificateUntrusted` notices remain as a backstop.
+3a. First-use generation is serialised by an advisory `flock`
+    (`~/.qianlier/ca/.ca-init.lock`) and writes via temp-file + rename, so
+    concurrent callers can never produce two CAs or a half-written pair; a
+    partial pair is quarantined as `.partial-<ts>` instead of overwritten.
+    `get_ca_status` never generates the CA — only the install/export commands
+    do. `uninstall_ca_trust` drops user trust settings and deletes the keychain
+    item; `reset_root_ca` removes trust, rotates the on-disk pair, and refuses
+    while the proxy is running.
 4. Qianlier terminates the client TLS session, parses the decrypted HTTP request, and creates an upstream TLS connection using platform certificate verification.
 5. Request and response metadata are always recorded. Bodies are recorded only when `capture_body` is enabled and are bounded by `max_body_capture_size`.
 6. The completed `proxy::TrafficRecord` is emitted through the proxy runtime, Tauri service relay, and `traffic-record` event.
@@ -37,6 +45,8 @@ The proxy crate must remain independent of Tauri. Desktop-specific certificate a
 - Body capture is opt-in, size-bounded, and must preserve truncation metadata.
 - Sensitive headers must pass through the redaction utilities before logging or export.
 - CONNECT and upstream failures must become explicit proxy responses and structured logs, not silent connection drops.
+- The private key is created with 0600 permissions; the keychain install stays user-scoped (login keychain), never the root-only System keychain.
+- Trust covers Security-framework clients (Safari, Chrome, WKWebView). OpenSSL-based CLI tools (curl, git, npm, pip) do not read the keychain and need the exported PEM via `NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE`; the cert guide must state this instead of implying system-wide trust.
 
 ## Verification
 

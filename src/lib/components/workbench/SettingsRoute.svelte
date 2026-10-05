@@ -70,6 +70,26 @@
         }
     }
 
+    async function untrustCa() {
+        if (!isTauri()) return;
+        try {
+            toast(await invoke<string>("uninstall_ca_trust"));
+            await certNotice.checkCaTrust(true);
+        } catch (cause) {
+            toast(String(cause));
+        }
+    }
+
+    async function resetCa() {
+        if (!isTauri()) return;
+        try {
+            toast(await invoke<string>("reset_root_ca"));
+            await certNotice.checkCaTrust(true);
+        } catch (cause) {
+            toast(String(cause));
+        }
+    }
+
     let appVersion = $state("0.0.1");
     onMount(async () => {
         if (!isTauri()) return;
@@ -292,8 +312,14 @@
                                 <button class="tbtn primary" onclick={installCa}>
                                     {i18n.t("set.caInstall")}
                                 </button>
+                                <button class="tbtn" onclick={untrustCa}>
+                                    {i18n.t("set.caUntrust")}
+                                </button>
                                 <button class="tbtn" onclick={exportCa}>
                                     {i18n.t("set.caExport")}
+                                </button>
+                                <button class="tbtn danger" onclick={resetCa}>
+                                    {i18n.t("set.caReset")}
                                 </button>
                             </div>
                         </div>

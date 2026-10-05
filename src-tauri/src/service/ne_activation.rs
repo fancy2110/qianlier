@@ -37,7 +37,7 @@ mod imp {
         OSSystemExtensionManager, OSSystemExtensionProperties, OSSystemExtensionReplacementAction,
         OSSystemExtensionRequest, OSSystemExtensionRequestDelegate, OSSystemExtensionRequestResult,
     };
-    use tracing::{error, info};
+    use tracing::{debug, error, info};
 
     /// Holds the most recent activation delegate for the process lifetime. The
     /// request's `delegate` is a weak property, so it must be retained here.
@@ -225,7 +225,9 @@ mod imp {
             let Some(manager_cls) = AnyClass::get(c"NEFilterManager") else {
                 if let Ok(mut result) = result.lock() {
                     if let Some(result) = result.take() {
-                        let _ = result.send(false);
+                        if let Err(error) = result.send(false) {
+                            debug!(target: "qianlier_nepacket", %error, "nepacket.status_channel_closed");
+                        }
                     }
                 }
                 return;
@@ -239,7 +241,9 @@ mod imp {
                 };
                 if let Ok(mut result) = result.lock() {
                     if let Some(result) = result.take() {
-                        let _ = result.send(enabled);
+                        if let Err(error) = result.send(enabled) {
+                            debug!(target: "qianlier_nepacket", %error, "nepacket.status_channel_closed");
+                        }
                     }
                 }
             });

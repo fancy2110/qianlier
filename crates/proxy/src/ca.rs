@@ -1,14 +1,18 @@
 use rcgen::KeyUsagePurpose;
 use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use tracing::info;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tracing::{info, warn};
 
 const CA_DIR: &str = ".qianlier/ca";
 const CA_CERT_FILE: &str = "root-ca.pem";
 const CA_KEY_FILE: &str = "root-ca-key.pem";
 const CA_ALGO_FILE: &str = "ca-algorithm.txt";
+/// Advisory flock target serialising first-use generation across processes.
+const CA_INIT_LOCK_FILE: &str = ".ca-init.lock";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaAlgorithm {
@@ -42,35 +46,93 @@ pub struct RootCa {
 }
 
 impl RootCa {
-    fn ca_dir_path() -> PathBuf {
+    pub fn ca_dir_path() -> PathBuf {
         dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(CA_DIR)
+    }
+
+    /// Expected on-disk certificate path without triggering generation.
+    pub fn default_cert_path() -> PathBuf {
+        Self::ca_dir_path().join(CA_CERT_FILE)
+    }
+
+    /// Expected on-disk private-key path without triggering generation.
+    pub fn default_key_path() -> PathBuf {
+        Self::ca_dir_path().join(CA_KEY_FILE)
     }
 
     pub fn load_or_create(algorithm: CaAlgorithm) -> Result<Self, anyhow::Error> {
         let ca_dir = Self::ca_dir_path();
         fs::create_dir_all(&ca_dir)?;
 
+        // Serialise first-use generation: the status command and the proxy
+        // start can race on a fresh machine and otherwise write two different
+        // CAs into the same final paths.
+        let _init_lock = CaInitLock::acquire(&ca_dir)?;
+
         let cert_path = ca_dir.join(CA_CERT_FILE);
         let key_path = ca_dir.join(CA_KEY_FILE);
 
-        if cert_path.exists() && key_path.exists() {
-            info!("Loading existing Root CA from {:?}", ca_dir);
-            let cert_pem = fs::read_to_string(&cert_path)?;
-            let key_pem = fs::read_to_string(&key_path)?;
-            let algo = Self::read_algorithm(&ca_dir).unwrap_or(algorithm);
-            Ok(Self {
-                cert_pem,
-                key_pem,
-                algorithm: algo,
-                ca_dir,
-            })
-        } else {
-            info!("Generating new Root CA ({:?}) in {:?}", algorithm, ca_dir);
-            let ca = Self::generate(algorithm, &ca_dir, &cert_path, &key_path)?;
-            Ok(ca)
+        match (cert_path.exists(), key_path.exists()) {
+            (true, true) => {
+                info!("Loading existing Root CA from {:?}", ca_dir);
+                let cert_pem = fs::read_to_string(&cert_path)?;
+                let key_pem = fs::read_to_string(&key_path)?;
+                let algo = Self::read_algorithm(&ca_dir).unwrap_or(algorithm);
+                Ok(Self {
+                    cert_pem,
+                    key_pem,
+                    algorithm: algo,
+                    ca_dir,
+                })
+            }
+            (cert_exists, key_exists) => {
+                // A half-written pair (crash, manual deletion) must not silently
+                // overwrite the surviving file: back it up first, since its
+                // trust settings may still linger in the keychain.
+                if cert_exists || key_exists {
+                    Self::quarantine_partial_files(&ca_dir, &cert_path, &key_path)?;
+                }
+                info!("Generating new Root CA ({:?}) in {:?}", algorithm, ca_dir);
+                let ca = Self::generate(algorithm, &ca_dir, &cert_path, &key_path)?;
+                Ok(ca)
+            }
         }
+    }
+
+    /// Move any surviving files of a partial cert/key pair aside with a
+    /// `.partial-<unix-ts>` suffix so generation starts from a clean slate
+    /// without destroying evidence (or the matching keychain trust record).
+    fn quarantine_partial_files(
+        ca_dir: &Path,
+        cert_path: &Path,
+        key_path: &Path,
+    ) -> Result<(), anyhow::Error> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        for path in [cert_path, key_path] {
+            if path.exists() {
+                let backup = path.with_file_name(format!(
+                    "{}.partial-{stamp}",
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("ca-file"),
+                ));
+                fs::rename(path, &backup)?;
+                warn!(
+                    "Found partial CA state; moved surviving file {:?} aside to {:?}",
+                    path, backup
+                );
+            }
+        }
+        let algo_path = ca_dir.join(CA_ALGO_FILE);
+        if algo_path.exists() {
+            let _ = fs::remove_file(algo_path);
+        }
+        Ok(())
     }
 
     fn generate(
@@ -109,15 +171,12 @@ impl RootCa {
         let cert_pem = cert.pem();
         let key_pem = key_pair.serialize_pem();
 
-        fs::write(cert_path, &cert_pem)?;
-        fs::write(key_path, &key_pem)?;
-        fs::write(ca_dir.join(CA_ALGO_FILE), algorithm.as_str())?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(key_path, fs::Permissions::from_mode(0o600));
-        }
+        // Write via sibling temp files + rename so a crash can never leave a
+        // half-written pair, and the key is born with 0600 instead of being
+        // chmod-ed after a world-readable window.
+        write_file_atomic(cert_path, cert_pem.as_bytes())?;
+        write_secret_file_atomic(key_path, key_pem.as_bytes())?;
+        write_file_atomic(&ca_dir.join(CA_ALGO_FILE), algorithm.as_str().as_bytes())?;
 
         info!("Root CA generated successfully");
 
@@ -150,87 +209,6 @@ impl RootCa {
 
     pub fn export_pem(&self) -> Vec<u8> {
         self.cert_pem.as_bytes().to_vec()
-    }
-
-    pub fn export_der(&self) -> Result<Vec<u8>, anyhow::Error> {
-        let lines: Vec<&str> = self.cert_pem.lines().collect();
-        let base64_data: String = lines
-            .iter()
-            .filter(|l| !l.starts_with("-----"))
-            .map(|l| *l)
-            .collect::<Vec<_>>()
-            .join("");
-        use base64::Engine;
-        base64::engine::general_purpose::STANDARD
-            .decode(&base64_data)
-            .map_err(|e| anyhow::anyhow!("Failed to decode DER from PEM: {}", e))
-    }
-
-    pub fn export_p12(&self, password: &str) -> Result<Vec<u8>, anyhow::Error> {
-        let cert_path = self.cert_path();
-        let key_path = self.key_path();
-        let out_path = self.ca_dir.join("temp.p12");
-
-        let status = std::process::Command::new("openssl")
-            .arg("pkcs12")
-            .arg("-export")
-            .arg("-in")
-            .arg(&cert_path)
-            .arg("-inkey")
-            .arg(&key_path)
-            .arg("-out")
-            .arg(&out_path)
-            .arg("-passout")
-            .arg(format!("pass:{}", password))
-            .arg("-name")
-            .arg("Qianlier Root CA")
-            .status();
-
-        match status {
-            Ok(s) if s.success() => {
-                let data = fs::read(&out_path)?;
-                let _ = fs::remove_file(&out_path);
-                Ok(data)
-            }
-            _ => {
-                anyhow::bail!("openssl command failed. Is openssl installed?");
-            }
-        }
-    }
-
-    pub fn install_to_system_trust_store(&self) -> Result<(), anyhow::Error> {
-        let cert_path = self.cert_path();
-
-        #[cfg(target_os = "macos")]
-        {
-            let status = std::process::Command::new("security")
-                .arg("add-trusted-cert")
-                .arg("-d")
-                .arg("-r")
-                .arg("trustRoot")
-                .arg("-k")
-                .arg("/Library/Keychains/System.keychain")
-                .arg(&cert_path)
-                .status();
-
-            match status {
-                Ok(s) if s.success() => {
-                    info!("Root CA installed to macOS System Keychain");
-                    Ok(())
-                }
-                Ok(s) => {
-                    anyhow::bail!("security command exited with status: {}", s);
-                }
-                Err(e) => {
-                    anyhow::bail!("Failed to run security command: {}", e);
-                }
-            }
-        }
-
-        #[cfg(not(target_os = "macos"))]
-        {
-            anyhow::bail!("System trust store installation is only supported on macOS");
-        }
     }
 
     pub fn sign_host_cert(&self, hostname: &str) -> Result<GeneratedCert, anyhow::Error> {
@@ -320,6 +298,115 @@ pub struct GeneratedCert {
     pub hostname: String,
 }
 
+/// Advisory cross-process lock held while the CA pair is generated. The flock
+/// is released when the underlying file descriptor closes on drop.
+struct CaInitLock {
+    #[cfg(unix)]
+    file: fs::File,
+}
+
+impl CaInitLock {
+    #[cfg(unix)]
+    fn acquire(ca_dir: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(ca_dir.join(CA_INIT_LOCK_FILE))?;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { file })
+    }
+
+    #[cfg(not(unix))]
+    fn acquire(_ca_dir: &Path) -> io::Result<Self> {
+        Ok(Self {})
+    }
+}
+
+#[cfg(unix)]
+impl Drop for CaInitLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        // Closing the fd also unlocks, but release explicitly so the semantics
+        // don't rely on drop order.
+        let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+/// Write `contents` to a sibling temp file, then atomically rename it into
+/// place, so readers never observe a partially written file.
+fn write_file_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    write_temp_and_rename(path, contents, false)
+}
+
+/// Same as [`write_file_atomic`], but the temp file is created with 0600
+/// permissions so a private key is never briefly world-readable.
+fn write_secret_file_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    write_temp_and_rename(path, contents, true)
+}
+
+fn write_temp_and_rename(path: &Path, contents: &[u8], secret: bool) -> io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let temp_path = parent.join(format!(
+        ".{}.tmp-{}-{}",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("ca-file"),
+        std::process::id(),
+        nanos
+    ));
+
+    let result = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(if secret { 0o600 } else { 0o644 })
+                .open(&temp_path)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = secret;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp_path)
+        }
+    };
+    let file = result?;
+    let outcome: io::Result<()> = (|| {
+        use std::io::Write;
+        let mut writer = io::BufWriter::new(file);
+        writer.write_all(contents)?;
+        writer.flush()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            // Durability of the temp body before the rename points at it.
+            let _ = unsafe { libc::fsync(writer.get_ref().as_raw_fd()) };
+        }
+        Ok(())
+    })();
+    if let Err(error) = outcome {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    fs::rename(&temp_path, path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,14 +469,6 @@ mod tests {
     }
 
     #[test]
-    fn test_export_der() {
-        let (ca, _dir) = generate_ca_in_temp(CaAlgorithm::Rsa2048);
-        let der = ca.export_der().unwrap();
-        assert!(!der.is_empty());
-        assert!(der.len() > 100);
-    }
-
-    #[test]
     fn test_ca_algorithm_roundtrip() {
         assert_eq!(
             CaAlgorithm::from_str("rsa2048").unwrap(),
@@ -401,5 +480,53 @@ mod tests {
         );
         assert_eq!(CaAlgorithm::Rsa2048.as_str(), "rsa2048");
         assert_eq!(CaAlgorithm::from_str("unknown"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generated_private_key_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_ca, dir) = generate_ca_in_temp(CaAlgorithm::EcdsaP256);
+        let mode = fs::metadata(dir.path().join(CA_KEY_FILE))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "unexpected key mode {mode:o}");
+    }
+
+    #[test]
+    fn partial_pair_surviving_files_are_quarantined() {
+        let dir = TempDir::new().unwrap();
+        let cert_path = dir.path().join(CA_CERT_FILE);
+        let key_path = dir.path().join(CA_KEY_FILE);
+        fs::write(&cert_path, "stale cert").unwrap();
+
+        RootCa::quarantine_partial_files(dir.path(), &cert_path, &key_path).unwrap();
+
+        assert!(!cert_path.exists(), "stale cert must be moved aside");
+        let backups: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            backups
+                .iter()
+                .any(|name| name.starts_with("root-ca.pem.partial-")),
+            "expected a quarantined backup, got {backups:?}"
+        );
+    }
+
+    #[test]
+    fn atomic_write_roundtrips_and_cleans_temp_files() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("payload.txt");
+        write_file_atomic(&target, b"hello").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "hello");
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files leaked: {leftovers:?}");
     }
 }

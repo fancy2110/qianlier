@@ -248,24 +248,34 @@ pub async fn breakpoint_respond(
         "ipc.command.start"
     );
     let service = state.service.lock().await;
-    service
-        .respond_breakpoint(&id, decision)
-        .map_err(|error| error.to_string())
-}
-
-/// Resolve the on-disk MITM root CA certificate path.
-fn root_ca_path() -> std::path::PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join(".qianlier")
-        .join("ca")
-        .join("root-ca.pem")
+    service.respond_breakpoint(&id, decision).map_err(|error| {
+        warn!(
+            target: "qianlier_ipc",
+            command = "breakpoint_respond",
+            hit_id = %id,
+            %error,
+            "ipc.command.failed"
+        );
+        error.to_string()
+    })
 }
 
 #[tauri::command]
 pub async fn copy_cert_to_downloads(_state: State<'_, AppState>) -> Result<String, String> {
     info!(target: "qianlier_ipc", command = "copy_cert_to_downloads", "ipc.command.start");
-    let cert_path = root_ca_path();
+    // Generate on first use so the export never fails with a raw missing-file
+    // error; path resolution stays in `proxy::ca` (the single source).
+    let ca =
+        proxy::ca::RootCa::load_or_create(proxy::ca::CaAlgorithm::EcdsaP256).map_err(|error| {
+            warn!(
+                target: "qianlier_ipc",
+                command = "copy_cert_to_downloads",
+                error = %error,
+                "ipc.command.failed"
+            );
+            format!("Failed to generate root CA: {error}")
+        })?;
+    let cert_path = ca.cert_path();
     let downloads = dirs::home_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("Downloads")
@@ -306,15 +316,40 @@ pub async fn save_text_file(
         .save_file(move |path| {
             let _ = tx.send(path);
         });
-    let chosen = rx.await.map_err(|error| error.to_string())?;
+    let chosen = rx.await.map_err(|error| {
+        warn!(
+            target: "qianlier_ipc",
+            command = "save_text_file",
+            %error,
+            "ipc.save.dialog_channel_closed"
+        );
+        error.to_string()
+    })?;
     let Some(file_path) = chosen else {
         // User dismissed the dialog; nothing to save.
         return Ok(());
     };
-    let target = file_path.into_path().map_err(|error| error.to_string())?;
+    let target = file_path.into_path().map_err(|error| {
+        warn!(
+            target: "qianlier_ipc",
+            command = "save_text_file",
+            %error,
+            "ipc.save.invalid_path"
+        );
+        error.to_string()
+    })?;
     tokio::fs::write(&target, text.as_bytes())
         .await
-        .map_err(|error| format!("Failed to write {}: {error}", target.display()))?;
+        .map_err(|error| {
+            warn!(
+                target: "qianlier_ipc",
+                command = "save_text_file",
+                target = %target.display(),
+                %error,
+                "ipc.command.failed"
+            );
+            format!("Failed to write {}: {error}", target.display())
+        })?;
     Ok(())
 }
 
@@ -336,12 +371,28 @@ pub async fn replay_request(
     let store = state.traffic_store.lock().await;
     let record = store
         .get_by_id(&input.source_id)
-        .ok_or_else(|| format!("Record not found: {}", input.source_id))?
+        .ok_or_else(|| {
+            warn!(
+                target: "qianlier_ipc",
+                command = "replay_request",
+                source_id = %input.source_id,
+                "ipc.replay.record_not_found"
+            );
+            format!("Record not found: {}", input.source_id)
+        })?
         .clone();
 
     let proxy_record = record
         .as_proxy()
-        .ok_or_else(|| "Record is not a proxy record".to_string())?
+        .ok_or_else(|| {
+            warn!(
+                target: "qianlier_ipc",
+                command = "replay_request",
+                source_id = %input.source_id,
+                "ipc.replay.not_a_proxy_record"
+            );
+            "Record is not a proxy record".to_string()
+        })?
         .clone();
     drop(store);
     // Replaying a replay child always re-anchors the new child to the root
@@ -354,8 +405,16 @@ pub async fn replay_request(
         _ => input,
     };
     let max_body_size = state.settings.lock().await.max_body_capture_size;
-    let prepared =
-        prepare_replay(&proxy_record, input, max_body_size).map_err(|error| error.to_string())?;
+    let prepared = prepare_replay(&proxy_record, input, max_body_size).map_err(|error| {
+        warn!(
+            target: "qianlier_ipc",
+            command = "replay_request",
+            source_id = %proxy_record.id,
+            %error,
+            "ipc.replay.prepare_failed"
+        );
+        error.to_string()
+    })?;
 
     let client = reqwest::Client::new();
     let request_builder = client
@@ -398,7 +457,16 @@ pub async fn replay_request(
         })
         .collect();
 
-    let response_body = response.bytes().await.map_err(|e| e.to_string())?;
+    let response_body = response.bytes().await.map_err(|e| {
+        warn!(
+            target: "qianlier_ipc",
+            command = "replay_request",
+            source_id = %prepared.source_id,
+            error = %e,
+            "ipc.replay.read_body_failed"
+        );
+        e.to_string()
+    })?;
     let content_length = response_body.len() as u64;
     let now_ms = chrono::Utc::now().timestamp_millis() as u64;
 
