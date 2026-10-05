@@ -11,9 +11,11 @@ use tracing::{debug, info, warn};
 pub const SYSTEM_EXTENSION_DEVICE: &str = "system-extension";
 
 /// Human-readable label returned in `list_devices` for the pseudo-device.
+#[cfg(target_os = "macos")]
 const SYSTEM_EXTENSION_LABEL: &str = "System Capture (Network Extension)";
 
 #[tauri::command]
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 pub async fn start_capture(
     app: AppHandle,
     state: State<'_, AppState>,
