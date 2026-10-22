@@ -1,4 +1,5 @@
 use tauri::State;
+use tracing::warn;
 
 use crate::service::system_proxy::SystemProxyStatus;
 use crate::state::AppState;
@@ -19,7 +20,12 @@ where
     let manager = state.system_proxy.clone();
     let settings = state.settings.lock().await.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = manager.lock().map_err(|error| error.to_string())?;
+        let mut guard = manager
+            .lock()
+            .inspect_err(|error| {
+                warn!(target: "qianlier_ipc", command = "system_proxy", %error, "ipc.lock_poisoned");
+            })
+            .map_err(|error| error.to_string())?;
         action(&mut guard, settings)
     })
     .await
@@ -35,9 +41,10 @@ pub async fn get_system_proxy_status(
             host: "127.0.0.1".to_string(),
             http_port: settings.http_port.unwrap_or(8080),
         };
-        manager
-            .status_for(Some(&endpoint))
-            .map_err(|error| error.to_string())
+        manager.status_for(Some(&endpoint)).map_err(|error| {
+            warn!(target: "qianlier_ipc", command = "get_system_proxy_status", %error, "ipc.command.failed");
+            error.to_string()
+        })
     })
     .await
 }
@@ -52,9 +59,10 @@ pub async fn enable_system_proxy(
         settings.http_port.unwrap_or(8080)
     };
     with_manager(&state, move |manager, _settings| {
-        manager
-            .enable(&service, "127.0.0.1", http_port)
-            .map_err(|error| error.to_string())
+        manager.enable(&service, "127.0.0.1", http_port).map_err(|error| {
+            warn!(target: "qianlier_ipc", command = "enable_system_proxy", %service, %error, "ipc.command.failed");
+            error.to_string()
+        })
     })
     .await
 }
@@ -62,7 +70,10 @@ pub async fn enable_system_proxy(
 #[tauri::command]
 pub async fn disable_system_proxy(state: State<'_, AppState>) -> Result<(), String> {
     with_manager(&state, |manager, _settings| {
-        manager.restore().map_err(|error| error.to_string())
+        manager.restore().map_err(|error| {
+            warn!(target: "qianlier_ipc", command = "disable_system_proxy", %error, "ipc.command.failed");
+            error.to_string()
+        })
     })
     .await
 }

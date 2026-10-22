@@ -202,8 +202,9 @@ Qianlier（千里耳）是 **macOS 优先的 Tauri 3 流量检查工具**，三�
   不响应）。现补齐 accelerator 并转发前端：⌘F 搜索、⌘K 清搜索、⌘L 清会话、⌘S 导
   HAR、⌘T 切树/列表、⌘R 重放、⌘Enter/⌘. 启停、⌘1/⌘2 切 Proxy/Capture；另有
   ⌘E 切换捕获、⌘⇧L 切换主题（前端键盘桥；⌘⇧L 先于 ⌘L 匹配，避免误清会话）。
-  Help &rarr; Certificate Guide 跳转 Settings &rarr; HTTPS/CA；File &rarr; Import
-  PCAP、Help &rarr; Open Logs 因功能不存在已从菜单移除，等对应命令落地后再加回。
+  Help &rarr; Certificate Guide 跳转 Settings &rarr; HTTPS/CA；Help &rarr;
+  Open Logs 打开文件日志目录（本版本新增的 `~/Library/Logs/qianlier`）。
+  File &rarr; Import PCAP 因没有对应导入命令不随版本发布，等命令落地后再加回。
 
 ### 批次 E：长时运行内存治理（P0，目标稳态 ≤ 512MB / 硬顶 1GB）— 核心已完成
 规范见 `docs/memory-budget.md`。

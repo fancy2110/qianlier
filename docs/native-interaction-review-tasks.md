@@ -65,8 +65,8 @@ Official Tauri APIs reviewed:
   - Verify: notifications are permission-aware and non-blocking.
 
 - [x] Add native Window Menu.
-  - Implemented menu: File -> Clear Sessions (⌘L) / Export HAR… (⌘S) / Quit; Capture -> Start (⌘↩) / Stop (⌘.) / Mode: Proxy (⌘1) / Mode: Capture (⌘2); View -> Search… (⌘F) / Clear Search (⌘K) / Toggle Tree-List (⌘T) / Replay Selected (⌘R); Help -> Certificate Guide (opens Settings -> HTTPS/CA).
-  - The earlier draft listed Import PCAP… and Open Logs, but neither feature exists yet; the items were removed rather than shipped as no-ops. Re-add them only together with the command that backs them.
+  - Implemented menu: File -> Clear Sessions (⌘L) / Export HAR… (⌘S) / Quit; Capture -> Start (⌘↩) / Stop (⌘.) / Mode: Proxy (⌘1) / Mode: Capture (⌘2); View -> Search… (⌘F) / Clear Search (⌘K) / Toggle Tree-List (⌘T) / Replay Selected (⌘R); Help -> Certificate Guide (opens Settings -> HTTPS/CA) / Open Logs (opens the `~/Library/Logs/qianlier` directory).
+  - Import PCAP… was in the earlier draft but has no command behind it, so it is not shipped. Re-add it only together with the import command.
   - UX gain: expected desktop discoverability and keyboard shortcut placement.
   - Verify: menu actions call the same store/command path as toolbar actions.
 

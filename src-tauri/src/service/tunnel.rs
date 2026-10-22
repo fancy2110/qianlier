@@ -206,7 +206,9 @@ impl TunnelService {
 
         self.set_state(TunnelGatewayState::Starting);
         let started_at = std::time::Instant::now();
-        let _ = self.cancel_tx.send(false);
+        if let Err(error) = self.cancel_tx.send(false) {
+            debug!(target: "qianlier_tunnel", %error, "tunnel.cancel_reset.no_receiver");
+        }
         let config = self.config.read().unwrap().clone();
 
         // Validate bind policy
@@ -373,9 +375,15 @@ impl TunnelService {
 fn build_tls_config(config: &TunnelConfig) -> anyhow::Result<rustls::ServerConfig> {
     // Ensure a crypto provider is installed before building TLS config.
     // This is idempotent — only installs if none is already installed.
-    let _ = rustls::crypto::CryptoProvider::install_default(
+    if let Err(provider) = rustls::crypto::CryptoProvider::install_default(
         rustls::crypto::aws_lc_rs::default_provider(),
-    );
+    ) {
+        debug!(
+            target: "qianlier_tunnel",
+            provider = ?provider,
+            "tunnel.tls.crypto_provider_already_installed"
+        );
+    }
 
     match (&config.cert_path, &config.key_path) {
         (Some(cert_path), Some(key_path)) => {

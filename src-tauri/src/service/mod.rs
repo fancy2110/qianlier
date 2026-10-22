@@ -57,13 +57,17 @@ impl DroppedTrafficTelemetry {
 
     pub fn record(&self, dropped: u64) -> u64 {
         let count = self.count.fetch_add(dropped, Ordering::SeqCst) + dropped;
-        let _ = self.tx.send(TrafficDropped { count });
+        if let Err(error) = self.tx.send(TrafficDropped { count }) {
+            debug!(target: "qianlier_service", %error, "service.dropped_telemetry.no_subscribers");
+        }
         count
     }
 
     pub fn reset(&self) {
         self.count.store(0, Ordering::SeqCst);
-        let _ = self.tx.send(TrafficDropped { count: 0 });
+        if let Err(error) = self.tx.send(TrafficDropped { count: 0 }) {
+            debug!(target: "qianlier_service", %error, "service.dropped_telemetry.no_subscribers");
+        }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<TrafficDropped> {

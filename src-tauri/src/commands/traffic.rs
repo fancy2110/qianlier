@@ -1,5 +1,6 @@
 use crate::state::AppState;
 use tauri::State;
+use tracing::warn;
 
 fn log_traffic_timing(command: &str, stage: &str, elapsed: std::time::Duration, count: usize) {
     let elapsed_ms = elapsed.as_millis();
@@ -116,9 +117,15 @@ pub async fn export_traffic_har(
             let paged_refs: Vec<&proxy::TrafficRecord> = paged.iter().collect();
             let combined: Vec<&proxy::TrafficRecord> =
                 hot_matched.into_iter().chain(paged_refs).collect();
-            proxy::har::export_har(&combined).map_err(|error| error.to_string())
+            proxy::har::export_har(&combined).map_err(|error| {
+                warn!(target: "qianlier_ipc", command = "export_traffic_har", selected = true, %error, "ipc.command.failed");
+                error.to_string()
+            })
         }
-        None => proxy::har::export_har(&hot_matched).map_err(|error| error.to_string()),
+        None => proxy::har::export_har(&hot_matched).map_err(|error| {
+            warn!(target: "qianlier_ipc", command = "export_traffic_har", selected = false, %error, "ipc.command.failed");
+            error.to_string()
+        }),
     }
 }
 
@@ -129,7 +136,10 @@ pub async fn import_traffic_har(
     state: State<'_, AppState>,
     content: String,
 ) -> Result<usize, String> {
-    let imported = proxy::har::import_har(&content).map_err(|error| error.to_string())?;
+    let imported = proxy::har::import_har(&content).map_err(|error| {
+        warn!(target: "qianlier_ipc", command = "import_traffic_har", %error, "ipc.command.failed");
+        error.to_string()
+    })?;
     let count = imported.len();
     let mut store = state.traffic_store.lock().await;
     for record in imported {
@@ -137,6 +147,12 @@ pub async fn import_traffic_har(
             record,
         )));
     }
+    tracing::info!(
+        target: "qianlier_ipc",
+        command = "import_traffic_har",
+        count,
+        "ipc.command.complete"
+    );
     Ok(count)
 }
 
@@ -158,14 +174,20 @@ pub async fn update_traffic_notes(
         storage
             .update_notes(&id, (!notes.is_empty()).then_some(notes.as_str()))
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| {
+                warn!(target: "qianlier_ipc", command = "update_traffic_notes", %id, %error, "ipc.command.failed");
+                error.to_string()
+            })?;
     }
     state
         .traffic_store
         .lock()
         .await
         .update_notes(&id, notes)
-        .map_err(|error| error.to_string())
+        .map_err(|error| {
+            warn!(target: "qianlier_ipc", command = "update_traffic_notes", %id, %error, "ipc.command.failed");
+            error.to_string()
+        })
 }
 
 #[tauri::command]

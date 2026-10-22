@@ -343,14 +343,13 @@ fn get_tests(t_bin: &str) -> impl ExactSizeIterator<Item = (String, String)> {
     test_list.dedup();
 
     // Tests should come in pairs with their mdata fn!
+    let (pairs, remainder) = test_list.as_chunks::<2>();
     assert!(
-        test_list.len().is_multiple_of(2),
+        remainder.is_empty(),
         "Malformed tests in test binary {t_bin}"
     );
 
-    let out = test_list
-        .as_chunks_mut::<2>()
-        .0
+    let out = pairs
         .iter()
         .map(|pair| {
             // Be resilient against changes to these constants.

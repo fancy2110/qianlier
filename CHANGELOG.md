@@ -39,8 +39,9 @@ All notable changes to Qianlier are documented here. Format follows
   (was labelled `⌘K`), `⌘S` exports HAR, and the list documents `⌘E`/`⌘⇧L`.
 - **HTML response viewer**: the "Source" tab in the body viewer is clickable
   again (it had no click handler).
-- **Native menu**: three dead items are gone; File → Import PCAP… and Help →
-  Open Logs had no implementation, and Help → Certificate Guide now navigates.
+- **Native menu**: File → Import PCAP… is gone (no PCAP import command backs
+  it). Help → Certificate Guide now opens Settings → HTTPS/CA, and Help →
+  Open Logs opens the file-log directory added in this release.
 - **Root CA / rule persistence**: `crates/proxy/src/persistence.rs` tests use a
   temporary directory instead of writing into the user's home, and corrupt
   persisted JSON is logged and replaced by defaults rather than silently
@@ -92,6 +93,22 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Added
 
+- **OS-conventional runtime log files with independent console/file levels**:
+  runtime logs now roll daily under `~/Library/Logs/qianlier/` (macOS),
+  `%LOCALAPPDATA%\com.fancy2110.qianlier\logs\` (Windows), and
+  `${XDG_STATE_HOME:-~/.local/state}/qianlier/logs/` (Linux); rotated files
+  older than 14 days are pruned at startup. The console layer keeps its
+  `RUST_LOG` defaults while the file layer is filtered separately by
+  `QIANLIER_FILE_LOG` (default `debug`), writes are non-blocking, and a panic
+  hook records every thread's panics (payload, location, backtrace) as
+  `runtime.panic`. Previously silent error paths — system-proxy enable/restore
+  rollbacks and recovery snapshots, all command failure branches, settings
+  migrations, proxy upstream connect/TLS handshake failures — now emit
+  `warn!`/`error!`, key lifecycle points emit `info!`, and core proxy flows
+  gained `debug!` detail (`qianlier_system_proxy`, `qianlier_frontend`,
+  `qianlier_nepacket` targets). The webview forwards uncaught errors and
+  unhandled promise rejections (throttled) to the file; Help → Open Logs and
+  Help → Certificate Guide reveal the log/CA directories.
 - **Per-host HTTPS decryption**: right-click a session to toggle MITM for
   that host without restarting the proxy. A new shared, runtime-updatable
   policy (`crates/proxy/src/mitm_policy.rs`) decides per CONNECT whether to
@@ -175,6 +192,17 @@ All notable changes to Qianlier are documented here. Format follows
 - **TLS version and record timestamps**: the detail meta line shows the real
   negotiated TLS version, and design records carry per-record capture time
   used for ordering.
+- **Root-CA trust lifecycle**: new `uninstall_ca_trust` and `reset_root_ca`
+  commands remove keychain trust and rotate the CA; settings exposes
+  "Remove trust" and "Reset". First-use generation is serialised by an
+  advisory `flock` and writes via temp-file + rename, so concurrent status
+  queries and proxy starts can no longer produce two different CAs or a
+  half-written pair. Partial cert/key state is quarantined with a
+  `.partial-<ts>` backup instead of silently overwriting the surviving file;
+  the private key is born with 0600 permissions. `get_ca_status` is now a
+  pure read with no key-generation side effect, and cert guidance explains
+  that OpenSSL-based CLI tools (curl, git, npm, pip) need the exported PEM
+  via `NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE`.
 
 ### Changed
 
@@ -331,6 +359,11 @@ All notable changes to Qianlier are documented here. Format follows
 - **Capture/session grouping uppercased hosts**: sessions aggregated by domain
   now normalize the host to lower case in both the store tree builder and the
   pane grouping, so `Example.com` and `example.com` collapse correctly.
+- **Re-clicking "Install & trust" showed a raw "item already exists" error**
+  when the cert was in the keychain but its trust settings were missing; the
+  installer now detects that state and returns "set it to Always Trust"
+  guidance instead. Exporting the cert no longer fails with a missing-file
+  error before the CA was ever generated — it provisions the CA first.
 
 - **Spilled SSE/JS/text previews were blank**: sessions with a null response
   body were not falling back to the captured preview head, so the unloaded

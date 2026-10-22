@@ -82,7 +82,7 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
             .retention_days(settings.storage_retention_days)
             .max_records(settings.storage_max_records)
             .build();
-        let mut engine_builder = ProxyConfig::builder()
+        let engine_builder = ProxyConfig::builder()
             .http_port(http_port)
             .https_port(https_port)
             .proxy_idle_timeout(Duration::from_secs(settings.proxy_idle_timeout_secs))
@@ -93,13 +93,14 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
             .max_concurrent_streams(settings.max_concurrent_streams)
             .capture_body(settings.capture_body)
             .max_body_capture_size(settings.max_body_capture_size)
-            .storage_config(storage_config);
-        // Manual device setup points a phone's HTTP proxy at this port and
-        // then opens /cert to install the root CA. Serve it only when the CA
-        // already exists; do not create key material behind the user's back.
-        if let Some(ca_pem) = proxy::ca::RootCa::existing_cert_pem() {
-            engine_builder = engine_builder.local_cert_page(proxy::LocalCertPage::new(ca_pem));
-        }
+            .storage_config(storage_config)
+            // Manual device setup points a phone's HTTP proxy at this port and
+            // then opens /cert to install the root CA. The path is read per
+            // request, so a CA generated after startup is served immediately
+            // and nothing is created behind the user's back.
+            .local_cert_page(proxy::LocalCertPage::new(
+                proxy::ca::RootCa::default_cert_path(),
+            ));
         let engine = engine_builder.build();
 
         const THROTTLE_PROFILES: &[&str] =
@@ -340,9 +341,9 @@ impl NetAgent for ProxyService {
                     Ok(runtime) => runtime,
                     Err(err) => {
                         let msg = format!("Failed to create proxy async runtime: {}", err);
-                        error!("{}", msg);
+                        error!(target: "qianlier_proxy", "{}", msg);
                         if startup_tx.send(Err(msg)).is_err() {
-                            debug!("Proxy startup receiver dropped");
+                            debug!(target: "qianlier_proxy", "Proxy startup receiver dropped");
                         }
                         return;
                     }
@@ -368,9 +369,9 @@ impl NetAgent for ProxyService {
                         Ok(rt) => rt,
                         Err(e) => {
                             let msg = format!("Failed to create proxy runtime: {}", e);
-                            error!("{}", msg);
+                            error!(target: "qianlier_proxy", "{}", msg);
                             if startup_tx.send(Err(msg)).is_err() {
-                                debug!("Proxy startup receiver dropped");
+                                debug!(target: "qianlier_proxy", "Proxy startup receiver dropped");
                             }
                             return;
                         }
@@ -380,10 +381,10 @@ impl NetAgent for ProxyService {
                         Ok(channels) => channels,
                         Err(e) => {
                             let msg = format!("Failed to start proxy server: {}", e);
-                            error!("{}", msg);
+                            error!(target: "qianlier_proxy", "{}", msg);
                             proxy_rt.shutdown();
                             if startup_tx.send(Err(msg)).is_err() {
-                                debug!("Proxy startup receiver dropped");
+                                debug!(target: "qianlier_proxy", "Proxy startup receiver dropped");
                             }
                             return;
                         }
@@ -396,9 +397,9 @@ impl NetAgent for ProxyService {
                         }
                         Err(err) => {
                             let msg = format!("Failed to store proxy runtime: {}", err);
-                            error!("{}", msg);
+                            error!(target: "qianlier_proxy", "{}", msg);
                             if startup_tx.send(Err(msg)).is_err() {
-                                debug!("Proxy startup receiver dropped");
+                                debug!(target: "qianlier_proxy", "Proxy startup receiver dropped");
                             }
                             return;
                         }
@@ -411,7 +412,7 @@ impl NetAgent for ProxyService {
                         "proxy.runtime.started"
                     );
                     if startup_tx.send(Ok(())).is_err() {
-                        debug!("Proxy startup receiver dropped");
+                        debug!(target: "qianlier_proxy", "Proxy startup receiver dropped");
                     }
 
                     let mut rx = receiver;
@@ -433,7 +434,7 @@ impl NetAgent for ProxyService {
                                 );
                                 let record = Self::convert_record(proxy_record);
                                 if let Err(err) = traffic_tx.send(record) {
-                                    debug!("Proxy traffic relay has no receivers: {}", err);
+                                    debug!(target: "qianlier_proxy", "Proxy traffic relay has no receivers: {}", err);
                                 }
                             }
                             notice = notice_rx.recv() => {
@@ -444,7 +445,7 @@ impl NetAgent for ProxyService {
                                             "proxy.notice.emit"
                                         );
                                         if notice_tx.send(proxy_notice).is_err() {
-                                            debug!("Proxy notice relay has no subscribers");
+                                            debug!(target: "qianlier_proxy", "Proxy notice relay has no subscribers");
                                         }
                                     }
                                     // The mpsc notice channel closed when the server
@@ -463,7 +464,7 @@ impl NetAgent for ProxyService {
                                             "proxy.breakpoint.emit"
                                         );
                                         if breakpoint_tx.send(hit).is_err() {
-                                            debug!("Breakpoint relay has no subscribers");
+                                            debug!(target: "qianlier_proxy", "Breakpoint relay has no subscribers");
                                         }
                                     }
                                     Err(broadcast::error::RecvError::Lagged(count)) => warn!(
@@ -483,7 +484,7 @@ impl NetAgent for ProxyService {
                             rt.shutdown();
                         }
                     } else {
-                        error!("Failed to lock proxy runtime during cleanup");
+                        error!(target: "qianlier_proxy", "Failed to lock proxy runtime during cleanup");
                     }
                 });
             })
@@ -493,19 +494,19 @@ impl NetAgent for ProxyService {
             Ok(Ok(())) => {}
             Ok(Err(msg)) => {
                 if relay_stop_tx.send(()).is_err() {
-                    debug!("Proxy relay already stopped after startup failure");
+                    debug!(target: "qianlier_proxy", "Proxy relay already stopped after startup failure");
                 }
                 if handle.join().is_err() {
-                    error!("Proxy runtime thread panicked after startup failure");
+                    error!(target: "qianlier_proxy", "Proxy runtime thread panicked after startup failure");
                 }
                 return Err(anyhow!(msg));
             }
             Err(err) => {
                 if relay_stop_tx.send(()).is_err() {
-                    debug!("Proxy relay already stopped after startup timeout");
+                    debug!(target: "qianlier_proxy", "Proxy relay already stopped after startup timeout");
                 }
                 if handle.join().is_err() {
-                    error!("Proxy runtime thread panicked after startup timeout");
+                    error!(target: "qianlier_proxy", "Proxy runtime thread panicked after startup timeout");
                 }
                 return Err(anyhow!("Timed out waiting for proxy startup: {}", err));
             }
@@ -534,7 +535,7 @@ impl NetAgent for ProxyService {
 
         if let Some(stop) = self.relay_stop.take() {
             if stop.send(()).is_err() {
-                debug!("Proxy relay was already stopped");
+                debug!(target: "qianlier_proxy", "Proxy relay was already stopped");
             }
         }
 
@@ -546,7 +547,7 @@ impl NetAgent for ProxyService {
 
         if let Some(handle) = self.relay_thread.take() {
             if handle.join().is_err() {
-                error!("Proxy runtime thread panicked during shutdown");
+                error!(target: "qianlier_proxy", "Proxy runtime thread panicked during shutdown");
             }
         }
 

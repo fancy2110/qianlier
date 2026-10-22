@@ -75,6 +75,9 @@ uuid = {workspace = true, features = ["v4"]}
 # Cert cache
 lru.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 tokio-test.workspace = true

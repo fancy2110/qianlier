@@ -229,7 +229,11 @@ pub fn run() {
 
             let cert_guide =
                 MenuItemBuilder::with_id("menu_cert_guide", "Certificate Guide").build(app)?;
-            let help_menu = SubmenuBuilder::new(app, "Help").item(&cert_guide).build()?;
+            let open_logs = MenuItemBuilder::with_id("menu_open_logs", "Open Logs").build(app)?;
+            let help_menu = SubmenuBuilder::new(app, "Help")
+                .item(&cert_guide)
+                .item(&open_logs)
+                .build()?;
 
             let menu = MenuBuilder::new(app)
                 .item(&file_menu)
@@ -259,6 +263,13 @@ pub fn run() {
                     "menu_stop" => emit("tray-action-stop"),
                     "menu_mode_proxy" => emit("mode-proxy"),
                     "menu_mode_capture" => emit("mode-capture"),
+                    "menu_open_logs" => open_native_dir(
+                        app,
+                        crate::logging::log_directory(),
+                        "Qianlier log directory is unavailable",
+                    ),
+                    // Navigate to the in-app CA actions (install / untrust /
+                    // reset / export) instead of opening the raw CA folder.
                     "menu_cert_guide" => emit("cert-guide"),
                     _ => {}
                 }
@@ -277,6 +288,8 @@ pub fn run() {
             commands::proxy::save_text_file,
             commands::ca::get_ca_status,
             commands::ca::install_ca_trust,
+            commands::ca::uninstall_ca_trust,
+            commands::ca::reset_root_ca,
             commands::proxy::replay_request,
             commands::traffic::get_traffic_records,
             commands::traffic::get_traffic_detail,
@@ -309,9 +322,11 @@ pub fn run() {
             commands::tunnel::revoke_tunnel_device,
             commands::startup::startup_stage,
             commands::startup::get_perf_snapshot,
+            commands::log::write_frontend_log,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {
+            tracing::error!(target: "qianlier_runtime", %err, "runtime.build_failed");
             eprintln!("Fatal: failed to build Qianlier: {}", err);
             std::process::exit(1);
         });
@@ -339,4 +354,36 @@ pub fn run() {
             }
         }
     });
+}
+
+/// Open a directory in the platform file manager (Finder/Explorer). Used by
+/// Help → Open Logs and Help → Certificate Guide.
+#[cfg(desktop)]
+fn open_native_dir(app: &tauri::AppHandle, path: Option<std::path::PathBuf>, unavailable: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    use tauri_plugin_opener::OpenerExt;
+
+    let Some(path) = path else {
+        tracing::error!(target: "qianlier_runtime", "{unavailable}");
+        let _ = app
+            .notification()
+            .builder()
+            .title("Qianlier")
+            .body(unavailable)
+            .show();
+        return;
+    };
+    if let Err(error) = app
+        .opener()
+        .open_path(path.to_string_lossy().into_owned(), None::<&str>)
+    {
+        let message = format!("Could not open {}: {error}", path.display());
+        tracing::error!(target: "qianlier_runtime", %message, "runtime.open_dir_failed");
+        let _ = app
+            .notification()
+            .builder()
+            .title("Qianlier")
+            .body(message)
+            .show();
+    }
 }

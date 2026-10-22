@@ -1333,7 +1333,14 @@ fn html_response(title: &str, message: &str) -> Response<ResponseBody> {
 }
 
 fn cert_download_response(page: &crate::config::LocalCertPage) -> Response<ResponseBody> {
-    let mut response = Response::new(ResponseBody::from_string(page.ca_pem.clone()));
+    let pem = std::fs::read(&page.ca_path).unwrap_or_default();
+    if pem.is_empty() {
+        return html_response(
+            "Qianlier root CA",
+            "The root CA has not been generated yet. Open Qianlier → Settings → HTTPS/CA and choose “Install & trust” or enable HTTPS inspection, then reload this page.",
+        );
+    }
+    let mut response = Response::new(ResponseBody::from_bytes(bytes::Bytes::from(pem)));
     response.headers_mut().insert(
         http::header::CONTENT_TYPE,
         http::HeaderValue::from_static("application/x-x509-ca-cert"),

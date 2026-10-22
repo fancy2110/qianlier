@@ -41,6 +41,7 @@ impl CaptureStartOptions {
     }
 
     /// Capture through the macOS Network Extension (system-level, no BPF).
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn system_extension() -> Self {
         Self {
             source: CaptureSource::SystemExtension,
@@ -83,12 +84,12 @@ impl CaptureService {
 
     fn connect_inner(&mut self) -> Result<(), Error> {
         if self.capture_running.load(Ordering::SeqCst) {
-            info!("Capture is already running, disconnecting first");
+            info!(target: "qianlier_capture", "Capture is already running, disconnecting first");
         }
 
         let target = self.target_device.lock().map_err(|err| {
             let msg = format!("Failed to lock target device: {}", err);
-            error!("{}", msg);
+            error!(target: "qianlier_capture", "{}", msg);
             anyhow::anyhow!(msg)
         })?;
 
@@ -97,7 +98,7 @@ impl CaptureService {
                 let Some(capture_dev) = device_info.clone().into_capture() else {
                     anyhow::bail!("Not a capture device");
                 };
-                info!("Connecting to capture device: {}", capture_dev.name);
+                info!(target: "qianlier_capture", "Connecting to capture device: {}", capture_dev.name);
                 let context = CaptureContext::from_source(
                     &target,
                     self.snaplen,
@@ -122,7 +123,7 @@ impl CaptureService {
                             anyhow::anyhow!("Failed to lock capture handle: {}", err)
                         })?;
                         *guard = Some(handle);
-                        info!("Capture loop started on device: {}", capture_dev.name);
+                        info!(target: "qianlier_capture", "Capture loop started on device: {}", capture_dev.name);
                     }
                     CaptureContext::Offline(offline) => {
                         let traffic_tx = self.traffic_tx.clone();
@@ -140,12 +141,12 @@ impl CaptureService {
                             anyhow::anyhow!("Failed to lock capture handle: {}", err)
                         })?;
                         *guard = Some(handle);
-                        info!("Offline capture loop started");
+                        info!(target: "qianlier_capture", "Offline capture loop started");
                     }
                 }
             }
             CaptureSource::File(file_source) => {
-                info!("Opening pcap file: {}", file_source.path);
+                info!(target: "qianlier_capture", "Opening pcap file: {}", file_source.path);
                 let context = CaptureContext::from_source(
                     &target,
                     self.snaplen,
@@ -170,7 +171,7 @@ impl CaptureService {
                             anyhow::anyhow!("Failed to lock capture handle: {}", err)
                         })?;
                         *guard = Some(handle);
-                        info!("File capture loop started: {}", file_source.path);
+                        info!(target: "qianlier_capture", "File capture loop started: {}", file_source.path);
                     }
                     CaptureContext::Live(_) => {
                         anyhow::bail!("Unexpected live context for file source")
@@ -204,26 +205,28 @@ impl NetAgent for CaptureService {
             return;
         }
 
-        info!("Disconnecting capture...");
+        info!(target: "qianlier_capture", "Disconnecting capture...");
         if let Ok(mut guard) = self.capture_cancel.lock() {
             if let Some(cancel) = guard.take() {
                 cancel.store(true, Ordering::SeqCst);
             }
         } else {
-            warn!("Failed to lock capture cancel flag during disconnect");
+            warn!(target: "qianlier_capture", "Failed to lock capture cancel flag during disconnect");
         }
 
         if let Ok(mut guard) = self.capture_handle.lock() {
             if let Some(handle) = guard.take() {
-                debug!("Waiting for capture thread to finish...");
+                debug!(target: "qianlier_capture", "Waiting for capture thread to finish...");
                 drop(guard);
                 match handle.join() {
-                    Ok(()) => info!("Capture thread joined"),
-                    Err(_) => error!("Capture thread panicked while stopping"),
+                    Ok(()) => info!(target: "qianlier_capture", "Capture thread joined"),
+                    Err(_) => {
+                        error!(target: "qianlier_capture", "Capture thread panicked while stopping")
+                    }
                 }
             }
         } else {
-            warn!("Failed to lock capture handle during disconnect");
+            warn!(target: "qianlier_capture", "Failed to lock capture handle during disconnect");
         }
 
         self.capture_running.store(false, Ordering::SeqCst);
@@ -250,29 +253,29 @@ fn capture_loop_live(
 ) {
     loop {
         if cancel.load(Ordering::SeqCst) {
-            info!("Live capture cancelled");
+            info!(target: "qianlier_capture", "Live capture cancelled");
             break;
         }
         match live.cap.next_packet() {
             Ok(packet) => {
-                debug!("Captured packet: {} bytes from device", packet.data.len());
+                debug!(target: "qianlier_capture", "Captured packet: {} bytes from device", packet.data.len());
                 let record =
                     TrafficRecord::Capture(parse_packet(packet.data, packet.header.len as u64));
                 if let Err(err) = traffic_tx.send(record) {
-                    debug!("No capture traffic subscribers available: {}", err);
+                    debug!(target: "qianlier_capture", "No capture traffic subscribers available: {}", err);
                 }
             }
             Err(pcap::Error::TimeoutExpired) => {
                 continue;
             }
             Err(e) => {
-                error!("Error reading packet: {}", e);
+                error!(target: "qianlier_capture", "Error reading packet: {}", e);
                 break;
             }
         }
     }
     running.store(false, Ordering::SeqCst);
-    info!("Live capture loop ended");
+    info!(target: "qianlier_capture", "Live capture loop ended");
 }
 
 fn capture_loop_offline(
@@ -285,6 +288,7 @@ fn capture_loop_offline(
     loop {
         if cancel.load(Ordering::SeqCst) {
             info!(
+                target: "qianlier_capture",
                 "Offline capture cancelled, {} packets processed",
                 packet_count
             );
@@ -295,6 +299,7 @@ fn capture_loop_offline(
             Ok(packet) => {
                 packet_count += 1;
                 debug!(
+                    target: "qianlier_capture",
                     "Read offline packet #{}: {} bytes",
                     packet_count,
                     packet.data.len()
@@ -302,23 +307,25 @@ fn capture_loop_offline(
                 let record =
                     TrafficRecord::Capture(parse_packet(packet.data, packet.header.len as u64));
                 if let Err(err) = traffic_tx.send(record) {
-                    debug!("No capture traffic subscribers available: {}", err);
+                    debug!(target: "qianlier_capture", "No capture traffic subscribers available: {}", err);
                 }
             }
             Err(pcap::Error::NoMorePackets) => {
                 info!(
+                    target: "qianlier_capture",
                     "Offline capture complete, {} packets processed",
                     packet_count
                 );
                 break;
             }
             Err(e) => {
-                error!("Error reading offline packet: {}", e);
+                error!(target: "qianlier_capture", "Error reading offline packet: {}", e);
                 break;
             }
         }
     }
     info!(
+        target: "qianlier_capture",
         "Offline capture loop ended, total packets: {}",
         packet_count
     );

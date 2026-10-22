@@ -49,17 +49,19 @@ impl Default for ReverseProxyConfig {
 /// A phone configured with a manual HTTP proxy opens
 /// `http://<mac-lan-ip>:<http_port>/cert` to install the CA. Serving it from
 /// the proxy listener avoids a second port and works both through the proxy
-/// (absolute-form request) and directly (origin-form request).
+/// (absolute-form request) and directly (origin-form request). The file is
+/// read per request, so a CA generated (or rotated) after the proxy started is
+/// served immediately — no restart required.
 #[derive(Debug, Clone)]
 pub struct LocalCertPage {
-    pub ca_pem: String,
+    pub ca_path: PathBuf,
     pub file_name: String,
 }
 
 impl LocalCertPage {
-    pub fn new(ca_pem: impl Into<String>) -> Self {
+    pub fn new(ca_path: impl Into<PathBuf>) -> Self {
         Self {
-            ca_pem: ca_pem.into(),
+            ca_path: ca_path.into(),
             file_name: "qianlier-root-ca.pem".to_string(),
         }
     }

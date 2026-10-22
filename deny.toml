@@ -72,6 +72,8 @@ allow = [
     # CDLA-Permissive-2.0 covers Unicode character-data files pulled in via
     # the `icu_*`/`unicode-*` crates; it is a permissive data license.
     "CDLA-Permissive-2.0",
+    # `ksni` (via Tauri's `tray-icon` on Linux) is Unlicense-licensed.
+    "Unlicense",
 ]
 
 [bans]

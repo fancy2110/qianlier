@@ -5,6 +5,7 @@ import {
     startupMarkNavigationTimeline,
 } from "$lib/utils/startupPerf";
 import { armSplashFallback } from "$lib/utils/splash";
+import { registerFrontendLogForwarding } from "$lib/utils/frontendLog";
 import "./app.css";
 import "./lib/styles/tokens.css";
 import "./lib/styles/base.css";
@@ -19,6 +20,7 @@ import "./lib/styles/routes/settings.css";
 
 startupMark("main_entry");
 armSplashFallback();
+registerFrontendLogForwarding();
 
 const app = mount(App, { target: document.getElementById("app")! });
 

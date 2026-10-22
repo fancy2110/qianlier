@@ -146,7 +146,10 @@ fn run(
     {
         Ok(rt) => rt,
         Err(e) => {
-            let _ = startup_tx.send(Err(anyhow!("Failed to build NE capture runtime: {e}")));
+            let message = format!("Failed to build NE capture runtime: {e}");
+            if let Err(error) = startup_tx.send(Err(anyhow!(message))) {
+                warn!(target: "qianlier_nepacket", %error, "nepacket.startup_channel_closed");
+            }
             return;
         }
     };
@@ -154,7 +157,9 @@ fn run(
     runtime.block_on(async move {
         let socket_path = PathBuf::from(SOCKET_PATH);
         // Remove a stale socket left behind by a previous run.
-        let _ = std::fs::remove_file(&socket_path);
+        if let Err(error) = std::fs::remove_file(&socket_path) {
+            debug!(target: "qianlier_nepacket", path = %socket_path.display(), %error, "nepacket.stale_socket_remove_failed");
+        }
 
         let listener = match UnixListener::bind(&socket_path) {
             Ok(listener) => listener,
@@ -164,7 +169,9 @@ fn run(
                     socket_path.display()
                 );
                 error!(target: "qianlier_nepacket", "{}", msg);
-                let _ = startup_tx.send(Err(anyhow!(msg)));
+                if let Err(error) = startup_tx.send(Err(anyhow!(msg))) {
+                    warn!(target: "qianlier_nepacket", %error, "nepacket.startup_channel_closed");
+                }
                 return;
             }
         };
@@ -174,7 +181,9 @@ fn run(
             "nepacket.listener.bound"
         );
         running.store(true, Ordering::SeqCst);
-        let _ = startup_tx.send(Ok(()));
+        if let Err(error) = startup_tx.send(Ok(())) {
+            warn!(target: "qianlier_nepacket", %error, "nepacket.startup_channel_closed");
+        }
 
         loop {
             tokio::select! {
@@ -193,7 +202,9 @@ fn run(
         }
 
         drop(listener);
-        let _ = std::fs::remove_file(&socket_path);
+        if let Err(error) = std::fs::remove_file(&socket_path) {
+            debug!(target: "qianlier_nepacket", path = %socket_path.display(), %error, "nepacket.socket_remove_failed_on_close");
+        }
         running.store(false, Ordering::SeqCst);
         debug!(target: "qianlier_nepacket", "nepacket.listener.closed");
     });

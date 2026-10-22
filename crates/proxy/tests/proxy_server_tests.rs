@@ -571,13 +571,17 @@ async fn test_root_ca_is_downloadable_from_the_proxy_port() {
     ensure_crypto_provider();
     const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIBcached\n-----END CERTIFICATE-----\n";
 
+    let ca_dir = tempfile::tempdir().expect("temp CA dir");
+    let ca_path = ca_dir.path().join("root-ca.pem");
+    std::fs::write(&ca_path, PEM).expect("write test CA");
+
     let proxy_port = ephemeral_port().await;
     let config = ProxyConfig::builder()
         .http_port(proxy_port)
         .disable_https_port()
         .capture_body(true)
         .max_clients(32)
-        .local_cert_page(proxy::LocalCertPage::new(PEM))
+        .local_cert_page(proxy::LocalCertPage::new(&ca_path))
         .build();
     let (runtime, mut receiver) = start_test_proxy_with_config(config).await;
 
@@ -613,8 +617,17 @@ async fn test_root_ca_is_downloadable_from_the_proxy_port() {
 #[tokio::test]
 async fn test_cert_page_explains_missing_ca() {
     ensure_crypto_provider();
+    let ca_dir = tempfile::tempdir().expect("temp CA dir");
+    let missing = ca_dir.path().join("not-generated-yet.pem");
     let proxy_port = ephemeral_port().await;
-    let (runtime, _receiver) = start_test_proxy(proxy_port).await;
+    let config = ProxyConfig::builder()
+        .http_port(proxy_port)
+        .disable_https_port()
+        .capture_body(true)
+        .max_clients(32)
+        .local_cert_page(proxy::LocalCertPage::new(&missing))
+        .build();
+    let (runtime, _receiver) = start_test_proxy_with_config(config).await;
     let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
     wait_for_listener(proxy_addr).await;
 

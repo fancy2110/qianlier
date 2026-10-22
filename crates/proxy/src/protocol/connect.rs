@@ -43,6 +43,10 @@ impl ProtocolHandler for ConnectHandler {
         _pipeline: &Pipeline,
         _connector: &dyn UpstreamConnector,
     ) -> ProxyResult<ProxyResponse> {
+        tracing::debug!(
+            target: "qianlier_proxy",
+            "proxy.connect.placeholder_handler_called; CONNECT is relayed by tunnel.rs at the listener layer"
+        );
         // CONNECT handling is done via tunnel.rs which needs raw TCP access.
         // This handler's handle() method serves as a placeholder for the trait.
         // The actual MITM relay is initiated by the listener layer which has

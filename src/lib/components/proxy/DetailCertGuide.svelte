@@ -85,6 +85,7 @@
             <li>{i18n.t("cert.guide.step3")}</li>
         </ol>
         {#if certPath}<p class="cg-path">{certPath}</p>{/if}
+        <p class="cg-cli">{i18n.t("cert.guide.cli")}</p>
         <button class="cg-install" type="button" disabled={busy} onclick={install}>
             {busy ? i18n.t("cert.guide.installing") : i18n.t("cert.guide.install")}
         </button>
@@ -108,6 +109,7 @@
     .cg-title p { margin-top: 2px; font-size: 10.5px; color: var(--text-dim); line-height: 1.45; }
     .cg-steps { margin: 9px 0 6px 18px; display: flex; flex-direction: column; gap: 3px; color: var(--text-dim); font-size: 10.5px; line-height: 1.4; }
     .cg-path { font-family: var(--mono); font-size: 9px; color: var(--text-muted); word-break: break-all; }
+    .cg-cli { margin-top: 6px; font-size: 10px; line-height: 1.45; color: var(--text-dim); }
     .cg-install {
         margin-top: 8px; padding: 6px 14px; border: 0; border-radius: 6px;
         background: var(--accent); color: white; font-size: 11px; font-weight: 650; cursor: pointer;
