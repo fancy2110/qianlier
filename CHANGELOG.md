@@ -26,6 +26,14 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Fixed
 
+- **TLS stack advisories patched** (published after the first 0.1.0 cut):
+  RUSTSEC-2026-0346/0347/0348/0349 affected `rustls` 0.23.45 and
+  RUSTSEC-2026-0382/0383 affected `rustls-webpki` 0.103.15 /
+  `webpki-root-certs` 1.0.9, which made the `cargo deny` gate fail. Bumped to
+  `rustls` 0.23.46, `rustls-webpki` 0.103.16 and `webpki-root-certs` 1.0.10.
+  The Linux-only `zbus` stack pulled in by Tauri's tray icon is marked
+  unmaintained upstream with no replacement in the pinned version; the
+  `deny.toml` ignores now document that (nothing is compiled on macOS).
 - **Release workflow could not start**: the macOS release job used
   `if: ${{ secrets.APPLE_CERTIFICATE != '' }}` on its steps, but GitHub does
   not expose the `secrets` context to `if` expressions, so every tag push

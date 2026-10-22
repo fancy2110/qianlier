@@ -46,6 +46,12 @@ ignore = [
     # to exploit; 0.16.4 is the latest published version (used by the proxy
     # engine's cache), no upstream fix available yet.
     "RUSTSEC-2026-0253",
+    # Tauri's Linux tray stack (`tray-icon` -> `ksni` -> `zbus`); the zbus
+    # family is marked unmaintained upstream, but the version ksni pins has no
+    # replacement and none of it is compiled on macOS/Windows.
+    "RUSTSEC-2026-0370", # zvariant
+    "RUSTSEC-2026-0371", # zbus_names
+    "RUSTSEC-2026-0372", # zvariant_derive
 ]
 
 [licenses]
