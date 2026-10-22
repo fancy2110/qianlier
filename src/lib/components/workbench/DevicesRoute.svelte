@@ -16,6 +16,7 @@
     import { invoke } from "$lib/utils/ipc";
     import DeviceConnectionDialog from "$lib/components/DeviceConnectionDialog.svelte";
     import { deviceStatus } from "$lib/stores/deviceStatus.svelte";
+    import { settingsStore } from "$lib/stores/settingsStore";
     import {
         designDevices,
         designGatewayPort,
@@ -40,7 +41,16 @@
     // Real detected LAN IPv4 in Tauri; preview pins the design address so the
     // QR/cert URL matches the delivered mock.
     let lanHost = $state<string | null>(preview ? designLanHost : null);
-    const httpPort = preview ? designHttpPort : 8080;
+    // The QR must point at the port the proxy actually listens on; the user
+    // can change it in Settings.
+    let httpPort = $state(
+        preview ? designHttpPort : (settingsStore.getState().settings.http_port ?? 8080),
+    );
+    const unsubscribeSettings = preview
+        ? () => {}
+        : settingsStore.subscribe((state) => {
+              httpPort = state.settings.http_port ?? 8080;
+          });
     const gatewayPort = designGatewayPort;
     const certUrl = $derived(
         lanHost ? `http://${lanHost}:${httpPort}/cert` : "",
@@ -164,7 +174,10 @@
                 });
         }
     });
-    onDestroy(() => timer && clearInterval(timer));
+    onDestroy(() => {
+        timer && clearInterval(timer);
+        unsubscribeSettings();
+    });
 
     $effect(() => {
         const url = certUrl;
@@ -284,7 +297,6 @@
                             </div>
                         </div>
                         <div class="dev-foot">
-                            <button class="tbtn" disabled={!d.connected}>{i18n.t("dev.openSessions")}</button>
                             <button
                                 class="tbtn danger"
                                 onclick={() => revokeDevice(d.id, d.name, d.sub)}

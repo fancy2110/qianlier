@@ -189,14 +189,6 @@
         }
     }
 
-    function saveCapture() {
-        if (preview) {
-            toast(i18n.t("capture.saved"));
-            return;
-        }
-        toast(i18n.t("capture.saveSoon"));
-    }
-
     function protoClass(p: string): string {
         const key = (p || "").toUpperCase().split("/")[0].replace(".", "");
         return `proto-${key}`;
@@ -364,13 +356,6 @@
             />
         </div>
         <div class="toolbar-right tb-cluster">
-            <button class="tbtn" onclick={saveCapture}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
-                    <path d="M12 4v12M7.5 11.5 12 16l4.5-4.5" />
-                    <path d="M4 16v3.5A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5V16" />
-                </svg>
-                <span class="lbl">{i18n.t("capture.save")}</span>
-            </button>
             <button
                 class="tbtn"
                 class:capture-start={!capturing}

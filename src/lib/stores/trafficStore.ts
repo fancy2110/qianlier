@@ -17,10 +17,6 @@ import { bodyRecordText } from "$lib/utils/bodyContent";
  */
 const MAX_FRONTEND_RECORDS = 5000;
 import {
-  createFixtureRecords,
-  firstFixtureRecordId,
-} from "$lib/fixtures/scenarios";
-import {
   createDesignRecords,
   firstDesignRecordId,
   registerDesignReplay,
@@ -115,8 +111,10 @@ interface TrafficStore {
   viewMode: ViewMode;
   treeData: TreeHostGroup[];
   unlisten: UnlistenFn | null;
-  /** True after the first session-list load settles (backend or fallback). */
+  /** True after the first session-list load settles (backend or preview). */
   recordsLoaded: boolean;
+  /** Last backend load failure; never replaced with fabricated traffic. */
+  loadError: string | null;
 
   loadRecords: () => Promise<void>;
   loadMockData: () => void;
@@ -335,7 +333,11 @@ export function mapRecords(raws: any[]): TrafficRecord[] {
   });
 }
 
-const initialRecords = createDesignRecords();
+// The design corpus is browser-preview only. A Tauri build starts empty and
+// fills from `get_traffic_records`, so no fake session is ever rendered as if
+// it had been captured.
+const initialRecords = isTauri() ? [] : createDesignRecords();
+const initialSelectedId = isTauri() ? null : firstDesignRecordId;
 
 // ─── Originating-application aggregation ───────────────────────────────
 
@@ -432,12 +434,13 @@ export function nestReplayThreads(records: TrafficRecord[]): TrafficRecord[] {
 export const trafficStore = createStore<TrafficStore>((set, get) => ({
   records: initialRecords,
   filteredRecords: initialRecords,
-  selectedId: firstDesignRecordId,
+  selectedId: initialSelectedId,
   filter: {},
   viewMode: "list",
   treeData: buildTree(initialRecords),
   unlisten: null,
   recordsLoaded: false,
+  loadError: null,
 
   loadRecords: async () => {
     const loadStart = startupNow();
@@ -489,18 +492,21 @@ export const trafficStore = createStore<TrafficStore>((set, get) => ({
         loadStart,
         `records=${records.length}`,
       );
-      set({ recordsLoaded: true });
-    } catch (e) {
-      console.warn("Failed to load records from backend, using mock data:", e);
-      const records = createFixtureRecords();
-      const filteredRecords = filterRecords(records, get().filter);
+      set({ recordsLoaded: true, loadError: null });
+    } catch (error) {
+      // Never substitute fixture traffic for a failed backend read: a traffic
+      // inspector showing invented sessions is worse than an empty list.
+      const message = error instanceof Error ? error.message : String(error);
+      console.error("Failed to load records from backend:", error);
       set({
-        records,
-        filteredRecords,
-        treeData: buildTree(filteredRecords),
+        records: [],
+        filteredRecords: [],
+        treeData: [],
+        selectedId: null,
         recordsLoaded: true,
+        loadError: message,
       });
-      startupMark("traffic_load_records_fallback_complete", loadStart);
+      startupMark("traffic_load_records_failed", loadStart, message);
     }
   },
 

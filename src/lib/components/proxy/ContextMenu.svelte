@@ -11,6 +11,7 @@
     import { i18n } from "$lib/i18n/index.svelte";
     import { sessionMarks } from "$lib/stores/sessionMarks.svelte";
     import { sslProxying } from "$lib/stores/sslProxying.svelte";
+    import { APP_VERSION } from "$lib/version";
 
     let {
         record,
@@ -126,7 +127,7 @@
             const har = {
                 log: {
                     version: "1.2",
-                    creator: { name: "Qianlier", version: "0.0.1" },
+                    creator: { name: "Qianlier", version: APP_VERSION },
                     entries: [
                         {
                             startedDateTime: new Date().toISOString(),

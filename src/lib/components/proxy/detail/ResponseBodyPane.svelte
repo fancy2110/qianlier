@@ -188,7 +188,7 @@
                     <button type="button" class:active={htmlMode === "preview"} onclick={() => (htmlMode = "preview")}>
                         {i18n.t("wb.bv.preview")}
                     </button>
-                    <button type="button" class:active={htmlMode === "source"}>
+                    <button type="button" class:active={htmlMode === "source"} onclick={() => (htmlMode = "source")}>
                         {i18n.t("wb.bv.source")}
                     </button>
                 </span>

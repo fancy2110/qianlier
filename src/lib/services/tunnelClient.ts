@@ -61,17 +61,7 @@ export const getTunnelStatus = () =>
   invoke<TunnelStatus>("plugin:tunnel|status");
 
 export const getNetworkStatus = () =>
-  invoke<NetworkStatus>("plugin:tunnel|network_status").then((result) => {
-    console.log(
-      "[tunnelClient] getNetworkStatus:",
-      result.deviceIps.length,
-      "IPs,",
-      result.deviceNetworks.length,
-      "networks",
-      result,
-    );
-    return result;
-  });
+  invoke<NetworkStatus>("plugin:tunnel|network_status");
 
 export const listenNetworkStatusChanged = (
   handler: (status: NetworkStatus) => void,
@@ -79,15 +69,5 @@ export const listenNetworkStatusChanged = (
   addPluginListener<NetworkStatus>(
     "tunnel",
     "network-status-changed",
-    (event) => {
-      console.log(
-        "[tunnelClient] network-status-changed event:",
-        event.deviceIps?.length ?? 0,
-        "IPs,",
-        event.deviceNetworks?.length ?? 0,
-        "networks",
-        event,
-      );
-      handler(event);
-    },
+    (event) => handler(event),
   );

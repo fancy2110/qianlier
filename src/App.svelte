@@ -129,6 +129,17 @@
             if (serviceStore.getState().isRunning)
                 void serviceStore.getState().stop();
         });
+        const stopToggleCapture = onAppCommand("toggle-capture", () => {
+            const service = serviceStore.getState();
+            if (service.isRunning) void service.stop();
+            else void service.start();
+        });
+        const stopCertGuide = onAppCommand("cert-guide", () => {
+            router.goto("settings");
+        });
+        const stopToggleTheme = onAppCommand("toggle-theme", () => {
+            themeStore.toggle();
+        });
 
         const stopService = serviceStore.subscribe((s) => {
             mode = s.currentMode === "capture" ? "capture" : "proxy";
@@ -141,6 +152,9 @@
             stopModeCapture();
             stopStart();
             stopStop();
+            stopToggleCapture();
+            stopCertGuide();
+            stopToggleTheme();
             stopService();
             unsubRecordsReady?.();
         };

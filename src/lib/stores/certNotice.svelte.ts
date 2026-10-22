@@ -40,6 +40,8 @@ const SYSTEM_HOST = "__ca_system__";
 
 class CertNoticeStore {
     items = $state<CertNotice[]>([]);
+    /** Last verified root-CA state; `null` until the first check completes. */
+    caStatus = $state<CaStatus | null>(null);
     private nextId = 1;
     private unlisten: UnlistenFn | null = null;
 
@@ -93,18 +95,30 @@ class CertNoticeStore {
             this.clearUntrusted();
             return true;
         }
+        const status = await this.refreshCaStatus();
+        if (!status) return true;
+        if (status.trusted) {
+            this.clearUntrusted();
+        } else {
+            this.pushUntrusted();
+        }
+        return status.trusted;
+    }
+
+    /**
+     * Refresh the cached root-CA state without touching the banner. Settings
+     * uses this to report the real trust state instead of assuming it.
+     */
+    async refreshCaStatus(): Promise<CaStatus | null> {
+        if (!isTauri()) return null;
         try {
             const status = await invoke<CaStatus>("get_ca_status");
-            if (status.trusted) {
-                this.clearUntrusted();
-            } else {
-                this.pushUntrusted();
-            }
-            return status.trusted;
+            this.caStatus = status;
+            return status;
         } catch (cause) {
             // Do not nag on transient command failures.
             console.warn("get_ca_status failed", cause);
-            return true;
+            return null;
         }
     }
 

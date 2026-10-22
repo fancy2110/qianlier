@@ -11,6 +11,9 @@ export type AppCommand =
   | "toggle-tree"
   | "mode-proxy"
   | "mode-capture"
+  | "toggle-capture"
+  | "cert-guide"
+  | "toggle-theme"
   | "tray-action-start"
   | "tray-action-stop"
   | "escape";
@@ -41,9 +44,13 @@ export function dispatchAppCommand(
 ) {
   if (
     isEditableTarget(target) &&
-    ["replay-selected", "clear-sessions", "export-har", "toggle-tree"].includes(
-      command,
-    )
+    [
+      "replay-selected",
+      "clear-sessions",
+      "export-har",
+      "toggle-tree",
+      "toggle-capture",
+    ].includes(command)
   )
     return;
   listeners.get(command)?.forEach((listener) => listener());
@@ -53,7 +60,10 @@ export async function startAppCommandBridge(): Promise<() => void> {
   const keydown = (event: KeyboardEvent) => {
     const commandModifier = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
-    if (commandModifier && key === "f") {
+    if (commandModifier && event.shiftKey && key === "l") {
+      event.preventDefault();
+      dispatchAppCommand("toggle-theme");
+    } else if (commandModifier && key === "f") {
       event.preventDefault();
       dispatchAppCommand("focus-search");
     } else if (commandModifier && key === "l") {
@@ -62,6 +72,9 @@ export async function startAppCommandBridge(): Promise<() => void> {
     } else if (commandModifier && key === "s") {
       event.preventDefault();
       dispatchAppCommand("export-har", event.target);
+    } else if (commandModifier && key === "e") {
+      event.preventDefault();
+      dispatchAppCommand("toggle-capture", event.target);
     } else if (commandModifier && key === "r") {
       event.preventDefault();
       dispatchAppCommand("replay-selected", event.target);

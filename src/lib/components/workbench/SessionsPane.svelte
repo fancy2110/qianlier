@@ -28,6 +28,10 @@
     let selectedId = $state(trafficStore.getState().selectedId);
     let treeData = $state(trafficStore.getState().treeData);
     let viewMode = $state(trafficStore.getState().viewMode);
+    let loadError = $state(trafficStore.getState().loadError);
+    // Mirror the store filter into a reactive value: reading `getState()`
+    // inside `$derived` would never re-run on filter changes.
+    let filter = $state<TrafficFilter>(trafficStore.getState().filter);
     let searchInputValue = $state(
         trafficStore.getState().filter.search ?? "",
     );
@@ -40,10 +44,10 @@
     let sugItems = $state<{ tg: string; n: number }[]>([]);
 
     let activeChip = $derived<ChipKey>(
-        trafficStore.getState().filter.tlsFilter
+        filter.tlsFilter
             ? "https"
-            : trafficStore.getState().filter.statusFilter
-              ? (`${Math.floor(trafficStore.getState().filter.statusFilter / 100)}xx` as ChipKey)
+            : filter.statusFilter
+              ? (`${Math.floor(filter.statusFilter / 100)}xx` as ChipKey)
               : "all",
     );
 
@@ -67,6 +71,8 @@
         filtered = s.filteredRecords;
         selectedId = s.selectedId;
         viewMode = s.viewMode;
+        loadError = s.loadError;
+        filter = s.filter;
         searchInputValue = s.filter.search ?? "";
         if (s.treeData !== treeData) {
             const collapsed = new Set(
@@ -116,9 +122,7 @@
     // records (not the already-filtered list, so switching apps stays
     // possible while a filter is active).
     let appOptions = $derived(collectAppOptions(records));
-    let activeAppFilter = $derived(
-        trafficStore.getState().filter.appFilter ?? "",
-    );
+    let activeAppFilter = $derived(filter.appFilter ?? "");
     function onAppFilterChange(e: Event) {
         const value = (e.currentTarget as HTMLSelectElement).value;
         trafficStore.getState().setAppFilter(value || undefined);
@@ -522,7 +526,13 @@
     <div class="session-scroll">
         {#if scopedRows.length === 0}
             <div class="empty-state" style="height:100%">
-                <p>{records.length === 0 ? i18n.t("common.none") : ""}</p>
+                <p>
+                    {loadError
+                        ? i18n.t("wb.loadFailed", { error: loadError })
+                        : records.length === 0
+                          ? i18n.t("common.none")
+                          : ""}
+                </p>
             </div>
         {:else if viewMode === "tree"}
             {#each treeGroups as group (group.host)}

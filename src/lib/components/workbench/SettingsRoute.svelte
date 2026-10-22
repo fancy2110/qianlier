@@ -9,6 +9,7 @@
     import type { DaoSettings } from "$lib/types/settings";
     import { systemProxy } from "$lib/stores/systemProxy.svelte";
     import { certNotice } from "$lib/stores/certNotice.svelte";
+    import { APP_VERSION } from "$lib/version";
 
     let settings = $state<DaoSettings>(settingsStore.getState().settings);
     const unsub = settingsStore.subscribe((s) => (settings = s.settings));
@@ -70,9 +71,20 @@
         }
     }
 
-    let appVersion = $state("0.0.1");
+    let appVersion = $state(APP_VERSION);
+    const caStatus = $derived(certNotice.caStatus);
+    const caTrusted = $derived(caStatus?.trusted ?? false);
+    const caPath = $derived(caStatus?.path ?? "~/.qianlier/ca/root-ca.pem");
+    const caStateLabel = $derived(
+        caStatus == null
+            ? i18n.t("set.caChecking")
+            : caTrusted
+              ? i18n.t("set.caTrusted")
+              : i18n.t("set.caUntrusted"),
+    );
     onMount(async () => {
         if (!isTauri()) return;
+        void certNotice.refreshCaStatus();
         try {
             appVersion = await getVersion();
         } catch {
@@ -81,8 +93,9 @@
     });
     const shortcuts: { label: string; keys: string[] }[] = [
         { label: "set.kSearch", keys: ["⌘", "F"] },
-        { label: "set.kClear", keys: ["⌘", "K"] },
+        { label: "set.kClear", keys: ["⌘", "L"] },
         { label: "set.kReplay", keys: ["⌘", "R"] },
+        { label: "set.kExport", keys: ["⌘", "S"] },
         { label: "set.kCapture", keys: ["⌘", "E"] },
         { label: "set.kTheme", keys: ["⌘", "⇧", "L"] },
     ];
@@ -244,28 +257,6 @@
                             </span>
                         </div>
                     </div>
-
-                    <div class="setting-row">
-                        <div>
-                            <div class="set-label">{i18n.t("set.upstream")}</div>
-                            <div class="set-desc">{i18n.t("set.upstreamDesc")}</div>
-                        </div>
-                        <div class="set-control set-control-wide">
-                            <div class="field" style="width:100%">
-                                <input
-                                    type="text"
-                                    placeholder="socks5://127.0.0.1:1080"
-                                    value={settings.upstream_servers?.[0] ?? ""}
-                                    onchange={(e) =>
-                                        patch({
-                                            upstream_servers: e.currentTarget.value
-                                                ? [e.currentTarget.value]
-                                                : [],
-                                        })}
-                                />
-                            </div>
-                        </div>
-                    </div>
                 </div>
             </div>
         </section>
@@ -279,12 +270,14 @@
                         <div>
                             <div class="set-label">{i18n.t("set.ca")}</div>
                             <div class="set-desc">
-                                <span class="ca-state ok">
-                                    <span
-                                        style="width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:6px"
-                                    ></span>
-                                    "~/.qianlier/ca/root-ca.pem"
+                                <span
+                                    class="ca-state"
+                                    class:ok={caTrusted}
+                                    class:no={caStatus != null && !caTrusted}
+                                >
+                                    <span class="dot"></span>{caStateLabel}
                                 </span>
+                                <span class="mono ca-path">{caPath}</span>
                             </div>
                         </div>
                         <div class="set-control">

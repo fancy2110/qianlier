@@ -25,16 +25,8 @@
         let networkUnlisten: { unregister: () => Promise<void> } | null = null;
         const refreshNetwork = async () => {
             try {
-                console.log("[AndroidTunnelDemo] calling getNetworkStatus()");
                 const next = await getNetworkStatus();
-                if (active) {
-                    networkStatus = next;
-                    console.log(
-                        "[AndroidTunnelDemo] networkStatus updated:",
-                        next.deviceNetworks.length,
-                        "networks",
-                    );
-                }
+                if (active) networkStatus = next;
             } catch (error) {
                 console.error("[AndroidTunnelDemo] getNetworkStatus failed:", error);
                 if (active) message = String(error);
@@ -50,11 +42,6 @@
         };
         void refreshNetwork();
         void listenNetworkStatusChanged((next) => {
-            console.log(
-                "[AndroidTunnelDemo] network-status-changed event received:",
-                next.deviceNetworks.length,
-                "networks",
-            );
             if (active) networkStatus = next;
         }).then((listener) => {
             networkUnlisten = listener;

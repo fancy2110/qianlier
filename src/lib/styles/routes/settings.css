@@ -121,3 +121,13 @@ kbd.key {
 .setting-row .set-control.set-control-wide {
     width: 100%;
 }
+
+/* CA trust row: status label plus the real certificate path. */
+.ca-state:not(.ok):not(.no) .dot {
+    background: var(--faint);
+}
+.ca-path {
+    margin-left: 8px;
+    font-size: 10.5px;
+    color: var(--faint);
+}
