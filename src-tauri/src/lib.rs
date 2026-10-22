@@ -110,6 +110,10 @@ pub fn run() {
 
             let _tray = TrayIconBuilder::new()
                 .icon(show_hide)
+                // The shipped glyph is monochrome + alpha: let macOS tint it
+                // for the active menu-bar appearance instead of rendering a
+                // fixed black icon that disappears on dark menu bars.
+                .icon_as_template(true)
                 .menu(&tray_menu)
                 .tooltip("Qianlier — Traffic Inspector")
                 .on_menu_event(|app, event| {
@@ -173,15 +177,12 @@ pub fn run() {
             let file_clear = MenuItemBuilder::with_id("menu_clear", "Clear Sessions")
                 .accelerator("CmdOrCtrl+L")
                 .build(app)?;
-            let file_import_pcap =
-                MenuItemBuilder::with_id("menu_import_pcap", "Import PCAP…").build(app)?;
             let file_export_har = MenuItemBuilder::with_id("menu_export_har", "Export HAR…")
                 .accelerator("CmdOrCtrl+S")
                 .build(app)?;
             let file_menu = SubmenuBuilder::new(app, "File")
                 .item(&file_clear)
                 .separator()
-                .item(&file_import_pcap)
                 .item(&file_export_har)
                 .separator()
                 .quit()
@@ -228,11 +229,7 @@ pub fn run() {
 
             let cert_guide =
                 MenuItemBuilder::with_id("menu_cert_guide", "Certificate Guide").build(app)?;
-            let open_logs = MenuItemBuilder::with_id("menu_open_logs", "Open Logs").build(app)?;
-            let help_menu = SubmenuBuilder::new(app, "Help")
-                .item(&cert_guide)
-                .item(&open_logs)
-                .build()?;
+            let help_menu = SubmenuBuilder::new(app, "Help").item(&cert_guide).build()?;
 
             let menu = MenuBuilder::new(app)
                 .item(&file_menu)
@@ -262,6 +259,7 @@ pub fn run() {
                     "menu_stop" => emit("tray-action-stop"),
                     "menu_mode_proxy" => emit("mode-proxy"),
                     "menu_mode_capture" => emit("mode-capture"),
+                    "menu_cert_guide" => emit("cert-guide"),
                     _ => {}
                 }
             });
