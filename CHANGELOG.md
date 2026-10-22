@@ -32,6 +32,11 @@ All notable changes to Qianlier are documented here. Format follows
   produced a run that failed in under a second. The flag is now resolved once
   in the job-level `env`, and `setup-node` uses Node 22 (pnpm 11 requires
   >= 22.13).
+- **Release drafts had no artifacts**: the upload step globbed
+  `src-tauri/target/release/bundle/*`, but this Cargo workspace writes bundles
+  to the repository-root `target/`. The glob is corrected, the `.app`
+  directory (not attachable) is dropped in favour of the DMG, and the draft is
+  named `Qianlier vX.Y.Z` with an explicit `tag_name`.
 - **No more fabricated traffic on backend failure**: when
   `get_traffic_records` fails, the session list stays empty and shows the
   underlying error (`wb.loadFailed`) instead of silently substituting the

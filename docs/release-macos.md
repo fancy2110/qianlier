@@ -25,9 +25,9 @@ pnpm tauri dev
 
 # Release bundle (unsigned unless signing env vars are set)
 pnpm tauri build
-# Products:
-#   src-tauri/target/release/bundle/macos/Qianlier.app
-#   src-tauri/target/release/bundle/dmg/Qianlier_<version>_<arch>.dmg
+# Products (Cargo workspace target, i.e. repository-root target/):
+#   target/release/bundle/macos/Qianlier.app
+#   target/release/bundle/dmg/Qianlier_<version>_<arch>.dmg
 ```
 
 An unsigned build runs on the developer machine but Gatekeeper blocks it on

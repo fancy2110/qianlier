@@ -70,7 +70,13 @@ jobs:
         if: env.HAS_APPLE_CERT != 'true'
         uses: softprops/action-gh-release@v2
         with:
+          # Cargo is a workspace rooted at the repository, so bundles land in
+          # `target/` at the root — not `src-tauri/target/`. Upload the DMG
+          # only: a `.app` is a directory and cannot be attached directly.
+          tag_name: ${{ github.ref_name }}
+          name: "Qianlier ${{ github.ref_name }}"
           files: |
-            src-tauri/target/release/bundle/dmg/*.dmg
-            src-tauri/target/release/bundle/macos/*.app
+            target/release/bundle/dmg/*.dmg
           draft: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
