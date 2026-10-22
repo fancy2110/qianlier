@@ -26,6 +26,12 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Fixed
 
+- **Release workflow could not start**: the macOS release job used
+  `if: ${{ secrets.APPLE_CERTIFICATE != '' }}` on its steps, but GitHub does
+  not expose the `secrets` context to `if` expressions, so every tag push
+  produced a run that failed in under a second. The flag is now resolved once
+  in the job-level `env`, and `setup-node` uses Node 22 (pnpm 11 requires
+  >= 22.13).
 - **No more fabricated traffic on backend failure**: when
   `get_traffic_records` fails, the session list stays empty and shows the
   underlying error (`wb.loadFailed`) instead of silently substituting the

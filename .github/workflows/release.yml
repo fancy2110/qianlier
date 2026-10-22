@@ -12,6 +12,10 @@ permissions:
 jobs:
   build-macos:
     runs-on: macos-14
+    env:
+      # The `secrets` context is not available in step-level `if` expressions;
+      # resolve it once here and branch on the env value instead.
+      HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -31,7 +35,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install frontend dependencies
@@ -40,7 +44,7 @@ jobs:
       # With signing/notarization secrets configured, tauri-action builds,
       # signs, notarizes, and attaches the DMG to the GitHub release.
       - name: Build, sign, notarize and release
-        if: ${{ secrets.APPLE_CERTIFICATE != '' }}
+        if: env.HAS_APPLE_CERT == 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -59,11 +63,11 @@ jobs:
       # Without signing secrets, produce an unsigned build for local testing
       # and attach it to a draft release. Not suitable for public distribution.
       - name: Build unsigned bundle
-        if: ${{ secrets.APPLE_CERTIFICATE == '' }}
+        if: env.HAS_APPLE_CERT != 'true'
         run: pnpm tauri build
 
       - name: Upload unsigned bundle
-        if: ${{ secrets.APPLE_CERTIFICATE == '' }}
+        if: env.HAS_APPLE_CERT != 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: |
