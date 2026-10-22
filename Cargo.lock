@@ -4117,7 +4117,7 @@ dependencies = [
 
 [[package]]
 name = "proxy"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ahash",
  "anyhow",
@@ -4174,7 +4174,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qianlier"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6244,7 +6244,7 @@ dependencies = [
 
 [[package]]
 name = "trafficgen"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -6452,7 +6452,7 @@ checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
 
 [[package]]
 name = "util"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-fs",

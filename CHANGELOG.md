@@ -5,6 +5,74 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-10-22
+
+### Added
+
+- **Root-CA download for LAN devices (`GET /cert`)**: the manual device setup
+  flow (device → Wi-Fi HTTP proxy → `http://<mac-lan-ip>:<port>/cert`) pointed
+  at an endpoint that did not exist. The proxy listener now answers requests
+  addressed to itself — `/cert` returns the existing root CA as
+  `application/x-x509-ca-cert`, any other path returns a landing page — using
+  the connection's concrete local address, and keeps these local endpoints out
+  of the captured session list. The Devices route also reads the proxy port
+  from Settings instead of hardcoding `8080`.
+- **Capture and theme keyboard shortcuts**: `⌘E` toggles the capture service
+  and `⌘⇧L` toggles light/dark, matching the shortcut reference shown in
+  Settings. `⌘⇧L` is matched before `⌘L` so the theme chord no longer falls
+  through to "Clear Sessions".
+- **Help → Certificate Guide now works**: the menu item navigates to
+  Settings → HTTPS/CA, where the install/export actions live.
+
+### Fixed
+
+- **No more fabricated traffic on backend failure**: when
+  `get_traffic_records` fails, the session list stays empty and shows the
+  underlying error (`wb.loadFailed`) instead of silently substituting the
+  design/fixture corpus, which made invented sessions look like captured
+  traffic. The desktop build also starts with an empty list and no selection —
+  the design corpus is now loaded only for the browser preview.
+- **Settings reports real CA trust**: the root-certificate row reads
+  `get_ca_status` and shows the actual trust state and certificate path
+  instead of a hardcoded green dot plus a fixed path string.
+- **Shortcut reference matches the keyboard bridge**: `⌘L` clears sessions
+  (was labelled `⌘K`), `⌘S` exports HAR, and the list documents `⌘E`/`⌘⇧L`.
+- **HTML response viewer**: the "Source" tab in the body viewer is clickable
+  again (it had no click handler).
+- **Native menu**: three dead items are gone; File → Import PCAP… and Help →
+  Open Logs had no implementation, and Help → Certificate Guide now navigates.
+- **Root CA / rule persistence**: `crates/proxy/src/persistence.rs` tests use a
+  temporary directory instead of writing into the user's home, and corrupt
+  persisted JSON is logged and replaced by defaults rather than silently
+  swallowed (`serde_json::from_str(..).unwrap_or_default()`).
+- **Clippy**: `tooling/perf` used `chunks_exact_mut(2)`, which
+  `clippy::chunks_exact_to_as_chunks` rejects under `-D warnings`; it now uses
+  `as_chunks_mut::<2>()`.
+- **Bundle version**: `src-tauri/Info.plist` no longer pins
+  `CFBundleShortVersionString`/`CFBundleVersion` to `0.0.0`, so the bundled app
+  reports the version from `tauri.conf.json`.
+- **Plugin ACL restored**: `tauri.conf.json` listed only the `main` capability,
+  which disables every other capability file — clipboard, opener, dialog,
+  notification and global-shortcut permissions never reached the window, so
+  "copy body" and "reveal in Finder" failed with a permission error in packaged
+  builds. Both `default` and `main` are now enabled (regenerated snapshot in
+  `src-tauri/gen/schemas/capabilities.json`).
+- **Menu-bar icon**: the tray glyph is now built with
+  `icon_as_template(true)`, so macOS tints the monochrome radar for the active
+  menu-bar appearance instead of rendering a fixed black icon that vanishes on
+  dark menu bars.
+
+### Removed
+
+- **Unimplemented UI affordances**: the capture-toolbar Save button (it only
+  toasted "capture export command is not implemented yet") and the device-card
+  "View sessions" button (no handler) are gone, along with the unused
+  `capture.save*` and `dev.openSessions` strings. Settings also drops the
+  "Upstream proxy" field: it wrote `upstream_servers`, which no proxy path
+  consumes, violating the settings-capability matrix.
+- **Debug console noise**: the tunnel client and Android demo no longer log
+  every network-status poll to the console.
+
 ### Changed
 
 - **Upgraded Tauri 2 to Tauri 3 (3.0.0-alpha.2)**: the runtime is now an
@@ -544,3 +612,6 @@ All notable changes to Qianlier are documented here. Format follows
   enabled by no workspace member) and the unreferenced disk `CacheConfig` /
   `crates/proxy/src/infra` module; `cache.rs` in-memory `CacheConfig` is now
   the single cache configuration type.
+
+[Unreleased]: https://github.com/fancy2110/qianlier/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/fancy2110/qianlier/releases/tag/v0.1.0
