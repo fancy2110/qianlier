@@ -13,6 +13,7 @@ This matrix governs which persisted `DaoSettings` fields may appear as editable 
 | Fields | Owner |
 |---|---|
 | `network_mode` | service mode selection; changes are rejected while active |
+| `ssl_proxying_hosts` | per-host MITM allow-list; the session context menu persists a host through `set_ssl_proxying_for_host`, which hot-updates `crates/proxy/src/mitm_policy.rs` for a running proxy and drives row lock indicators |
 | macOS system proxy service selection | `SystemProxyManager`; live HTTP/HTTPS endpoint readiness checks, PAC/SOCKS conflict detection, ordinary external HTTP/HTTPS snapshot/restore diagnostics, explicit enable, loopback bypass management, conflict-aware restore, and `external_conflict` / `recovery_stale` status. The switch is **independent** of proxy start/stop: enabling never starts the proxy (both local listener ports must already be reachable), and stopping the proxy never rewrites macOS settings. |
 
 ## Restart Required
@@ -31,6 +32,6 @@ This matrix governs which persisted `DaoSettings` fields may appear as editable 
 
 ## Planned And Hidden
 
-The following compatibility fields are not editable because no active proxy path consumes them: `proxy_protocol`, URL/host allowlists and blocklists, `reverse_proxy_enabled`, `upstream_servers`, `load_balance_strategy`, `sticky_cookie_name`, `routing_rules`, health-check fields, static-file-server fields, `default_internet_proxy_enabled`, and `ssl_proxying_hosts`.
+The following compatibility fields are not editable because no active proxy path consumes them: `proxy_protocol`, URL/host allowlists and blocklists, `reverse_proxy_enabled`, `upstream_servers`, `load_balance_strategy`, `sticky_cookie_name`, `routing_rules`, health-check fields, static-file-server fields, and `default_internet_proxy_enabled`. The Settings UI exposes only the fields above; an upstream-proxy text field that wrote `upstream_servers` without any consumer was removed.
 
 When one of these capabilities is implemented, move it to the appropriate table in the same commit that adds runtime behavior and tests.

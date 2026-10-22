@@ -64,24 +64,25 @@ Official Tauri APIs reviewed:
   - UX gain: important state changes remain visible when the app is not focused.
   - Verify: notifications are permission-aware and non-blocking.
 
-- [ ] Add native Window Menu.
-  - Suggested menu: File -> Import PCAP / Export HAR / Clear Sessions; Capture -> Start / Stop / Mode; View -> Search / Toggle Tree/List; Help -> Open Logs / Certificate Guide.
+- [x] Add native Window Menu.
+  - Implemented menu: File -> Clear Sessions (⌘L) / Export HAR… (⌘S) / Quit; Capture -> Start (⌘↩) / Stop (⌘.) / Mode: Proxy (⌘1) / Mode: Capture (⌘2); View -> Search… (⌘F) / Clear Search (⌘K) / Toggle Tree-List (⌘T) / Replay Selected (⌘R); Help -> Certificate Guide (opens Settings -> HTTPS/CA).
+  - The earlier draft listed Import PCAP… and Open Logs, but neither feature exists yet; the items were removed rather than shipped as no-ops. Re-add them only together with the command that backs them.
   - UX gain: expected desktop discoverability and keyboard shortcut placement.
   - Verify: menu actions call the same store/command path as toolbar actions.
 
-- [ ] Add System Tray for long-running capture.
-  - Suggested tray items: Show/Hide, Start/Stop Capture, Current Mode, Traffic Count, Open Settings, Quit.
-  - UX gain: capture can continue while the main window is hidden.
+- [x] Add System Tray for long-running capture.
+  - Implemented: Show/Hide, Start Capture, Stop Capture, Settings, Quit, plus a template radar glyph.
+  - Remaining: the tray menu is static; it does not yet reflect live service status or traffic counts.
   - Verify: tray state reflects service status and never starts duplicate capture loops.
 
 - [ ] Add Global Shortcut plugin for capture workflows.
+  - Current behavior: in-app `⌘…` accelerators come from the native menu plus the webview key bridge (`appCommands.ts`); no OS-global (unfocused) shortcut is registered.
   - Suggested shortcuts: toggle capture, focus search, clear search, show/hide main window.
   - UX gain: faster repeated debugging workflows.
   - Verify: shortcuts register/unregister cleanly and avoid conflicts.
 
-- [ ] Use Window State plugin for window size/position persistence.
-  - Current behavior: initial window dimensions are static in `tauri.conf.json`.
-  - Target: persist window size/position/maximized state natively.
+- [x] Use Window State plugin for window size/position persistence.
+  - Implementation: `tauri-plugin-window-state` is registered in `lib.rs`.
   - Verify: app reopens with previous window geometry.
 
 - [ ] Move theme persistence from `localStorage` to a typed app setting or Tauri Store plugin.

@@ -17,8 +17,8 @@ HTTP/HTTPS 网络流量代理调试工具，支持 MITM 代理抓包、实时数
 ### 前置条件
 
 - Rust toolchain (stable)
-- Node.js 18+ + pnpm
-- macOS 14+ (当前仅支持 macOS 构建)
+- Node.js 20+ + pnpm
+- macOS 14+（构建与验证平台；应用部署目标为 macOS 10.15+）
 
 ### 开发模式
 
@@ -27,7 +27,7 @@ HTTP/HTTPS 网络流量代理调试工具，支持 MITM 代理抓包、实时数
 pnpm install
 
 # 2. 启动 Tauri 开发环境 (自动启动 Vite + Rust)
-cargo tauri dev
+pnpm tauri dev
 ```
 
 ### 仅前端预览
@@ -40,8 +40,8 @@ pnpm dev
 ### 构建检查
 
 ```bash
-# Rust 检查
-cargo check --lib -p qianlier
+# 离线验证阶梯（fmt/clippy/测试/布局/离线流量回放）
+./scripts/verify_all.sh
 
 # 前端构建
 pnpm build
@@ -59,7 +59,7 @@ src-tauri/src/               # Tauri 3 Rust 后端
 ├── commands/                # IPC 命令 (proxy/traffic/settings/capture/vpn)
 ├── service/                 # 核心服务编排 (NetAgent trait)
 ├── model/                   # 流量数据模型 + 持久化
-└── settings.rs              # 应用配置 (~/.qianlier/)
+└── settings.rs              # 应用配置 (~/Library/Application Support/qianlier)
 
 crates/proxy/                # 独立 MITM 代理引擎
 docs/                        # 架构、IPC、持久化与验证文档
@@ -87,4 +87,4 @@ docs/                        # 架构、IPC、持久化与验证文档
 - [docs/ipc-protocol.md](docs/ipc-protocol.md)
 - [docs/persistence-policy.md](docs/persistence-policy.md)
 
-编码规则见 [AGENTS.md](file:///Users/xiaocy/Documents/fancy2110/Qianlier/AGENTS.md) 和 [.trae/project_rules.md](file:///Users/xiaocy/Documents/fancy2110/Qianlier/.trae/project_rules.md)
+编码规则见 [AGENTS.md](AGENTS.md)、[src/AGENTS.md](src/AGENTS.md)、[src-tauri/AGENTS.md](src-tauri/AGENTS.md) 和 [crates/proxy/AGENTS.md](crates/proxy/AGENTS.md)。
