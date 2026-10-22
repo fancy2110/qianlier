@@ -144,6 +144,19 @@ impl RootCa {
         self.ca_dir.join(CA_CERT_FILE)
     }
 
+    /// PEM of an already-generated root CA, without creating one.
+    ///
+    /// The proxy serves this at `GET /cert` so devices on the same network can
+    /// install the CA during manual proxy setup. It deliberately does not
+    /// generate key material: the CA only exists once the user enabled HTTPS
+    /// inspection or installed it.
+    pub fn existing_cert_pem() -> Option<String> {
+        let path = Self::ca_dir_path().join(CA_CERT_FILE);
+        fs::read_to_string(path)
+            .ok()
+            .filter(|pem| !pem.trim().is_empty())
+    }
+
     pub fn key_path(&self) -> PathBuf {
         self.ca_dir.join(CA_KEY_FILE)
     }

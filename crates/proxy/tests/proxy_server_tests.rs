@@ -534,3 +534,107 @@ async fn test_traffic_record_serialization_roundtrip() {
 
     runtime.shutdown();
 }
+
+// ---------------------------------------------------------------------------
+// 3.  Local listener endpoints (/cert)
+// ---------------------------------------------------------------------------
+
+/// `GET <target_url>` through the proxy, returning status, headers and body.
+async fn send_and_read(
+    proxy_addr: SocketAddr,
+    target_url: &str,
+) -> Result<(http::StatusCode, http::HeaderMap, String), Box<dyn std::error::Error>> {
+    let stream = tokio::net::TcpStream::connect(proxy_addr).await?;
+    let io = hyper_util::rt::TokioIo::new(stream);
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await?;
+    tokio::spawn(async move {
+        if let Err(e) = conn.await {
+            eprintln!("proxy client connection error: {}", e);
+        }
+    });
+    let req = http::Request::builder()
+        .method("GET")
+        .uri(target_url)
+        .header("host", "localhost")
+        .body(http_body_util::Empty::<bytes::Bytes>::new())?;
+    let response = sender.send_request(req).await?;
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = http_body_util::BodyExt::collect(response.into_body())
+        .await?
+        .to_bytes();
+    Ok((status, headers, String::from_utf8_lossy(&body).to_string()))
+}
+
+#[tokio::test]
+async fn test_root_ca_is_downloadable_from_the_proxy_port() {
+    ensure_crypto_provider();
+    const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIBcached\n-----END CERTIFICATE-----\n";
+
+    let proxy_port = ephemeral_port().await;
+    let config = ProxyConfig::builder()
+        .http_port(proxy_port)
+        .disable_https_port()
+        .capture_body(true)
+        .max_clients(32)
+        .local_cert_page(proxy::LocalCertPage::new(PEM))
+        .build();
+    let (runtime, mut receiver) = start_test_proxy_with_config(config).await;
+
+    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
+    wait_for_listener(proxy_addr).await;
+
+    // A device with a manual proxy configured sends the absolute-form URL of
+    // the Mac's own listener; this must not be forwarded to itself.
+    let url = format!("http://127.0.0.1:{proxy_port}/cert");
+    let (status, headers, body) = timeout(Duration::from_secs(5), send_and_read(proxy_addr, &url))
+        .await
+        .expect("should not time out")
+        .expect("request should succeed");
+
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/x-x509-ca-cert"),
+    );
+    assert_eq!(body, PEM);
+
+    // Local endpoints are not proxied traffic, so nothing is recorded.
+    assert!(
+        receiver.try_recv().is_err(),
+        "the CA download must not appear in the session list",
+    );
+
+    runtime.shutdown();
+}
+
+#[tokio::test]
+async fn test_cert_page_explains_missing_ca() {
+    ensure_crypto_provider();
+    let proxy_port = ephemeral_port().await;
+    let (runtime, _receiver) = start_test_proxy(proxy_port).await;
+    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
+    wait_for_listener(proxy_addr).await;
+
+    let url = format!("http://127.0.0.1:{proxy_port}/cert");
+    let (status, headers, body) = timeout(Duration::from_secs(5), send_and_read(proxy_addr, &url))
+        .await
+        .expect("should not time out")
+        .expect("request should succeed");
+
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/html; charset=utf-8"),
+    );
+    assert!(
+        body.contains("root CA has not been generated"),
+        "unexpected body: {body}"
+    );
+
+    runtime.shutdown();
+}

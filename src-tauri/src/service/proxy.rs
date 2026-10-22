@@ -82,7 +82,7 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
             .retention_days(settings.storage_retention_days)
             .max_records(settings.storage_max_records)
             .build();
-        let engine = ProxyConfig::builder()
+        let mut engine_builder = ProxyConfig::builder()
             .http_port(http_port)
             .https_port(https_port)
             .proxy_idle_timeout(Duration::from_secs(settings.proxy_idle_timeout_secs))
@@ -93,8 +93,14 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
             .max_concurrent_streams(settings.max_concurrent_streams)
             .capture_body(settings.capture_body)
             .max_body_capture_size(settings.max_body_capture_size)
-            .storage_config(storage_config)
-            .build();
+            .storage_config(storage_config);
+        // Manual device setup points a phone's HTTP proxy at this port and
+        // then opens /cert to install the root CA. Serve it only when the CA
+        // already exists; do not create key material behind the user's back.
+        if let Some(ca_pem) = proxy::ca::RootCa::existing_cert_pem() {
+            engine_builder = engine_builder.local_cert_page(proxy::LocalCertPage::new(ca_pem));
+        }
+        let engine = engine_builder.build();
 
         const THROTTLE_PROFILES: &[&str] =
             &["56K Modem", "ISDN", "3G", "4G/LTE", "WiFi", "No Limit"];

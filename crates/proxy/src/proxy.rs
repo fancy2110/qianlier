@@ -48,8 +48,8 @@ pub use cache::{
     CacheConfig, CacheEntry, InMemoryCache, build_cache_key, extract_response_entry, is_cacheable,
 };
 pub use config::{
-    ProxyConfig, ProxyConfigBuilder, ProxyProtocol, ReverseProxyConfig, RoutingRule, StorageConfig,
-    StorageConfigBuilder,
+    LocalCertPage, ProxyConfig, ProxyConfigBuilder, ProxyProtocol, ReverseProxyConfig, RoutingRule,
+    StorageConfig, StorageConfigBuilder,
 };
 pub use constants::*;
 pub use engine::{ProxyEngine, ProxyEngineBuilder};

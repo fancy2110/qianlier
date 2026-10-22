@@ -44,6 +44,27 @@ impl Default for ReverseProxyConfig {
     }
 }
 
+/// Root CA served to devices from the proxy's own HTTP port.
+///
+/// A phone configured with a manual HTTP proxy opens
+/// `http://<mac-lan-ip>:<http_port>/cert` to install the CA. Serving it from
+/// the proxy listener avoids a second port and works both through the proxy
+/// (absolute-form request) and directly (origin-form request).
+#[derive(Debug, Clone)]
+pub struct LocalCertPage {
+    pub ca_pem: String,
+    pub file_name: String,
+}
+
+impl LocalCertPage {
+    pub fn new(ca_pem: impl Into<String>) -> Self {
+        Self {
+            ca_pem: ca_pem.into(),
+            file_name: "qianlier-root-ca.pem".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ProxyConfig {
     pub listen_sockets: Vec<SocketAddr>,
@@ -65,6 +86,7 @@ pub struct ProxyConfig {
     pub max_body_capture_size: usize,
 
     pub storage_config: StorageConfig,
+    pub local_cert_page: Option<LocalCertPage>,
 }
 
 impl Default for ProxyConfig {
@@ -89,6 +111,7 @@ impl Default for ProxyConfig {
             max_body_capture_size: MAX_BODY_CAPTURE_SIZE,
 
             storage_config: StorageConfig::default(),
+            local_cert_page: None,
         }
     }
 }
@@ -139,6 +162,7 @@ pub struct ProxyConfigBuilder {
     capture_body: Option<bool>,
     max_body_capture_size: Option<usize>,
     storage_config: Option<StorageConfig>,
+    local_cert_page: Option<LocalCertPage>,
 }
 
 impl ProxyConfigBuilder {
@@ -219,6 +243,13 @@ impl ProxyConfigBuilder {
         self
     }
 
+    /// Serve `ca_pem` at `GET /cert` on the proxy's own HTTP listener so
+    /// same-network devices can install the root CA during manual setup.
+    pub fn local_cert_page(mut self, page: LocalCertPage) -> Self {
+        self.local_cert_page = Some(page);
+        self
+    }
+
     pub fn build(self) -> ProxyConfig {
         let default = ProxyConfig::default();
         ProxyConfig {
@@ -250,6 +281,7 @@ impl ProxyConfigBuilder {
                 .max_body_capture_size
                 .unwrap_or(default.max_body_capture_size),
             storage_config: self.storage_config.unwrap_or(default.storage_config),
+            local_cert_page: self.local_cert_page.or(default.local_cert_page),
         }
     }
 }

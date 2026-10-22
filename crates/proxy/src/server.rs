@@ -339,7 +339,13 @@ impl ProxyServer {
                                 let connection_builder = connection_builder.clone();
                                 let config = config.clone();
                                 let request_count = request_count.clone();
-                                let server_addr = addr;
+                                // Report the concrete local address of this
+                                // connection, not the 0.0.0.0 bind address:
+                                // the handler uses it to recognise requests
+                                // addressed to this listener (e.g. /cert from
+                                // a phone) and traffic records then carry the
+                                // real interface instead of 0.0.0.0.
+                                let server_addr = stream.local_addr().unwrap_or(addr);
 
                                 runtime_handle.spawn(async move {
                                     let io = TokioIo::new(stream);

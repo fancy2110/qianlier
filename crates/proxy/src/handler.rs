@@ -156,6 +156,14 @@ impl HttpMessageHandler {
         tls_enabled: bool,
         source_app: Option<SourceApp>,
     ) -> ProxyResult<Response<ResponseBody>> {
+        // Requests addressed to the listener itself (a device browsing the
+        // Mac's proxy port during manual setup) must never be forwarded back
+        // into the proxy. Serve the local landing page / root-CA download
+        // instead, and keep them out of the captured session list.
+        if let Some(response) = self.local_listener_response(&req, server_addr, tls_enabled) {
+            return Ok(response);
+        }
+
         let request_record = RequestRecord::from_request(&req);
         let mut traffic_record = TrafficRecord::new(request_record, client_addr, server_addr);
         if let Some(app) = source_app {
@@ -585,23 +593,9 @@ impl HttpMessageHandler {
             }
         }
 
-        // Self-redirect check
-        {
-            let target_host = target_uri.host().unwrap_or("");
-            let target_port = target_uri.port_u16().unwrap_or(80);
-            if (target_host == "127.0.0.1" || target_host == "localhost")
-                && target_port == self.config.http_port.unwrap_or(8080)
-            {
-                let resp = Response::builder()
-                    .status(StatusCode::OK)
-                    .header(http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-                    .body(ResponseBody::from_string(
-                        "<html><body style=\"font-family:sans-serif;padding:2em\"><h1>Qianlier Proxy</h1><p>Proxy server is running on 127.0.0.1</p></body></html>".to_string(),
-                    ))
-                    .unwrap();
-                return Ok(resp);
-            }
-        }
+        // Self-addressed requests are handled before the request pipeline runs
+        // (see `local_listener_response`), so forwarding never targets the
+        // listener itself.
 
         debug!(
             target: "qianlier_proxy",
@@ -862,6 +856,47 @@ impl HttpMessageHandler {
         host_header: Option<&str>,
     ) -> ProxyResult<Uri> {
         resolve_target_uri(original_uri, tls_enabled, host_header)
+    }
+
+    /// Response for a request addressed to this listener.
+    ///
+    /// Returns `None` for ordinary proxied traffic. A device that configured
+    /// a manual proxy points its browser at `http://<mac-lan-ip>:<port>/…`;
+    /// those requests must be answered locally (root-CA install page, landing
+    /// page) instead of being forwarded back into the proxy.
+    fn local_listener_response(
+        &self,
+        req: &Request<Incoming>,
+        server_addr: SocketAddr,
+        tls_enabled: bool,
+    ) -> Option<Response<ResponseBody>> {
+        let host_header = req
+            .headers()
+            .get(http::header::HOST)
+            .and_then(|value| value.to_str().ok());
+        let target = self
+            .build_target_uri(req.uri(), tls_enabled, host_header)
+            .ok()?;
+        let host = target.host()?;
+        let default_port = if tls_enabled { 443 } else { 80 };
+        let port = target.port_u16().unwrap_or(default_port);
+        if port != server_addr.port() || !listener_host_matches(host, server_addr) {
+            return None;
+        }
+
+        Some(match target.path() {
+            "/cert" => match &self.config.local_cert_page {
+                Some(page) => cert_download_response(page),
+                None => html_response(
+                    "Qianlier root CA",
+                    "The root CA has not been generated yet. Open Qianlier → Settings → HTTPS/CA and choose “Install & trust” or enable HTTPS inspection, then reload this page.",
+                ),
+            },
+            _ => html_response(
+                "Qianlier Proxy",
+                "Qianlier's local proxy is running. To install the root CA on this device, open /cert.",
+            ),
+        })
     }
 
     async fn capture_request_body(
@@ -1269,6 +1304,50 @@ fn guess_content_type(path: &str) -> &'static str {
     } else {
         "application/octet-stream"
     }
+}
+
+/// True when `host` names this listener: `localhost`, the interface IP the
+/// connection arrived on, or a loopback spelling of it.
+fn listener_host_matches(host: &str, server_addr: SocketAddr) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return server_addr.ip().is_loopback();
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip == server_addr.ip(),
+        Err(_) => false,
+    }
+}
+
+fn html_response(title: &str, message: &str) -> Response<ResponseBody> {
+    let body = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head>\
+         <body style=\"font-family:-apple-system,sans-serif;padding:2em;line-height:1.5\">\
+         <h1>{title}</h1><p>{message}</p></body></html>"
+    );
+    let mut response = Response::new(ResponseBody::from_string(body));
+    response.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    response
+}
+
+fn cert_download_response(page: &crate::config::LocalCertPage) -> Response<ResponseBody> {
+    let mut response = Response::new(ResponseBody::from_string(page.ca_pem.clone()));
+    response.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/x-x509-ca-cert"),
+    );
+    // iOS Safari and Android both offer to install this MIME type. The inline
+    // disposition keeps the filename usable when the browser saves it instead.
+    if let Ok(disposition) =
+        http::HeaderValue::from_str(&format!("inline; filename=\"{}\"", page.file_name))
+    {
+        response
+            .headers_mut()
+            .insert(http::header::CONTENT_DISPOSITION, disposition);
+    }
+    response
 }
 
 #[cfg(test)]

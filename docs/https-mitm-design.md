@@ -16,6 +16,14 @@ Status: implemented and covered by proxy integration tests.
 4. Qianlier terminates the client TLS session, parses the decrypted HTTP request, and creates an upstream TLS connection using platform certificate verification.
 5. Request and response metadata are always recorded. Bodies are recorded only when `capture_body` is enabled and are bounded by `max_body_capture_size`.
 6. The completed `proxy::TrafficRecord` is emitted through the proxy runtime, Tauri service relay, and `traffic-record` event.
+7. The HTTP listener also answers requests addressed to itself: `GET /cert`
+   returns the existing root CA as `application/x-x509-ca-cert` (iOS/Android
+   then offer to install it), and any other self-addressed path returns a
+   landing page. This is how a phone whose manual HTTP proxy points at the Mac
+   installs the CA. The route is matched against the connection's concrete
+   local address (`stream.local_addr()`), never the `0.0.0.0` bind address, and
+   is excluded from the captured session list. No CA is generated for this
+   route — it only serves a certificate the user already created.
 
 ## Ownership
 
@@ -46,4 +54,4 @@ cargo test -p proxy --test proxy_server_tests
 ./scripts/verify_proxy.sh 8080 8443
 ```
 
-Integration coverage includes CONNECT passthrough, HTTP forwarding, request/response recording, body-disabled metadata, serialization, startup, shutdown, and concurrent records. The shell verifier adds real JSON, XML, image, text, and binary endpoints.
+Integration coverage includes CONNECT passthrough, HTTP forwarding, request/response recording, body-disabled metadata, serialization, startup, shutdown, concurrent records, and the local `/cert` endpoint. The shell verifier adds real JSON, XML, image, text, and binary endpoints.
