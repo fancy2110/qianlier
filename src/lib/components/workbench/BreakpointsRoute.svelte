@@ -153,7 +153,7 @@
             enabled: editing?.enabled ?? true,
         };
         if (editing) {
-            const next = rules.map((r) => (r.id === editing.id ? base : r));
+            const next = rules.map((r) => (r.id === editing?.id ? base : r));
             await patch({ breakpoint_rules: next });
         } else {
             await patch({ breakpoint_rules: [{ ...base, hits: 0, last_hit: null }, ...rules] });
