@@ -34,6 +34,11 @@ All notable changes to Qianlier are documented here. Format follows
   The Linux-only `zbus` stack pulled in by Tauri's tray icon is marked
   unmaintained upstream with no replacement in the pinned version; the
   `deny.toml` ignores now document that (nothing is compiled on macOS).
+- **Tokio I/O-safety advisory and a yanked clipboard crate**: RUSTSEC-2026-0386
+  (`AsyncFd` I/O safety, patched in tokio >= 1.53.3) and the yanked
+  `clipboard-win` 5.4.1 kept the `cargo deny` gate red. Bumped tokio
+  1.53.1 -> 1.54.1 and clipboard-win 5.4.1 -> 5.4.3 (Windows-only tray/clipboard
+  path).
 - **Release workflow could not start**: the macOS release job used
   `if: ${{ secrets.APPLE_CERTIFICATE != '' }}` on its steps, but GitHub does
   not expose the `secrets` context to `if` expressions, so every tag push
