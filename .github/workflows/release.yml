@@ -5,27 +5,92 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.2.0)"
+        required: true
 
 permissions:
   contents: write
 
+# One matrix, three desktop platforms. Every job uploads into the same draft
+# release for the tag; tauri-action creates it on the first job and the others
+# attach their bundles to it.
+#
+# macOS is wired below but disabled until the APPLE_* signing/notarization
+# secrets are configured (an unsigned DMG would otherwise be published under
+# the release). To enable it, add this entry to `matrix.include`:
+#
+#   - name: macOS universal
+#     platform: macos-14
+#     rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+#     args: --target universal-apple-darwin --bundles app,dmg
 jobs:
-  build-macos:
-    runs-on: macos-14
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            platform: ubuntu-22.04
+            rust-targets: ""
+            args: --bundles deb,appimage
+          - name: Windows
+            platform: windows-latest
+            rust-targets: ""
+            args: --bundles nsis,msi
+
+    runs-on: ${{ matrix.platform }}
     env:
       # The `secrets` context is not available in step-level `if` expressions;
-      # resolve it once here and branch on the env value instead.
+      # resolve the macOS signing flag once per job and branch on the env.
       HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Resolve release tag
+        id: rel
+        shell: bash
+        run: |
+          tag="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          if [ -z "$tag" ]; then
+            echo "no tag resolved" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
 
       - name: Rust cache
-        uses: swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
+
+      - name: Install Linux system dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl wget file \
+            libglib2.0-dev libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev libxdo-dev libpcap-dev patchelf libfuse2
+
+      # `pcap` links against wpcap.lib on Windows. The Npcap SDK ships the
+      # import libraries; the runtime (Npcap itself) is a user-install
+      # dependency at capture time.
+      - name: Install Npcap SDK (Windows)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://npcap.com/dist/npcap-sdk-1.15.zip -OutFile npcap-sdk.zip
+          Expand-Archive npcap-sdk.zip -DestinationPath C:\npcap-sdk
+          "LIB=$env:LIB;C:\npcap-sdk\Lib\x64" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -41,13 +106,13 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      # With signing/notarization secrets configured, tauri-action builds,
-      # signs, notarizes, and attaches the DMG to the GitHub release.
-      - name: Build, sign, notarize and release
-        if: env.HAS_APPLE_CERT == 'true'
+      # Builds, signs/notarizes when the Apple secrets exist (otherwise an
+      # unsigned DMG), and attaches the bundles to a draft release.
+      - name: Build and release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Empty values are treated as "not configured" by the Tauri CLI.
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -55,28 +120,8 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Qianlier ${{ github.ref_name }}"
+          tagName: ${{ steps.rel.outputs.tag }}
+          releaseName: "Qianlier ${{ steps.rel.outputs.tag }}"
           releaseDraft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-
-      # Without signing secrets, produce an unsigned build for local testing
-      # and attach it to a draft release. Not suitable for public distribution.
-      - name: Build unsigned bundle
-        if: env.HAS_APPLE_CERT != 'true'
-        run: pnpm tauri build
-
-      - name: Upload unsigned bundle
-        if: env.HAS_APPLE_CERT != 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          # Cargo is a workspace rooted at the repository, so bundles land in
-          # `target/` at the root — not `src-tauri/target/`. Upload the DMG
-          # only: a `.app` is a directory and cannot be attached directly.
-          tag_name: ${{ github.ref_name }}
-          name: "Qianlier ${{ github.ref_name }}"
-          files: |
-            target/release/bundle/dmg/*.dmg
-          draft: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          prerelease: ${{ contains(steps.rel.outputs.tag, '-') }}
+          args: ${{ matrix.args }}

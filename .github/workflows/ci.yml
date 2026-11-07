@@ -53,6 +53,18 @@ jobs:
       # the local ladder cannot disagree.
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
+  check-windows:
+    name: cargo check (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The pcap build script falls back to its highest known version when
+      # wpcap.dll is absent, so `check` needs no Npcap SDK; linking does, and
+      # the release job installs it.
+      - run: cargo check --workspace --all-targets
+
   fmt:
     name: cargo fmt
     runs-on: ubuntu-latest

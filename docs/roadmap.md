@@ -189,7 +189,7 @@ Qianlier（千里耳）是 **macOS 优先的 Tauri 3 流量检查工具**，三�
 - **结果**：`bundle.macOS`（最低 10.15、hardened runtime entitlements、Info.plist、
   DMG 布局）、tag 触发的 `.github/workflows/release.yml`（有 Apple secrets 时
   tauri-action 签名+公证+发 Release，缺 secrets 时产出未签名 draft DMG）。
-  详见 `docs/release-macos.md`。
+  详见 `docs/release.md`。
 - **剩余**：配置 6 个 Apple secrets 并在干净机器实测安装；需要付费开发者证书。
 
 #### D2. 证书信任引导 — ✅ 已完成

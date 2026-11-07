@@ -5,6 +5,31 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-07
+
+### Added
+
+- **Linux and Windows builds**: the release pipeline now produces Linux
+  `.AppImage`/`.deb` and Windows `.msi`/NSIS `.exe` installers from one tag
+  push, on a `ubuntu-22.04` + `windows-latest` matrix (Linux system packages,
+  `libpcap`, and the Npcap SDK installed where each build needs them). The
+  repo is wired for a macOS universal `.dmg` too; that matrix entry stays
+  disabled until the `APPLE_*` signing/notarization secrets exist, so no
+  unsigned macOS artifact is published.
+- **Windows CI check job**: `cargo check --workspace --all-targets` now also
+  runs on `windows-latest`, so Windows-only compile breakage is caught before
+  a release tag instead of during it.
+- **Signing pass-through ready for macOS**: the release job already forwards
+  the `APPLE_*` secrets (certificate, signing identity, notarization account)
+  when the macOS matrix entry is enabled; Windows and Linux artifacts are
+  unsigned by design.
+
+### Documented
+
+- `docs/release-macos.md` becomes `docs/release.md` and documents the
+  three-platform matrix, per-platform artifacts, required secrets, and the
+  local build commands.
+
 ## [0.1.0] - 2026-10-22
 
 ### Added
@@ -670,5 +695,6 @@ All notable changes to Qianlier are documented here. Format follows
   `crates/proxy/src/infra` module; `cache.rs` in-memory `CacheConfig` is now
   the single cache configuration type.
 
-[Unreleased]: https://github.com/fancy2110/qianlier/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/fancy2110/qianlier/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/fancy2110/qianlier/releases/tag/v0.2.0
 [0.1.0]: https://github.com/fancy2110/qianlier/releases/tag/v0.1.0
