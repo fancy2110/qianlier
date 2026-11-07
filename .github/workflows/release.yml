@@ -15,16 +15,9 @@ permissions:
 
 # One matrix, three desktop platforms. Every job uploads into the same draft
 # release for the tag; tauri-action creates it on the first job and the others
-# attach their bundles to it.
-#
-# macOS is wired below but disabled until the APPLE_* signing/notarization
-# secrets are configured (an unsigned DMG would otherwise be published under
-# the release). To enable it, add this entry to `matrix.include`:
-#
-#   - name: macOS universal
-#     platform: macos-14
-#     rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
-#     args: --target universal-apple-darwin --bundles app,dmg
+# attach their bundles to it. macOS builds universal (Apple Silicon + Intel)
+# and signs/notarizes with the APPLE_* secrets; it falls back to an unsigned
+# DMG when they are absent.
 jobs:
   build:
     name: build (${{ matrix.name }})
@@ -32,6 +25,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: macOS universal
+            platform: macos-14
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin --bundles app,dmg
           - name: Linux
             platform: ubuntu-22.04
             rust-targets: ""

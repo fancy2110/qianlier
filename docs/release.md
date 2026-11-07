@@ -14,12 +14,10 @@ manual `workflow_dispatch` with a tag input) and attaches every bundle to one
 |---|---|---|
 | `ubuntu-22.04` | `x86_64-unknown-linux-gnu` | `.AppImage`, `.deb` |
 | `windows-latest` | `x86_64-pc-windows-msvc` | NSIS `.exe` installer, `.msi` |
-| `macos-14` (disabled until signed) | `universal-apple-darwin` (Apple Silicon + Intel) | `Qianlier_<version>_universal.dmg` |
+| `macos-14` | `universal-apple-darwin` (Apple Silicon + Intel) | `Qianlier_<version>_universal.dmg` |
 
-The macOS matrix entry is commented out in `.github/workflows/release.yml`
-until the `APPLE_*` secrets exist. Once they do, re-add the entry (the exact
-block is in the workflow comment) and re-run the workflow for the same tag —
-`tauri-action` attaches the signed DMG to the existing draft release.
+All three entries run on every tag. macOS is signed and notarized when the
+`APPLE_*` secrets exist; without them the job still produces an unsigned DMG.
 
 Platform notes:
 

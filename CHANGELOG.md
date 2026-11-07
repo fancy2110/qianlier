@@ -9,20 +9,20 @@ All notable changes to Qianlier are documented here. Format follows
 
 ### Added
 
-- **Linux and Windows builds**: the release pipeline now produces Linux
-  `.AppImage`/`.deb` and Windows `.msi`/NSIS `.exe` installers from one tag
-  push, on a `ubuntu-22.04` + `windows-latest` matrix (Linux system packages,
-  `libpcap`, and the Npcap SDK installed where each build needs them). The
-  repo is wired for a macOS universal `.dmg` too; that matrix entry stays
-  disabled until the `APPLE_*` signing/notarization secrets exist, so no
-  unsigned macOS artifact is published.
+- **Linux, Windows, and macOS builds**: the release pipeline now produces
+  installers for all three desktop platforms from one tag push — macOS
+  universal `.dmg` (Apple Silicon + Intel, signed and notarized when the
+  `APPLE_*` secrets are present), Linux `.AppImage`/`.deb`, and Windows
+  `.msi`/NSIS `.exe`. The GitHub Actions matrix (`macos-14`, `ubuntu-22.04`,
+  `windows-latest`) installs the Tauri Linux packages, `libpcap`, and the
+  Npcap SDK where each build needs them.
 - **Windows CI check job**: `cargo check --workspace --all-targets` now also
   runs on `windows-latest`, so Windows-only compile breakage is caught before
   a release tag instead of during it.
-- **Signing pass-through ready for macOS**: the release job already forwards
-  the `APPLE_*` secrets (certificate, signing identity, notarization account)
-  when the macOS matrix entry is enabled; Windows and Linux artifacts are
-  unsigned by design.
+- **macOS signing and notarization**: the release job forwards the
+  `APPLE_*` secrets (certificate, signing identity, notarization account) to
+  `tauri-action`, which signs the universal app with the hardened runtime and
+  notarizes the DMG. Windows and Linux artifacts are unsigned by design.
 
 ### Documented
 
