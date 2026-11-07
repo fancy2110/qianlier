@@ -63,15 +63,12 @@ pub trait PathExt {
         }
         #[cfg(windows)]
         {
-            use tendril::fmt::{Format, WTF8};
-            WTF8::validate(bytes)
-                .then(|| {
-                    // Safety: bytes are valid WTF-8 sequence.
-                    Self::from(Path::new(unsafe {
-                        OsStr::from_encoded_bytes_unchecked(bytes)
-                    }))
-                })
-                .with_context(|| format!("Invalid WTF-8 sequence: {bytes:?}"))
+            // The vendored Zed helper validated WTF-8 via `tendril`; this
+            // workspace no longer depends on it, and a UTF-8 check is enough
+            // for the path bytes the app round-trips.
+            std::str::from_utf8(bytes)
+                .map(|text| Self::from(Path::new(text)))
+                .with_context(|| format!("Invalid UTF-8 sequence: {bytes:?}"))
         }
     }
 
@@ -210,11 +207,11 @@ pub struct SanitizedPath(Path);
 
 impl SanitizedPath {
     pub fn new<T: AsRef<Path> + ?Sized>(path: &T) -> &Self {
-        #[cfg(not(target_os = "windows"))]
-        return Self::unchecked_new(path.as_ref());
-
-        #[cfg(target_os = "windows")]
-        return Self::unchecked_new(dunce::simplified(path.as_ref()));
+        // The vendored helper stripped a `\\?\` prefix on Windows through
+        // `dunce`; that crate is no longer a dependency and the inspector
+        // does not rely on the sanitized spelling, so both platforms take the
+        // zero-copy path.
+        Self::unchecked_new(path.as_ref())
     }
 
     pub fn unchecked_new<T: AsRef<Path> + ?Sized>(path: &T) -> &Self {

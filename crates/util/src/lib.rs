@@ -160,18 +160,10 @@ pub fn os_version() -> String {
 
     #[cfg(target_os = "windows")]
     {
-        let mut info = unsafe { std::mem::zeroed() };
-        let status = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut info) };
-        if status.is_ok() {
-            semver::Version::new(
-                info.dwMajorVersion as _,
-                info.dwMinorVersion as _,
-                info.dwBuildNumber as _,
-            )
-            .to_string()
-        } else {
-            "unknown".to_string()
-        }
+        // The vendored helper queried RtlGetVersion through the `windows`
+        // crate (plus `semver` to format it). Neither is a dependency of this
+        // workspace any more, and the OS label is not used by the inspector.
+        std::env::consts::OS.to_string()
     }
 }
 
