@@ -102,6 +102,17 @@ git push origin v0.2.0
    when the secrets exist, and opens a **draft** release. Review the assets and
    publish.
 
+To rebuild a single platform group without redoing the others (for example
+after fixing macOS signing), dispatch the workflow against the existing tag:
+
+```bash
+gh workflow run release.yml --ref main -f tag=v0.2.0 -f platforms=macos
+# platforms: all | linux-windows | macos
+```
+
+The manual run checks out the tag it releases, so the artifact versions match
+the tag even though the workflow definition comes from `main`.
+
 ## Post-install trust
 
 Even with notarization, HTTPS interception requires the user to trust the
