@@ -13,7 +13,7 @@ All notable changes to Qianlier are documented here. Format follows
   installers for all three desktop platforms from one tag push — macOS
   universal `.dmg` (Apple Silicon + Intel, signed and notarized when the
   `APPLE_*` secrets are present), Linux `.AppImage`/`.deb`, and Windows
-  `.msi`/NSIS `.exe`. The GitHub Actions matrix (`macos-14`, `ubuntu-22.04`,
+  `.msi`/NSIS `.exe`. The GitHub Actions matrix (`macos-15`, `ubuntu-22.04`,
   `windows-latest`) installs the Tauri Linux packages, `libpcap`, and the
   Npcap SDK where each build needs them.
 - **Windows CI check job**: `cargo check --workspace --all-targets` now also

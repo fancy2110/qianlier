@@ -14,7 +14,7 @@ manual `workflow_dispatch` with a tag input) and attaches every bundle to one
 |---|---|---|
 | `ubuntu-22.04` | `x86_64-unknown-linux-gnu` | `.AppImage`, `.deb` |
 | `windows-latest` | `x86_64-pc-windows-msvc` | NSIS `.exe` installer, `.msi` |
-| `macos-14` | `universal-apple-darwin` (Apple Silicon + Intel) | `Qianlier_<version>_universal.dmg` |
+| `macos-15` | `universal-apple-darwin` (Apple Silicon + Intel) | `Qianlier_<version>_universal.dmg` |
 
 All three entries run on every tag. macOS is signed and notarized when the
 `APPLE_*` secrets exist; without them the job still produces an unsigned DMG.

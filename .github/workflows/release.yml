@@ -26,7 +26,7 @@ jobs:
       matrix:
         include:
           - name: macOS universal
-            platform: macos-14
+            platform: macos-15
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
             args: --target universal-apple-darwin --bundles app,dmg
           - name: Linux
@@ -87,7 +87,9 @@ jobs:
         run: |
           Invoke-WebRequest https://npcap.com/dist/npcap-sdk-1.15.zip -OutFile npcap-sdk.zip
           Expand-Archive npcap-sdk.zip -DestinationPath C:\npcap-sdk
-          "LIB=$env:LIB;C:\npcap-sdk\Lib\x64" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $lib = if ($env:LIB) { "$env:LIB;C:\npcap-sdk\Lib\x64" } else { "C:\npcap-sdk\Lib\x64" }
+          "LIB=$lib" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Get-ChildItem C:\npcap-sdk\Lib\x64
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
