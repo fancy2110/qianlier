@@ -36,10 +36,13 @@ if [ "$MODE" = "--write" ]; then
     exit 0
 fi
 
-if ! diff -u "$TARGET" "$TMP" >/dev/null 2>&1; then
+# Hardcode /usr/bin/diff: on some macOS machines a DevEco toolchain diff sits
+# earlier in PATH and silently exits 0 on differing files, which would make
+# this drift gate always pass. Do not simplify back to bare diff.
+if ! /usr/bin/diff -u "$TARGET" "$TMP" >/dev/null 2>&1; then
     printf "%b[FAIL]%b %s is out of sync with crates/proxy/src/fixtures.rs\n" \
         "${RED}" "${NC}" "$TARGET"
-    diff -u "$TARGET" "$TMP" | head -40 || true
+    /usr/bin/diff -u "$TARGET" "$TMP" | head -40 || true
     printf "\nRun ./scripts/verify_fixtures.sh --write to regenerate.\n"
     exit 1
 fi
