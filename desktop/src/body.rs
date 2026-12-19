@@ -42,6 +42,49 @@ pub fn hex(bytes: &[u8]) -> String {
     out
 }
 
+/// Display stored frames in connection order. Only materialize the visible page.
+pub fn ws_page(record: &proxy::TrafficRecord, number: usize) -> Page {
+    let frames = if record.ws_frames.is_empty() {
+        record.ws_frame.as_slice()
+    } else {
+        &record.ws_frames
+    };
+    let start = number.saturating_mul(PAGE);
+    let mut page = Page {
+        more: frames.len() > start.saturating_add(PAGE),
+        ..Default::default()
+    };
+    for frame in frames.iter().skip(start).take(PAGE) {
+        let direction = if frame.from_client {
+            "C → S"
+        } else {
+            "S → C"
+        };
+        let (payload, shown) = if frame.opcode == 1 {
+            let text = &frame.payload_preview;
+            let end = text.floor_char_boundary(4096);
+            (format!("{:?}", &text[..end]), end)
+        } else {
+            let n = frame.payload_bytes.len().min(256);
+            (hex(&frame.payload_bytes[..n]), n)
+        };
+        let suffix = if (shown as u64) < frame.payload_len {
+            " …"
+        } else {
+            ""
+        };
+        page.text.push_str(&format!(
+            "#{}  {direction}  {}  {} B{suffix}\n",
+            frame.sequence, frame.opcode_label, frame.payload_len
+        ));
+        if !payload.is_empty() {
+            page.text.push_str(payload.trim_end());
+            page.text.push('\n');
+        }
+    }
+    page
+}
+
 fn visit(value: &Value, path: &str, query: &str, skip: &mut usize, page: &mut Page, depth: usize) {
     if depth > 64 {
         page.error = Some("JSON depth > 64".into());
@@ -207,6 +250,22 @@ mod tests {
         assert!(format_body(&b, 3, "", "", 0).is_err());
         assert!(format_body(&b, 1, "", "", 0).is_ok());
     }
+    #[test]
+    fn legacy_single_ws_preview_respects_utf8_boundaries() {
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        let mut frame = proxy::websocket::WsFrame::empty(false);
+        frame.opcode = 1;
+        frame.opcode_label = "Text".into();
+        frame.payload_preview = "文".repeat(2000);
+        frame.payload_len = frame.payload_preview.len() as u64;
+        record.ws_frame = Some(frame);
+        record.ws_frames.clear();
+        let page = ws_page(&record, 0);
+        assert!(!page.more);
+        assert!(page.text.contains("S → C  Text  6000 B …"));
+        assert_eq!(page.text.matches('文').count(), 1365);
+    }
+
     #[test]
     fn shell_quotes() {
         assert_eq!(quote("it's"), "'it'\\''s'");

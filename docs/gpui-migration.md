@@ -136,3 +136,15 @@ Use [release checks](release.md) for an unsigned validation bundle. This
 build does not include a signed Network Extension. Extension entitlements,
 installation, user approval, distribution signing and notarization require
 separate validation. Legacy shell replacement scripts do not package GPUI.
+
+## WebSocket records
+
+The WS tab reads the ordered frame stream on a selected record, with a fallback
+to the older single-frame field. Pages hold 100 frames. Text previews stop at
+a UTF-8 boundary within 4096 bytes and binary previews show the first 256 bytes
+as hex. An ellipsis marks omitted data. C denotes the client and S the server.
+
+This view requires recorded frames. A loopback WebSocket exchange over CONNECT
+on both the legacy and native proxy paths yielded a tunnel summary with zero
+frames. The production relay does not feed the frame tracker. The Kit test
+injects tracker output and verifies display and navigation only.

@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Show stored WebSocket frames in bounded pages with direction, opcode, byte count, UTF-8 and hex previews. Live relay frame collection remains unavailable.
+
 - Run the native verification ladder from pre-push, selecting the frozen frontend snapshot or live ts-rs generation from locked workspace metadata. Document unsigned bundle and Network Extension limits.
 
 - Default fixture gateways to loopback and check that late disconnects preserve newer sessions. Production gateway activation is unchanged.

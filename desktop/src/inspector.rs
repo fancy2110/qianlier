@@ -426,13 +426,7 @@ impl Workspace {
                                 .map(pretty)
                                 .unwrap_or_else(|| req.query.clone().unwrap_or_else(|| "—".into()))
                         }
-                        5 => {
-                            view.text = if r.ws_frames.is_empty() {
-                                pretty(&r.ws_frame)
-                            } else {
-                                pretty(&r.ws_frames)
-                            }
-                        }
+                        5 => view = body::ws_page(r, page),
                         8 => {
                             view.text = format!(
                                 "TLS  ·  {}\n{}",
@@ -1048,38 +1042,45 @@ impl Workspace {
                             )),
                         ),
                 );
-                if self.ins.mode == 3 {
-                    pane = pane.child(
-                        h_flex()
-                            .child(
-                                button("up", "↑")
-                                    .disabled(self.ins.path.is_empty())
-                                    .on_click(cx.listener(|s, _, w, cx| {
-                                        if let Some(ix) = s.ins.path.rfind('/') {
-                                            s.ins.path.truncate(ix)
-                                        }
-                                        s.ins.page = 0;
-                                        s.format(w, cx)
-                                    })),
-                            )
-                            .child(button("prev", "‹").disabled(self.ins.page == 0).on_click(
-                                cx.listener(|s, _, w, cx| {
-                                    s.ins.page = s.ins.page.saturating_sub(1);
-                                    s.format(w, cx)
-                                }),
-                            ))
-                            .child((self.ins.page + 1).to_string())
-                            .child(
-                                button("next", "›")
-                                    .disabled(!self.ins.formatted.more)
-                                    .on_click(cx.listener(|s, _, w, cx| {
-                                        s.ins.page += 1;
-                                        s.format(w, cx)
-                                    })),
-                            )
-                            .child(div().flex_1().truncate().child(self.ins.path.clone())),
+            }
+            let tree = matches!(self.ins.tab, 1 | 2) && self.ins.mode == 3;
+            if tree || self.ins.tab == 5 {
+                let mut nav = h_flex();
+                if tree {
+                    nav = nav.child(
+                        button("up", "↑")
+                            .disabled(self.ins.path.is_empty())
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                if let Some(ix) = s.ins.path.rfind('/') {
+                                    s.ins.path.truncate(ix)
+                                }
+                                s.ins.page = 0;
+                                s.format(w, cx)
+                            })),
                     );
                 }
+                nav =
+                    nav.child(button("prev", "‹").disabled(self.ins.page == 0).on_click(
+                        cx.listener(|s, _, w, cx| {
+                            s.ins.page = s.ins.page.saturating_sub(1);
+                            s.format(w, cx)
+                        }),
+                    ))
+                    .child((self.ins.page + 1).to_string())
+                    .child(
+                        button("next", "›")
+                            .disabled(!self.ins.formatted.more)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.ins.page += 1;
+                                s.format(w, cx)
+                            })),
+                    );
+                if tree {
+                    nav = nav.child(div().flex_1().truncate().child(self.ins.path.clone()));
+                } else if r.ws_frames.is_empty() && r.ws_frame.is_none() {
+                    nav = nav.child(self.t("No stored frames", "没有已记录的帧"));
+                }
+                pane = pane.child(nav);
             }
         }
         if let Some(e) = &self.ins.formatted.error {
@@ -1583,6 +1584,57 @@ mod interactions {
             })
             .unwrap();
         }
+    }
+
+    #[gpui_kit::test]
+    fn stored_ws_frames_survive_refresh_and_page_in_both_directions(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let mut tracker = proxy::tunnel::WsConnectionTracker::new(
+            "ws.example.test".into(),
+            ([127, 0, 0, 1], 1234).into(),
+            ([127, 0, 0, 1], 5678).into(),
+            None,
+        );
+        tracker.observe(b"\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58", true);
+        tracker.observe(b"\x82\x02\x01\x02", false);
+        for _ in 2..101 {
+            tracker.observe(b"\x89\x00", false);
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tracker.finish(&tx);
+        let record = rx.try_recv().unwrap();
+        assert_eq!(record.ws_frames[0].payload_bytes, b"Hello");
+        let id = record.id.clone();
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        app.click(cx, id);
+        app.wait(cx, |s| s.ins.record.is_some());
+        app.click(cx, "WS");
+        let first = |s: &Workspace| s.ins.tab == 5 && s.ins.page == 0 && s.ins.formatted.more;
+        app.wait(cx, first);
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            let lines = &s.ins.lines;
+            assert_eq!(lines[0].as_ref(), "#0  C → S  Text  5 B");
+            assert_eq!(lines[1].as_ref(), "\"Hello\"");
+            assert_eq!(lines[2].as_ref(), "#1  S → C  Binary  2 B");
+            assert!(lines[3].contains("01 02"));
+            assert_eq!(lines.last().unwrap().as_ref(), "#99  S → C  Ping  0 B");
+        });
+        app.click(cx, "next");
+        app.wait(cx, |s| s.ins.page == 1 && s.ins.lines.len() == 1);
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert_eq!(s.ins.lines[0].as_ref(), "#100  S → C  Ping  0 B");
+            assert!(!s.ins.formatted.more);
+        });
+        app.click(cx, "prev");
+        app.wait(cx, first);
     }
 
     #[gpui_kit::test]
