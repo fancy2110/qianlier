@@ -65,20 +65,9 @@ pub async fn start_capture(
     // the Capture agent before configuring the selected device so a stale
     // persisted Proxy mode cannot make capture launch the wrong agent.
     let mut service = state.service.lock().await;
-    service
-        .set_mode(crate::model::traffic::NetworkMode::Capture)
-        .map_err(|e| {
-            warn!(target: "qianlier_ipc", command = "start_capture", error = %e, "ipc.command.failed");
-            e.to_string()
-        })?;
-    let settings = {
-        let mut locked = state.settings.lock().await;
-        if locked.network_mode != crate::settings::NetworkMode::Capture {
-            locked.network_mode = crate::settings::NetworkMode::Capture;
-            locked.save_to_file();
-        }
-        locked.clone()
-    };
+    let settings =
+        super::settings::bind_mode(state, &mut service, crate::settings::NetworkMode::Capture)
+            .await?;
     service.configure_capture(options).map_err(|e| {
         warn!(target: "qianlier_ipc", command = "start_capture", error = %e, "ipc.command.failed");
         e.to_string()

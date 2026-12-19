@@ -4,7 +4,7 @@ use crate::state::AppState;
 
 /// Normalize a host for the persistent allow-list: trim, drop a port,
 /// lowercase. Kept in sync with `proxy::mitm_policy`.
-fn normalize_host(raw: &str) -> String {
+pub fn normalize_host(raw: &str) -> String {
     let value = raw.trim();
     let value = value
         .strip_prefix('[')
@@ -27,8 +27,10 @@ pub async fn set_ssl_proxying_for_host(
     }
 
     // Persist to the allow-list first so a restart keeps the same state.
+    let mut service = state.service.lock().await;
     {
-        let mut settings = state.settings.lock().await;
+        let mut current = state.settings.lock().await;
+        let mut settings = current.clone();
         if enabled {
             if !settings
                 .ssl_proxying_hosts
@@ -42,32 +44,21 @@ pub async fn set_ssl_proxying_for_host(
                 .ssl_proxying_hosts
                 .retain(|entry| entry != &normalized);
         }
-        settings.save_to_file();
+        super::settings::commit_dedicated(
+            &mut current,
+            settings,
+            crate::settings::DaoSettings::try_save,
+        )?;
     }
 
     // Hot-update the running proxy (if any). When the proxy is stopped, the
     // persisted allow-list takes effect on its next start.
-    let mut service = state.service.lock().await;
-    let result = service.set_host_decryption(&normalized, enabled);
-    match result {
-        Ok(decrypting) => {
-            info!(
-                target: "qianlier_service",
-                host = %normalized,
-                enabled,
-                decrypting,
-                "ssl_proxying.host_updated"
-            );
-            Ok(decrypting)
-        }
-        Err(error) => {
-            // Persistence already succeeded; report the runtime state without
-            // surfacing a hard error when no proxy is running.
-            if !enabled {
-                Ok(false)
-            } else {
-                Err(error.to_string())
-            }
-        }
+    if !service.is_active {
+        return Ok(false);
     }
+    let decrypting = service
+        .set_host_decryption(&normalized, enabled)
+        .map_err(|error| format!("SSL host saved, but live update failed: {error}"))?;
+    info!(target: "qianlier_service",host = %normalized,enabled,decrypting,"ssl_proxying.host_updated");
+    Ok(decrypting)
 }

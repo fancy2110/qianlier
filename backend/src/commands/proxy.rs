@@ -187,25 +187,9 @@ pub async fn start_proxy(state: &AppState) -> Result<(), String> {
     // this command to Proxy regardless of any stale persisted mode so starting
     // the proxy never accidentally launches the Capture agent.
     let mut service = state.service.lock().await;
-    service
-        .set_mode(crate::model::traffic::NetworkMode::Proxy)
-        .map_err(|e| {
-            warn!(
-                target: "qianlier_ipc",
-                command = "start_proxy",
-                error = %e,
-                "ipc.command.failed"
-            );
-            e.to_string()
-        })?;
-    let settings = {
-        let mut locked = state.settings.lock().await;
-        if locked.network_mode != crate::settings::NetworkMode::Proxy {
-            locked.network_mode = crate::settings::NetworkMode::Proxy;
-            locked.save_to_file();
-        }
-        locked.clone()
-    };
+    let settings =
+        super::settings::bind_mode(state, &mut service, crate::settings::NetworkMode::Proxy)
+            .await?;
     service.connect(&settings).await.map_err(|e| {
         warn!(
             target: "qianlier_ipc",

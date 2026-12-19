@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Mode and per-host SSL edits now surface save failures before changing shared settings or the running service.
+
 - Give captured packets stable, distinct detail IDs even when timestamps match or the traffic store is cleared.
 
 - Add a mountable inspector with virtual sessions, body views, JSON navigation, HAR, replay, notes, tags and breakpoint decisions.
