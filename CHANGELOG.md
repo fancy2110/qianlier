@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Restore the desktop title bar, icon navigation, service indicators and compact light and dark workbench themes.
+
 - Inspect bounded JSON, raster images and GraphQL data. Navigate matches across pages, discard stale results and release capture snapshots before filtering.
 
 - Simplify fixed-width Capture byte buttons while retaining Hex and ASCII selection, copy actions and accessible labels.

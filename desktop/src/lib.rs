@@ -11,16 +11,17 @@ use gpui_kit::{
 
 mod host;
 mod preferences;
+mod ui;
 use gpui_kit::component::scroll::ScrollableElement;
 mod routes;
 pub use host::{DesktopCommand, Locale, Route, WorkspaceEvent};
 const ROUTES: [(Route, &str, &str); 7] = [
-    (Route::Proxy, "Proxy", "代理"),
-    (Route::Capture, "Capture", "抓包"),
+    (Route::Proxy, "Proxy", "Proxy 代理"),
+    (Route::Capture, "Capture", "Capture 抓包"),
     (Route::Breakpoints, "Breakpoints", "断点"),
-    (Route::Rewrite, "Rewrite", "重写"),
+    (Route::Rewrite, "Rewrite", "重写规则"),
     (Route::Scripts, "Scripts", "脚本"),
-    (Route::Devices, "Devices", "设备"),
+    (Route::Devices, "Devices", "设备隧道"),
     (Route::Settings, "Settings", "设置"),
 ];
 
@@ -33,6 +34,7 @@ pub fn mount(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<Workspace> {
+    ui::install(cx);
     cx.new(|cx| Workspace::new(backend, runtime, settings, window, cx))
 }
 pub struct Workspace {
@@ -145,68 +147,8 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = window.viewport_size().width < window.rem_size() * 52.;
-        let mut nav = if compact {
-            h_flex().flex_wrap().px_1()
-        } else {
-            v_flex().w_32().p_2()
-        }
-        .bg(cx.theme().sidebar)
-        .flex_shrink_0()
-        .gap_1();
-        for (ix, en, zh) in ROUTES {
-            nav = nav.child(
-                Button::new(en)
-                    .ghost()
-                    .small()
-                    .when(compact, |b| b.xsmall())
-                    .selected(self.route == ix)
-                    .label(self.t(en, zh))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.navigate(ix, w, cx);
-                        cx.notify()
-                    })),
-            );
-        }
-        let bar = h_flex()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child("Qianlier")
-            .child(div().flex_1())
-            .child(
-                Button::new("locale")
-                    .small()
-                    .ghost()
-                    .label(self.t("中文", "English"))
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.chinese = !this.chinese;
-                        this.save_appearance(w, cx);
-                        this.sync_query_hint(w, cx);
-                        cx.emit(WorkspaceEvent::LocaleChanged(this.locale()));
-                        cx.notify()
-                    })),
-            )
-            .child(
-                Button::new("theme")
-                    .small()
-                    .ghost()
-                    .label(self.t("Theme", "主题"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        Theme::change(
-                            if cx.theme().is_dark() {
-                                ThemeMode::Light
-                            } else {
-                                ThemeMode::Dark
-                            },
-                            Some(window),
-                            cx,
-                        );
-                        this.save_appearance(window, cx);
-                    })),
-            );
+        let nav = self.rail(window, cx);
+        let bar = self.title(cx);
         // Keep navigation, decisions and status fixed. Wide route editors
         // own a scrollable viewport when their controls no longer fit.
         let decisions = self.decisions(cx);
@@ -232,49 +174,28 @@ impl Render for Workspace {
                 .overflow_scrollbar()
                 .into_any_element()
         };
-        let status = self.service_label();
-        let drops = format!("{} {}", self.t("Dropped", "丢弃记录"), self.dropped);
-        let footer = h_flex()
-            .id("service-status")
-            .role(Role::Status)
-            .aria_label(format!("{status} · {drops}"))
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .px_3()
-            .h_7()
-            .flex_shrink_0()
-            .gap_2()
-            .text_xs()
-            .child(div().flex_1().min_w_0().truncate().child(status))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .when(self.dropped > 0, |d| d.text_color(cx.theme().warning))
-                    .child(drops),
-            );
-        #[cfg(test)]
-        let footer = gpui_kit::test::TestSupportExt::test_support(footer);
+        let footer = self.footer(cx);
         v_flex()
             .size_full()
-            .text_sm()
+            .text_size(ui::unit(13.))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(bar)
-            .children(decisions)
             .child(
                 h_flex()
-                    .when(compact, |d| d.flex_col())
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
+                    .child(nav)
                     .child(
-                        div()
-                            .id("sidebar")
-                            .flex_shrink_0()
-                            .when(!compact, |d| d.overflow_y_scroll())
-                            .child(nav),
-                    )
-                    .child(div().flex_1().min_w_0().min_h_0().child(content)),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .children(decisions)
+                            .child(div().flex_1().min_h_0().min_w_0().child(content)),
+                    ),
             )
             .child(footer)
     }

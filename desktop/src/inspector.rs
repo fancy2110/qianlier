@@ -763,23 +763,8 @@ impl Workspace {
     pub(super) fn workbench(&self, w: &Window, cx: &mut Cx) -> AnyElement {
         let cap = self.route == Route::Capture;
         let compact = w.viewport_size().width < w.rem_size() * 52.;
-        let bar = h_flex()
-            .flex_shrink_0()
-            .px_2()
-            .py_1()
-            .gap_1()
-            .child(
-                button(
-                    "run",
-                    if self.status == "Running" {
-                        self.t("Stop", "停止")
-                    } else {
-                        self.t("Start", "启动")
-                    },
-                )
-                .disabled(!self.can_toggle(cx))
-                .on_click(cx.listener(|s, _, w, cx| s.toggle(w, cx))),
-            )
+        let bar = ui::toolbar(cx)
+            .child(self.run_button(cx))
             .child(
                 div()
                     .flex_1()

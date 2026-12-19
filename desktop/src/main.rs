@@ -44,7 +44,8 @@ fn main() -> std::io::Result<()> {
     let on_quit = shutdown.clone();
     let settings = runtime.block_on(async { core.state.settings.lock().await.clone() });
     let handle = runtime.handle().clone();
-    gpui_kit::application().run(move |cx| {
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    app.run(move |cx| {
         gpui_kit::init(cx);
         // Standalone bindings belong to this host. Embedders own window lifecycle.
         cx.bind_keys(inspector_bindings());
@@ -87,7 +88,7 @@ fn main() -> std::io::Result<()> {
                 cx,
             ))),
             window_min_size: Some(minimum_window_size()),
-            ..Default::default()
+            ..gpui_kit::component::TitleBar::window_options()
         };
         let options = system::window_options(options, cx);
         match gpui_kit::open_window(options, cx, |window, cx| {
