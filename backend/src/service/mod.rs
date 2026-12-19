@@ -126,6 +126,10 @@ impl Service {
         self.dropped_traffic.clone()
     }
 
+    pub fn subscribe_status(&self) -> broadcast::Receiver<ServiceStatus> {
+        self.status_tx.subscribe()
+    }
+
     pub fn subscribe_breakpoints(&self) -> broadcast::Receiver<::proxy::breakpoint::BreakpointHit> {
         self.breakpoint_tx.subscribe()
     }

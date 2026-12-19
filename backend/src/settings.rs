@@ -433,22 +433,20 @@ impl DaoSettings {
         }
     }
 
-    pub fn save_to_file(&self) {
+    pub(crate) fn try_save(&self) -> anyhow::Result<()> {
         let path = Self::settings_path();
-        if let Some(parent) = path.parent() {
-            if let Err(err) = std::fs::create_dir_all(parent) {
-                warn!("Failed to create settings directory {:?}: {}", parent, err);
-            }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
         }
-        match serde_json::to_string_pretty(self) {
-            Ok(json) => {
-                if let Err(e) = std::fs::write(&path, json) {
-                    error!("Failed to write DaoSettings to {:?}: {}", path, e);
-                }
-            }
-            Err(e) => {
-                error!("Failed to serialize DaoSettings: {}", e);
-            }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    }
+
+    pub fn save_to_file(&self) {
+        if let Err(error) = self.try_save() {
+            error!("Failed to save DaoSettings: {error}");
         }
     }
 }

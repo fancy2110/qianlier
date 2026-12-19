@@ -14,48 +14,45 @@ pub async fn get_settings(state: &AppState) -> Result<DaoSettings, String> {
     Ok(s.clone())
 }
 
-pub async fn update_settings(
+/// Edit only the fields owned by this view on the latest locked snapshot.
+/// Network mode and the live MITM policy have dedicated commands.
+pub async fn patch_settings(
     state: &AppState,
-    new_settings: DaoSettings,
+    edit: impl FnOnce(&mut DaoSettings) -> Result<(), String>,
 ) -> Result<SettingsUpdateResult, String> {
-    crate::service::proxy::ProxyLaunchConfig::try_from(&new_settings).map_err(|e| e.to_string())?;
-    let full_persistence = new_settings.full_persistence;
-    let body_spill = new_settings.body_spill_enabled;
-    let saved_settings = new_settings.clone();
-    info!(
-        target: "qianlier_ipc",
-        command = "update_settings",
-        mode = %new_settings.network_mode,
-        full_persistence = new_settings.full_persistence,
-        storage_enabled = new_settings.storage_enabled,
-        ssl_proxying_enabled = new_settings.ssl_proxying_enabled,
-        capture_body = new_settings.capture_body,
-        "ipc.command.start"
-    );
-
-    {
-        let mut settings = state.settings.lock().await;
-        *settings = new_settings;
-        settings.save_to_file();
+    let mut current = state.settings.lock().await;
+    let next = validated_patch(&current, edit)?;
+    next.try_save().map_err(|e| e.to_string())?;
+    let persistence_changed = current.full_persistence != next.full_persistence;
+    let spill_changed = current.body_spill_enabled != next.body_spill_enabled;
+    *current = next.clone();
+    if persistence_changed || spill_changed {
+        let mut store = state.traffic_store.lock().await;
+        if persistence_changed {
+            store.set_full_persistence(next.full_persistence);
+        }
+        if spill_changed {
+            store.set_body_spill(next.body_spill_enabled);
+        }
     }
-
-    let mut traffic_store = state.traffic_store.lock().await;
-    traffic_store.set_full_persistence(full_persistence);
-    traffic_store.set_body_spill(body_spill);
-    drop(traffic_store);
-
-    let restart_required = state
-        .service
-        .lock()
-        .await
-        .proxy_restart_required(&saved_settings);
-    info!(
-        target: "qianlier_ipc",
-        command = "update_settings",
-        restart_required = restart_required,
-        "ipc.command.complete"
-    );
+    drop(current);
+    let restart_required = state.service.lock().await.proxy_restart_required(&next);
     Ok(SettingsUpdateResult { restart_required })
+}
+
+fn validated_patch(
+    current: &DaoSettings,
+    edit: impl FnOnce(&mut DaoSettings) -> Result<(), String>,
+) -> Result<DaoSettings, String> {
+    let mut next = current.clone();
+    edit(&mut next)?;
+    if current.network_mode != next.network_mode
+        || current.ssl_proxying_hosts != next.ssl_proxying_hosts
+    {
+        return Err("Use the dedicated network mode or SSL host command".into());
+    }
+    crate::service::proxy::ProxyLaunchConfig::try_from(&next).map_err(|e| e.to_string())?;
+    Ok(next)
 }
 
 pub async fn set_network_mode(state: &AppState, mode: NetworkMode) -> Result<(), String> {
@@ -80,4 +77,46 @@ pub async fn set_network_mode(state: &AppState, mode: NetworkMode) -> Result<(),
     settings.network_mode = mode;
     settings.save_to_file();
     Ok(())
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::*;
+    #[test]
+    fn merges_owned_fields_and_rejects_invalid_edits() {
+        let original = DaoSettings::default();
+        let one = validated_patch(&original, |s| {
+            s.http_port = Some(9876);
+            Ok(())
+        })
+        .unwrap();
+        let two = validated_patch(&one, |s| {
+            s.breakpoints_enabled = true;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(two.http_port, Some(9876));
+        assert!(two.breakpoints_enabled);
+        assert!(
+            validated_patch(&two, |s| {
+                s.https_port = s.http_port;
+                Ok(())
+            })
+            .is_err()
+        );
+        assert!(
+            validated_patch(&two, |s| {
+                s.ssl_proxying_hosts.push("example.test".into());
+                Ok(())
+            })
+            .is_err()
+        );
+        assert!(
+            validated_patch(&two, |s| {
+                s.network_mode = NetworkMode::Vpn;
+                Ok(())
+            })
+            .is_err()
+        );
+    }
 }

@@ -19,11 +19,27 @@ use tokio::sync::broadcast;
 pub struct Backend {
     pub state: AppState,
     pub gateway: Arc<TunnelService>,
+    notify: tokio::sync::watch::Sender<u64>,
     pub revision: tokio::sync::watch::Receiver<u64>,
 }
 impl Backend {
     pub fn open() -> Self {
         let settings = settings::DaoSettings::load_from_file();
+        Self::start(settings, true)
+    }
+    /// Isolated, memory-only fixture viewer. Does not recover system proxies,
+    /// load saved sessions or write fixtures to the user's disk cache.
+    #[cfg(feature = "test-support")]
+    pub fn for_ui_tests() -> Self {
+        Self::start(
+            settings::DaoSettings {
+                body_spill_enabled: false,
+                ..Default::default()
+            },
+            false,
+        )
+    }
+    fn start(settings: settings::DaoSettings, recover: bool) -> Self {
         let store = TrafficStore::new(settings.full_persistence, settings.body_spill_enabled);
         let (tx, mut rx) = broadcast::channel(1024);
         let (status, _) = broadcast::channel(64);
@@ -42,24 +58,27 @@ impl Backend {
         ));
         service.set_tunnel_service(gateway.clone());
         let state = AppState::new(store, service, settings, tx, SystemProxyManager::new());
-        let manager = state.system_proxy.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Err(error) = manager
-                .lock()
-                .map_err(|e| e.to_string())
-                .and_then(|mut m| m.recover_after_unclean_exit().map_err(|e| e.to_string()))
-            {
-                tracing::error!("Proxy recovery failed: {error}");
-            }
-        });
+        if recover {
+            let manager = state.system_proxy.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(error) = manager
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut m| m.recover_after_unclean_exit().map_err(|e| e.to_string()))
+                {
+                    tracing::error!("Proxy recovery failed: {error}");
+                }
+            });
+        }
         let store = state.traffic_store.clone();
         let (notify, revision) = tokio::sync::watch::channel(0u64);
+        let relay = notify.clone();
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
                     Ok(record) => {
                         store.lock().await.add_traffic_record(record);
-                        notify.send_modify(|n| *n = n.wrapping_add(1));
+                        relay.send_modify(|n| *n = n.wrapping_add(1));
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         dropped.record(n);
@@ -72,7 +91,14 @@ impl Backend {
             state,
             gateway,
             revision,
+            notify,
         }
+    }
+    /// Clear shared traffic and invalidate every attached inspector.
+    pub async fn clear_traffic(&self) -> Result<(), String> {
+        commands::traffic::clear_traffic(&self.state).await?;
+        self.notify.send_modify(|n| *n = n.wrapping_add(1));
+        Ok(())
     }
     pub async fn shutdown(&self) -> Result<(), String> {
         let restored = commands::system_proxy::disable_system_proxy(&self.state).await;
