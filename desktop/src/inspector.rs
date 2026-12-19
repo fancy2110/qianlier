@@ -1415,7 +1415,8 @@ mod tests {
     #[test]
     fn counts_before_cap_and_cold_origin_matches_hot() {
         let samples = proxy::mock::create_mock_traffic_records();
-        for sample in samples {
+        for mut sample in samples {
+            sample.metadata.replay_of = Some("thread-root".into());
             let record = TrafficRecord::Proxy(Box::new(sample));
             let hot = hot_summary(&record, false).unwrap();
             let cold = super::cold_summary(&super::TrafficListRecord::from_record(&record));
@@ -1424,6 +1425,8 @@ mod tests {
                 cold.origin(crate::Locale::En)
             );
             assert_eq!(hot.protocol_label(), cold.protocol_label());
+            assert_eq!(hot.replay_of.as_deref(), Some("thread-root"));
+            assert_eq!(cold.replay_of, hot.replay_of);
         }
         let mut row = records().remove(0);
         row.host = Some("many.test".into());
@@ -1515,7 +1518,7 @@ mod interactions {
         time::{Duration, Instant},
     };
 
-    include!("inspector/replay/interactions.rs");
+    mod replay_ui;
 
     struct Harness {
         owner: Arc<Backend>,
