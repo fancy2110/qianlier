@@ -8,10 +8,10 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  Qianlier.app (Tauri + Rust)                                │
+│  Qianlier.app (GPUI / Rust backend)                        │
 │    service/ne_capture.rs — SystemExtensionCapture (NetAgent)│
 │      · UnixListener 监听 /tmp/qianlier-packets.sock         │
-│      · 读帧 → capture_parser::parse_packet                  │
+│      · 读帧 → capture_parser::parse_ip_packet               │
 │      · TrafficRecord::Capture(metadata.capture_source=…)    │
 │    service/ne_activation.rs — 两步激活（见下）              │
 └──────────────────────┬──────────────────────────────────────┘
@@ -47,22 +47,39 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 ### 数据源选择
 
 系统级抓包是 Capture 模式下的“虚拟设备”。`list_devices` 返回的列表首位是
-`system-extension`（`system: true`），其余是真实 libpcap 网卡。前端默认选中
-`system-extension`；`start_capture` 识别该 name 后用
+`system-extension`（`system: true`），其余是真实 libpcap 网卡。GPUI 首次进入抓包页
+只读取接口和扩展状态，需要显式选择接口。刷新按名称保留选择，接口消失时取消选择。
+`start_capture` 识别该 name 后用
 `CaptureStartOptions::system_extension()` 路由到 `SystemExtensionCapture`，
 否则走 libpcap。两条路径共用 `service/capture_parser.rs`。
 
-## IPC
+### GPUI 抓包与查看
+
+- 普通接口可设置混杂模式和 libpcap 抓包过滤器（BPF，例如 `tcp port 443`）。
+  启动时去掉表达式两端空白，留空表示不设过滤器。无效表达式或权限不足时，
+  可修正后重新启动。系统扩展不支持这两项，切换到它后隐藏控件并省略这两个参数。
+- 显示过滤在 Inspector 中作用于已有摘要，不改变抓包范围。停止代理或抓包后才能重新配置。
+  扩展的 `active` 只表示系统过滤器启用，服务是否运行由后端状态决定。
+- 若系统没有提供过滤器管理器，后端保留扩展项，返回 `available: false` 和
+  `active: false`。界面禁用该项、清除失效的选择并提示检查应用签名与扩展。
+  普通接口仍可手动选择。仅有 `active: false` 或缺少 `available` 时仍允许尝试授权。
+- Inspector 用列表 ID 按需读取单包。详情使用每次选择的请求代次隔离展开状态与高亮。
+  选择字段可定位到 Hex 和 ASCII，选择字节可展开并定位对应字段。未解码的字节仍可选择。
+  偏移从收到的帧首字节开始，扩展帧以 IP 头起算。范围按实际收到的字节裁剪。
+  “复制 Hex”复制整包已收到的字节，按原顺序用空格分隔，不含偏移或 ASCII。
+
+## 后端命令
 
 | Command / Event | 方向 | 说明 |
 |---|---|---|
-| `list_devices` | app → backend | 首位为 `system-extension` 虚拟设备（带 `system` / `active` 字段）。仅宿主明确不支持时附带 `available: false`，缺省时允许用户尝试启用。 |
+| `list_devices` | app → backend | macOS 首位为 `system-extension` 虚拟设备（带 `system`、`active` 及可选的 `available`）。仅宿主明确不支持时返回 `available: false`。未激活、查询超时或字段缺省时仍允许尝试授权。 |
 | `activate_system_capture` | app → backend | 两步激活系统扩展；首次会弹系统授权，主线程执行 |
 | `get_system_capture_status` | app → backend | 先在主线程 `loadFromPreferences`，再返回 `NEFilterManager.isEnabled` |
 | `start_capture { device: "system-extension" }` | app → backend | 必要时执行两步激活，然后绑定 `/tmp` UDS 接收扩展帧 |
 
-前端仍可显式调用 `activate_system_capture` 预授权；`start_capture` 也会在
-加载偏好后 `NEFilterManager.isEnabled == false` 时自动执行两步激活，避免只在 UI 预取阶段激活。
+GPUI 仅在用户选择系统扩展并启动时调用 `start_capture`。加载偏好后若
+`NEFilterManager.isEnabled == false`，后端执行两步激活。授权被拒或超时时，
+查看页面错误提示，在系统设置中检查授权后重试。
 
 ## 激活流程（两步）
 
@@ -101,6 +118,9 @@ System Extension 激活必须分两步，缺一不可：
    `isEnabled`，不能直接读新进程里尚未加载的 `sharedManager.isEnabled`。
 
 ## 构建
+
+下列脚本与签名示例适用于旧 Tauri 宿主。GPUI 单独运行的裸二进制只能验证普通界面，
+系统抓包需另行验证已签名、嵌入扩展的 GPUI 应用包。
 
 ### 快速本机调试
 
@@ -188,7 +208,8 @@ ls -l /tmp/qianlier-packets.sock   # start_capture 后应存在
 | `src-tauri/Qianlier.entitlements` | 主 app 权限（系统扩展安装 / NE / App Group） |
 | `src-tauri/build-nepacket-extension.sh` | 编译 + 签名 .systemextension |
 | `src-tauri/build-macos.sh` | 完整 macOS 构建 |
-| `src-tauri/src/service/ne_capture.rs` | UDS 接收服务（/tmp 帧 → TrafficRecord::Capture） |
-| `src-tauri/src/service/ne_activation.rs` | 两步激活（OSSystemExtensionRequest + NEFilterManager） |
-| `src-tauri/src/service/capture_parser.rs` | libpcap / NE 共用包解析器 |
-| `src-tauri/src/commands/capture.rs` | 虚拟设备路由 + 激活/状态 IPC |
+| `backend/src/service/ne_capture.rs` | UDS 接收服务（/tmp 帧 → TrafficRecord::Capture） |
+| `backend/src/service/ne_activation.rs` | 两步激活（OSSystemExtensionRequest + NEFilterManager） |
+| `backend/src/service/capture_parser.rs` | libpcap / NE 共用包解析器 |
+| `backend/src/commands/capture.rs` | 虚拟设备路由、激活与状态查询 |
+| `desktop/src/routes/capture.rs`、`desktop/src/routes/capture/` | GPUI 接口选择、抓包参数与交互式包详情 |

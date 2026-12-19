@@ -1,0 +1,346 @@
+use super::{Device, Locale, SYSTEM_EXTENSION_DEVICE, details, packet};
+use crate::mount;
+use gpui_kit::{
+    AppContext, Context, Render, TestAppContext, Window, component::Root, prelude::IntoElement, px,
+    size, test::TestWindowExt,
+};
+use qianlier::{
+    Backend,
+    model::traffic::{PacketField, ProtocolLayer, RawTraffic, TrafficRecord, TrafficStore},
+    settings::DaoSettings,
+};
+use std::sync::Arc;
+
+fn device(name: &str) -> Device {
+    Device {
+        name: name.into(),
+        description: String::new(),
+        active: false,
+        available: None,
+    }
+}
+
+#[gpui_kit::test]
+fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let backend = runtime.block_on(async { Arc::new(Backend::for_ui_tests()) });
+    cx.update(gpui_kit::init);
+    let mut workspace = None;
+    let window = cx.open_window(size(px(880.), px(540.)), |w, cx| {
+        let view = mount(
+            backend.clone(),
+            runtime.handle().clone(),
+            DaoSettings::default(),
+            w,
+            cx,
+        );
+        // Hold enumeration in flight and supply its result locally. No pcap
+        // interface is opened and no macOS preference is queried.
+        view.update(cx, |s, _| s.pages.capture.loading = true);
+        workspace = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let view = workspace.unwrap();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("Capture", cx);
+        assert_eq!(w.find("capture-interface").disabled(), Some(true));
+        view.update(cx, |s, cx| {
+            s.pages.capture.loaded(
+                Ok(vec![device("test0"), device(SYSTEM_EXTENSION_DEVICE)]),
+                w,
+                cx,
+            );
+            cx.notify();
+        });
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("capture-bpf").visible());
+        w.click("capture-bpf", cx);
+        w.input("  tcp port 80  ", cx);
+        w.click("traffic-query", cx);
+        w.input("example", cx);
+        w.click("capture-promiscuous", cx);
+        w.within("capture-interface").click("input", cx);
+        assert_eq!(w.find("capture-interface").expanded(), Some(true));
+        w.press("down", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let state = view.read(cx);
+        assert_eq!(state.query.read(cx).value(), "example");
+        let controls = state.pages.capture.controls.as_ref().unwrap();
+        let request = controls.options(cx).unwrap();
+        assert_eq!(request.device, "test0");
+        assert_eq!(request.filter.as_deref(), Some("tcp port 80"));
+        assert_eq!(request.promiscuous, Some(false));
+        assert!(state.pages.capture.can_start(cx));
+        // A second window won the race to start a service.
+        backend.state.service.blocking_lock().is_active = true;
+        w.click("run", cx);
+        w.click("run", cx);
+        assert_eq!(w.find("capture-promiscuous").disabled(), Some(true));
+        w.click("capture-promiscuous", cx);
+    })
+    .unwrap();
+    for _ in 0..5 {
+        runtime.block_on(tokio::task::yield_now());
+        cx.run_until_parked();
+    }
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let page = &view.read(cx).pages.capture;
+        assert!(page.error.is_some() && !page.starting.get());
+        assert!(!page.controls.as_ref().unwrap().promiscuous);
+        w.within("capture-interface").click("input", cx);
+        assert_eq!(w.find("capture-interface").expanded(), Some(true));
+        w.press("down", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let page = &view.read(cx).pages.capture;
+        let options = page.controls.as_ref().unwrap().options(cx).unwrap();
+        assert_eq!(options.device, SYSTEM_EXTENSION_DEVICE);
+        assert_eq!((options.filter, options.promiscuous), (None, None));
+        assert!(w.try_find("capture-bpf").is_none());
+        assert!(w.try_find("capture-promiscuous").is_none());
+        assert_eq!(w.find("traffic-query").value(), Some("example"));
+        view.update(cx, |s, cx| {
+            assert!(s.pages.capture.can_start(cx));
+            // Exercise the actual preflight with the fake active service.
+            // Do not dispatch to any real capture device.
+            super::start(s, w, cx);
+            assert!(s.pages.capture.starting.get());
+        });
+    })
+    .unwrap();
+    for _ in 0..5 {
+        runtime.block_on(tokio::task::yield_now());
+        cx.run_until_parked();
+    }
+    cx.update_window(window.into(), |_, w, cx| {
+        view.update(cx, |s, cx| {
+            let page = &mut s.pages.capture;
+            assert!(page.error.is_some() && !page.starting.get());
+            let unavailable: Device = serde_json::from_value(serde_json::json!({
+                "name": SYSTEM_EXTENSION_DEVICE, "active": false, "available": false
+            }))
+            .unwrap();
+            page.loaded(Ok(vec![unavailable.clone(), device("test0")]), w, cx);
+            assert!(!page.can_start(cx));
+            assert!(page.controls.as_ref().unwrap().selected(cx).is_none());
+            super::start(s, w, cx);
+            assert!(!s.pages.capture.starting.get());
+            s.pages.capture.loaded(Ok(vec![unavailable]), w, cx);
+            s.status = "Running".into();
+            cx.notify();
+        });
+        w.render_frame(cx);
+        assert_eq!(w.find("capture-interface").disabled(), Some(true));
+        assert!(w.find("capture-extension-unavailable").visible());
+        assert!(w.find("capture-no-interfaces").visible());
+        w.click("run", cx);
+    })
+    .unwrap();
+    for _ in 0..5 {
+        runtime.block_on(tokio::task::yield_now());
+        cx.run_until_parked();
+    }
+    assert!(!backend.state.service.blocking_lock().is_active);
+}
+
+fn sample(bytes: &[u8]) -> RawTraffic {
+    RawTraffic {
+        timestamp: 42,
+        source: "local".into(),
+        destination: "example.test".into(),
+        protocol: "UDP".into(),
+        size: 16,
+        captured_length: bytes.len() as u64,
+        metadata: [("capture_source".into(), "network_extension".into())].into(),
+        raw_bytes: bytes.to_vec(),
+        truncated: true,
+        layers: vec![
+            ProtocolLayer {
+                name: "IP".into(),
+                summary: "v4".into(),
+                offset: 0,
+                length: 6,
+                fields: vec![PacketField {
+                    name: "Version".into(),
+                    value: "4".into(),
+                    offset: 0,
+                    length: 1,
+                }],
+            },
+            ProtocolLayer {
+                name: "UDP".into(),
+                summary: "Datagram".into(),
+                offset: 6,
+                length: 8,
+                fields: vec![
+                    PacketField {
+                        name: "Port".into(),
+                        value: "80".into(),
+                        offset: 7,
+                        length: 2,
+                    },
+                    PacketField {
+                        name: "Tail".into(),
+                        value: "…".into(),
+                        offset: 9,
+                        length: usize::MAX,
+                    },
+                    PacketField {
+                        name: "Missing".into(),
+                        value: "…".into(),
+                        offset: usize::MAX,
+                        length: 2,
+                    },
+                ],
+            },
+        ],
+    }
+}
+
+// Supply accepted Inspector results to the production renderer. The shared
+// Inspector tests independently exercise stale response rejection and reset.
+struct DetailHost {
+    record: Arc<TrafficRecord>,
+    request: u64,
+}
+impl Render for DetailHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        details(self.record.clone(), self.request, Locale::En)
+    }
+}
+
+#[gpui_kit::test]
+fn same_ms_aba_tree_hex_ascii_truncation_and_clipboard(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = TrafficStore::new_in(dir.path(), false, false);
+    for bytes in [b"0123456789", b"ABCDEFGHIJ"] {
+        store.add_traffic_record(TrafficRecord::Capture(sample(bytes)));
+    }
+    let rows = store.list_records();
+    let (a, b) = (&rows[1].id, &rows[0].id);
+    assert_ne!(a, b);
+    let get = |id: &str| Arc::new(store.get_by_id(id).unwrap());
+    let mut host = None;
+    cx.update(gpui_kit::init);
+    let window = cx.open_window(size(px(384.), px(510.)), |w, cx| {
+        let view = cx.new(|_| DetailHost {
+            record: get(a),
+            request: 1,
+        });
+        host = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let view = host.unwrap();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("field-1-0", cx);
+        for ix in 0..10usize {
+            for side in ["hex", "ascii"] {
+                let cell = w.find((side, ix));
+                assert!(cell.visible());
+                assert_eq!(cell.checked() == Some(true), (7..9).contains(&ix));
+            }
+        }
+        assert!(w.try_find(("hex", 10usize)).is_none());
+        w.click("layer-1", cx);
+        assert!(w.try_find("field-1-0").is_none());
+        w.click(("ascii", 8usize), cx);
+        assert_eq!(w.find("field-1-0").checked(), Some(true));
+        assert_eq!(w.find(("hex", 7usize)).checked(), Some(true));
+        w.click(("hex", 9usize), cx);
+        assert_eq!(w.find("field-1-1").checked(), Some(true));
+        assert_eq!(w.find(("ascii", 9usize)).checked(), Some(true));
+        w.click("field-1-2", cx);
+        assert_ne!(w.find(("ascii", 9usize)).checked(), Some(true));
+        w.click("field-0-0", cx);
+        w.click("copy-hex", cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "30 31 32 33 34 35 36 37 38 39"
+        );
+        w.render_frame(cx);
+        assert_eq!(w.find(("hex", 0usize)).checked(), Some(true));
+    })
+    .unwrap();
+    for (request, id, byte) in [(2, b, "41"), (3, a, "30")] {
+        cx.update_window(window.into(), |_, w, cx| {
+            view.update(cx, |v, cx| {
+                v.request = request;
+                v.record = get(id);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            let first = w.find(("hex", 0usize));
+            assert_ne!(first.checked(), Some(true));
+            assert!(first.label().unwrap().ends_with(byte));
+            w.click(("hex", 0usize), cx);
+        })
+        .unwrap();
+    }
+    cx.update_window(window.into(), |_, w, cx| {
+        let mut raw = sample(&[0xff; 16384]);
+        raw.size = 65535;
+        raw.layers[1].fields[0].offset = 16382;
+        view.update(cx, |v, cx| {
+            v.request = 4;
+            v.record = Arc::new(TrafficRecord::Capture(raw));
+            cx.notify();
+        });
+        w.render_frame(cx);
+        assert!(w.try_find(("hex", 16383usize)).is_none());
+        w.click("field-1-0", cx);
+        assert_eq!(w.find(("hex", 16383usize)).checked(), Some(true));
+        assert!(w.find(("ascii", 16382usize)).visible());
+        assert!(w.try_find(("hex", 0usize)).is_none());
+    })
+    .unwrap();
+    for (request, bytes) in [(5, vec![0xff; 65535]), (6, vec![])] {
+        cx.update_window(window.into(), |_, w, cx| {
+            let mut raw = sample(&bytes);
+            raw.layers.clear();
+            raw.protocol = "Unknown".into();
+            view.update(cx, |v, cx| {
+                v.request = request;
+                v.record = Arc::new(TrafficRecord::Capture(raw));
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("layer-0").is_none());
+            assert!(w.try_find(("hex", 65534usize)).is_none());
+            if bytes.is_empty() {
+                assert!(w.try_find("copy-hex").is_none());
+                assert!(w.try_find(("hex", 0usize)).is_none());
+            } else {
+                w.click(("ascii", 1usize), cx);
+                assert_eq!(w.find(("hex", 1usize)).checked(), Some(true));
+                assert_ne!(w.find(("hex", 0usize)).checked(), Some(true));
+            }
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn summary_includes_origin_and_lengths_without_expanding_payload() {
+    let summary = packet(&sample(&[0, 1, 2, 3, 4]));
+    assert!(summary.contains("5 / 16 B"));
+    assert!(summary.contains("system-extension"));
+    assert!(!summary.contains("00 01 02"));
+}
