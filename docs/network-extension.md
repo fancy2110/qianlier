@@ -56,7 +56,7 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 
 | Command / Event | 方向 | 说明 |
 |---|---|---|
-| `list_devices` | app → backend | 首位为 `system-extension` 虚拟设备（带 `system` / `active` 字段） |
+| `list_devices` | app → backend | 首位为 `system-extension` 虚拟设备（带 `system` / `active` 字段）。仅宿主明确不支持时附带 `available: false`，缺省时允许用户尝试启用。 |
 | `activate_system_capture` | app → backend | 两步激活系统扩展；首次会弹系统授权，主线程执行 |
 | `get_system_capture_status` | app → backend | 先在主线程 `loadFromPreferences`，再返回 `NEFilterManager.isEnabled` |
 | `start_capture { device: "system-extension" }` | app → backend | 必要时执行两步激活，然后绑定 `/tmp` UDS 接收扩展帧 |

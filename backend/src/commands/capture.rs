@@ -88,9 +88,24 @@ pub async fn stop_capture(state: &AppState) -> Result<(), String> {
 
 pub async fn list_devices(_state: &AppState) -> Result<Vec<serde_json::Value>, String> {
     debug!(target: "qianlier_ipc", command = "list_devices", "ipc.command.start");
+    let devices = interfaces(pcap::Device::list());
+    debug!(
+        target: "qianlier_ipc",
+        command = "list_devices",
+        count = devices.len(),
+        "ipc.command.complete"
+    );
+    device_rows(
+        devices,
+        #[cfg(target_os = "macos")]
+        crate::service::ne_activation::status().await,
+    )
+}
+
+fn interfaces(enumeration: Result<Vec<pcap::Device>, pcap::Error>) -> Vec<pcap::Device> {
     // libpcap enumeration can fail on locked-down machines; on macOS the system
     // extension device must still be offered, so degrade instead of erroring.
-    let devices = match pcap::Device::list() {
+    match enumeration {
         Ok(devices) => devices,
         Err(error) => {
             warn!(
@@ -101,27 +116,31 @@ pub async fn list_devices(_state: &AppState) -> Result<Vec<serde_json::Value>, S
             );
             Vec::new()
         }
-    };
-    debug!(
-        target: "qianlier_ipc",
-        command = "list_devices",
-        count = devices.len(),
-        "ipc.command.complete"
-    );
+    }
+}
+
+fn device_rows(
+    devices: Vec<pcap::Device>,
+    #[cfg(target_os = "macos")] status: crate::service::ne_activation::FilterStatus,
+) -> Result<Vec<serde_json::Value>, String> {
     let mut result: Vec<serde_json::Value> = Vec::with_capacity(devices.len() + 1);
 
     // The Network Extension pseudo-device is always offered first on macOS. It
     // captures system-wide without opening /dev/bpf (no root requirement).
     #[cfg(target_os = "macos")]
     {
-        let system_capture_active = crate::service::ne_activation::is_enabled().await;
-        result.push(serde_json::json!({
+        use crate::service::ne_activation::FilterStatus;
+        let mut system = serde_json::json!({
             "name": SYSTEM_EXTENSION_DEVICE,
             "description": SYSTEM_EXTENSION_LABEL,
             "addresses": Vec::<String>::new(),
             "system": true,
-            "active": system_capture_active,
-        }));
+            "active": status==FilterStatus::Enabled,
+        });
+        if status == FilterStatus::Unavailable {
+            system["available"] = false.into();
+        }
+        result.push(system);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -178,5 +197,37 @@ pub async fn get_system_capture_status() -> Result<bool, String> {
     #[cfg(not(target_os = "macos"))]
     {
         Ok(false)
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::service::ne_activation::FilterStatus;
+    #[test]
+    fn capture_devices_preserve_interfaces_and_distinguish_unavailable_from_disabled() {
+        for status in [
+            FilterStatus::Unavailable,
+            FilterStatus::Disabled,
+            FilterStatus::Enabled,
+            FilterStatus::Unknown,
+        ] {
+            let failed = interfaces(Err(pcap::Error::PcapError("permission denied".into())));
+            let system_only = device_rows(failed, status).unwrap();
+            assert_eq!(system_only.len(), 1);
+            let eth = pcap::Device::from("en0");
+            let rows = device_rows(vec![eth], status).unwrap();
+            assert_eq!(rows[0], system_only[0]);
+            assert_eq!(rows[0]["name"], SYSTEM_EXTENSION_DEVICE);
+            assert_eq!(rows[0]["active"], status == FilterStatus::Enabled);
+            assert_eq!(
+                rows[0]
+                    .get("available")
+                    .and_then(serde_json::Value::as_bool),
+                (status == FilterStatus::Unavailable).then_some(false)
+            );
+            assert_eq!(rows[1]["name"], "en0");
+            assert_eq!(rows[1]["system"], false);
+        }
     }
 }

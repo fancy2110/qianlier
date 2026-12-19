@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Opening Capture in an unsupported macOS host keeps ordinary interfaces available and marks the system extension unavailable. Activation fails before requesting approval if the filter manager is absent.
+
 - Breakpoint controls verify the rendered hit and proxy relay lifetime. Expired and duplicate hits are ignored and overflow aborts the new request.
 
 - The inspector retains only packet summaries, displays UTC and original bytes, and disables start or stop during transitions. The standalone window supports close and quit keys. Single-record HAR export includes spilled sessions and saved annotations refresh immediately.
