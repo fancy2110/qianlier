@@ -310,12 +310,27 @@ fn project(
         true
     });
     let matched = records.len();
+    // Both summary tiers arrive newest first. A stable partition preserves
+    // that order without opening cold details, including beyond the row cap.
+    let pinned = !capture && !filters.favorites.is_empty();
+    if pinned && !filters.favorites_only {
+        records.sort_by_key(|r| !filters.favorites.contains(&r.id));
+    }
     records.truncate(DISPLAY_LIMIT);
     if records.capacity() > DISPLAY_LIMIT {
         records.shrink_to_fit();
     }
     if tree && !capture {
-        records.sort_by(|a, b| a.host.cmp(&b.host));
+        if pinned {
+            // Group in first-seen order so hosts with favorites stay on top.
+            let mut rank = std::collections::HashMap::new();
+            for (ix, row) in records.iter().enumerate() {
+                rank.entry(row.host.clone()).or_insert(ix);
+            }
+            records.sort_by_key(|row| rank[&row.host]);
+        } else {
+            records.sort_by(|a, b| a.host.cmp(&b.host));
+        }
         let mut grouped = Vec::with_capacity(records.len());
         let mut records = records.into_iter().peekable();
         while let Some(first) = records.peek() {
@@ -413,6 +428,45 @@ impl Inspector {
 }
 
 impl Workspace {
+    pub(super) fn restore_favorites(&mut self, ids: HashSet<String>, w: &Window, cx: &Cx) {
+        if !ids.is_empty() {
+            self.ins.filters.favorites = Arc::new(ids);
+            self.refresh(w, cx);
+        }
+    }
+
+    fn toggle_favorite(&mut self, id: &str, w: &mut Window, cx: &mut Cx) {
+        let ids = Arc::make_mut(&mut self.ins.filters.favorites);
+        if !ids.remove(id) {
+            ids.insert(id.to_owned());
+        }
+        self.save_favorites(&self.ins.filters.favorites, w, cx);
+        self.refresh(w, cx);
+        cx.notify();
+    }
+
+    fn favorite_button(&self, id: impl Into<ElementId>, key: String, cx: &Cx) -> Button {
+        let marked = self.ins.filters.favorites.contains(&key);
+        ui::icon_button(
+            id,
+            ui::Glyph::Star,
+            if marked {
+                self.t("Unfavorite", "取消收藏")
+            } else {
+                self.t("Favorite", "收藏")
+            },
+        )
+        .toggled(marked)
+        .when(marked, |b| {
+            b.text_color(cx.theme().warning)
+                .bg(cx.theme().warning.opacity(0.14))
+        })
+        .on_click(cx.listener(move |s, _, w, cx| {
+            cx.stop_propagation();
+            s.toggle_favorite(&key, w, cx);
+        }))
+    }
+
     pub(super) fn proxy_totals(&self) -> (usize, u64, bool) {
         (self.ins.matched, self.ins.download, self.ins.tunnel)
     }
@@ -519,11 +573,22 @@ impl Workspace {
                     threads,
                 ))
             },
-            move |s, (rows, expired, threads), _, _| {
+            move |s, (rows, expired, threads), w, cx| {
                 if revision == s.ins.revision {
                     s.ins.threads = threads;
                 }
-                s.ins.apply_rows(revision, rows, expired)
+                s.ins.apply_rows(revision, rows, expired);
+                if revision == s.ins.revision
+                    && !capture
+                    && s.ins.filters.favorites_only
+                    && !s.ins.rows.iter().any(|r| r.id == s.ins.selected)
+                {
+                    if let Some(first) = s.ins.rows.iter().find(|r| r.record_type != "Group") {
+                        s.select_detail(first.id.clone(), w, cx);
+                    } else if s.ins.matched == 0 && !s.ins.selected.is_empty() {
+                        s.ins.begin_detail(String::new());
+                    }
+                }
             },
         );
     }
@@ -873,60 +938,78 @@ impl Workspace {
                         .text_color(cx.theme().muted_foreground)
                         .when(wide, |b| b.w_auto().px_2().text_xs().label(label))
                         .when(!wide, |b| b.w_7())
+                        .when(compact, |b| b.size_6())
                 };
             let uri = r.request.uri.clone();
-            let mut tools =
-                h_flex()
-                    .gap_1()
-                    .flex_shrink_0()
-                    .child(
-                        action(
-                            "copy-url",
-                            Glyph::Copy,
-                            self.t("Copy URL", "复制 URL"),
-                            self.t("Copy URL", "复制 URL"),
-                        )
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(uri.clone()));
-                            w.push_notification(s.t("URL copied", "已复制 URL"), cx);
-                        })),
+            let mut tools = h_flex()
+                .gap_1()
+                .flex_shrink_0()
+                .child(
+                    action(
+                        "copy-url",
+                        Glyph::Copy,
+                        self.t("Copy URL", "复制 URL"),
+                        self.t("Copy URL", "复制 URL"),
                     )
-                    .child(
-                        action(
-                            "curl",
-                            Glyph::Terminal,
-                            "cURL",
-                            self.t("Copy cURL…", "复制 cURL…"),
-                        )
-                        .on_click(cx.listener(|s, _, w, cx| s.copy_curl(w, cx))),
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(uri.clone()));
+                        w.push_notification(s.t("URL copied", "已复制 URL"), cx);
+                    })),
+                )
+                .child(
+                    action(
+                        "curl",
+                        Glyph::Terminal,
+                        "cURL",
+                        self.t("Copy cURL…", "复制 cURL…"),
                     )
-                    .child(
-                        action(
-                            "replay",
-                            Glyph::RotateCw,
-                            if self.ins.sending {
-                                self.t("Sending…", "发送中…")
-                            } else {
-                                self.t("Replay", "重放")
-                            },
-                            self.t("Replay…", "重放…"),
-                        )
-                        .disabled(self.ins.sending)
-                        .on_click(cx.listener(|s, _, w, cx| {
+                    .on_click(cx.listener(|s, _, w, cx| s.copy_curl(w, cx))),
+                )
+                .child(
+                    action(
+                        "replay",
+                        Glyph::RotateCw,
+                        if self.ins.sending {
+                            self.t("Sending…", "发送中…")
+                        } else {
+                            self.t("Replay", "重放")
+                        },
+                        self.t("Replay…", "重放…"),
+                    )
+                    .disabled(self.ins.sending)
+                    .on_click(
+                        cx.listener(|s, _, w, cx| {
                             s.dispatch(DesktopCommand::ReplaySelected, w, cx)
-                        })),
+                        }),
+                    ),
+                )
+                .child(
+                    self.favorite_button("favorite", self.ins.selected.clone(), cx)
+                        .when(!compact, |b| b.size_7())
+                        .when(wide, |b| {
+                            b.w_auto()
+                                .px_2()
+                                .text_xs()
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .label(if self.ins.filters.favorites.contains(&self.ins.selected) {
+                                    self.t("Starred", "已收藏")
+                                } else {
+                                    self.t("Favorite", "收藏")
+                                })
+                        }),
+                )
+                .child(
+                    action(
+                        "export-selected",
+                        Glyph::FileDown,
+                        "HAR",
+                        self.t("Export selected…", "导出所选…"),
                     )
-                    .child(
-                        action(
-                            "export-selected",
-                            Glyph::FileDown,
-                            "HAR",
-                            self.t("Export selected…", "导出所选…"),
-                        )
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            s.har_selection(false, Some(vec![s.ins.selected.clone()]), w, cx)
-                        })),
-                    );
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.har_selection(false, Some(vec![s.ins.selected.clone()]), w, cx)
+                    })),
+                );
             if let Some(host) = r
                 .request
                 .host
@@ -946,6 +1029,7 @@ impl Workspace {
                     )
                     .selected(enabled)
                     .size_7()
+                    .when(compact, |b| b.size_6())
                     .on_click(cx.listener(move |s, _, w, cx| {
                         let b = s.backend.clone();
                         let host = host.clone();

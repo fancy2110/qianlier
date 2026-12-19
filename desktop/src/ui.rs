@@ -58,6 +58,7 @@ gpui_kit::assets::icon_assets!(
         Clipboard,
         Inbox,
         ScanSearch,
+        Star,
         Globe,
         Settings,
         ArrowUp,

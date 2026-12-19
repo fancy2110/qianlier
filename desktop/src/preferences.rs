@@ -1,6 +1,7 @@
 //! Opt-in for the standalone host. Embedded workspaces never touch this file.
 use super::*;
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -15,30 +16,46 @@ struct Appearance {
 
 impl Appearance {
     fn load(path: &Path) -> io::Result<Self> {
-        let file = match fs::File::open(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            result => result?,
-        };
-        Ok(serde_json::from_reader(file.take(4096))?)
+        read_json(path, 4096)
     }
-    fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let mut file = fs::File::create_new(&tmp)?;
-        let result = (|| {
-            file.write_all(&serde_json::to_vec(self)?)?;
-            drop(file);
-            fs::rename(&tmp, path)
-        })();
-        if result.is_err()
-            && let Err(error) = fs::remove_file(tmp)
-        {
-            eprintln!("Appearance cleanup failed ({:?})", error.kind());
-        }
-        result
+}
+
+// Session marks share the standalone preference writer but not the appearance
+// file. A damaged or oversized marks file must not prevent theme restoration.
+const FAVORITE_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path, limit: u64) -> io::Result<T> {
+    let file = match fs::File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
+        result => result?,
+    };
+    if file.metadata()?.len() > limit {
+        return Err(io::ErrorKind::InvalidData.into());
     }
+    Ok(serde_json::from_reader(file.take(limit))?)
+}
+
+fn write_json(path: &Path, value: &impl serde::Serialize, limit: u64) -> io::Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&tmp)?;
+    let result = (|| {
+        file.write_all(&bytes)?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err()
+        && let Err(error) = fs::remove_file(tmp)
+    {
+        eprintln!("Preference cleanup failed ({:?})", error.kind());
+    }
+    result
 }
 
 impl Workspace {
@@ -54,9 +71,22 @@ impl Workspace {
 
     fn load_appearance(&mut self, path: PathBuf, w: &mut Window, cx: &mut Cx) {
         self.appearance_path = Some(path.clone());
+        let marks = path.with_file_name("desktop-favorites.json");
+        self.favorites_path = match read_json::<HashSet<String>>(&marks, FAVORITE_BYTES) {
+            Ok(ids) => {
+                self.restore_favorites(ids, w, cx);
+                Some(marks)
+            }
+            Err(error) => {
+                // Never replace unreadable marks with the current window's subset.
+                eprintln!("Favorites unavailable ({:?})", error.kind());
+                None
+            }
+        };
         match Appearance::load(&path) {
             Ok(saved) => {
                 self.chinese = !saved.english;
+                self.sync_query_hint(w, cx);
                 if let Some(dark) = saved.dark {
                     Theme::change(
                         if dark {
@@ -74,6 +104,25 @@ impl Workspace {
         }
     }
 
+    pub(super) fn save_favorites(&self, ids: &HashSet<String>, w: &mut Window, cx: &mut Cx) {
+        if self.appearance_path.is_none() {
+            return;
+        }
+        if let Some(path) = &self.favorites_path {
+            match write_json(path, ids, FAVORITE_BYTES) {
+                Ok(()) => return,
+                Err(error) => eprintln!("Favorites not saved ({:?})", error.kind()),
+            }
+        }
+        w.push_notification(
+            self.t(
+                "Favorites changed only in this window.",
+                "收藏仅在本窗口生效，无法保存。",
+            ),
+            cx,
+        )
+    }
+
     pub(super) fn save_appearance(&self, w: &mut Window, cx: &mut Cx) {
         let Some(path) = &self.appearance_path else {
             return;
@@ -82,7 +131,7 @@ impl Workspace {
             english: !self.chinese,
             dark: Some(cx.theme().is_dark()),
         };
-        if let Err(error) = value.save(path) {
+        if let Err(error) = write_json(path, &value, 4096) {
             eprintln!("Appearance not saved ({:?})", error.kind());
             w.push_notification(
                 self.t("Could not save language and theme.", "无法保存语言和主题。"),

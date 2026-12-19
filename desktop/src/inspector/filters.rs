@@ -56,6 +56,8 @@ pub(super) struct Scopes(BTreeMap<String, Selection>);
 pub(super) struct Filters {
     pub(super) open: Option<Field>,
     selected: Selection,
+    pub(super) favorites: Arc<HashSet<String>>,
+    pub(super) favorites_only: bool,
 }
 
 impl Filters {
@@ -63,9 +65,11 @@ impl Filters {
         !self.selected.is_empty()
     }
     pub(super) fn matches(&self, row: &Row) -> bool {
-        self.selected
-            .iter()
-            .all(|(field, values)| values.contains(field.value(row)))
+        (!self.favorites_only || self.favorites.contains(&row.id))
+            && self
+                .selected
+                .iter()
+                .all(|(field, values)| values.contains(field.value(row)))
     }
 
     // Compute only the open dimension, off the render path. Include selected

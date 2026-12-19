@@ -158,6 +158,7 @@ impl Workspace {
             let method = r.method.as_deref().unwrap_or_default();
             let status = r.status_code.map_or_else(|| "—".into(), |n| n.to_string());
             row = row
+                .group("proxy-row")
                 .h(unit(if self.ins.tree { 29. } else { 50. }))
                 .pr_3()
                 .pl_3()
@@ -219,22 +220,33 @@ impl Workspace {
                             .child(status),
                     );
                 let secure = r.protocol_label() == "HTTPS";
+                let marked = self.ins.filters.favorites.contains(&r.id);
                 row = row.child(
                     div()
+                        .id(("star-slot", ix))
                         .w(unit(18.))
                         .flex_shrink_0()
-                        .text_color(cx.theme().muted_foreground)
-                        .when(secure, |v| {
-                            v.child(
-                                icon(if r.inspection == Some(proxy::InspectionMode::HttpsMitm) {
-                                    Glyph::LockOpen
-                                } else {
-                                    Glyph::Lock
-                                })
-                                .size_3(),
-                            )
-                        }),
+                        .when(!marked, |v| {
+                            v.opacity(0.)
+                                .group_hover("proxy-row", |v| v.opacity(1.))
+                                .in_focus(|v| v.opacity(1.))
+                        })
+                        .child(
+                            self.favorite_button(format!("star-{}", r.id), r.id.clone(), cx)
+                                .size(unit(17.))
+                                .icon(icon(Glyph::Star).size_3()),
+                        ),
                 );
+                let identity = identity.when(secure, |v| {
+                    v.child(
+                        icon(if r.inspection == Some(proxy::InspectionMode::HttpsMitm) {
+                            Glyph::LockOpen
+                        } else {
+                            Glyph::Lock
+                        })
+                        .size_3(),
+                    )
+                });
                 if self.ins.tree {
                     row = row.gap_1().child(identity).child(
                         div()
@@ -301,10 +313,28 @@ impl Workspace {
         } else {
             url.to_owned()
         };
+        let owner = cx.weak_entity();
+        let mark = (r.record_type == "Proxy").then(|| {
+            let title = if self.ins.filters.favorites.contains(&r.id) {
+                self.t("Unfavorite", "取消收藏")
+            } else {
+                self.t("Favorite", "收藏")
+            };
+            (r.id.clone(), title)
+        });
         row.context_menu(move |m, _, _| {
             let value = value.clone();
-            m.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            let m = m.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.clone()))
+            }));
+            let Some((key, title)) = mark.clone() else {
+                return m;
+            };
+            let owner = owner.clone();
+            m.item(PopupMenuItem::new(title).on_click(move |_, w, cx| {
+                if let Some(owner) = owner.upgrade() {
+                    owner.update(cx, |s, cx| s.toggle_favorite(&key, w, cx))
+                }
             }))
         })
     }
@@ -359,7 +389,8 @@ impl Workspace {
                 .child(icon(Glyph::Inbox).size_5())
                 .child(
                     if self.query.read(cx).value().is_empty()
-                        && (self.route == Route::Capture || !self.ins.filters.active())
+                        && (self.route == Route::Capture
+                            || (!self.ins.filters.active() && !self.ins.filters.favorites_only))
                     {
                         self.t("Start to collect traffic", "点击开始以采集流量")
                     } else {
@@ -650,6 +681,24 @@ impl Workspace {
                 )
                 .selected(self.ins.tree)
                 .on_click(cx.listener(|s, _, w, cx| s.toggle_tree(w, cx))),
+            )
+            .child(
+                icon_button(
+                    "favorites-only",
+                    Glyph::Star,
+                    self.t("Show only starred sessions", "仅显示已收藏会话"),
+                )
+                .toggled(self.ins.filters.favorites_only)
+                .when(self.ins.filters.favorites_only, |b| {
+                    b.text_color(cx.theme().warning)
+                        .bg(cx.theme().warning.opacity(0.14))
+                })
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.ins.filters.favorites_only = !s.ins.filters.favorites_only;
+                    s.ins.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    s.refresh(w, cx);
+                    cx.notify();
+                })),
             )
             .child(self.clear_button(cx));
         let left = v_flex()
