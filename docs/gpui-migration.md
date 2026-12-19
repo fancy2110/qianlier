@@ -148,3 +148,25 @@ This view requires recorded frames. A loopback WebSocket exchange over CONNECT
 on both the legacy and native proxy paths yielded a tunnel summary with zero
 frames. The production relay does not feed the frame tracker. The Kit test
 injects tracker output and verifies display and navigation only.
+
+## Proxy session filters
+
+Open **Filters** to combine local or tunnel scope, device, application,
+method, status family and protocol. A record must match every active
+dimension and the search text. Multiple choices in a dimension form a
+union. Choices come from the whole available Proxy history, including cold
+summaries. Device IDs and app bundle IDs (or PID fallback) distinguish
+duplicate names. Unknown values remain selectable. **Save scope** retains
+the selected source, device and application IDs by name for this window.
+Applying a scope preserves method, status, protocol and text. **Reset**
+clears structured choices. None of these controls alters collection or
+device authorization.
+
+The session count excludes host headers and includes hidden children. When
+more than 5,000 records match, the header shows the projected limit and total.
+Only the first 5,000 matches are grouped. Selection survives grouping, search,
+newer records and filtering while the ID remains in the store. Only visible
+rows render. Source labels use recorded device and application metadata.
+A lock denotes recorded TLS. Explicit MITM and pass-through annotations
+come from inspection metadata. Current policy cannot establish whether a
+past request was decrypted.

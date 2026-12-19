@@ -1,4 +1,6 @@
 use super::*;
+mod filters;
+use filters::Filters;
 #[cfg(test)]
 use gpui_kit::test::TestSupportExt;
 use std::collections::HashSet;
@@ -6,7 +8,7 @@ use std::sync::LazyLock;
 
 // The compatibility DTO includes full packets and WS payloads. Project one
 // record at a time, retaining only the server-issued ID and summary fields.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Row {
     id: String,
     record_type: String,
@@ -16,6 +18,10 @@ struct Row {
     path: Option<String>,
     status_code: Option<u16>,
     app_label: Option<String>,
+    app_id: Option<String>,
+    device_id: Option<String>,
+    tunnel: bool,
+    inspection: Option<proxy::InspectionMode>,
     host: Option<String>,
     device_name: Option<String>,
     protocol: String,
@@ -47,6 +53,10 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
             path: None,
             status_code: None,
             app_label: None,
+            app_id: None,
+            device_id: None,
+            tunnel: false,
+            inspection: None,
             host: None,
             device_name: None,
             protocol: raw.protocol.clone(),
@@ -66,6 +76,15 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
             url: Some(r.request.uri.clone()),
             path: Some(r.request.path.clone()),
             status_code: r.response.as_ref().map(|v| v.status_code),
+            app_id: r.metadata.source_app.as_ref().map(|app| {
+                app.bundle_id
+                    .clone()
+                    .unwrap_or_else(|| format!("pid:{}", app.pid.unwrap_or(0)))
+            }),
+            device_id: r.metadata.device_id.clone(),
+            tunnel: r.metadata.source == proxy::TrafficSource::Tunnel
+                || r.metadata.device_id.is_some(),
+            inspection: r.metadata.inspection_mode,
             app_label: r.metadata.source_app.as_ref().and_then(|v| v.name.clone()),
             host: r.request.host.clone(),
             device_name: r.metadata.device_name.clone(),
@@ -97,6 +116,16 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
         path: r.path.clone(),
         status_code: r.status_code,
         app_label: r.app_label.clone(),
+        app_id: r.app_id.clone(),
+        device_id: r.device_id.clone(),
+        tunnel: r.source_type == "tunnel" || r.device_id.is_some(),
+        inspection: match r.inspection_mode.as_deref() {
+            Some("https_mitm") => Some(proxy::InspectionMode::HttpsMitm),
+            Some("tls_passthrough") => Some(proxy::InspectionMode::TlsPassthrough),
+            Some("raw_tcp") => Some(proxy::InspectionMode::RawTcp),
+            Some("udp_unsupported") => Some(proxy::InspectionMode::UdpUnsupported),
+            _ => None,
+        },
         host: r.host.clone(),
         device_name: r.device_name.clone(),
         protocol: r.protocol.clone(),
@@ -108,6 +137,10 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
 
 #[derive(Default)]
 pub(super) struct Inspector {
+    filters: Filters,
+    scopes: filters::Scopes,
+    choices: Vec<(String, String)>,
+    matched: usize,
     rows: Vec<Row>,
     groups: HashSet<String>,
     tree: bool,
@@ -141,61 +174,128 @@ fn pretty(value: impl serde::Serialize) -> String {
     serde_json::to_string_pretty(&value).unwrap_or_else(|e| e.to_string())
 }
 
+const DISPLAY_LIMIT: usize = 5000;
+#[derive(Default)]
+struct Projection {
+    rows: Vec<Row>,
+    matched: usize,
+    choices: Vec<(String, String)>,
+}
+
+impl Row {
+    fn protocol_label(&self) -> &str {
+        use proxy::InspectionMode::*;
+        match self.inspection {
+            Some(HttpsMitm | TlsPassthrough) => "HTTPS",
+            Some(RawTcp) => "TCP",
+            Some(UdpUnsupported) => "UDP",
+            _ => &self.protocol,
+        }
+    }
+    fn origin(&self, locale: Locale) -> String {
+        let source = if self.tunnel {
+            locale.text("Tunnel", "隧道")
+        } else {
+            locale.text("Local", "本地")
+        };
+        let mut text = match self.inspection {
+            Some(proxy::InspectionMode::HttpsMitm) => format!("🔓 HTTPS · MITM · {source}"),
+            Some(proxy::InspectionMode::TlsPassthrough) => format!(
+                "🔒 TLS · {} · {source}",
+                locale.text("Pass-through", "透传")
+            ),
+            _ if self.protocol_label() == "HTTPS" => format!("🔒 HTTPS · {source}"),
+            _ => format!("{} · {source}", self.protocol_label()),
+        };
+        for label in [
+            self.device_name.as_ref().or(self.device_id.as_ref()),
+            self.app_label.as_ref().or(self.app_id.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            text.push_str(" · ");
+            text.push_str(label);
+        }
+        text
+    }
+    fn contains(&self, query: &str) -> bool {
+        query.is_empty()
+            || [
+                Some(self.protocol_label()),
+                self.method.as_deref(),
+                Some(&self.title),
+                self.url.as_deref(),
+                self.path.as_deref(),
+                self.app_label.as_deref(),
+                self.host.as_deref(),
+                self.device_name.as_deref(),
+                self.capture.as_ref().map(|v| v.source.as_str()),
+                self.capture.as_ref().map(|v| v.destination.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|text| text.to_lowercase().contains(query))
+            || self
+                .status_code
+                .is_some_and(|n| n.to_string().contains(query))
+    }
+}
+
 fn project(
-    records: Vec<Row>,
+    mut records: Vec<Row>,
     capture: bool,
     query: String,
     tree: bool,
     collapsed: HashSet<String>,
-) -> Vec<Row> {
-    let mut rows = records
-        .into_iter()
-        .filter(|r| r.record_type == if capture { "Capture" } else { "Proxy" })
-        .filter(|r| {
-            query.is_empty()
-                || format!(
-                    "{} {} {} {} {} {} {} {} {}",
-                    r.method.as_deref().unwrap_or(&r.protocol),
-                    r.title,
-                    r.url.as_deref().unwrap_or_default(),
-                    r.status_code.unwrap_or_default(),
-                    r.app_label.as_deref().unwrap_or_default(),
-                    r.host.as_deref().unwrap_or_default(),
-                    r.device_name.as_deref().unwrap_or_default(),
-                    r.capture.as_ref().map_or("", |v| v.source.as_str()),
-                    r.capture.as_ref().map_or("", |v| v.destination.as_str())
-                )
-                .to_lowercase()
-                .contains(&query)
-        })
-        .take(5000)
-        .collect::<Vec<_>>();
-    if tree && !capture {
-        rows.sort_by(|a, b| a.host.cmp(&b.host));
-        let mut grouped = vec![];
-        for chunk in rows.chunk_by(|a, b| a.host == b.host) {
-            let mut group = chunk[0].clone();
-            let key = group.host.clone().unwrap_or_default();
-            group.id = format!("group-{key}");
-            group.record_type = "Group".into();
-            group.title = format!(
-                "{} {}  ·  {}",
-                if collapsed.contains(&key) {
-                    "▸"
-                } else {
-                    "▾"
-                },
-                key,
-                chunk.len()
-            );
-            grouped.push(group);
-            if !collapsed.contains(&key) {
-                grouped.extend_from_slice(chunk)
-            }
-        }
-        grouped
+    filters: &Filters,
+) -> Projection {
+    let choices = if capture {
+        vec![]
     } else {
-        rows
+        filters.choices(&records)
+    };
+    records.retain(|r| (capture || filters.matches(r)) && r.contains(&query));
+    let matched = records.len();
+    records.truncate(DISPLAY_LIMIT);
+    if records.capacity() > DISPLAY_LIMIT {
+        records.shrink_to_fit();
+    }
+    if tree && !capture {
+        records.sort_by(|a, b| a.host.cmp(&b.host));
+        let mut grouped = Vec::with_capacity(records.len());
+        let mut records = records.into_iter().peekable();
+        while let Some(first) = records.peek() {
+            let host = first.host.clone();
+            let key = host.as_deref().unwrap_or_default();
+            let closed = collapsed.contains(key);
+            let ix = grouped.len();
+            grouped.push(Row::default());
+            let mut count = 0;
+            while let Some(row) = records.next_if(|r| r.host == host) {
+                count += 1;
+                if !closed {
+                    grouped.push(row);
+                }
+            }
+            grouped[ix] = Row {
+                id: format!("group-{key}"),
+                record_type: "Group".into(),
+                title: format!("{} {}  ·  {count}", if closed { "▸" } else { "▾" }, key),
+                host,
+                ..Default::default()
+            };
+        }
+        return Projection {
+            rows: grouped,
+            matched,
+            choices,
+        };
+    }
+    Projection {
+        rows: records,
+        matched,
+        choices,
     }
 }
 
@@ -217,15 +317,20 @@ impl Inspector {
     pub(super) fn reset(&mut self) {
         self.revision += 1;
         self.rows.clear();
+        self.matched = 0;
+        self.choices.clear();
+        self.filters.open = None;
         self.show_details = false;
         self.groups.clear();
         self.begin_detail(String::new());
     }
-    fn apply_rows(&mut self, revision: u64, rows: Vec<Row>, expired: Option<String>) {
+    fn apply_rows(&mut self, revision: u64, projection: Projection, expired: Option<String>) {
         if revision != self.revision {
             return;
         }
-        self.rows = rows;
+        self.rows = projection.rows;
+        self.matched = projection.matched;
+        self.choices = projection.choices;
         if expired.as_ref() == Some(&self.selected) {
             self.begin_detail(String::new());
         }
@@ -281,6 +386,7 @@ impl Workspace {
         let capture = self.route == Route::Capture;
         let tree = self.ins.tree;
         let groups = self.ins.groups.clone();
+        let filters = self.ins.filters.clone();
         self.ins.revision += 1;
         let revision = self.ins.revision;
         let selected = self.ins.selected.clone();
@@ -305,7 +411,10 @@ impl Workspace {
                 // Check membership before search, grouping or the 5,000-row cap.
                 let expired = (!selected.is_empty() && !records.iter().any(|r| r.id == selected))
                     .then_some(selected);
-                Ok((project(records, capture, query, tree, groups), expired))
+                Ok((
+                    project(records, capture, query, tree, groups, &filters),
+                    expired,
+                ))
             },
             move |s, (rows, expired), _, _| s.ins.apply_rows(revision, rows, expired),
         );
@@ -582,7 +691,11 @@ impl Workspace {
         let id = r.id.clone();
         let mut row = h_flex()
             .id(SharedString::from(r.id.clone()))
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .h_8()
+            .when(r.capture.is_none(), |d| d.h_11())
             .gap_2()
             .px_2()
             .text_xs()
@@ -590,7 +703,7 @@ impl Workspace {
             .when(r.id == self.ins.selected, |v| v.bg(cx.theme().accent))
             .on_click(cx.listener(move |s, _, w, cx| s.select(&id, w, cx)));
         if group {
-            row = row.child(r.title.clone())
+            row = row.child(div().truncate().child(r.title.clone()))
         } else {
             let status = r.status_code.map(|n| n.to_string()).unwrap_or_default();
             let title = if let Some(raw) = &r.capture {
@@ -610,7 +723,18 @@ impl Workspace {
                     ms % 1000
                 )));
             }
+            let origin = if r.capture.is_none() {
+                r.origin(self.locale())
+            } else {
+                String::new()
+            };
             row = row
+                .when(r.capture.is_none(), |d| {
+                    d.aria_label(format!(
+                        "{} {status} {title} · {origin}",
+                        r.method.as_deref().unwrap_or_default()
+                    ))
+                })
                 .child(
                     div()
                         .w_12()
@@ -628,7 +752,20 @@ impl Workspace {
                             .child(status),
                     )
                 })
-                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(title))
+                        .when(r.capture.is_none(), |d| {
+                            d.child(
+                                div()
+                                    .truncate()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(origin),
+                            )
+                        }),
+                )
                 .child(
                     div().text_color(cx.theme().muted_foreground).child(
                         r.duration_ms.map(|v| format!("{v} ms")).unwrap_or_else(|| {
@@ -673,27 +810,41 @@ impl Workspace {
                     .child(Input::new(&self.query).id("traffic-query").small()),
             )
             .when(!cap, |bar| {
-                bar.child(
-                    button("tree", self.t("Hosts", "按主机"))
-                        .selected(self.ins.tree)
-                        .on_click(cx.listener(|s, _, w, cx| s.toggle_tree(w, cx))),
-                )
-                .when(!compact, |bar| {
-                    bar.child(
-                        button("import", self.t("Import HAR…", "导入 HAR…"))
-                            .on_click(cx.listener(|s, _, w, cx| s.har(true, w, cx))),
-                    )
+                bar.child(self.filter_button(cx))
                     .child(
-                        button("export", self.t("Export HAR…", "导出 HAR…"))
-                            .on_click(cx.listener(|s, _, w, cx| s.har(false, w, cx))),
+                        button("tree", self.t("Hosts", "按主机"))
+                            .selected(self.ins.tree)
+                            .on_click(cx.listener(|s, _, w, cx| s.toggle_tree(w, cx))),
                     )
-                })
+                    .when(!compact, |bar| {
+                        bar.child(
+                            button("import", self.t("Import HAR…", "导入 HAR…"))
+                                .on_click(cx.listener(|s, _, w, cx| s.har(true, w, cx))),
+                        )
+                        .child(
+                            button("export", self.t("Export HAR…", "导出 HAR…"))
+                                .on_click(cx.listener(|s, _, w, cx| s.har(false, w, cx))),
+                        )
+                    })
             })
             .child(
                 button("clear", self.t("Clear…", "清空…")).on_click(cx.listener(|s, _, w, cx| {
                     s.clear_sessions(w, cx);
                 })),
             );
+        let count = if self.ins.matched > DISPLAY_LIMIT {
+            format!("{DISPLAY_LIMIT} / {}", self.ins.matched)
+        } else {
+            self.ins.matched.to_string()
+        };
+        let count = div()
+            .id("record-count")
+            .role(Role::Status)
+            .aria_label(count.clone())
+            .flex_shrink_0()
+            .child(count);
+        #[cfg(test)]
+        let count = count.test_support();
         let left = v_flex()
             .size_full()
             .child(
@@ -702,16 +853,18 @@ impl Workspace {
                     .h_7()
                     .px_2()
                     .text_xs()
-                    .child(if cap {
+                    .child(div().flex_1().min_w_0().truncate().child(if cap {
                         self.t(
                             "UTC                 Protocol   Source → Destination   ·   Bytes",
                             "UTC                协议       源 → 目标   ·   字节",
                         )
                     } else {
-                        "Method    HTTP     URL"
-                    })
-                    .child(div().flex_1())
-                    .child(format!("{}", self.ins.rows.len())),
+                        self.t(
+                            "Method    Status    URL / Source",
+                            "方法         状态     URL / 来源",
+                        )
+                    }))
+                    .child(count),
             )
             .when(self.ins.rows.is_empty(), |d| {
                 d.child(
@@ -729,9 +882,26 @@ impl Workspace {
                         range.map(|ix| s.row(ix, cx)).collect()
                     }),
                 )
+                .w_full()
+                .min_w_0()
                 .flex_1()
                 .min_h_0(),
             );
+        if compact
+            && !cap
+            && let Some(field) = self.ins.filters.open
+        {
+            return v_flex()
+                .size_full()
+                .child(bar)
+                .child(div().flex_1().min_h_0().child(self.filter_panel(field, cx)))
+                .child(div().px_2().text_xs().child(format!(
+                    "{} · {}",
+                    self.t("Matches", "匹配记录"),
+                    self.ins.matched
+                )))
+                .into_any_element();
+        }
         if compact {
             let details = self.ins.show_details && !self.ins.selected.is_empty();
             let tools = h_flex()
@@ -796,11 +966,13 @@ impl Workspace {
                     .size_range(rem * 16.0..rem * 64.)
                     .child(left),
             )
-            .child(
-                resizable_panel()
-                    .size_range(rem * 24.0..px(10000.))
-                    .child(self.details(cx)),
-            );
+            .child(resizable_panel().size_range(rem * 24.0..px(10000.)).child(
+                if let Some(field) = self.ins.filters.open {
+                    self.filter_panel(field, cx)
+                } else {
+                    self.details(cx)
+                },
+            ));
         v_flex()
             .size_full()
             .child(bar)
@@ -1220,12 +1392,65 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inspector, Row, TrafficRecord, hot_summary, project};
+    use super::{Inspector, Projection, Row, TrafficRecord, hot_summary, project};
     fn records() -> Vec<Row> {
         proxy::mock::create_mock_traffic_records()
             .into_iter()
             .map(|r| hot_summary(&TrafficRecord::Proxy(Box::new(r)), false).unwrap())
             .collect()
+    }
+    #[test]
+    fn protocol_is_searchable_independently_of_method_and_url() {
+        let mut row = records().remove(0);
+        row.method = Some("GET".into());
+        row.url = Some("/relative".into());
+        row.protocol = "HTTPS".into();
+        row.host = Some("example.test".into());
+        row.title = "example.test".into();
+        assert_eq!(
+            project(
+                vec![row],
+                false,
+                "https".into(),
+                false,
+                Default::default(),
+                &Default::default()
+            )
+            .matched,
+            1
+        );
+    }
+    #[test]
+    fn counts_before_cap_and_cold_origin_matches_hot() {
+        let samples = proxy::mock::create_mock_traffic_records();
+        for sample in samples {
+            let record = TrafficRecord::Proxy(Box::new(sample));
+            let hot = hot_summary(&record, false).unwrap();
+            let cold = super::cold_summary(&super::TrafficListRecord::from_record(&record));
+            assert_eq!(
+                hot.origin(crate::Locale::En),
+                cold.origin(crate::Locale::En)
+            );
+            assert_eq!(hot.protocol_label(), cold.protocol_label());
+        }
+        let mut row = records().remove(0);
+        row.host = Some("many.test".into());
+        let rows = (0..5001)
+            .map(|i| Row {
+                id: i.to_string(),
+                ..row.clone()
+            })
+            .collect();
+        let projected = project(
+            rows,
+            false,
+            String::new(),
+            true,
+            ["many.test".into()].into(),
+            &Default::default(),
+        );
+        assert_eq!(projected.matched, 5001);
+        assert_eq!(projected.rows.len(), 1);
     }
     #[test]
     fn a_b_a_uses_generation_even_when_id_matches() {
@@ -1244,7 +1469,14 @@ mod tests {
         let request = state.begin_detail("a".into());
         state.lines.push("sensitive".into());
         state.reset();
-        state.apply_rows(before, records(), None);
+        state.apply_rows(
+            before,
+            Projection {
+                rows: records(),
+                ..Default::default()
+            },
+            None,
+        );
         assert!(state.rows.is_empty() && state.selected.is_empty() && state.lines.is_empty());
         assert!(!state.accepts_detail("a", request));
         assert_ne!(state.request, request);
@@ -1261,11 +1493,12 @@ mod tests {
             "nonexistent-query-123456789".into(),
             false,
             Default::default(),
+            &Default::default(),
         );
-        assert!(hidden.is_empty());
+        assert!(hidden.rows.is_empty());
         state.apply_rows(state.revision, hidden, None);
         assert!(state.accepts_detail(&id, pending));
-        state.apply_rows(state.revision, vec![], Some(id.clone()));
+        state.apply_rows(state.revision, Projection::default(), Some(id.clone()));
         assert!(!state.accepts_detail(&id, pending));
         assert!(state.selected.is_empty());
     }
@@ -1299,6 +1532,9 @@ mod interactions {
     }
     impl Harness {
         fn new(cx: &mut TestAppContext) -> Self {
+            Self::sized(cx, 1220., 790.)
+        }
+        fn sized(cx: &mut TestAppContext, width: f32, height: f32) -> Self {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -1309,7 +1545,7 @@ mod interactions {
             let events = Rc::new(RefCell::new(vec![]));
             let received = events.clone();
             let window = cx
-                .open_window(size(px(1220.), px(790.)), |w, cx| {
+                .open_window(size(px(width), px(height)), |w, cx| {
                     let workspace = mount(
                         owner.clone(),
                         runtime.handle().clone(),
@@ -1795,6 +2031,189 @@ mod interactions {
         }
     }
 
+    #[gpui_kit::test]
+    fn minimum_window_inspects_and_returns_to_selected_row(cx: &mut TestAppContext) {
+        let app = Harness::sized(cx, 480., 320.);
+        let mut row = proxy::mock::create_mock_traffic_records().remove(0);
+        row.id = "compact".into();
+        row.request.uri = format!("https://example.test/{}", "路径".repeat(1500));
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(row)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.matched == 1);
+        app.click(cx, "locale");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let row = w.find("compact");
+            assert!(row.visible() && row.bounds().right() <= px(480.));
+        })
+        .unwrap();
+        app.click(cx, "compact");
+        app.wait(cx, |s| s.ins.record.is_some());
+        app.click(cx, "toggle-details");
+        app.click(cx, "Request");
+        app.click(cx, "toggle-details");
+        app.click(cx, "filters");
+        app.click(cx, "protocols");
+        app.wait(cx, |s| !s.ins.choices.is_empty());
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let value = app.view.read(cx).ins.choices[0].0.clone();
+            let id = format!("filter-Protocol-{value}");
+            assert!(w.find(id.clone()).visible());
+            w.click(id, cx);
+        })
+        .unwrap();
+        app.click(cx, "filters");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find("compact").visible());
+            assert_eq!(app.view.read(cx).ins.selected, "compact");
+            assert_eq!(app.view.read(cx).ins.tab, 1);
+            for id in [
+                "run",
+                "tree",
+                "traffic-query",
+                "filters",
+                "clear",
+                "toggle-details",
+                "import",
+                "export",
+            ] {
+                let item = w.find(id);
+                assert!(
+                    item.visible() && item.bounds().right() <= px(480.),
+                    "{id} {:?}",
+                    item.bounds()
+                );
+            }
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn proxy_scope_filters_compose_and_count_real_sessions(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let store = &app.owner.state.traffic_store;
+        let mut base = proxy::mock::create_mock_traffic_records().remove(0);
+        base.request.host = Some("scope.example.test".into());
+        base.request.uri = "https://scope.example.test/path".into();
+        base.request.method = "GET".into();
+        base.response.as_mut().unwrap().status_code = 201;
+        base.metadata.tls_enabled = true;
+        base.metadata.device_name = Some("Phone".into());
+        base.metadata.device_id = Some("phone-1".into());
+        base.metadata.source = proxy::TrafficSource::Tunnel;
+        base.metadata.inspection_mode = Some(proxy::InspectionMode::HttpsMitm);
+        base.set_source_app(proxy::SourceApp {
+            name: Some("Browser".into()),
+            bundle_id: Some("test.browser".into()),
+            ..Default::default()
+        });
+        for i in 0..7 {
+            let mut r = base.clone();
+            r.id = format!("sample-{i}");
+            match i {
+                1 => {
+                    r.metadata.source = proxy::TrafficSource::Proxy;
+                    r.metadata.device_id = None;
+                    r.metadata.device_name = None;
+                }
+                2 => r.metadata.device_id = Some("phone-2".into()),
+                3 => r.metadata.source_app.as_mut().unwrap().bundle_id = Some("test.other".into()),
+                4 => r.request.method = "POST".into(),
+                5 => r.response.as_mut().unwrap().status_code = 404,
+                6 => {
+                    r.metadata.inspection_mode = None;
+                    r.metadata.tls_enabled = false;
+                }
+                _ => {}
+            }
+            store
+                .blocking_lock()
+                .add_traffic_record(TrafficRecord::Proxy(Box::new(r)));
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.matched == 7);
+        app.click(cx, "sample-0");
+        app.wait(cx, |s| s.ins.record.is_some());
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let row = w.find("sample-0");
+            let title = row.label().unwrap();
+            assert!(
+                title.contains("🔓 HTTPS · MITM") && title.contains("Phone · Browser"),
+                "{title}"
+            );
+        })
+        .unwrap();
+        app.click(cx, "filters");
+        for (ix, (tab, field, value)) in [
+            ("scope", "Source", "Tunnel"),
+            ("devices", "Device", "phone-1"),
+            ("apps", "App", "test.browser"),
+            ("methods", "Method", "GET"),
+            ("statuses", "Status", "2xx"),
+            ("protocols", "Protocol", "HTTPS"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.click(cx, tab);
+            app.wait(cx, |s| s.ins.choices.iter().any(|v| v.0 == value));
+            app.click(cx, format!("filter-{field}-{value}"));
+            app.wait(cx, |s| s.ins.matched == 6 - ix);
+        }
+        app.click(cx, "filter-Protocol-HTTP");
+        app.wait(cx, |s| s.ins.matched == 2);
+        app.click(cx, "filters");
+        app.click(cx, "tree");
+        app.wait(cx, |s| s.ins.rows.len() == 3);
+        app.click(cx, "group-scope.example.test");
+        app.wait(cx, |s| s.ins.rows.len() == 1 && s.ins.matched == 2);
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("record-count").label(), Some("2"));
+        })
+        .unwrap();
+        base.id = "newer".into();
+        store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(base)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| {
+            s.ins.matched == 3
+                && s.ins.rows.len() == 1
+                && s.ins.selected == "sample-0"
+                && s.ins.record.is_some()
+        });
+        app.click(cx, "filters");
+        app.click(cx, "scope-name");
+        cx.update_window(app.window, |_, w, cx| w.input("Lab", cx))
+            .unwrap();
+        app.click(cx, "save-scope");
+        app.click(cx, "reset-filters");
+        app.wait(cx, |s| s.ins.matched == 8);
+        app.click(cx, "use-scope-Lab");
+        app.wait(cx, |s| s.ins.matched == 5);
+        app.click(cx, "forget-scope-Lab");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("use-scope-Lab").is_none());
+        })
+        .unwrap();
+        app.click(cx, "filters");
+        app.click(cx, "clear");
+        cx.simulate_prompt_answer("删除");
+        app.wait(cx, |s| {
+            s.ins.matched == 0
+                && s.ins.rows.is_empty()
+                && s.ins.selected.is_empty()
+                && s.ins.record.is_none()
+        });
+    }
     #[gpui_kit::test]
     fn proxy_tree_filter_and_body_modes_share_the_selected_session(cx: &mut TestAppContext) {
         let app = Harness::new(cx);

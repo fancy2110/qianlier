@@ -54,6 +54,7 @@ pub struct Workspace {
     chinese: bool,
     appearance_path: Option<std::path::PathBuf>,
     query: Entity<InputState>,
+    scope_name: Entity<InputState>,
 }
 impl Workspace {
     fn new(
@@ -89,6 +90,7 @@ impl Workspace {
             chinese: true,
             appearance_path: None,
             query,
+            scope_name: cx.new(|cx| InputState::new(window, cx)),
         };
         // A host edit can precede the first visit to Settings or Rules.
         cx.subscribe_self(|s, event: &WorkspaceEvent, cx| {

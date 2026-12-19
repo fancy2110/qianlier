@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Filter Proxy sessions by source, device, app, method, status family and protocol. Save named scopes in the window, see TLS and source metadata, and keep the session count stable on collapse.
+
 - Share one desktop shutdown path across quit and event-loop return. Check small saved windows, missing displays and delayed recovery in headless tests.
 
 - Restore the 480×320 desktop minimum, compact navigation and inspector controls, remember language and theme, and show live listeners and cumulative traffic loss across routes.
