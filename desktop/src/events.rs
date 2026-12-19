@@ -1,6 +1,23 @@
 use super::*;
 use proxy::breakpoint::BreakpointDecision;
-use qianlier::service::BreakpointEvent;
+use qianlier::{
+    service::{BreakpointEvent, Service, ServiceStatus},
+    settings::NetworkMode,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Running {
+    pub(super) mode: NetworkMode,
+    pub(super) ports: Option<(u16, u16)>,
+}
+impl Running {
+    fn snapshot(service: &Service) -> Option<Self> {
+        (service.status() == &ServiceStatus::Running).then(|| Self {
+            mode: service.mode(),
+            ports: service.running_proxy_ports(),
+        })
+    }
+}
 use std::{collections::VecDeque, time::Instant};
 
 const CAPACITY: usize = 64;
@@ -88,7 +105,7 @@ enum Event {
     Hit(Box<BreakpointEvent>),
     Notice(String),
     Dropped(u64),
-    Status(String),
+    Status(String, Option<Running>),
     Tick,
 }
 
@@ -111,30 +128,47 @@ impl Workspace {
             cx,
             async move {
                 let service = backend.state.service.lock().await;
+                let telemetry = service.dropped_traffic();
                 Ok((
                     service.subscribe_breakpoint_events(),
                     service.subscribe_notices(),
-                    service.dropped_traffic().subscribe(),
+                    telemetry.subscribe(),
+                    telemetry,
                     service.subscribe_status(),
-                    format!("{:?}", service.status()),
+                    Event::Status(format!("{:?}", service.status()), Running::snapshot(&service)),
                 ))
             },
-            |s, (mut hits, mut notices, mut drops, mut changes, status), w, cx| {
-                s.apply_event(Event::Status(status), w, cx);
+            |s, (mut hits, mut notices, mut drops, telemetry, mut changes, status), w, cx| {
+                s.apply_event(status, w, cx);
+                s.apply_event(Event::Dropped(telemetry.count()), w, cx);
+                let service = s.backend.state.service.clone();
                 s.subscriptions.push(cx.spawn_in(w,async move |this,cx| {
-                loop {
-                    let event = tokio::select! {
-                        biased;
-                        item=changes.recv()=>receive(item,|v|Event::Status(format!("{v:?}"))),
-                        item=hits.recv()=>receive(item,|hit|Event::Hit(Box::new(hit))),
-                        item=notices.recv()=>receive(item,|v|Event::Notice(format!("{v:?}"))),
-                        item=drops.recv()=>receive(item,|v|Event::Dropped(v.count)),
-                        _=cx.background_executor().timer(Duration::from_secs(1))=>Some(Event::Tick),
-                    };
-                    let Some(event)=event else{break};
-                    if this.update_in(cx,|s,w,cx|s.apply_event(event,w,cx)).is_err(){break}
-                }
-            }));
+                    use tokio::sync::broadcast::error::RecvError;
+                    loop {
+                        let event = tokio::select! {
+                            biased;
+                            item=changes.recv()=>match item {
+                                Ok(ServiceStatus::Running) | Err(RecvError::Lagged(_)) => {
+                                    // Recover a coherent snapshot even if stop raced this event.
+                                    let owner = service.lock().await;
+                                    Some(Event::Status(format!("{:?}",owner.status()),Running::snapshot(&owner)))
+                                }
+                                other => receive(other,|v|Event::Status(format!("{v:?}"),None)),
+                            },
+                            item=hits.recv()=>receive(item,|hit|Event::Hit(Box::new(hit))),
+                            item=notices.recv()=>receive(item,|v|Event::Notice(format!("{v:?}"))),
+                            // Counts are cumulative. A lagged or delayed update must not
+                            // double-count or reintroduce losses from before a reset.
+                            item=drops.recv()=>match item {
+                                Err(RecvError::Closed) => None,
+                                _ => Some(Event::Dropped(telemetry.count())),
+                            },
+                            _=cx.background_executor().timer(Duration::from_secs(1))=>Some(Event::Tick),
+                        };
+                        let Some(event)=event else{break};
+                        if this.update_in(cx,|s,w,cx|s.apply_event(event,w,cx)).is_err(){break}
+                    }
+                }));
             },
         );
     }
@@ -180,11 +214,15 @@ impl Workspace {
                 w.push_notification(text, cx)
             }
             Event::Dropped(n) => {
-                cx.emit(WorkspaceEvent::Dropped(n));
-                w.push_notification(format!("{} · {n}", self.t("Dropped", "丢弃记录")), cx)
+                if self.dropped != n {
+                    self.dropped = n;
+                    cx.emit(WorkspaceEvent::Dropped(n));
+                    cx.notify();
+                }
             }
-            Event::Status(status) => {
-                if self.status != status {
+            Event::Status(status, running) => {
+                if self.status != status || self.running != running {
+                    self.running = running;
                     cx.emit(WorkspaceEvent::ServiceChanged(status.clone()));
                     self.status = status;
                     cx.notify()
@@ -210,12 +248,14 @@ impl Workspace {
 
     pub(super) fn decisions(&self, cx: &mut Cx) -> Option<AnyElement> {
         let hit = &self.pending.queue.front()?.hit;
-        let mut buttons = h_flex().gap_2().child(format!(
-            "{:?} · {}  ({})",
-            hit.phase,
-            hit.rule_id,
-            self.pending.queue.len()
-        ));
+        let mut buttons = h_flex()
+            .gap_1()
+            .child(div().flex_1().min_w_0().truncate().child(format!(
+                "{:?} · {}  ({})",
+                hit.phase,
+                hit.rule_id,
+                self.pending.queue.len()
+            )));
         for (action, en, zh) in [
             (Action::Forward, "Forward", "放行"),
             (Action::Replace, "Replace and forward", "修改后放行"),
@@ -287,7 +327,7 @@ mod tests {
         let relay = Arc::new(());
         cx.update_window(window.into(), |_, w, cx| {
             view.update(cx, |s, cx| {
-                s.apply_event(Event::Status("Running".into()), w, cx);
+                s.apply_event(Event::Status("Running".into(), None), w, cx);
                 for id in ["a", "a", "b", "c"] {
                     s.apply_hit(hit(id, &relay), w, cx);
                 }
@@ -337,10 +377,10 @@ mod tests {
                 assert!(s.pending.take("expires", Action::Forward, w, cx).is_none());
                 assert_eq!(s.pending.queue.front().unwrap().hit.id, "next");
                 let late = hit("late", &relay);
-                s.apply_event(Event::Status("Stopping".into()), w, cx);
+                s.apply_event(Event::Status("Stopping".into(), None), w, cx);
                 drop(relay);
-                s.apply_event(Event::Status("Idle".into()), w, cx);
-                s.apply_event(Event::Status("Running".into()), w, cx);
+                s.apply_event(Event::Status("Idle".into(), None), w, cx);
+                s.apply_event(Event::Status("Running".into(), None), w, cx);
                 s.apply_event(Event::Hit(Box::new(late)), w, cx);
                 assert!(s.pending.queue.is_empty());
                 let restarted = Arc::new(());

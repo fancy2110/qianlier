@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Restore the 480×320 desktop minimum, compact navigation and inspector controls, remember language and theme, and show live listeners and cumulative traffic loss across routes.
+
 - Expose the live HTTP and HTTPS listener pair, service mode and cumulative dropped record count to native views. System proxy routing is unchanged.
 
 - Devices warns when authorization changes cannot be saved. Revocation still closes active tunnels and blocks reconnection. Retry saving before quitting to prevent old grants from returning on restart.

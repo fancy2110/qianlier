@@ -10,6 +10,8 @@ use gpui_kit::{
 };
 
 mod host;
+mod preferences;
+use gpui_kit::component::scroll::ScrollableElement;
 mod routes;
 pub use host::{DesktopCommand, Locale, Route, WorkspaceEvent};
 const ROUTES: [(Route, &str, &str); 7] = [
@@ -38,6 +40,8 @@ pub struct Workspace {
     runtime: tokio::runtime::Handle,
     settings: DaoSettings,
     status: String,
+    running: Option<events::Running>,
+    dropped: u64,
     ins: inspector::Inspector,
     pending: events::Pending,
     restart_required: bool,
@@ -48,6 +52,7 @@ pub struct Workspace {
     route: Route,
     pages: routes::Pages,
     chinese: bool,
+    appearance_path: Option<std::path::PathBuf>,
     query: Entity<InputState>,
 }
 impl Workspace {
@@ -70,6 +75,8 @@ impl Workspace {
             settings,
             runtime,
             status: "Idle".into(),
+            running: None,
+            dropped: 0,
             ins: Default::default(),
             pending: events::Pending::new(window, cx),
             restart_required: false,
@@ -80,6 +87,7 @@ impl Workspace {
             route: Route::Proxy,
             pages: Default::default(),
             chinese: true,
+            appearance_path: None,
             query,
         };
         // A host edit can precede the first visit to Settings or Rules.
@@ -108,19 +116,47 @@ impl Workspace {
         self.locale().text(en, zh)
     }
 }
+impl Workspace {
+    fn service_label(&self) -> String {
+        let mut label = match self.running {
+            Some(events::Running {
+                ports: Some((http, https)),
+                ..
+            }) => format!(
+                "{} · HTTP {http} / HTTPS {https}",
+                self.t("Running", "运行中")
+            ),
+            Some(active) => format!("{} · {}", self.t("Running", "运行中"), active.mode.label()),
+            None => match self.status.as_str() {
+                "Idle" => self.t("Idle", "已停止").into(),
+                "Starting" => self.t("Starting…", "正在启动…").into(),
+                "Stopping" => self.t("Stopping…", "正在停止…").into(),
+                other => other.to_owned(),
+            },
+        };
+        if self.restart_required && self.running.is_some() {
+            label.push_str(self.t(" · Restart required", " · 需重启"));
+        }
+        label
+    }
+}
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut nav = v_flex()
-            .bg(cx.theme().sidebar)
-            .w_32()
-            .flex_shrink_0()
-            .p_2()
-            .gap_1();
+        let compact = window.viewport_size().width < window.rem_size() * 52.;
+        let mut nav = if compact {
+            h_flex().flex_wrap().px_1()
+        } else {
+            v_flex().w_32().p_2()
+        }
+        .bg(cx.theme().sidebar)
+        .flex_shrink_0()
+        .gap_1();
         for (ix, en, zh) in ROUTES {
             nav = nav.child(
                 Button::new(en)
                     .ghost()
                     .small()
+                    .when(compact, |b| b.xsmall())
                     .selected(self.route == ix)
                     .label(self.t(en, zh))
                     .on_click(cx.listener(move |this, _, w, cx| {
@@ -131,7 +167,9 @@ impl Render for Workspace {
         }
         let bar = h_flex()
             .gap_2()
-            .p_2()
+            .px_2()
+            .py_1()
+            .flex_shrink_0()
             .border_b_1()
             .border_color(cx.theme().border)
             .child("Qianlier")
@@ -143,6 +181,7 @@ impl Render for Workspace {
                     .label(self.t("中文", "English"))
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.chinese = !this.chinese;
+                        this.save_appearance(w, cx);
                         this.sync_query_hint(w, cx);
                         cx.emit(WorkspaceEvent::LocaleChanged(this.locale()));
                         cx.notify()
@@ -153,7 +192,7 @@ impl Render for Workspace {
                     .small()
                     .ghost()
                     .label(self.t("Theme", "主题"))
-                    .on_click(|_, window, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         Theme::change(
                             if cx.theme().is_dark() {
                                 ThemeMode::Light
@@ -162,37 +201,80 @@ impl Render for Workspace {
                             },
                             Some(window),
                             cx,
-                        )
-                    }),
+                        );
+                        this.save_appearance(window, cx);
+                    })),
             );
+        // Keep navigation, decisions and status fixed. Wide route editors
+        // own a scrollable viewport when their controls no longer fit.
+        let decisions = self.decisions(cx);
+        let page = self.content(window, cx);
+        let content = if self.route == Route::Proxy
+            || (!compact
+                && window.viewport_size().height >= window.rem_size() * 33.
+                && decisions.is_none())
+        {
+            page
+        } else {
+            div()
+                .id(SharedString::from(format!("viewport-{:?}", self.route)))
+                .size_full()
+                .child(
+                    div()
+                        .size_full()
+                        .min_w(rems(46.))
+                        .min_h(rems(27.))
+                        .flex_shrink_0()
+                        .child(page),
+                )
+                .overflow_scrollbar()
+                .into_any_element()
+        };
+        let status = self.service_label();
+        let drops = format!("{} {}", self.t("Dropped", "丢弃记录"), self.dropped);
+        let footer = h_flex()
+            .id("service-status")
+            .role(Role::Status)
+            .aria_label(format!("{status} · {drops}"))
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .px_3()
+            .h_7()
+            .flex_shrink_0()
+            .gap_2()
+            .text_xs()
+            .child(div().flex_1().min_w_0().truncate().child(status))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .when(self.dropped > 0, |d| d.text_color(cx.theme().warning))
+                    .child(drops),
+            );
+        #[cfg(test)]
+        let footer = gpui_kit::test::TestSupportExt::test_support(footer);
         v_flex()
             .size_full()
             .text_sm()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(bar)
-            .children(self.decisions(cx))
+            .children(decisions)
             .child(
                 h_flex()
+                    .when(compact, |d| d.flex_col())
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(nav)
-                    .child(div().flex_1().min_w_0().child(self.content(window, cx))),
+                    .child(
+                        div()
+                            .id("sidebar")
+                            .flex_shrink_0()
+                            .when(!compact, |d| d.overflow_y_scroll())
+                            .child(nav),
+                    )
+                    .child(div().flex_1().min_w_0().min_h_0().child(content)),
             )
-            .child(
-                h_flex()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .px_3()
-                    .h_7()
-                    .child(format!(
-                        "{} · HTTP {} / HTTPS {}",
-                        self.status,
-                        self.settings.http_port.unwrap_or(8080),
-                        self.settings.https_port.unwrap_or(8443)
-                    )),
-            )
+            .child(footer)
     }
 }
 mod body;
@@ -307,7 +389,8 @@ impl Workspace {
                 qianlier::settings::NetworkMode::Capture
             };
             if self.transitioning()
-                || (self.status == "Running" && requested != self.settings.network_mode)
+                || (self.status == "Running"
+                    && requested != self.running.map_or(self.settings.network_mode, |r| r.mode))
             {
                 w.push_notification(
                     self.t(

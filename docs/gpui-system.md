@@ -14,6 +14,20 @@ file stays in the configuration directory. The OS releases the lock on process
 exit. This does not activate the first process. The standalone binary only enables the experiment with
 `QIANLIER_EXPERIMENTAL_SINGLE_INSTANCE=1`. No global hotkey is registered.
 
+## Workspace
+
+The main window opens at 1220×790 and allows 480×320 logical pixels. Below
+52 rem wide, navigation moves above the route and the inspector switches
+between the list and the selected detail. Wide editors scroll inside their
+own viewport. The standalone host calls `Workspace::restore_appearance` once
+after mounting. See the [persistence policy](persistence-policy.md).
+
+The footer shows live service status and cumulative dropped records even
+outside the workbench. Only a running Proxy with an available listener pair
+shows ports. Editing saved ports leaves those labels unchanged until restart.
+The count survives navigation and stopping. Starting or changing mode resets
+it. Receivers read the current total on subscription and after lag.
+
 ## Commands
 
 The File, Capture, View and Help menus use the same GPUI actions as the

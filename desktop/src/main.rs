@@ -72,14 +72,17 @@ fn main() -> std::io::Result<()> {
                 size(px(1220.), px(790.)),
                 cx,
             ))),
-            window_min_size: Some(size(px(880.), px(540.))),
+            window_min_size: Some(size(px(480.), px(320.))),
             ..Default::default()
         };
         let options = system::window_options(options, cx);
         match gpui_kit::open_window(options, cx, |window, cx| {
             window.set_window_title("Qianlier — Traffic Inspector");
             cx.activate(true);
-            qianlier_desktop::mount(backend.clone(), handle.clone(), settings, window, cx)
+            let view =
+                qianlier_desktop::mount(backend.clone(), handle.clone(), settings, window, cx);
+            view.update(cx, |s, cx| s.restore_appearance(window, cx));
+            view
         }) {
             Ok((window, view)) => system::install(window, view, backend, handle, cx),
             Err(error) => {

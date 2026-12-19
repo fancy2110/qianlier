@@ -111,6 +111,7 @@ pub(super) struct Inspector {
     rows: Vec<Row>,
     groups: HashSet<String>,
     tree: bool,
+    show_details: bool,
     revision: u64,
     selected: String,
     pub(super) ssl_feedback: Option<(bool, commands::ssl_proxying::HostUpdate)>,
@@ -216,6 +217,7 @@ impl Inspector {
     pub(super) fn reset(&mut self) {
         self.revision += 1;
         self.rows.clear();
+        self.show_details = false;
         self.groups.clear();
         self.begin_detail(String::new());
     }
@@ -646,8 +648,11 @@ impl Workspace {
     }
     pub(super) fn workbench(&self, w: &Window, cx: &mut Cx) -> AnyElement {
         let cap = self.route == Route::Capture;
+        let compact = w.viewport_size().width < w.rem_size() * 52.;
         let bar = h_flex()
-            .p_2()
+            .flex_shrink_0()
+            .px_2()
+            .py_1()
             .gap_1()
             .child(
                 button(
@@ -673,14 +678,16 @@ impl Workspace {
                         .selected(self.ins.tree)
                         .on_click(cx.listener(|s, _, w, cx| s.toggle_tree(w, cx))),
                 )
-                .child(
-                    button("import", self.t("Import HAR…", "导入 HAR…"))
-                        .on_click(cx.listener(|s, _, w, cx| s.har(true, w, cx))),
-                )
-                .child(
-                    button("export", self.t("Export HAR…", "导出 HAR…"))
-                        .on_click(cx.listener(|s, _, w, cx| s.har(false, w, cx))),
-                )
+                .when(!compact, |bar| {
+                    bar.child(
+                        button("import", self.t("Import HAR…", "导入 HAR…"))
+                            .on_click(cx.listener(|s, _, w, cx| s.har(true, w, cx))),
+                    )
+                    .child(
+                        button("export", self.t("Export HAR…", "导出 HAR…"))
+                            .on_click(cx.listener(|s, _, w, cx| s.har(false, w, cx))),
+                    )
+                })
             })
             .child(
                 button("clear", self.t("Clear…", "清空…")).on_click(cx.listener(|s, _, w, cx| {
@@ -725,6 +732,62 @@ impl Workspace {
                 .flex_1()
                 .min_h_0(),
             );
+        if compact {
+            let details = self.ins.show_details && !self.ins.selected.is_empty();
+            let tools = h_flex()
+                .px_2()
+                .gap_1()
+                .flex_shrink_0()
+                .child(
+                    button(
+                        "toggle-details",
+                        if details {
+                            self.t("Sessions", "会话列表")
+                        } else {
+                            self.t("Details", "查看详情")
+                        },
+                    )
+                    .disabled(self.ins.selected.is_empty())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.ins.show_details = !details;
+                        cx.notify()
+                    })),
+                )
+                .when(!cap, |tools| {
+                    tools
+                        .child(
+                            button("import", self.t("Import HAR…", "导入 HAR…"))
+                                .on_click(cx.listener(|s, _, w, cx| s.har(true, w, cx))),
+                        )
+                        .child(
+                            button("export", self.t("Export HAR…", "导出 HAR…"))
+                                .on_click(cx.listener(|s, _, w, cx| s.har(false, w, cx))),
+                        )
+                });
+            let panel = if details {
+                div()
+                    .id("compact-detail")
+                    .size_full()
+                    .child(
+                        div()
+                            .w_full()
+                            .min_h(rems(26.))
+                            .h_full()
+                            .flex_shrink_0()
+                            .child(self.details(cx)),
+                    )
+                    .overflow_y_scrollbar()
+                    .into_any_element()
+            } else {
+                left.into_any_element()
+            };
+            return v_flex()
+                .size_full()
+                .child(bar)
+                .child(tools)
+                .child(div().flex_1().min_h_0().child(panel))
+                .into_any_element();
+        }
         let rem = w.rem_size();
         let split = h_resizable("workbench")
             .child(
@@ -1408,6 +1471,148 @@ mod interactions {
         app.click(cx, "Proxy");
         app.wait(cx, |s| s.route == Route::Proxy && s.ins.selected.is_empty());
     }
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn status_tracks_live_ports_and_recovers_lag_across_routes(cx: &mut TestAppContext) {
+        use qianlier::service::tunnel::BindPolicy;
+        const CHILD: &str = "QIANLIER_STATUS_LAB";
+        let Some(home) = std::env::var_os(CHILD) else {
+            let dir = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","inspector::interactions::status_tracks_live_ports_and_recovers_lag_across_routes","--nocapture"])
+                .env(CHILD,dir.path()).env("HOME",dir.path()).env("XDG_CONFIG_HOME",dir.path())
+                .env("XDG_DATA_HOME",dir.path()).status().unwrap();
+            assert!(status.success() && dir.path().join("passed").exists());
+            return;
+        };
+        assert!(DaoSettings::config_dir().starts_with(&home));
+        let app = Harness::new(cx);
+        let bind = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let sockets = [bind(), bind(), bind(), bind(), bind()];
+        let [http, https, next, tls, gateway] =
+            sockets.each_ref().map(|l| l.local_addr().unwrap().port());
+        let gateway_owner = &app.owner.gateway;
+        assert!(
+            gateway_owner
+                .bind_policy()
+                .to_socket_addr()
+                .unwrap()
+                .ip()
+                .is_loopback()
+        );
+        drop(sockets);
+        app.runtime.block_on(async {
+            gateway_owner
+                .start_with_policy(BindPolicy {
+                    host: "127.0.0.1".into(),
+                    port: gateway,
+                })
+                .await
+                .unwrap();
+            gateway_owner.stop().await;
+        });
+        let save = |cx: &mut TestAppContext, plain, secure| {
+            cx.update_window(app.window, |_, w, cx| {
+                app.view.update(cx, |s, cx| {
+                    s.patch_settings(w, cx, move |settings| {
+                        settings.http_port = Some(plain);
+                        settings.https_port = Some(secure);
+                        settings.ssl_proxying_enabled = false;
+                        settings.storage_enabled = false;
+                        Ok(())
+                    })
+                });
+            })
+            .unwrap();
+            app.wait(cx, |s| s.settings.http_port == Some(plain));
+        };
+        save(cx, http, https);
+        app.click(cx, "run");
+        app.wait(cx, |s| {
+            s.status == "Running" && s.settings.network_mode == NetworkMode::Proxy
+        });
+        assert_eq!(gateway_owner.state().as_str(), "listening");
+        save(cx, next, tls);
+        assert_eq!(DaoSettings::load_from_file().https_port, Some(tls));
+        app.click(cx, "Capture");
+        assert_eq!(
+            DaoSettings::load_from_file().network_mode,
+            NetworkMode::Proxy
+        );
+        // The current-thread backend cannot consume until we yield. Deliberately
+        // overrun both the 1,024-record relay and the 32-update telemetry queue.
+        for _ in 0..1031 {
+            app.owner.state.traffic_tx.send(packet(1)).unwrap();
+        }
+        app.wait(cx, |s| s.dropped == 7);
+        let telemetry = app.owner.state.service.blocking_lock().dropped_traffic();
+        for _ in 0..40 {
+            telemetry.record(2);
+        }
+        app.wait(cx, |s| s.dropped == 87);
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert_eq!(s.route, Route::Proxy);
+            assert_eq!(
+                s.service_label(),
+                format!("运行中 · HTTP {http} / HTTPS {https} · 需重启")
+            );
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let status = w.find("service-status");
+            assert!(status.visible());
+            assert_eq!(
+                status.label(),
+                Some(
+                    format!("运行中 · HTTP {http} / HTTPS {https} · 需重启 · 丢弃记录 87").as_str()
+                )
+            );
+        })
+        .unwrap();
+        for route in ["Settings", "Proxy", "Settings", "Proxy"] {
+            app.click(cx, route);
+        }
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert_eq!(s.subscriptions.len(), 2);
+            assert_eq!(s.dropped, 87);
+        });
+        app.click(cx, "run");
+        app.wait(cx, |s| s.status == "Idle" && s.running.is_none());
+        app.click(cx, "run");
+        app.wait(cx, |s| {
+            s.dropped == 0 && s.service_label() == format!("运行中 · HTTP {next} / HTTPS {tls}")
+        });
+        telemetry.record(4);
+        app.wait(cx, |s| s.dropped == 4);
+        app.click(cx, "run");
+        app.wait(cx, |s| s.status == "Idle");
+        assert_eq!(gateway_owner.state().as_str(), "idle");
+        app.click(cx, "Settings");
+        app.click(cx, "mode-capture");
+        app.wait(cx, |s| {
+            s.settings.network_mode == NetworkMode::Capture && s.dropped == 0
+        });
+        assert_eq!(
+            DaoSettings::load_from_file().network_mode,
+            NetworkMode::Capture
+        );
+        let events = app.events.borrow();
+        let transitions = events
+            .iter()
+            .filter_map(|e| match e {
+                WorkspaceEvent::ServiceChanged(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            transitions,
+            ["Starting", "Running", "Stopping", "Idle"].repeat(2)
+        );
+        std::fs::write(std::path::PathBuf::from(home).join("passed"), []).unwrap();
+    }
+
     #[gpui_kit::test]
     fn service_failure_updates_without_traffic(cx: &mut TestAppContext) {
         let app = Harness::new(cx);

@@ -7,9 +7,9 @@ fn mounted_workspace_switches_locale_and_edits_chinese(cx: &mut TestAppContext) 
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let backend = runtime.block_on(async { Arc::new(Backend::for_ui_tests()) });
     cx.update(gpui_kit::init);
-    for width in [880., 1220.] {
+    for (width, height) in [(480., 320.), (880., 540.), (1220., 790.), (1280., 720.)] {
         let mut workspace = None;
-        let handle = cx.open_window(size(px(width), px(650.)), |w, cx| {
+        let handle = cx.open_window(size(px(width), px(height)), |w, cx| {
             let view = super::mount(
                 backend.clone(),
                 runtime.handle().clone(),
@@ -17,6 +17,7 @@ fn mounted_workspace_switches_locale_and_edits_chinese(cx: &mut TestAppContext) 
                 w,
                 cx,
             );
+            view.update(cx, |s, _| s.pages.capture.hold_enumeration());
             workspace = Some(view.clone());
             Root::new(view, w, cx)
         });
@@ -29,6 +30,21 @@ fn mounted_workspace_switches_locale_and_edits_chinese(cx: &mut TestAppContext) 
             assert_eq!(w.find("traffic-query").value(), Some("测试中文"));
             w.click("locale", cx);
             w.click("tree", cx);
+            assert!(w.find("tree").visible());
+            for (route, id, _) in super::ROUTES.into_iter().cycle().skip(1).take(7) {
+                let nav = w.find(id);
+                assert!(
+                    nav.visible()
+                        && nav.bounds().right() <= px(width)
+                        && nav.bounds().bottom() <= px(height),
+                    "{id} at {width}: {:?}",
+                    nav.bounds()
+                );
+                w.click(id, cx);
+                let status = w.find("service-status");
+                assert!(status.visible() && status.bounds().bottom() <= px(height));
+                assert_eq!(workspace.as_ref().unwrap().read(cx).route, route);
+            }
         })
         .unwrap();
         cx.update(|cx| {

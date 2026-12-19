@@ -19,7 +19,7 @@ to pick up a different launch configuration.
 
 | Control or owner | Persisted field | Effect and timing |
 | --- | --- | --- |
-| Workspace language and theme buttons | Outside `DaoSettings` | Immediate locale change in the current workspace and Kit theme change in the app. Persistence belongs to the host. |
+| Workspace language and theme buttons | Outside `DaoSettings` | Immediate locale change in the current workspace and Kit theme change in the app. The standalone host saves both in `desktop-appearance.json` and restores them before the first frame. Embedded mounts keep host defaults. |
 | Network mode | `network_mode` | Proxy or Capture via `set_network_mode`. Saves immediately and updates the stopped service. Active services reject a change. Starting a service is a separate action. |
 | HTTP port | `http_port` | Next listener start. Default 8080. Also the plaintext endpoint used by the system proxy. |
 | HTTPS port | `https_port` | Next listener start. Default 8443. Separate listener, unused by system proxy selection. Ports must differ and be in 1–65535. |
