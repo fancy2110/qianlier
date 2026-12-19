@@ -292,6 +292,11 @@ impl Workspace {
         );
     }
 
+    /// The displayed hit remains at the head until a decision consumes it.
+    pub(crate) fn pending_breakpoint_count(&self) -> usize {
+        self.pending.queue.len()
+    }
+
     pub(super) fn decisions(&self, cx: &mut Cx) -> Option<AnyElement> {
         let hit = &self.pending.queue.front()?.hit;
         let readonly = read_only_response(hit);
@@ -302,7 +307,7 @@ impl Workspace {
                 "{:?} · {}  ({})",
                 hit.phase,
                 hit.rule_id,
-                self.pending.queue.len()
+                self.pending_breakpoint_count()
             )));
         for (action, en, zh) in [
             (Action::Forward, "Forward", "放行"),
@@ -516,7 +521,7 @@ mod tests {
                 for id in ["a", "a", "b", "c"] {
                     s.apply_hit(hit(id, &relay), w, cx);
                 }
-                assert_eq!(s.pending.queue.len(), 3);
+                assert_eq!(s.pending_breakpoint_count(), 3);
             });
             w.render_frame(cx);
             for page in ["Breakpoints", "Rewrite", "Scripts"] {
@@ -529,6 +534,7 @@ mod tests {
             }
             w.click("Forward", cx);
             view.update(cx, |s, cx| {
+                assert_eq!(s.pending_breakpoint_count(), 2);
                 let p = &mut s.pending;
                 assert_eq!(p.queue.front().unwrap().hit.id, "b");
                 assert!(
@@ -555,7 +561,7 @@ mod tests {
                     Some(BreakpointDecision::Abort)
                 );
                 s.apply_hit(hit("a", &relay), w, cx);
-                assert!(s.pending.queue.is_empty());
+                assert_eq!(s.pending_breakpoint_count(), 0);
                 s.apply_hit(hit("d", &relay), w, cx);
                 assert_eq!(
                     s.pending
@@ -577,23 +583,25 @@ mod tests {
                         .is_none()
                 );
                 assert_eq!(s.pending.queue.front().unwrap().hit.id, "next");
+                assert_eq!(s.pending_breakpoint_count(), 1);
                 let late = hit("late", &relay);
                 s.apply_event(Event::Status("Stopping".into(), None), w, cx);
+                assert_eq!(s.pending_breakpoint_count(), 0);
                 drop(relay);
                 s.apply_event(Event::Status("Idle".into(), None), w, cx);
                 s.apply_event(Event::Status("Running".into(), None), w, cx);
                 s.apply_event(Event::Hit(Box::new(late)), w, cx);
-                assert!(s.pending.queue.is_empty());
+                assert_eq!(s.pending_breakpoint_count(), 0);
                 let restarted = Arc::new(());
                 for i in 0..=CAPACITY {
                     s.apply_hit(hit(&i.to_string(), &restarted), w, cx);
                 }
-                assert_eq!(s.pending.queue.len(), CAPACITY);
+                assert_eq!(s.pending_breakpoint_count(), CAPACITY);
                 assert_eq!(s.pending.queue.front().unwrap().hit.id, "0");
                 assert_eq!(s.pending.queue.back().unwrap().hit.id, "63");
                 drop(restarted);
                 s.apply_event(Event::Tick, w, cx);
-                assert!(s.pending.queue.is_empty());
+                assert_eq!(s.pending_breakpoint_count(), 0);
             });
         })
         .unwrap();
