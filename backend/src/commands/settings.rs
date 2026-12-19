@@ -1,7 +1,6 @@
 use crate::settings::DaoSettings;
 use crate::settings::NetworkMode;
 use crate::state::AppState;
-use tauri::State;
 use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -9,18 +8,17 @@ pub struct SettingsUpdateResult {
     pub restart_required: bool,
 }
 
-#[tauri::command]
-pub async fn get_settings(state: State<'_, AppState>) -> Result<DaoSettings, String> {
+pub async fn get_settings(state: &AppState) -> Result<DaoSettings, String> {
     debug!(target: "qianlier_ipc", command = "get_settings", "ipc.command.start");
     let s = state.settings.lock().await;
     Ok(s.clone())
 }
 
-#[tauri::command]
 pub async fn update_settings(
-    state: State<'_, AppState>,
+    state: &AppState,
     new_settings: DaoSettings,
 ) -> Result<SettingsUpdateResult, String> {
+    crate::service::proxy::ProxyLaunchConfig::try_from(&new_settings).map_err(|e| e.to_string())?;
     let full_persistence = new_settings.full_persistence;
     let body_spill = new_settings.body_spill_enabled;
     let saved_settings = new_settings.clone();
@@ -60,8 +58,7 @@ pub async fn update_settings(
     Ok(SettingsUpdateResult { restart_required })
 }
 
-#[tauri::command]
-pub async fn set_network_mode(state: State<'_, AppState>, mode: NetworkMode) -> Result<(), String> {
+pub async fn set_network_mode(state: &AppState, mode: NetworkMode) -> Result<(), String> {
     info!(
         target: "qianlier_ipc",
         command = "set_network_mode",

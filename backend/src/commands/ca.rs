@@ -2,7 +2,6 @@
 //! certificate-trust notice banner.
 
 use serde::Serialize;
-use tauri::State;
 use tracing::{info, warn};
 
 use crate::state::AppState;
@@ -12,8 +11,7 @@ use crate::state::AppState;
 const ROOT_CA_COMMON_NAME: &str = "Qianlier Proxy Root CA";
 
 /// Status of the MITM root certificate used for HTTPS inspection.
-#[derive(Debug, Clone, Serialize, ts_rs::TS)]
-#[ts(export, export_to = "../../src/lib/types/generated/ca.ts")]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaStatus {
     // `root-ca.pem` exists on disk (generated on first use).
@@ -158,8 +156,7 @@ async fn root_ca_trusted(cert_path: &std::path::Path) -> Result<bool, String> {
 /// first-use generation. On macOS the verdict comes from
 /// `/usr/bin/security verify-cert`, which consults the user's full trust
 /// settings (System and login keychains).
-#[tauri::command]
-pub async fn get_ca_status(_state: State<'_, AppState>) -> Result<CaStatus, String> {
+pub async fn get_ca_status(_state: &AppState) -> Result<CaStatus, String> {
     let cert_path = proxy::ca::RootCa::default_cert_path();
     let exists = cert_path.exists();
 
@@ -194,8 +191,7 @@ pub async fn get_ca_status(_state: State<'_, AppState>) -> Result<CaStatus, Stri
 /// The login keychain needs no elevation and no password prompt, and its trust
 /// settings are honoured by Safari, Chrome and WKWebView. On other platforms
 /// returns guidance text.
-#[tauri::command]
-pub async fn install_ca_trust(_state: State<'_, AppState>) -> Result<String, String> {
+pub async fn install_ca_trust(_state: &AppState) -> Result<String, String> {
     info!(target: "qianlier_ipc", command = "install_ca_trust", "ipc.command.start");
 
     // Generate on first use; afterwards reuse the on-disk path directly so a
@@ -275,8 +271,7 @@ pub async fn install_ca_trust(_state: State<'_, AppState>) -> Result<String, Str
 /// settings and delete the certificate item itself.
 ///
 /// macOS only. Used standalone ("stop trusting") and by [`reset_root_ca`].
-#[tauri::command]
-pub async fn uninstall_ca_trust(_state: State<'_, AppState>) -> Result<String, String> {
+pub async fn uninstall_ca_trust(_state: &AppState) -> Result<String, String> {
     uninstall_ca_trust_inner().await
 }
 
@@ -357,8 +352,7 @@ async fn uninstall_ca_trust_inner() -> Result<String, String> {
 /// Rotate the MITM root CA: remove keychain trust for the current one, delete
 /// the on-disk pair and generate a fresh CA. Refuses while the proxy is
 /// running, since the live proxy keeps using the old cert until restarted.
-#[tauri::command]
-pub async fn reset_root_ca(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn reset_root_ca(state: &AppState) -> Result<String, String> {
     info!(target: "qianlier_ipc", command = "reset_root_ca", "ipc.command.start");
 
     if !cfg!(target_os = "macos") {

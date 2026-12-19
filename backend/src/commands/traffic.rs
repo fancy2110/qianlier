@@ -1,5 +1,4 @@
 use crate::state::AppState;
-use tauri::State;
 use tracing::warn;
 
 fn log_traffic_timing(command: &str, stage: &str, elapsed: std::time::Duration, count: usize) {
@@ -15,9 +14,8 @@ fn log_traffic_timing(command: &str, stage: &str, elapsed: std::time::Duration, 
     eprintln!("startup.backend.{command}.{stage} elapsed_ms={elapsed_ms} count={count}");
 }
 
-#[tauri::command]
 pub async fn get_traffic_records(
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<Vec<crate::model::traffic::TrafficListRecord>, String> {
     let command_start = std::time::Instant::now();
     let lock_start = std::time::Instant::now();
@@ -47,9 +45,8 @@ pub async fn get_traffic_records(
     Ok(records)
 }
 
-#[tauri::command]
 pub async fn get_traffic_detail(
-    state: State<'_, AppState>,
+    state: &AppState,
     id: String,
 ) -> Result<Option<crate::model::traffic::TrafficRecord>, String> {
     let command_start = std::time::Instant::now();
@@ -76,9 +73,8 @@ pub async fn get_traffic_detail(
 /// `ids` optionally restricts the export to a specific set of record ids; when
 /// empty, every proxy record in the store is exported. Capture/VPN records are
 /// skipped because HAR only models HTTP transactions.
-#[tauri::command]
 pub async fn export_traffic_har(
-    state: State<'_, AppState>,
+    state: &AppState,
     ids: Option<Vec<String>>,
 ) -> Result<String, String> {
     let store = state.traffic_store.lock().await;
@@ -131,11 +127,7 @@ pub async fn export_traffic_har(
 
 /// Import a HAR 1.2 document and append its entries to the store as proxy
 /// records. Returns the number of records imported.
-#[tauri::command]
-pub async fn import_traffic_har(
-    state: State<'_, AppState>,
-    content: String,
-) -> Result<usize, String> {
+pub async fn import_traffic_har(state: &AppState, content: String) -> Result<usize, String> {
     let imported = proxy::har::import_har(&content).map_err(|error| {
         warn!(target: "qianlier_ipc", command = "import_traffic_har", %error, "ipc.command.failed");
         error.to_string()
@@ -156,16 +148,14 @@ pub async fn import_traffic_har(
     Ok(count)
 }
 
-#[tauri::command]
-pub async fn clear_traffic(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn clear_traffic(state: &AppState) -> Result<(), String> {
     let mut store = state.traffic_store.lock().await;
     store.clear();
     Ok(())
 }
 
-#[tauri::command]
 pub async fn update_traffic_notes(
-    state: State<'_, AppState>,
+    state: &AppState,
     id: String,
     notes: String,
 ) -> Result<(), String> {
@@ -190,9 +180,8 @@ pub async fn update_traffic_notes(
         })
 }
 
-#[tauri::command]
 pub async fn filter_traffic(
-    state: State<'_, AppState>,
+    state: &AppState,
     filter: crate::model::traffic::TrafficFilter,
 ) -> Result<Vec<crate::model::traffic::TrafficListRecord>, String> {
     let command_start = std::time::Instant::now();

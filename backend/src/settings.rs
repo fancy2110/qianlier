@@ -17,7 +17,7 @@ const DAO_SETTINGS_FILE: &str = "dao_settings.json";
 /// - macOS: `~/Library/Application Support/qianlier`
 /// - Linux/other Unix: `$XDG_CONFIG_HOME/qianlier` (or `~/.config/qianlier`)
 /// - Windows: `%APPDATA%/qianlier`
-pub(crate) fn config_dir() -> PathBuf {
+pub fn config_dir() -> PathBuf {
     use std::sync::OnceLock;
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -362,7 +362,7 @@ impl Default for DaoSettings {
 }
 
 impl DaoSettings {
-    pub(crate) fn config_dir() -> PathBuf {
+    pub fn config_dir() -> PathBuf {
         config_dir()
     }
 

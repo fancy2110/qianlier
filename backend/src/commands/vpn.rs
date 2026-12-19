@@ -1,7 +1,6 @@
 use crate::state::AppState;
 use serde::Serialize;
 use std::process::Command;
-use tauri::State;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VpnMetrics {
@@ -48,18 +47,15 @@ pub struct VpnStatus {
     pub metrics: VpnMetrics,
 }
 
-#[tauri::command]
-pub async fn start_vpn(_state: State<'_, AppState>) -> Result<(), String> {
+pub async fn start_vpn(_state: &AppState) -> Result<(), String> {
     Err("VPN is a read-only system tunnel monitor; packet capture is not implemented".to_string())
 }
 
-#[tauri::command]
-pub async fn stop_vpn(_state: State<'_, AppState>) -> Result<(), String> {
+pub async fn stop_vpn(_state: &AppState) -> Result<(), String> {
     Err("VPN monitor has no capture service to stop".to_string())
 }
 
-#[tauri::command]
-pub async fn get_vpn_status(_state: State<'_, AppState>) -> Result<VpnStatus, String> {
+pub async fn get_vpn_status(_state: &AppState) -> Result<VpnStatus, String> {
     let mut interfaces = Vec::new();
     let connections = Vec::new();
     let dns = Vec::new();

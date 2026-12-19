@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, UdpSocket};
-use std::sync::Arc;
-use tauri::State;
+
 use tracing::{debug, info, warn};
 use tunnel_core::types::DeviceId;
 use tunnel_gateway::SessionManager;
@@ -27,77 +26,60 @@ use crate::service::tunnel::{BindPolicy, TunnelGatewayState, TunnelService};
 // DTOs
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, ts_rs::TS)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../src/lib/types/generated/tunnel.ts")]
 pub struct TunnelDeviceDto {
-    device_id: String,
-    device_name: String,
-    connected: bool,
+    pub device_id: String,
+    pub device_name: String,
+    pub connected: bool,
     // IPC serializes integers as JSON numbers (safe for byte/stream counts
     // well below 2^53); match the handwritten mirror's `number` type.
-    #[ts(type = "number")]
-    bytes_received: u64,
-    #[ts(type = "number")]
-    bytes_sent: u64,
-    #[ts(type = "number")]
-    active_streams: u64,
+    pub bytes_received: u64,
+    pub bytes_sent: u64,
+    pub active_streams: u64,
 }
 
-#[derive(Serialize, ts_rs::TS)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../src/lib/types/generated/tunnel.ts")]
 pub struct TunnelGatewayStatusDto {
-    state: String,
-    host: String,
-    port: u16,
-    devices: Vec<TunnelDeviceDto>,
+    pub state: String,
+    pub host: String,
+    pub port: u16,
+    pub devices: Vec<TunnelDeviceDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    error: Option<String>,
+    pub error: Option<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-#[ts(export, export_to = "../../src/lib/types/generated/tunnel.ts")]
 pub struct PairingSessionDto {
-    code: String,
-    #[ts(type = "number")]
-    expires_in_secs: u64,
-    #[ts(optional)]
-    device_name: Option<String>,
+    pub code: String,
+    pub expires_in_secs: u64,
+    pub device_name: Option<String>,
 }
 
-#[derive(Deserialize, ts_rs::TS)]
-#[ts(export, export_to = "../../src/lib/types/generated/tunnel.ts")]
+#[derive(Deserialize)]
 pub struct StartTunnelGatewayInput {
-    host: String,
-    port: u16,
+    pub host: String,
+    pub port: u16,
 }
 
-#[derive(Deserialize, ts_rs::TS)]
-#[ts(export, export_to = "../../src/lib/types/generated/tunnel.ts")]
+#[derive(Deserialize)]
 pub struct ConfirmPairingInput {
-    code: String,
+    pub code: String,
     #[serde(rename = "deviceId")]
-    #[ts(rename = "deviceId")]
-    device_id: String,
+    pub device_id: String,
     #[serde(rename = "deviceName")]
-    #[ts(rename = "deviceName")]
-    device_name: String,
+    pub device_name: String,
     #[serde(rename = "publicKeyHex")]
-    #[ts(rename = "publicKeyHex", optional)]
-    public_key_hex: Option<String>,
+    pub public_key_hex: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn build_status_dto(
-    service: &TunnelService,
-    sessions: &Arc<SessionManager>,
-) -> TunnelGatewayStatusDto {
+fn build_status_dto(service: &TunnelService, sessions: &SessionManager) -> TunnelGatewayStatusDto {
     let state = service.state();
     let active = sessions.active_sessions();
     let pairings = sessions.active_pairings();
@@ -159,26 +141,23 @@ fn display_host(bind_policy: &BindPolicy) -> String {
 // Commands
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
 pub async fn get_tunnel_gateway_status(
-    service: State<'_, Arc<TunnelService>>,
-    sessions: State<'_, Arc<SessionManager>>,
+    service: &TunnelService,
+    sessions: &SessionManager,
 ) -> Result<TunnelGatewayStatusDto, String> {
     debug!(target: "qianlier_tunnel", "ipc.tunnel_gateway.status");
-    Ok(build_status_dto(&service, &sessions))
+    Ok(build_status_dto(service, sessions))
 }
 
-#[tauri::command]
 pub async fn get_local_lan_ip() -> Option<String> {
     debug!(target: "qianlier_tunnel", "ipc.local_lan_ip");
     detect_lan_ipv4().map(|ip| ip.to_string())
 }
 
-#[tauri::command]
 pub async fn start_tunnel_gateway(
     input: StartTunnelGatewayInput,
-    service: State<'_, Arc<TunnelService>>,
-    sessions: State<'_, Arc<SessionManager>>,
+    service: &TunnelService,
+    sessions: &SessionManager,
 ) -> Result<TunnelGatewayStatusDto, String> {
     info!(
         target: "qianlier_tunnel",
@@ -198,23 +177,21 @@ pub async fn start_tunnel_gateway(
         warn!(target: "qianlier_ipc", command = "start_tunnel_gateway", error = %e, "ipc.command.failed");
         format!("Failed to start gateway: {}", e)
     })?;
-    Ok(build_status_dto(&service, &sessions))
+    Ok(build_status_dto(service, sessions))
 }
 
-#[tauri::command]
 pub async fn stop_tunnel_gateway(
-    service: State<'_, Arc<TunnelService>>,
-    sessions: State<'_, Arc<SessionManager>>,
+    service: &TunnelService,
+    sessions: &SessionManager,
 ) -> Result<TunnelGatewayStatusDto, String> {
     info!(target: "qianlier_tunnel", "ipc.tunnel_gateway.stop");
     service.stop().await;
-    Ok(build_status_dto(&service, &sessions))
+    Ok(build_status_dto(service, sessions))
 }
 
-#[tauri::command]
 pub async fn start_tunnel_pairing(
-    service: State<'_, Arc<TunnelService>>,
-    sessions: State<'_, Arc<SessionManager>>,
+    service: &TunnelService,
+    sessions: &SessionManager,
 ) -> Result<PairingSessionDto, String> {
     info!(target: "qianlier_tunnel", "ipc.tunnel_pairing.start");
     match service.state() {
@@ -250,10 +227,9 @@ pub async fn start_tunnel_pairing(
     })
 }
 
-#[tauri::command]
 pub async fn confirm_tunnel_pairing(
     input: ConfirmPairingInput,
-    sessions: State<'_, Arc<SessionManager>>,
+    sessions: &SessionManager,
 ) -> Result<TunnelDeviceDto, String> {
     info!(
         target: "qianlier_tunnel",
@@ -285,10 +261,9 @@ pub async fn confirm_tunnel_pairing(
     })
 }
 
-#[tauri::command]
 pub async fn revoke_tunnel_device(
     device_id: String,
-    sessions: State<'_, Arc<SessionManager>>,
+    sessions: &SessionManager,
 ) -> Result<(), String> {
     let trimmed = device_id.trim();
     if trimmed.is_empty() {

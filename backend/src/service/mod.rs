@@ -23,8 +23,8 @@ pub(crate) mod ne_activation;
 pub(crate) mod ne_capture;
 pub(crate) mod proxy;
 pub(crate) mod source_app;
-pub(crate) mod system_proxy;
-pub(crate) mod tunnel;
+pub mod system_proxy;
+pub mod tunnel;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ServiceStatus {

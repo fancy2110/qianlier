@@ -1,4 +1,3 @@
-use tauri::State;
 use tracing::{debug, info, warn};
 
 use crate::state::AppState;
@@ -179,8 +178,7 @@ fn prepare_replay(
     })
 }
 
-#[tauri::command]
-pub async fn start_proxy(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn start_proxy(state: &AppState) -> Result<(), String> {
     info!(target: "qianlier_ipc", command = "start_proxy", "ipc.command.start");
     // The system-proxy switch is an independent, explicit control: starting
     // the proxy never rewrites macOS network settings. Users opt in through
@@ -188,14 +186,6 @@ pub async fn start_proxy(state: State<'_, AppState>) -> Result<(), String> {
     // The HTTP proxy and packet Capture are mutually exclusive agents. Bind
     // this command to Proxy regardless of any stale persisted mode so starting
     // the proxy never accidentally launches the Capture agent.
-    let settings = {
-        let mut locked = state.settings.lock().await;
-        if locked.network_mode != crate::settings::NetworkMode::Proxy {
-            locked.network_mode = crate::settings::NetworkMode::Proxy;
-            locked.save_to_file();
-        }
-        locked.clone()
-    };
     let mut service = state.service.lock().await;
     service
         .set_mode(crate::model::traffic::NetworkMode::Proxy)
@@ -208,6 +198,14 @@ pub async fn start_proxy(state: State<'_, AppState>) -> Result<(), String> {
             );
             e.to_string()
         })?;
+    let settings = {
+        let mut locked = state.settings.lock().await;
+        if locked.network_mode != crate::settings::NetworkMode::Proxy {
+            locked.network_mode = crate::settings::NetworkMode::Proxy;
+            locked.save_to_file();
+        }
+        locked.clone()
+    };
     service.connect(&settings).await.map_err(|e| {
         warn!(
             target: "qianlier_ipc",
@@ -219,8 +217,7 @@ pub async fn start_proxy(state: State<'_, AppState>) -> Result<(), String> {
     })
 }
 
-#[tauri::command]
-pub async fn stop_proxy(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn stop_proxy(state: &AppState) -> Result<(), String> {
     info!(target: "qianlier_ipc", command = "stop_proxy", "ipc.command.start");
     // Stopping the proxy leaves the macOS system-proxy setting untouched; the
     // dedicated system-proxy switch (and app-exit recovery) owns that state.
@@ -228,16 +225,14 @@ pub async fn stop_proxy(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn get_proxy_status(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn get_proxy_status(state: &AppState) -> Result<String, String> {
     debug!(target: "qianlier_ipc", command = "get_proxy_status", "ipc.command.start");
     let service = state.service.lock().await;
     Ok(format!("{:?}", service.status()))
 }
 
-#[tauri::command]
 pub async fn breakpoint_respond(
-    state: State<'_, AppState>,
+    state: &AppState,
     id: String,
     decision: ::proxy::breakpoint::BreakpointDecision,
 ) -> Result<(), String> {
@@ -260,8 +255,7 @@ pub async fn breakpoint_respond(
     })
 }
 
-#[tauri::command]
-pub async fn copy_cert_to_downloads(_state: State<'_, AppState>) -> Result<String, String> {
+pub async fn copy_cert_to_downloads(_state: &AppState) -> Result<String, String> {
     info!(target: "qianlier_ipc", command = "copy_cert_to_downloads", "ipc.command.start");
     // Generate on first use so the export never fails with a raw missing-file
     // error; path resolution stays in `proxy::ca` (the single source).
@@ -300,62 +294,8 @@ pub async fn copy_cert_to_downloads(_state: State<'_, AppState>) -> Result<Strin
     }
 }
 
-/// Persist captured text through a native save-as dialog.
-#[tauri::command]
-pub async fn save_text_file(
-    app: tauri::AppHandle,
-    default_name: String,
-    text: String,
-) -> Result<(), String> {
-    use tauri_plugin_dialog::DialogExt;
-
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_file_name(&default_name)
-        .save_file(move |path| {
-            let _ = tx.send(path);
-        });
-    let chosen = rx.await.map_err(|error| {
-        warn!(
-            target: "qianlier_ipc",
-            command = "save_text_file",
-            %error,
-            "ipc.save.dialog_channel_closed"
-        );
-        error.to_string()
-    })?;
-    let Some(file_path) = chosen else {
-        // User dismissed the dialog; nothing to save.
-        return Ok(());
-    };
-    let target = file_path.into_path().map_err(|error| {
-        warn!(
-            target: "qianlier_ipc",
-            command = "save_text_file",
-            %error,
-            "ipc.save.invalid_path"
-        );
-        error.to_string()
-    })?;
-    tokio::fs::write(&target, text.as_bytes())
-        .await
-        .map_err(|error| {
-            warn!(
-                target: "qianlier_ipc",
-                command = "save_text_file",
-                target = %target.display(),
-                %error,
-                "ipc.command.failed"
-            );
-            format!("Failed to write {}: {error}", target.display())
-        })?;
-    Ok(())
-}
-
-#[tauri::command]
 pub async fn replay_request(
-    state: State<'_, AppState>,
+    state: &AppState,
     input: ReplayRequestInput,
 ) -> Result<crate::model::traffic::TrafficRecord, String> {
     info!(

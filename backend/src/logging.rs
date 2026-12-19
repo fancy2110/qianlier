@@ -17,13 +17,10 @@ use std::time::SystemTime;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::Layer;
 use tracing_subscriber::field::RecordFields;
-use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::fmt::FormatFields;
 use tracing_subscriber::fmt::format::{DefaultFields, Writer};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{EnvFilter, util::SubscriberInitExt};
-
-use crate::method_perf::MethodPerfLayer;
 
 /// Field formatter used by the file layer only.
 ///
@@ -149,7 +146,7 @@ fn install_panic_hook() {
     }));
 }
 
-pub(crate) fn init() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub fn init() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Console layer: env-filtered human logs, unchanged defaults.
     let console_filter = env_filter(
         "RUST_LOG",
@@ -201,13 +198,9 @@ pub(crate) fn init() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     };
 
-    // Method timing: level-independent so command DEBUG spans are always timed.
-    let perf_layer = MethodPerfLayer.with_filter(filter_fn(crate::method_perf::is_perf_span));
-
     tracing_subscriber::registry()
         .with(console_layer)
         .with(file_layer)
-        .with(perf_layer)
         .try_init()?;
 
     install_panic_hook();
@@ -216,7 +209,7 @@ pub(crate) fn init() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 /// Absolute path of the runtime log directory, for the "Open Logs" menu and
 /// diagnostics. Returns `None` when the platform provides no home directory.
-pub(crate) fn log_directory() -> Option<PathBuf> {
+pub fn log_directory() -> Option<PathBuf> {
     log_dir()
 }
 

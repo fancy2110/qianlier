@@ -1,4 +1,3 @@
-use tauri::State;
 use tracing::info;
 
 use crate::state::AppState;
@@ -17,11 +16,10 @@ fn normalize_host(raw: &str) -> String {
     host.to_lowercase()
 }
 
-#[tauri::command]
 pub async fn set_ssl_proxying_for_host(
     host: String,
     enabled: bool,
-    state: State<'_, AppState>,
+    state: &AppState,
 ) -> Result<bool, String> {
     let normalized = normalize_host(&host);
     if normalized.is_empty() {
