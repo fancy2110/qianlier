@@ -75,6 +75,42 @@ impl DroppedTrafficTelemetry {
     }
 }
 
+/// Unlike a naked hit, a delayed envelope cannot outlive its proxy relay.
+/// A weak marker cannot keep a stopped proxy alive.
+#[derive(Clone, Debug)]
+pub struct BreakpointEvent {
+    pub hit: ::proxy::breakpoint::BreakpointHit,
+    pub published: std::time::Instant,
+    pub relay: std::sync::Weak<()>,
+}
+
+#[derive(Clone)]
+pub(crate) struct BreakpointBus {
+    hits: broadcast::Sender<::proxy::breakpoint::BreakpointHit>,
+    events: broadcast::Sender<BreakpointEvent>,
+}
+impl BreakpointBus {
+    fn new() -> Self {
+        Self {
+            hits: broadcast::channel(64).0,
+            events: broadcast::channel(64).0,
+        }
+    }
+    fn publish(&self, hit: ::proxy::breakpoint::BreakpointHit, relay: &Arc<()>) {
+        if self.hits.receiver_count() > 0 && self.hits.send(hit.clone()).is_err() {
+            debug!("Breakpoint observer disconnected");
+        }
+        let event = BreakpointEvent {
+            hit,
+            published: std::time::Instant::now(),
+            relay: Arc::downgrade(relay),
+        };
+        if self.events.send(event).is_err() && self.hits.receiver_count() == 0 {
+            debug!("No breakpoint subscribers");
+        }
+    }
+}
+
 pub struct Service {
     pub is_active: bool,
     pub last_error: Option<String>,
@@ -82,7 +118,7 @@ pub struct Service {
     current_mode: NetworkMode,
     traffic_tx: broadcast::Sender<TrafficRecord>,
     status_tx: broadcast::Sender<ServiceStatus>,
-    breakpoint_tx: broadcast::Sender<::proxy::breakpoint::BreakpointHit>,
+    breakpoint_tx: BreakpointBus,
     notice_tx: broadcast::Sender<::proxy::ProxyNotice>,
     dropped_traffic: DroppedTrafficTelemetry,
     agent: Option<Box<dyn NetAgent>>,
@@ -98,7 +134,7 @@ impl Service {
         traffic_tx: broadcast::Sender<TrafficRecord>,
         status_tx: broadcast::Sender<ServiceStatus>,
     ) -> Self {
-        let (breakpoint_tx, _) = broadcast::channel(64);
+        let breakpoint_tx = BreakpointBus::new();
         let (notice_tx, _) = broadcast::channel(64);
         Self {
             is_active: false,
@@ -131,7 +167,11 @@ impl Service {
     }
 
     pub fn subscribe_breakpoints(&self) -> broadcast::Receiver<::proxy::breakpoint::BreakpointHit> {
-        self.breakpoint_tx.subscribe()
+        self.breakpoint_tx.hits.subscribe()
+    }
+
+    pub fn subscribe_breakpoint_events(&self) -> broadcast::Receiver<BreakpointEvent> {
+        self.breakpoint_tx.events.subscribe()
     }
 
     pub fn subscribe_notices(&self) -> broadcast::Receiver<::proxy::ProxyNotice> {

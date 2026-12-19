@@ -1,32 +1,91 @@
 use super::*;
-use proxy::breakpoint::{BreakpointDecision, BreakpointHit};
+use proxy::breakpoint::BreakpointDecision;
+use qianlier::service::BreakpointEvent;
 use std::{collections::VecDeque, time::Instant};
 
+const CAPACITY: usize = 64;
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+fn live(event: &BreakpointEvent) -> bool {
+    event.relay.strong_count() > 0 && event.published.elapsed() < TIMEOUT
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Action {
+    Forward,
+    Replace,
+    Abort,
+}
+
 pub struct Pending {
-    queue: VecDeque<(Instant, BreakpointHit)>,
+    queue: VecDeque<BreakpointEvent>,
+    recent: VecDeque<(Instant, String)>,
     message: Entity<TextareaState>,
 }
+
 impl Pending {
     pub fn new(w: &mut Window, cx: &mut Cx) -> Self {
         Self {
             queue: VecDeque::new(),
+            recent: VecDeque::new(),
             message: cx.new(|cx| TextareaState::new(w, cx)),
         }
     }
+
     fn sync(&self, w: &mut Window, cx: &mut Cx) {
         let text = self
             .queue
             .front()
-            .map(|(_, hit)| {
-                serde_json::to_string_pretty(&hit.message).unwrap_or_else(|e| e.to_string())
+            .map(|event| {
+                serde_json::to_string_pretty(&event.hit.message).unwrap_or_else(|e| e.to_string())
             })
             .unwrap_or_default();
         self.message.update(cx, |s, cx| s.set_value(text, w, cx));
         cx.notify()
     }
+
+    fn prune(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.recent.retain(|(at, _)| at.elapsed() < TIMEOUT);
+        let expired = self.queue.front().is_some_and(|front| !live(front));
+        let count = self.queue.len();
+        self.queue.retain(live);
+        if expired {
+            self.sync(w, cx);
+        } else if count != self.queue.len() {
+            cx.notify()
+        }
+    }
+
+    fn take(
+        &mut self,
+        expected: &str,
+        action: Action,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Option<BreakpointDecision> {
+        self.prune(w, cx);
+        if self.queue.front()?.hit.id != expected {
+            return None;
+        }
+        let decision = match action {
+            Action::Forward => BreakpointDecision::Forward,
+            Action::Abort => BreakpointDecision::Abort,
+            Action::Replace => match serde_json::from_str(&self.message.read(cx).value()) {
+                Ok(message) => BreakpointDecision::ReplaceAndForward { message },
+                Err(e) => {
+                    w.push_notification(e.to_string(), cx);
+                    return None;
+                }
+            },
+        };
+        self.queue.pop_front();
+        self.sync(w, cx);
+        Some(decision)
+    }
 }
+
 enum Event {
-    Hit(Box<BreakpointHit>),
+    Hit(Box<BreakpointEvent>),
     Notice(String),
     Dropped(u64),
     Status(String),
@@ -53,7 +112,7 @@ impl Workspace {
             async move {
                 let service = backend.state.service.lock().await;
                 Ok((
-                    service.subscribe_breakpoints(),
+                    service.subscribe_breakpoint_events(),
                     service.subscribe_notices(),
                     service.dropped_traffic().subscribe(),
                     service.subscribe_status(),
@@ -62,13 +121,14 @@ impl Workspace {
             },
             |s, (mut hits, mut notices, mut drops, mut changes, status), w, cx| {
                 s.apply_event(Event::Status(status), w, cx);
-                s.subscriptions.push(cx.spawn_in(w,async move|this,cx|{
-                loop{
-                    let event=tokio::select!{
+                s.subscriptions.push(cx.spawn_in(w,async move |this,cx| {
+                loop {
+                    let event = tokio::select! {
+                        biased;
+                        item=changes.recv()=>receive(item,|v|Event::Status(format!("{v:?}"))),
                         item=hits.recv()=>receive(item,|hit|Event::Hit(Box::new(hit))),
                         item=notices.recv()=>receive(item,|v|Event::Notice(format!("{v:?}"))),
                         item=drops.recv()=>receive(item,|v|Event::Dropped(v.count)),
-                        item=changes.recv()=>receive(item,|v|Event::Status(format!("{v:?}"))),
                         _=cx.background_executor().timer(Duration::from_secs(1))=>Some(Event::Tick),
                     };
                     let Some(event)=event else{break};
@@ -79,20 +139,42 @@ impl Workspace {
         );
     }
 
+    fn apply_hit(&mut self, event: BreakpointEvent, w: &mut Window, cx: &mut Cx) {
+        let id = &event.hit.id;
+        if self.status != "Running"
+            || !live(&event)
+            || id.is_empty()
+            || self.pending.recent.iter().any(|(_, other)| other == id)
+            || self.pending.queue.iter().any(|other| other.hit.id == *id)
+        {
+            return;
+        }
+        if self.pending.recent.len() == 1024 {
+            self.pending.recent.pop_front();
+        }
+        self.pending.recent.push_back((event.published, id.clone()));
+        if self.pending.queue.len() >= CAPACITY {
+            let msg = self.t(
+                "Breakpoint queue full. Aborting new request.",
+                "断点队列已满，正在中止新请求。",
+            );
+            w.push_notification(msg, cx);
+            cx.emit(WorkspaceEvent::Notice(msg.to_string()));
+            self.respond(id.clone(), BreakpointDecision::Abort, w, cx);
+            return;
+        }
+        cx.emit(WorkspaceEvent::Breakpoint { id: id.clone() });
+        self.pending.queue.push_back(event);
+        if self.pending.queue.len() == 1 {
+            self.pending.sync(w, cx);
+        }
+        cx.notify();
+    }
+
     fn apply_event(&mut self, event: Event, w: &mut Window, cx: &mut Cx) {
+        self.pending.prune(w, cx);
         match event {
-            Event::Hit(hit) => {
-                cx.emit(WorkspaceEvent::Breakpoint { id: hit.id.clone() });
-                if self.pending.queue.len() < 64 {
-                    self.pending.queue.push_back((Instant::now(), *hit));
-                    if self.pending.queue.len() == 1 {
-                        self.pending.sync(w, cx)
-                    }
-                    cx.notify()
-                } else {
-                    w.push_notification(self.t("Breakpoint queue full", "断点队列已满"), cx)
-                }
-            }
+            Event::Hit(hit) => self.apply_hit(*hit, w, cx),
             Event::Notice(text) => {
                 cx.emit(WorkspaceEvent::Notice(text.clone()));
                 w.push_notification(text, cx)
@@ -107,57 +189,43 @@ impl Workspace {
                     self.status = status;
                     cx.notify()
                 }
-                if self.status == "Idle" && !self.pending.queue.is_empty() {
+                if self.status != "Running" && !self.pending.queue.is_empty() {
                     self.pending.queue.clear();
                     self.pending.sync(w, cx);
                 }
             }
-            Event::Tick => {
-                let old = self.pending.queue.len();
-                self.pending
-                    .queue
-                    .retain(|(at, _)| at.elapsed() < Duration::from_secs(60));
-                if old != self.pending.queue.len() {
-                    self.pending.sync(w, cx)
-                }
-            }
+            Event::Tick => {}
         }
     }
+
+    fn respond(&self, id: String, decision: BreakpointDecision, w: &mut Window, cx: &mut Cx) {
+        let b = self.backend.clone();
+        self.run(
+            w,
+            cx,
+            async move { commands::proxy::breakpoint_respond(&b.state, id, decision).await },
+            |_, (), _, _| {},
+        );
+    }
+
     pub(super) fn decisions(&self, cx: &mut Cx) -> Option<AnyElement> {
-        let (_, hit) = self.pending.queue.front()?;
+        let hit = &self.pending.queue.front()?.hit;
         let mut buttons = h_flex().gap_2().child(format!(
             "{:?} · {}  ({})",
             hit.phase,
             hit.rule_id,
             self.pending.queue.len()
         ));
-        for (ix, (en, zh)) in [
-            ("Forward", "放行"),
-            ("Replace and forward", "修改后放行"),
-            ("Abort", "中止"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (action, en, zh) in [
+            (Action::Forward, "Forward", "放行"),
+            (Action::Replace, "Replace and forward", "修改后放行"),
+            (Action::Abort, "Abort", "中止"),
+        ] {
+            let expected = hit.id.clone();
             buttons = buttons.child(button(en, self.t(en, zh)).on_click(cx.listener(
                 move |s, _, w, cx| {
-                    let decision = match ix {
-                        0 => BreakpointDecision::Forward,
-                        1 => match serde_json::from_str(&s.pending.message.read(cx).value()) {
-                            Ok(message) => BreakpointDecision::ReplaceAndForward { message },
-                            Err(e) => {
-                                w.push_notification(e.to_string(), cx);
-                                return;
-                            }
-                        },
-                        _ => BreakpointDecision::Abort,
-                    };
-                    if let Some((_, hit)) = s.pending.queue.pop_front() {
-                        s.pending.sync(w, cx);
-                        let b = s.backend.clone();
-                        s.command(w, cx, async move {
-                            commands::proxy::breakpoint_respond(&b.state, hit.id, decision).await
-                        })
+                    if let Some(decision) = s.pending.take(&expected, action, w, cx) {
+                        s.respond(expected.clone(), decision, w, cx);
                     }
                 },
             )));
@@ -170,5 +238,115 @@ impl Workspace {
                 .child(Textarea::new(&self.pending.message).h(rems(8.)))
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, BreakpointDecision, BreakpointEvent, CAPACITY, Event, TIMEOUT};
+    use crate::mount;
+    use gpui_kit::{AppContext, TestAppContext, component::Root, px, size, test::TestWindowExt};
+    use proxy::breakpoint::{BreakpointHit, BreakpointMessage, BreakpointPhase};
+    use qianlier::Backend;
+    use std::{sync::Arc, time::Instant};
+
+    fn hit(id: &str, relay: &Arc<()>) -> BreakpointEvent {
+        BreakpointEvent {
+            hit: BreakpointHit {
+                id: id.into(),
+                rule_id: "rule".into(),
+                phase: BreakpointPhase::Request,
+                message: BreakpointMessage {
+                    method: "GET".into(),
+                    url: "https://example.test".into(),
+                    headers: Default::default(),
+                    body: None,
+                    status: None,
+                },
+            },
+            relay: Arc::downgrade(relay),
+            published: Instant::now(),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn decisions_are_bound_to_live_rendered_hit(cx: &mut TestAppContext) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let owner = rt.block_on(async { Arc::new(Backend::for_ui_tests()) });
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let window = cx.open_window(size(px(1220.), px(790.)), |w, cx| {
+            let v = mount(owner, rt.handle().clone(), Default::default(), w, cx);
+            workspace = Some(v.clone());
+            Root::new(v, w, cx)
+        });
+        let view = workspace.unwrap();
+        let relay = Arc::new(());
+        cx.update_window(window.into(), |_, w, cx| {
+            view.update(cx, |s, cx| {
+                s.apply_event(Event::Status("Running".into()), w, cx);
+                for id in ["a", "a", "b", "c"] {
+                    s.apply_hit(hit(id, &relay), w, cx);
+                }
+                assert_eq!(s.pending.queue.len(), 3);
+            });
+            w.render_frame(cx);
+            w.click("Forward", cx);
+            view.update(cx, |s, cx| {
+                let p = &mut s.pending;
+                assert_eq!(p.queue.front().unwrap().hit.id, "b");
+                assert!(p.take("a", Action::Abort, w, cx).is_none());
+                p.message
+                    .update(cx, |state, cx| state.set_value("bad json", w, cx));
+                assert!(p.take("b", Action::Replace, w, cx).is_none());
+                let mut edited = hit("b", &relay).hit.message;
+                edited.method = "POST".into();
+                p.message.update(cx, |state, cx| {
+                    state.set_value(serde_json::to_string(&edited).unwrap(), w, cx)
+                });
+                assert_eq!(
+                    p.take("b", Action::Replace, w, cx),
+                    Some(BreakpointDecision::ReplaceAndForward { message: edited })
+                );
+                assert_eq!(
+                    p.take("c", Action::Abort, w, cx),
+                    Some(BreakpointDecision::Abort)
+                );
+                s.apply_hit(hit("a", &relay), w, cx);
+                assert!(s.pending.queue.is_empty());
+                s.apply_hit(hit("d", &relay), w, cx);
+                assert_eq!(
+                    s.pending.take("d", Action::Forward, w, cx),
+                    Some(BreakpointDecision::Forward)
+                );
+
+                s.apply_hit(hit("expires", &relay), w, cx);
+                s.apply_hit(hit("next", &relay), w, cx);
+                s.pending.queue.front_mut().unwrap().published -= TIMEOUT;
+                assert!(s.pending.take("expires", Action::Forward, w, cx).is_none());
+                assert_eq!(s.pending.queue.front().unwrap().hit.id, "next");
+                let late = hit("late", &relay);
+                s.apply_event(Event::Status("Stopping".into()), w, cx);
+                drop(relay);
+                s.apply_event(Event::Status("Idle".into()), w, cx);
+                s.apply_event(Event::Status("Running".into()), w, cx);
+                s.apply_event(Event::Hit(Box::new(late)), w, cx);
+                assert!(s.pending.queue.is_empty());
+                let restarted = Arc::new(());
+                for i in 0..=CAPACITY {
+                    s.apply_hit(hit(&i.to_string(), &restarted), w, cx);
+                }
+                assert_eq!(s.pending.queue.len(), CAPACITY);
+                assert_eq!(s.pending.queue.front().unwrap().hit.id, "0");
+                assert_eq!(s.pending.queue.back().unwrap().hit.id, "63");
+                drop(restarted);
+                s.apply_event(Event::Tick, w, cx);
+                assert!(s.pending.queue.is_empty());
+            });
+        })
+        .unwrap();
     }
 }

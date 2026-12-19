@@ -220,14 +220,14 @@ pub(crate) struct ProxyService {
     policy: proxy::ProxyPolicyConfig,
     running: bool,
     traffic_tx: broadcast::Sender<TrafficRecord>,
-    breakpoint_tx: broadcast::Sender<proxy::breakpoint::BreakpointHit>,
+    breakpoint_tx: super::BreakpointBus,
     notice_tx: broadcast::Sender<proxy::ProxyNotice>,
 }
 
 impl ProxyService {
     pub fn new(
         config: ProxyLaunchConfig,
-        breakpoint_tx: broadcast::Sender<proxy::breakpoint::BreakpointHit>,
+        breakpoint_tx: super::BreakpointBus,
         notice_tx: broadcast::Sender<proxy::ProxyNotice>,
     ) -> Self {
         let (traffic_tx, _) = broadcast::channel(1024);
@@ -390,6 +390,7 @@ impl NetAgent for ProxyService {
                         }
                     };
                     let mut breakpoint_rx = proxy_rt.subscribe_breakpoints();
+                    let relay_lifetime = Arc::new(());
 
                     match proxy_rt_ref.lock() {
                         Ok(mut guard) => {
@@ -463,9 +464,7 @@ impl NetAgent for ProxyService {
                                             phase = ?hit.phase,
                                             "proxy.breakpoint.emit"
                                         );
-                                        if breakpoint_tx.send(hit).is_err() {
-                                            debug!(target: "qianlier_proxy", "Breakpoint relay has no subscribers");
-                                        }
+                                        breakpoint_tx.publish(hit,&relay_lifetime);
                                     }
                                     Err(broadcast::error::RecvError::Lagged(count)) => warn!(
                                         target: "qianlier_proxy",
@@ -597,7 +596,7 @@ impl NetAgent for ProxyService {
 
 pub(crate) fn factory_proxy(
     config: ProxyLaunchConfig,
-    breakpoint_tx: broadcast::Sender<proxy::breakpoint::BreakpointHit>,
+    breakpoint_tx: super::BreakpointBus,
     notice_tx: broadcast::Sender<proxy::ProxyNotice>,
 ) -> Box<dyn NetAgent> {
     Box::new(ProxyService::new(config, breakpoint_tx, notice_tx))
@@ -627,7 +626,7 @@ mod tests {
         settings.ssl_proxying_enabled = false;
         settings.storage_enabled = false;
         let config = ProxyLaunchConfig::try_from(&settings).expect("valid launch config");
-        let (breakpoint_tx, _) = broadcast::channel(4);
+        let breakpoint_tx = super::super::BreakpointBus::new();
         let (notice_tx, _) = broadcast::channel(4);
         let mut service = ProxyService::new(config, breakpoint_tx, notice_tx);
 

@@ -63,3 +63,11 @@ serialized BreakpointMessage, forward or abort. Host notifications can listen
 for the ID without copying message bodies. The traffic watch coalesces bursts.
 UI clear uses `Backend::clear_traffic`, invalidates list and detail generations,
 clears selection and actively refreshes. Filtering does not evict a selection.
+
+The shared event subscriber uses `Service::subscribe_breakpoint_events`.
+Each envelope holds only a weak reference to its originating relay alongside
+the hit and its issue time. The original `subscribe_breakpoints` stream remains
+available for plain hit consumers. The decision editor binds the rendered hit
+ID, rechecks the front of the queue on click and rejects stale, expired and
+duplicate hits. Overflow aborts the incoming request without advancing the
+visible queue. Rules panels consume `WorkspaceEvent::Breakpoint` by ID.
