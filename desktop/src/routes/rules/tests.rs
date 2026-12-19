@@ -1,3 +1,6 @@
+#[path = "acceptance.rs"]
+mod acceptance;
+
 use super::{BreakpointPhase, Change, Kind, Locale, Rule};
 use crate::{Workspace, WorkspaceEvent};
 use gpui_kit::{

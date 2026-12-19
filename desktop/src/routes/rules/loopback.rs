@@ -41,7 +41,7 @@ async fn start(policy: ProxyPolicyConfig) -> (ProxyRuntime, SocketAddr) {
     (runtime, addr)
 }
 
-async fn request(proxy: SocketAddr, origin: SocketAddr, path: &str) -> String {
+pub(super) async fn request(proxy: SocketAddr, origin: SocketAddr, path: &str) -> String {
     let mut stream = TcpStream::connect(proxy).await.unwrap();
     let raw = format!(
         "GET http://{origin}{path} HTTP/1.1\r\nHost: {origin}\r\nConnection: close\r\nIf-None-Match: old\r\nX-Delete: old\r\nContent-Length: 4\r\n\r\nseed"
@@ -52,7 +52,7 @@ async fn request(proxy: SocketAddr, origin: SocketAddr, path: &str) -> String {
     response
 }
 
-async fn reply(origin: &TcpListener) -> String {
+pub(super) async fn reply(origin: &TcpListener) -> String {
     let (mut socket, _) = origin.accept().await.unwrap();
     let mut raw = Vec::new();
     while !raw.ends_with(b"\r\n\r\n") {
