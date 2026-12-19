@@ -1,0 +1,58 @@
+# Standalone desktop system integration
+
+The binary owns `mod system`. Install it once on the main window after Kit
+initialization and registration of the host's close and quit actions. Use
+`system::window_options(defaults, cx)` before opening the window, then pass
+the returned window handle and workspace to
+`system::install(window, view, backend, handle, cx)`. The adapter retains a
+weak workspace handle. It never starts another runtime or backend.
+
+The optional `system::acquire()?` returns an advisory file lock held by an
+`Instance` or `None` on contention. If enabled by the host, obtain it before
+opening the backend and hold it through shutdown. The empty `desktop.lock`
+file stays in the configuration directory. The OS releases the lock on process
+exit. This does not activate the first process. Enabling the gate is a separate
+product decision. No global hotkey is registered.
+
+## Commands
+
+The File, Capture, View and Help menus use the same GPUI actions as the
+application shortcuts. The modifier is Command on macOS and Control on
+other desktop platforms. The ten keys L, S, Return, period, 1, 2, F, T, K
+and R clear sessions, export HAR, start, stop, navigate to Proxy, navigate to
+Capture, focus search, toggle tree/list, clear search and replay respectively.
+The host binds CloseInspector and QuitInspector. Edit targets the focused
+Kit input. HAR dialogs, file contents, traffic copies and command validation
+belong to the workspace. Canceled or failed exports cannot grant a new
+reveal target. Only a successful HarExported event enables the explicit
+reveal action. Its path is kept in memory and checked again at use. The only
+directory opener uses the backend's existing logs directory.
+
+On macOS, left-click the tray icon to show the main window. Right-click for
+visibility, start, stop, settings and quit. With other windows open, hiding
+minimizes only the main window. Start and stop use separate workspace commands
+and follow service status. Device validation remains in Capture. The tray
+uses the existing Qianlier template image and the platform's tint. Its
+process-wide event callbacks forward only known menu IDs or the registered
+icon's left mouse release. Only the standalone binary should install them.
+
+## Privacy and lifetime
+
+A background breakpoint sends a fixed localized alert with no traffic data,
+URL, ID or backend error. Pending alerts coalesce. The macOS adapter checks
+for a bundle identifier before accessing the notification center, requests
+alert permission under the app's own identity, and reports refusal or failure
+in the window. System acceptance does not guarantee presentation. Closing the
+main window cancels the callback receiver. No system notification is required
+to review the breakpoint inside the app.
+
+The main window tracks its last windowed frame in memory. At main close or
+app quit the first callback writes `desktop-window.json` in the backend
+configuration directory through a same-directory temporary file. It skips a
+write when it detects changes since loading. The snapshot stores display UUID,
+origin, content size and measured title bar height in logical pixels. Restore
+uses the matching display or the primary display, clamped to the visible work
+area. A missing or malformed snapshot leaves the host defaults intact.
+Closing an auxiliary window does not flush the main frame or shut down
+services. Tray quit only requests GPUI quit. The host owns last-window
+handling and the single backend shutdown shared with its fallback.
