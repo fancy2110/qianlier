@@ -52,6 +52,14 @@ struct PreparedReplay {
 pub fn replay_url(source: &proxy::TrafficRecord) -> String {
     let r = &source.request;
     if !r.uri.starts_with('/') {
+        if r.method.eq_ignore_ascii_case("WS") {
+            if let Some(rest) = r.uri.strip_prefix("ws://") {
+                return format!("http://{rest}");
+            }
+            if let Some(rest) = r.uri.strip_prefix("wss://") {
+                return format!("https://{rest}");
+            }
+        }
         return r.uri.clone();
     }
     let scheme = r
@@ -171,6 +179,14 @@ fn prepare_replay(
             .collect(),
         None => original.headers.clone(),
     };
+    // Connection can nominate additional hop-by-hop fields.
+    let connection_fields: std::collections::HashSet<_> = source_headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("connection"))
+        .flat_map(|(_, values)| values)
+        .flat_map(|value| value.split(','))
+        .map(|key| key.trim().to_ascii_lowercase())
+        .collect();
     let mut headers = reqwest::header::HeaderMap::new();
     for (name, values) in source_headers {
         let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())?;
@@ -189,7 +205,8 @@ fn prepare_replay(
                 | "sec-websocket-version"
                 | "sec-websocket-extensions"
                 | "sec-websocket-protocol"
-        ) || (!input.include_sensitive_headers && credential(name.as_str()));
+        ) || connection_fields.contains(name.as_str())
+            || (!input.include_sensitive_headers && credential(name.as_str()));
         for value in values {
             let value = reqwest::header::HeaderValue::from_str(&value)?;
             if !skip {
@@ -198,6 +215,9 @@ fn prepare_replay(
         }
     }
     let body = match input.body {
+        None if original.body.as_ref().is_some_and(|body| body.truncated) => {
+            anyhow::bail!("Incomplete captured request body")
+        }
         Some(ReplayBodyInput::Text { data }) => data.into_bytes(),
         Some(ReplayBodyInput::Base64 { data }) => {
             base64::engine::general_purpose::STANDARD.decode(data)?
@@ -220,7 +240,7 @@ fn prepare_replay(
     let header_values = headers.iter().fold(
         std::collections::HashMap::<String, Vec<String>>::new(),
         |mut values, (name, value)| {
-            if let Ok(value) = value.to_str() {
+            if let Ok(value) = std::str::from_utf8(value.as_bytes()) {
                 values
                     .entry(name.as_str().to_string())
                     .or_default()

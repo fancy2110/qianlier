@@ -24,3 +24,105 @@ fn curl_omits_known_credentials_and_uses_literal_text() {
     assert!(copied.contains("?q=keep"));
     assert!(copied.contains("--data-raw '@literal text'"));
 }
+
+#[test]
+fn projection_rejects_bad_targets_and_preserves_binary_and_origin_form() {
+    use qianlier::commands::proxy::{ReplayRequestInput, replay_preview};
+    let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+    for bad in [
+        "file:///tmp/invalid",
+        "javascript:invalid",
+        "http:///invalid",
+        "http://127.0.0.1/\n",
+        "http://invalid:invalid@127.0.0.1/",
+    ] {
+        record.request.uri = bad.into();
+        assert!(body::curl(&record).is_err());
+    }
+    record.request.method = "WS".into();
+    record.request.uri = "wss://127.0.0.1/demo".into();
+    assert!(
+        body::curl(&record)
+            .unwrap()
+            .contains("https://127.0.0.1/demo")
+    );
+    record.request.uri = "/demo".into();
+    record.request.host = Some("127.0.0.1:8100".into());
+    record.request.scheme = Some("http".into());
+    record.request.query = Some("q=a%20b&access_token=invalid-marker".into());
+    record
+        .request
+        .headers
+        .insert("Connection".into(), vec!["custom".into()]);
+    record
+        .request
+        .headers
+        .insert("Custom".into(), vec!["skip".into()]);
+    record.request.body = Some(proxy::BodyRecord::new_base64(&[0, 255], false));
+    let copied = body::curl(&record).unwrap();
+    assert!(!copied.contains("--data"));
+    let preview = replay_preview(&record, ReplayRequestInput::default(), 2).unwrap();
+    assert_eq!(preview.uri, "http://127.0.0.1:8100/demo?q=a%20b");
+    assert!(!preview.headers.contains_key("custom"));
+    assert_eq!(
+        body::bytes(preview.body.as_ref().unwrap()).unwrap(),
+        [0, 255]
+    );
+    record.request.body.as_mut().unwrap().truncated = true;
+    assert!(replay_preview(&record, ReplayRequestInput::default(), 2).is_err());
+}
+
+#[tokio::test]
+async fn invalid_request_never_reaches_listener() {
+    use qianlier::{
+        Backend,
+        commands::proxy::{ReplayBodyInput, ReplayHeaderValue, ReplayRequestInput, replay_request},
+        model::traffic::TrafficRecord,
+    };
+    let owner = Backend::for_ui_tests();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut source = proxy::mock::create_mock_traffic_records().remove(0);
+    source.request.uri = format!("http://{}/", listener.local_addr().unwrap());
+    let input = ReplayRequestInput {
+        source_id: source.id.clone(),
+        ..Default::default()
+    };
+    owner
+        .state
+        .traffic_store
+        .lock()
+        .await
+        .add_traffic_record(TrafficRecord::Proxy(Box::new(source)));
+    for invalid in [
+        ReplayRequestInput {
+            method: Some("bad method".into()),
+            ..input.clone()
+        },
+        ReplayRequestInput {
+            headers: Some(std::collections::HashMap::from([(
+                "X-Test".into(),
+                ReplayHeaderValue::Single("bad\r\nfield".into()),
+            )])),
+            ..input.clone()
+        },
+        ReplayRequestInput {
+            body: Some(ReplayBodyInput::Base64 { data: "!".into() }),
+            ..input
+        },
+    ] {
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            replay_request(&owner.state, invalid),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_err());
+    }
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+    assert_eq!(owner.state.traffic_store.lock().await.len(), 1);
+    assert_eq!(owner.gateway.state().as_str(), "idle");
+}
