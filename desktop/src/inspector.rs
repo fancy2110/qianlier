@@ -1031,7 +1031,11 @@ impl Workspace {
                 }
                 pane = pane.child(modes).child(
                     h_flex()
-                        .child(div().flex_1().child(Input::new(&self.find).small()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&self.find).id("body-query").small()),
+                        )
                         .child(
                             button("find", self.t("Search", "搜索")).on_click(cx.listener(
                                 |s, _, w, cx| {
@@ -1584,6 +1588,80 @@ mod interactions {
             })
             .unwrap();
         }
+    }
+
+    #[gpui_kit::test]
+    fn proxy_tree_filter_and_body_modes_share_the_selected_session(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let mut fixture = proxy::mock::create_mock_traffic_records().remove(0);
+        fixture.request.host = Some("paging.example.test".into());
+        let data = serde_json::json!({"a/b~":(0..101).collect::<Vec<_>>()}).to_string();
+        fixture.request.body = Some(proxy::BodyRecord::new_text(data.clone(), false));
+        let id = fixture.id.clone();
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(fixture)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        app.click(cx, id.clone());
+        app.wait(cx, |s| s.ins.record.is_some());
+        app.click(cx, "tree");
+        app.wait(cx, |s| s.ins.rows.len() == 2);
+        app.click(cx, "group-paging.example.test");
+        app.wait(cx, |s| {
+            s.ins.rows.len() == 1 && s.ins.rows[0].record_type == "Group" && s.ins.selected == id
+        });
+        app.click(cx, "group-paging.example.test");
+        app.wait(cx, |s| s.ins.rows.len() == 2 && s.ins.rows[1].id == id);
+        app.dispatch(cx, DesktopCommand::ToggleTree);
+        app.wait(cx, |s| s.ins.rows.len() == 1 && s.ins.rows[0].id == id);
+        app.click(cx, "traffic-query");
+        cx.update_window(app.window, |_, w, cx| w.input("unmatched.invalid", cx))
+            .unwrap();
+        app.wait(cx, |s| s.ins.rows.is_empty() && s.ins.selected == id);
+        app.dispatch(cx, DesktopCommand::ClearSearch);
+        app.wait(cx, |s| s.ins.rows.len() == 1 && s.ins.rows[0].id == id);
+        app.click(cx, "Request");
+        app.click(cx, "Pretty");
+        app.wait(cx, |s| {
+            s.ins.lines.iter().any(|line| line.contains("\"a/b~\": ["))
+        });
+        app.click(cx, "Raw");
+        app.wait(cx, |s| s.ins.lines.iter().any(|line| line.as_ref() == data));
+        app.click(cx, "Hex");
+        app.wait(cx, |s| {
+            s.ins
+                .lines
+                .iter()
+                .any(|line| line.contains("7b 22 61 2f 62 7e"))
+        });
+        app.click(cx, "JSON");
+        app.wait(cx, |s| s.ins.formatted.nodes.len() == 1);
+        app.click(cx, "node-/a~1b~0");
+        app.wait(cx, |s| {
+            s.ins.formatted.nodes.len() == 100 && s.ins.formatted.more
+        });
+        app.click(cx, "next");
+        app.wait(cx, |s| {
+            s.ins.page == 1
+                && s.ins.formatted.nodes.len() == 1
+                && s.ins.formatted.nodes[0].0 == "/a~1b~0/100"
+        });
+        app.click(cx, "up");
+        app.wait(cx, |s| {
+            s.ins.page == 0 && s.ins.path.is_empty() && s.ins.formatted.nodes.len() == 1
+        });
+        app.click(cx, "body-query");
+        cx.update_window(app.window, |_, w, cx| w.input("100", cx))
+            .unwrap();
+        app.click(cx, "find");
+        app.wait(cx, |s| {
+            s.ins.formatted.nodes.len() == 1
+                && s.ins.formatted.nodes[0].0 == "/a~1b~0/100"
+                && s.ins.selected == id
+        });
     }
 
     #[gpui_kit::test]
