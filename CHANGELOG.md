@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Distinguish omitted uploads from empty bodies and preserve original binary response bytes on breakpoint Forward. Disable replacement for response hits without editable text and clear drafts on each new hit.
+
 - Edit Proxy replays and compare children with the root. Replay stops at redirects and filters known credentials by default. Review custom headers, paths and bodies before sending or confirming a cURL copy.
 
 - Keep complete HTTP uploads and echoes independent of the capture cap. Report original buffered sizes and stream oversized incoming bodies.

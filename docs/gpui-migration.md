@@ -105,8 +105,12 @@ The shared event subscriber uses `Service::subscribe_breakpoint_events`.
 Each envelope holds only a weak reference to its originating relay alongside
 the hit and its issue time. The original `subscribe_breakpoints` stream remains
 available for plain hit consumers. The decision editor binds the rendered hit
-ID, rechecks the front of the queue on click and rejects stale, expired and
-duplicate hits. Overflow aborts the incoming request without advancing the
+ID and phase, rechecks the front of the queue on click and rejects stale,
+expired and duplicate hits. A new head gets a fresh editor and undo history.
+When a response hit has no editable body (`message.body = None`), the UI
+shows the reason, keeps the message read-only and permits only unchanged
+forwarding or abort. This restriction does not apply to a request with no
+body or a response containing an empty string. Overflow aborts the incoming request without advancing the
 visible queue. Rules panels observe settings and service changes. Hosts may consume
 `WorkspaceEvent::Breakpoint` by ID.
 

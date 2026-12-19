@@ -102,7 +102,12 @@ length in `size`. The forwarding buffer limit is separate (16 MiB). For
 ordinary forwarding, a larger known-length body streams directly. An
 unknown-length body crossing that limit streams its buffered prefix, the
 crossing chunk and the remainder. Neither case keeps a complete inspection
-copy. The response records `body_omitted`. This boundary does not establish
+copy. The response records `body_omitted`. The request uses
+`RequestRecord::body_omitted()` to distinguish unretained uploads from
+complete empty captures. The serialized marker is an empty body with the
+truncated flag. Size zero on that marker means unknown. Legacy missing
+bodies with a positive declared length or transfer encoding also fail the
+completeness check. This boundary does not establish
 the behavior of body edits or breakpoint substitutions.
 
 ## 4. Hot-path buffering rules

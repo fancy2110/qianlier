@@ -1,5 +1,5 @@
 use super::*;
-use proxy::breakpoint::BreakpointDecision;
+use proxy::breakpoint::{BreakpointDecision, BreakpointHit, BreakpointPhase};
 use qianlier::{
     service::{BreakpointEvent, Service, ServiceStatus},
     settings::NetworkMode,
@@ -27,6 +27,10 @@ fn live(event: &BreakpointEvent) -> bool {
     event.relay.strong_count() > 0 && event.published.elapsed() < TIMEOUT
 }
 
+fn read_only_response(hit: &BreakpointHit) -> bool {
+    hit.phase == BreakpointPhase::Response && hit.message.body.is_none()
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Action {
     Forward,
@@ -49,7 +53,7 @@ impl Pending {
         }
     }
 
-    fn sync(&self, w: &mut Window, cx: &mut Cx) {
+    fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
         let text = self
             .queue
             .front()
@@ -57,7 +61,8 @@ impl Pending {
                 serde_json::to_string_pretty(&event.hit.message).unwrap_or_else(|e| e.to_string())
             })
             .unwrap_or_default();
-        self.message.update(cx, |s, cx| s.set_value(text, w, cx));
+        // A new head must never inherit another hit's draft or undo history.
+        self.message = cx.new(|cx| TextareaState::new(w, cx).default_value(text));
         cx.notify()
     }
 
@@ -75,13 +80,16 @@ impl Pending {
 
     fn take(
         &mut self,
-        expected: &str,
+        expected: (&str, BreakpointPhase),
         action: Action,
         w: &mut Window,
         cx: &mut Cx,
     ) -> Option<BreakpointDecision> {
         self.prune(w, cx);
-        if self.queue.front()?.hit.id != expected {
+        let hit = &self.queue.front()?.hit;
+        if (hit.id.as_str(), hit.phase) != expected
+            || (matches!(action, Action::Replace) && read_only_response(hit))
+        {
             return None;
         }
         let decision = match action {
@@ -248,6 +256,8 @@ impl Workspace {
 
     pub(super) fn decisions(&self, cx: &mut Cx) -> Option<AnyElement> {
         let hit = &self.pending.queue.front()?.hit;
+        let readonly = read_only_response(hit);
+        let phase = hit.phase;
         let mut buttons = h_flex()
             .gap_1()
             .child(div().flex_1().min_w_0().truncate().child(format!(
@@ -262,20 +272,41 @@ impl Workspace {
             (Action::Abort, "Abort", "中止"),
         ] {
             let expected = hit.id.clone();
-            buttons = buttons.child(button(en, self.t(en, zh)).on_click(cx.listener(
-                move |s, _, w, cx| {
-                    if let Some(decision) = s.pending.take(&expected, action, w, cx) {
-                        s.respond(expected.clone(), decision, w, cx);
-                    }
-                },
-            )));
+            buttons = buttons.child(
+                button(en, self.t(en, zh))
+                    .disabled(readonly && matches!(action, Action::Replace))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if let Some(decision) = s.pending.take((&expected, phase), action, w, cx) {
+                            s.respond(expected.clone(), decision, w, cx);
+                        }
+                    })),
+            );
         }
         Some(
             v_flex()
                 .p_2()
                 .bg(cx.theme().muted)
                 .child(buttons)
-                .child(Textarea::new(&self.pending.message).h(rems(8.)))
+                .when(readonly, |pane| {
+                    let reason = self.t(
+                        "No editable response text. Forward unchanged or abort.",
+                        "响应没有可编辑的文本，只能原样放行或中止。",
+                    );
+                    let hint = div()
+                        .id("response-readonly")
+                        .role(Role::Status)
+                        .aria_label(reason)
+                        .text_sm()
+                        .child(reason);
+                    #[cfg(test)]
+                    let hint = gpui_kit::test::TestSupportExt::test_support(hint);
+                    pane.child(hint)
+                })
+                .child(
+                    Textarea::new(&self.pending.message)
+                        .readonly(readonly)
+                        .h(rems(8.)),
+                )
                 .into_any_element(),
         )
     }
@@ -307,6 +338,103 @@ mod tests {
             relay: Arc::downgrade(relay),
             published: Instant::now(),
         }
+    }
+
+    #[gpui_kit::test]
+    fn response_without_text_only_allows_forward_or_abort(cx: &mut TestAppContext) {
+        use BreakpointPhase::{Request, Response};
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let owner = rt.block_on(async { Arc::new(Backend::for_ui_tests()) });
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let window = cx.open_window(size(px(480.), px(320.)), |w, cx| {
+            let v = mount(owner, rt.handle().clone(), Default::default(), w, cx);
+            workspace = Some(v.clone());
+            Root::new(v, w, cx)
+        });
+        let view = workspace.unwrap();
+        let relay = Arc::new(());
+        cx.update_window(window.into(), |_, w, cx| {
+            view.update(cx, |s, cx| {
+                s.apply_event(Event::Status("Running".into(), None), w, cx);
+                for (id, phase, body) in [
+                    ("request", Request, None),
+                    ("binary", Response, None),
+                    ("oversize", Response, None),
+                    ("empty", Response, Some("")),
+                    ("text", Response, Some("ok")),
+                ] {
+                    let mut event = hit(id, &relay);
+                    event.hit.phase = phase;
+                    event.hit.message.body = body.map(str::to_owned);
+                    s.apply_hit(event, w, cx);
+                }
+            });
+            w.render_frame(cx);
+            assert_ne!(w.find("Replace and forward").disabled(), Some(true));
+            let draft = view.read(cx).pending.message.clone();
+            view.update(cx, |s, cx| {
+                assert!(matches!(
+                    s.pending.take(("request", Request), Action::Replace, w, cx),
+                    Some(BreakpointDecision::ReplaceAndForward { .. })
+                ));
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find("Replace and forward").disabled(), Some(true));
+            assert!(w.find("Forward").visible() && w.find("Abort").visible());
+            assert!(w.find("response-readonly").visible());
+            assert_ne!(draft.entity_id(), view.read(cx).pending.message.entity_id());
+            view.update(cx, |s, cx| {
+                let p = &mut s.pending;
+                p.message.update(cx, |state, cx| {
+                    state.set_value(
+                        r#"{"method":"GET","url":"/","headers":{},"body":"edited"}"#,
+                        w,
+                        cx,
+                    )
+                });
+                assert!(
+                    p.take(("binary", Response), Action::Replace, w, cx)
+                        .is_none()
+                );
+                assert!(
+                    p.take(("binary", Request), Action::Forward, w, cx)
+                        .is_none()
+                );
+                assert!(
+                    p.take(("oversize", Response), Action::Abort, w, cx)
+                        .is_none()
+                );
+                assert_eq!(p.queue.len(), 4);
+                assert_eq!(
+                    p.take(("binary", Response), Action::Forward, w, cx),
+                    Some(BreakpointDecision::Forward)
+                );
+                assert!(!p.message.read(cx).value().contains("edited"));
+                assert_eq!(
+                    p.take(("oversize", Response), Action::Abort, w, cx),
+                    Some(BreakpointDecision::Abort)
+                );
+            });
+            w.render_frame(cx);
+            assert_ne!(w.find("Replace and forward").disabled(), Some(true));
+            assert!(w.try_find("response-readonly").is_none());
+            view.update(cx, |s, cx| {
+                for (id, expected) in [("empty", ""), ("text", "ok")] {
+                    let Some(BreakpointDecision::ReplaceAndForward { message }) =
+                        s.pending.take((id, Response), Action::Replace, w, cx)
+                    else {
+                        panic!("missing replacement")
+                    };
+                    assert_eq!(message.body.as_deref(), Some(expected));
+                }
+                assert!(s.pending.message.read(cx).value().is_empty());
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -346,35 +474,51 @@ mod tests {
             view.update(cx, |s, cx| {
                 let p = &mut s.pending;
                 assert_eq!(p.queue.front().unwrap().hit.id, "b");
-                assert!(p.take("a", Action::Abort, w, cx).is_none());
+                assert!(
+                    p.take(("a", BreakpointPhase::Request), Action::Abort, w, cx)
+                        .is_none()
+                );
                 p.message
                     .update(cx, |state, cx| state.set_value("bad json", w, cx));
-                assert!(p.take("b", Action::Replace, w, cx).is_none());
+                assert!(
+                    p.take(("b", BreakpointPhase::Request), Action::Replace, w, cx)
+                        .is_none()
+                );
                 let mut edited = hit("b", &relay).hit.message;
                 edited.method = "POST".into();
                 p.message.update(cx, |state, cx| {
                     state.set_value(serde_json::to_string(&edited).unwrap(), w, cx)
                 });
                 assert_eq!(
-                    p.take("b", Action::Replace, w, cx),
+                    p.take(("b", BreakpointPhase::Request), Action::Replace, w, cx),
                     Some(BreakpointDecision::ReplaceAndForward { message: edited })
                 );
                 assert_eq!(
-                    p.take("c", Action::Abort, w, cx),
+                    p.take(("c", BreakpointPhase::Request), Action::Abort, w, cx),
                     Some(BreakpointDecision::Abort)
                 );
                 s.apply_hit(hit("a", &relay), w, cx);
                 assert!(s.pending.queue.is_empty());
                 s.apply_hit(hit("d", &relay), w, cx);
                 assert_eq!(
-                    s.pending.take("d", Action::Forward, w, cx),
+                    s.pending
+                        .take(("d", BreakpointPhase::Request), Action::Forward, w, cx),
                     Some(BreakpointDecision::Forward)
                 );
 
                 s.apply_hit(hit("expires", &relay), w, cx);
                 s.apply_hit(hit("next", &relay), w, cx);
                 s.pending.queue.front_mut().unwrap().published -= TIMEOUT;
-                assert!(s.pending.take("expires", Action::Forward, w, cx).is_none());
+                assert!(
+                    s.pending
+                        .take(
+                            ("expires", BreakpointPhase::Request),
+                            Action::Forward,
+                            w,
+                            cx
+                        )
+                        .is_none()
+                );
                 assert_eq!(s.pending.queue.front().unwrap().hit.id, "next");
                 let late = hit("late", &relay);
                 s.apply_event(Event::Status("Stopping".into(), None), w, cx);
