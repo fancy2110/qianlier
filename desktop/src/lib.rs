@@ -146,34 +146,11 @@ impl Workspace {
 }
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = window.viewport_size().width < window.rem_size() * 52.;
         let nav = self.rail(window, cx);
         let bar = self.title(cx);
-        // Keep navigation, decisions and status fixed. Wide route editors
-        // own a scrollable viewport when their controls no longer fit.
+        // Each route owns scrolling within the actual remaining viewport.
         let decisions = self.decisions(cx);
-        let page = self.content(window, cx);
-        let content = if matches!(self.route, Route::Proxy | Route::Capture)
-            || (!compact
-                && window.viewport_size().height >= window.rem_size() * 33.
-                && decisions.is_none())
-        {
-            page
-        } else {
-            div()
-                .id(SharedString::from(format!("viewport-{:?}", self.route)))
-                .size_full()
-                .child(
-                    div()
-                        .size_full()
-                        .min_w(rems(46.))
-                        .min_h(rems(27.))
-                        .flex_shrink_0()
-                        .child(page),
-                )
-                .overflow_scrollbar()
-                .into_any_element()
-        };
+        let content = self.content(window, cx);
         let footer = self.footer(cx);
         v_flex()
             .on_action(cx.listener(|s, _: &TogglePacketDetail, _, cx| s.toggle_packet_detail(cx)))
