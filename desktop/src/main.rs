@@ -3,6 +3,24 @@ use gpui_kit::*;
 use qianlier::Backend;
 use std::sync::Arc;
 actions!(qianlier, [CloseInspector, QuitInspector]);
+fn minimum_window_size() -> Size<Pixels> {
+    size(px(480.), px(320.))
+}
+
+// AppKit can terminate without returning to main. Finish recovery before
+// returning the quit observer's future to GPUI's bounded async shutdown.
+fn shutdown_once(
+    once: &std::sync::Once,
+    executor: &tokio::runtime::Handle,
+    shutdown: impl Future<Output = Result<(), String>>,
+) {
+    once.call_once(|| {
+        if let Err(error) = executor.block_on(shutdown) {
+            eprintln!("Exit recovery failed: {error}");
+        }
+    });
+}
+
 fn main() -> std::io::Result<()> {
     // Experimental advisory lock, disabled unless the host explicitly opts in.
     let _instance = if std::env::var_os("QIANLIER_EXPERIMENTAL_SINGLE_INSTANCE").as_deref()
@@ -52,11 +70,7 @@ fn main() -> std::io::Result<()> {
         let executor = handle.clone();
         // AppKit terminate does not return. Restore before GPUI's bounded async shutdown.
         cx.on_app_quit(move |_| {
-            on_quit.call_once(|| {
-                if let Err(e) = executor.block_on(owner.shutdown()) {
-                    eprintln!("Exit recovery failed: {e}")
-                }
-            });
+            shutdown_once(&on_quit, &executor, owner.shutdown());
             std::future::ready(())
         })
         .detach();
@@ -72,7 +86,7 @@ fn main() -> std::io::Result<()> {
                 size(px(1220.), px(790.)),
                 cx,
             ))),
-            window_min_size: Some(size(px(480.), px(320.))),
+            window_min_size: Some(minimum_window_size()),
             ..Default::default()
         };
         let options = system::window_options(options, cx);
@@ -91,11 +105,7 @@ fn main() -> std::io::Result<()> {
             }
         }
     });
-    shutdown.call_once(|| {
-        if let Err(e) = runtime.block_on(core.shutdown()) {
-            eprintln!("Exit recovery failed: {e}")
-        }
-    });
+    shutdown_once(&shutdown, runtime.handle(), core.shutdown());
     Ok(())
 }
 
@@ -114,6 +124,33 @@ fn inspector_bindings() -> [KeyBinding; 2] {
 #[cfg(test)]
 mod tests {
     use super::{CloseInspector, QuitInspector, inspector_bindings};
+    #[test]
+    fn slow_recovery_finishes_before_quit_and_fallback_only_once() {
+        use std::{
+            sync::Once,
+            time::{Duration, Instant},
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let once = Once::new();
+        let elapsed = Instant::now();
+        let delay = Duration::from_millis(250);
+        let mut steps = Vec::new();
+        for _ in 0..2 {
+            super::shutdown_once(&once, runtime.handle(), async {
+                steps.push("restore");
+                tokio::time::sleep(delay).await;
+                steps.push("disconnect");
+                Ok(())
+            });
+            assert_eq!(steps, ["restore", "disconnect"]);
+        }
+        assert!(elapsed.elapsed() >= delay);
+        println!(
+            "Injected recovery 250 ms, synchronous quit and fallback took {} ms",
+            elapsed.elapsed().as_millis()
+        );
+    }
+
     #[test]
     fn standalone_shortcuts_bind_close_and_quit_once() {
         let [close, quit] = inspector_bindings();

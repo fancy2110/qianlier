@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn screen_removal_respects_visible_area_and_minimum() {
         let area = Bounds::new(point(px(5.), px(30.)), size(px(1000.), px(700.)));
-        let min = size(px(880.), px(540.));
+        let min = crate::minimum_window_size();
         let bounds = sample().fit(area, min).unwrap();
         assert_eq!(bounds.origin, area.origin);
         let large = Placement {
@@ -210,7 +210,7 @@ mod tests {
             ..sample()
         };
         assert_eq!(large.fit(area, min).unwrap().size.height, px(668.));
-        assert_eq!(bounds.size, size(px(1000.), px(540.)));
+        assert_eq!(bounds.size, size(px(1000.), px(320.)));
         assert!(
             Placement {
                 x: f32::NAN,
@@ -219,6 +219,56 @@ mod tests {
             .fit(area, min)
             .is_none()
         );
+    }
+
+    #[gpui_kit::test]
+    fn lost_display_restores_small_frame_and_flushes_once(cx: &mut gpui_kit::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bounds.json");
+        let old = Placement {
+            width: 460.,
+            height: 260.,
+            ..sample()
+        };
+        fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        cx.update(|cx| {
+            let display = cx.primary_display().unwrap();
+            let visible = display.visible_bounds();
+            let options = restore(
+                path.clone(),
+                WindowOptions {
+                    window_min_size: Some(crate::minimum_window_size()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(options.display_id, Some(display.id()));
+            let Some(WindowBounds::Windowed(bounds)) = options.window_bounds else {
+                panic!("missing fallback frame")
+            };
+            assert_eq!(bounds.size, size(px(480.), px(320.)));
+            assert!(bounds.left() >= visible.left() && bounds.right() <= visible.right());
+            assert!(
+                bounds.top() >= visible.top()
+                    && bounds.bottom() + px(old.title_bar) <= visible.bottom()
+            );
+            cx.global_mut::<Pending>().0.as_mut().unwrap().latest = Some(Placement {
+                width: 480.,
+                height: 320.,
+                ..old
+            });
+            flush(cx);
+            assert!(cx.global::<Pending>().0.is_none());
+            assert_eq!(
+                serde_json::from_slice::<Placement>(&fs::read(&path).unwrap())
+                    .unwrap()
+                    .width,
+                480.
+            );
+            fs::write(&path, b"later edit").unwrap();
+            flush(cx);
+            assert_eq!(fs::read(path).unwrap(), b"later edit");
+        });
     }
 
     #[test]

@@ -70,3 +70,17 @@ area. A missing or malformed snapshot leaves the host defaults intact.
 Closing an auxiliary window does not flush the main frame or shut down
 services. Tray quit only requests GPUI quit. The host owns last-window
 handling and the single backend shutdown shared with its fallback.
+
+The main-window close callback and app quit consume the same pending frame
+at most once. If the saved display UUID is missing, the host fits the content
+on the primary work area with room for the title bar. An undersized frame
+grows to the main window minimum when the screen can accommodate it.
+
+The quit observer and event-loop fallback share one synchronous shutdown.
+GPUI pre 0.3.12 collects quit observers before it applies a 200 ms budget to
+their returned futures. The observer blocks on Tokio before returning its
+ready future because AppKit can terminate without returning from the event
+loop. Backend shutdown waits for the service lock, system proxy manager
+and any required restoration before disconnecting. Delayed restoration
+or OS commands can therefore delay quit beyond 200 ms. This protects the
+restoration attempt but does not guarantee a bounded exit time or success.

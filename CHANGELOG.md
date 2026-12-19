@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Share one desktop shutdown path across quit and event-loop return. Check small saved windows, missing displays and delayed recovery in headless tests.
+
 - Restore the 480×320 desktop minimum, compact navigation and inspector controls, remember language and theme, and show live listeners and cumulative traffic loss across routes.
 
 - Expose the live HTTP and HTTPS listener pair, service mode and cumulative dropped record count to native views. System proxy routing is unchanged.
