@@ -22,7 +22,7 @@ fn size_label(body: &proxy::BodyRecord, captured: usize, locale: Locale) -> Stri
 }
 
 fn image_preview(bytes: &[u8], mime: &str) -> Option<Arc<RenderImage>> {
-    use image::{ImageFormat, ImageReader, Limits};
+    use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
     if bytes.len() > body::LIMIT {
         return None;
     }
@@ -39,8 +39,19 @@ fn image_preview(bytes: &[u8], mime: &str) -> Option<Arc<RenderImage>> {
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(32 * 1024 * 1024);
-    reader.limits(limits);
-    let mut pixels = reader.decode().ok()?.into_rgba8();
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    // ImageReader::decode budgets the source buffer only. Conversion to
+    // RGBA can keep that buffer live alongside a larger destination.
+    limits.reserve(decoder.total_bytes()).ok()?;
+    if decoder.color_type() != ColorType::Rgba8 {
+        limits
+            .reserve_buffer(width, height, ColorType::Rgba8)
+            .ok()?;
+    }
+    decoder.set_limits(limits).ok()?;
+    let mut pixels = DynamicImage::from_decoder(decoder).ok()?.into_rgba8();
     // GPUI textures use BGRA. Only the first raster frame reaches the renderer.
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
@@ -97,25 +108,50 @@ pub(super) fn preview(
                 .as_ref()
                 .is_some_and(|r| empty_response(record, r))
         };
-        let state = if !omitted && empty {
-            locale.text("Empty body", "正文为空")
+        let (state, original) = if omitted {
+            let known = body.filter(|b| b.size > 0).map(|b| b.size as u64);
+            (
+                locale.text("Body not retained", "正文未保留"),
+                length.or(known),
+            )
+        } else if empty {
+            (locale.text("Empty body", "正文为空"), Some(0))
         } else {
-            locale.text("Body not retained or unavailable", "正文未保留或无法确认")
+            (locale.text("Body unavailable", "正文不可用"), length)
         };
-        let size = if empty && !omitted { Some(0) } else { length }
+        let size = original
             .map(|n| format!("{n} B"))
             .unwrap_or_else(|| locale.text("unknown", "未知").into());
         view.text = format!("{state} · {} {size}", locale.text("Original", "原长"));
         return view;
     };
     let mime = mime
-        .or_else(|| headers.get("content-type")?.first().map(String::as_str))
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("content-type"))?
+                .1
+                .first()
+                .map(String::as_str)
+        })
         .unwrap_or_default()
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
+    let image = mode == 0 && mime.starts_with("image/");
+    let stored = body::stored_len(data);
+    if image && stored > body::LIMIT {
+        view.error = Some(
+            locale
+                .text("Image > 2 MiB. Use Hex.", "图片超过 2 MiB，请查看 Hex。")
+                .into(),
+        );
+        view.text = format!("{}\n", size_label(data, stored, locale));
+        return view;
+    }
     let bytes = match body::bytes(data) {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -123,16 +159,22 @@ pub(super) fn preview(
             return view;
         }
     };
-    let label = size_label(data, bytes.len(), locale);
+    let mut label = size_label(data, bytes.len(), locale);
     if bytes.is_empty() {
-        if !data.truncated && data.size == 0 {
-            view.text = locale.text("Empty body", "正文为空").into();
+        view.text = if data.truncated || data.size > 0 {
+            locale.text("No bytes retained", "未保留正文字节")
+        } else {
+            locale.text("Empty body", "正文为空")
         }
-    } else if mode == 0 && mime.starts_with("image/") {
+        .into();
+    } else if image {
         if !data.truncated && data.size == bytes.len() {
             view.image = image_preview(&bytes, &mime);
         }
-        if view.image.is_none() {
+        if let Some(image) = &view.image {
+            let size = image.size(0);
+            label = format!("{mime} · {} × {} · {label}", size.width.0, size.height.0);
+        } else {
             view.error = Some(
                 locale
                     .text("Image unavailable. Use Hex.", "无法预览图片，请查看 Hex。")

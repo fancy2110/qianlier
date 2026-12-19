@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Resolve selected GraphQL operations across definitions, restore JSON depth and search boundaries, bound image previews, and distinguish omitted, partial and empty bodies.
+
 - Target Proxy row actions at the clicked session, keep the selected scope when clearing quick filters, and support wildcard and anchored searches. Show when the inspected session sits outside the current list.
 
 - Open replay children without reading the original payload. Compare on demand and return to the same replay from its original request.

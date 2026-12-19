@@ -1,3 +1,9 @@
+mod graphql;
+mod json;
+
+pub(crate) use graphql::operation as graphql_operation;
+pub(crate) use json::parse_json;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use proxy::{BodyContent, BodyRecord};
 use serde_json::Value;
@@ -21,6 +27,20 @@ pub struct Page {
     pub hits: usize,
     pub limited: bool,
     pub error: Option<String>,
+}
+
+/// Size of stored payload data before cloning or decoding it. Base64 uses
+/// STANDARD padding. This estimate is for admission only, not validation.
+pub(crate) fn stored_len(body: &BodyRecord) -> usize {
+    match &body.content {
+        BodyContent::Text(v) => v.len(),
+        BodyContent::Binary(v) => v.len(),
+        BodyContent::Base64(v) => {
+            let padding = usize::from(v.ends_with('=')) + usize::from(v.ends_with("=="));
+            (v.len() / 4 * 3).saturating_sub(padding)
+        }
+        BodyContent::Empty => 0,
+    }
 }
 
 pub fn bytes(body: &BodyRecord) -> Result<Vec<u8>, String> {
@@ -94,57 +114,6 @@ pub fn ws_page(record: &proxy::TrafficRecord, number: usize) -> Page {
     page
 }
 
-/// Bound construction before allocating a Value tree. Only value starts
-/// count (object keys do not). Serde still validates the complete syntax.
-pub(crate) fn parse_json(bytes: &[u8]) -> Result<Value, String> {
-    if bytes.len() > LIMIT {
-        return Err("JSON > 2 MiB".into());
-    }
-    let mut stack = Vec::new();
-    let (mut string, mut escaped, mut value) = (false, false, true);
-    let mut nodes = 0;
-    for &byte in bytes {
-        if string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                string = false;
-            }
-            continue;
-        }
-        if byte.is_ascii_whitespace() {
-            continue;
-        }
-        if value && !matches!(byte, b']' | b'}') {
-            nodes += 1;
-            if nodes > MAX_NODES {
-                return Err("JSON > 200000 nodes".into());
-            }
-            value = false;
-        }
-        match byte {
-            b'"' => string = true,
-            b'[' | b'{' => {
-                stack.push(byte);
-                if stack.len() > 128 {
-                    return Err("JSON depth > 128".into());
-                }
-                value = byte == b'[';
-            }
-            b']' | b'}' => {
-                stack.pop();
-                value = false;
-            }
-            b':' => value = true,
-            b',' => value = stack.last() == Some(&b'['),
-            _ => {}
-        }
-    }
-    serde_json::from_slice(bytes).map_err(|e| e.to_string())
-}
-
 fn visit(
     value: &Value,
     path: &mut String,
@@ -153,10 +122,14 @@ fn visit(
     page: &mut Page,
 ) -> Result<(), String> {
     let children: Box<dyn Iterator<Item = (String, &Value)> + '_> = match value {
-        Value::Object(m) => Box::new(m.iter().map(|(k, v)| (k.clone(), v))),
-        Value::Array(a) => Box::new(a.iter().enumerate().map(|(i, v)| (i.to_string(), v))),
+        Value::Object(m) if !m.is_empty() => Box::new(m.iter().map(|(k, v)| (k.clone(), v))),
+        Value::Array(a) if !a.is_empty() => {
+            Box::new(a.iter().enumerate().map(|(i, v)| (i.to_string(), v)))
+        }
         _ => {
-            page.text = value.to_string();
+            if query.is_empty() {
+                page.text = value.to_string();
+            }
             return Ok(());
         }
     };
@@ -170,9 +143,23 @@ fn visit(
         if path.len() > 8192 {
             return Err("JSON Pointer > 8192 B · Raw".into());
         }
+        // The legacy tree searches "array N" and "object N". Keep compact
+        // labels searchable too, and show the spelling that matched.
+        let container = |kind: &str, len: usize, compact: String| {
+            if !query.is_empty() {
+                let description = format!("{kind} {len}");
+                if description.contains(query) {
+                    return description;
+                }
+            }
+            compact
+        };
         let (summary, branch) = match child {
-            Value::Array(a) => (format!("[{}]", a.len()), true),
-            Value::Object(o) => (format!("{{{}}}", o.len()), true),
+            Value::Array(a) => (container("array", a.len(), format!("[{}]", a.len())), true),
+            Value::Object(o) => (
+                container("object", o.len(), format!("{{{}}}", o.len())),
+                true,
+            ),
             _ => (child.to_string(), false),
         };
         if query.is_empty()
@@ -192,13 +179,13 @@ fn visit(
                     page.more = true;
                 } else {
                     let prefix = if branch { "▸" } else { "·" };
-                    page.nodes.push((
-                        path.clone(),
-                        format!(
-                            "{prefix} {path}   {}",
-                            summary.chars().take(300).collect::<String>()
-                        ),
-                    ));
+                    let mut preview = summary;
+                    if let Some((end, _)) = preview.char_indices().nth(300) {
+                        preview.truncate(end);
+                        preview.push('…');
+                    }
+                    page.nodes
+                        .push((path.clone(), format!("{prefix} {path}   {preview}")));
                 }
             }
             page.hits += 1;
@@ -229,12 +216,22 @@ fn search_text(page: &mut Page, query: &str, start: usize) -> Result<(), String>
                 } else {
                     // One contextual row per occurrence, even on a long line.
                     let left = line.ceil_char_boundary(hit.start().saturating_sub(48));
-                    let right = line.floor_char_boundary((hit.end() + 96).min(line.len()));
-                    let prefix = format!("{}  ", line_ix + 1);
+                    // Case folding can match more UTF-8 bytes than the query.
+                    // Keep each range inside one 2048-byte Inspector row.
+                    let end = line.floor_char_boundary(hit.end().min(hit.start() + 1800));
+                    let right = if end == hit.end() {
+                        line.floor_char_boundary((end + 96).min(line.len()))
+                    } else {
+                        end
+                    };
+                    let prefix = format!("{}  {}", line_ix + 1, if left > 0 { "…" } else { "" });
                     let offset = prefix.len() + hit.start() - left;
-                    page.highlights.push(offset..offset + hit.len());
+                    page.highlights.push(offset..offset + end - hit.start());
                     page.text.push_str(&prefix);
                     page.text.push_str(&line[left..right]);
+                    if right < line.len() {
+                        page.text.push('…');
+                    }
                     page.text.push('\n');
                 }
             }
@@ -289,7 +286,10 @@ pub(crate) fn format_bytes(
         2 => page.text = hex(bytes),
         0 if allowed => {
             page.text = match parse_json(bytes) {
-                Ok(value) => pretty_json(&value).unwrap_or_else(|_| raw()),
+                Ok(value) => pretty_json(&value).unwrap_or_else(|e| {
+                    page.error = Some(format!("{e} · Raw"));
+                    raw()
+                }),
                 Err(e) => {
                     if bytes
                         .iter()
