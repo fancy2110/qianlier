@@ -1,6 +1,7 @@
 use gpui_kit::*;
 use qianlier::Backend;
 use std::sync::Arc;
+actions!(qianlier, [CloseInspector, QuitInspector]);
 fn main() -> std::io::Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     let _guard = runtime.enter();
@@ -15,6 +16,21 @@ fn main() -> std::io::Result<()> {
     let handle = runtime.handle().clone();
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        // Standalone bindings belong to this host. Embedders own window lifecycle.
+        cx.bind_keys([
+            KeyBinding::new("secondary-w", CloseInspector, None),
+            KeyBinding::new("secondary-q", QuitInspector, None),
+        ]);
+        cx.on_action(|_: &QuitInspector, cx| cx.quit());
+        cx.on_action(|_: &CloseInspector, cx| {
+            cx.defer(|cx| {
+                if let Some(window) = cx.active_window()
+                    && let Err(e) = window.update(cx, |_, w, _| w.remove_window())
+                {
+                    eprintln!("Close window failed: {e}");
+                }
+            });
+        });
         let owner = backend.clone();
         let executor = handle.clone();
         // AppKit terminate does not return. Restore before GPUI's bounded async shutdown.

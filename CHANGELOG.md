@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- The inspector retains only packet summaries, displays UTC and original bytes, and disables start or stop during transitions. The standalone window supports close and quit keys. Single-record HAR export includes spilled sessions and saved annotations refresh immediately.
+
 - Editing DNS spoof rules now flags the running proxy for restart. Restoring the active rules clears the flag.
 
 - Recover sessions from the early macOS ~/.config/zed directory and pre-tunnel records. Upgrade older SQLite traffic tables before indexing them.

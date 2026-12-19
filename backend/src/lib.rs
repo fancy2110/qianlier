@@ -97,8 +97,12 @@ impl Backend {
     /// Clear shared traffic and invalidate every attached inspector.
     pub async fn clear_traffic(&self) -> Result<(), String> {
         commands::traffic::clear_traffic(&self.state).await?;
-        self.notify.send_modify(|n| *n = n.wrapping_add(1));
+        self.notify_traffic_changed();
         Ok(())
+    }
+    /// Announce store mutations outside the live service relay, such as HAR imports.
+    pub fn notify_traffic_changed(&self) {
+        self.notify.send_modify(|n| *n = n.wrapping_add(1));
     }
     pub async fn shutdown(&self) -> Result<(), String> {
         let restored = commands::system_proxy::disable_system_proxy(&self.state).await;

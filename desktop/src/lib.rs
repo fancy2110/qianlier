@@ -40,6 +40,7 @@ pub struct Workspace {
     status: String,
     ins: inspector::Inspector,
     pending: events::Pending,
+    subscriptions: Vec<Task<()>>,
     find: Entity<InputState>,
     notes: Entity<TextareaState>,
     tags: Entity<InputState>,
@@ -70,6 +71,7 @@ impl Workspace {
             status: "Idle".into(),
             ins: Default::default(),
             pending: events::Pending::new(window, cx),
+            subscriptions: vec![],
             find: cx.new(|cx| InputState::new(window, cx)),
             notes: cx.new(|cx| TextareaState::new(window, cx)),
             tags: cx.new(|cx| InputState::new(window, cx).placeholder("tag, tag")),
@@ -120,8 +122,9 @@ impl Render for Workspace {
                     .small()
                     .ghost()
                     .label(self.t("中文", "English"))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, w, cx| {
                         this.chinese = !this.chinese;
+                        this.sync_query_hint(w, cx);
                         cx.emit(WorkspaceEvent::LocaleChanged(this.locale()));
                         cx.notify()
                     })),
@@ -211,7 +214,10 @@ impl Workspace {
             if let Err(e) = this.update_in(cx, |s, w, cx| {
                 match result {
                     Ok(v) => done(s, v, w, cx),
-                    Err(e) => w.push_notification(e, cx),
+                    Err(e) => {
+                        cx.emit(WorkspaceEvent::Notice(e.clone()));
+                        w.push_notification(e, cx);
+                    }
                 }
                 cx.notify();
             }) {
@@ -227,16 +233,9 @@ impl Workspace {
             cx,
             async move {
                 task.await?;
-                Ok((
-                    commands::proxy::get_proxy_status(&b.state).await?,
-                    commands::settings::get_settings(&b.state).await?,
-                ))
+                commands::settings::get_settings(&b.state).await
             },
-            |s, (status, settings), w, cx| {
-                if s.status != status {
-                    cx.emit(WorkspaceEvent::ServiceChanged(status.clone()));
-                }
-                s.status = status;
+            |s, settings, w, cx| {
                 s.settings = settings;
                 s.refresh(w, cx);
                 w.push_notification(s.t("Done", "操作完成"), cx);
@@ -266,32 +265,48 @@ impl Workspace {
         })
         .detach();
     }
-    fn listen(&self, w: &mut Window, cx: &mut Cx) {
+    fn listen(&mut self, w: &mut Window, cx: &mut Cx) {
         let mut rev = self.backend.revision.clone();
-        cx.spawn_in(w, async move |this, cx| {
-            while rev.changed().await.is_ok() {
-                cx.background_executor()
-                    .timer(Duration::from_millis(200))
-                    .await;
-                rev.borrow_and_update();
-                if this.update_in(cx, |s, w, cx| s.refresh(w, cx)).is_err() {
-                    break;
+        self.subscriptions
+            .push(cx.spawn_in(w, async move |this, cx| {
+                while rev.changed().await.is_ok() {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    rev.borrow_and_update();
+                    if this.update_in(cx, |s, w, cx| s.refresh(w, cx)).is_err() {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
+            }));
     }
     fn navigate(&mut self, ix: Route, w: &mut Window, cx: &mut Cx) {
         if self.route != ix {
             self.ins.reset();
         }
         self.route = ix;
+        self.sync_query_hint(w, cx);
         self.enter(w, cx);
         cx.emit(WorkspaceEvent::Navigated(ix));
         self.refresh(w, cx);
         cx.notify()
     }
+    fn sync_query_hint(&self, w: &mut Window, cx: &mut Cx) {
+        let hint = if self.route == Route::Capture {
+            self.t("Protocol / Source / Destination", "协议 / 源 / 目标")
+        } else {
+            "URL / Host"
+        };
+        self.query
+            .update(cx, |q, cx| q.set_placeholder(hint, w, cx));
+    }
+    fn transitioning(&self) -> bool {
+        matches!(self.status.as_str(), "Starting" | "Stopping")
+    }
     fn toggle(&self, w: &mut Window, cx: &mut Cx) {
+        if self.transitioning() {
+            return;
+        }
         let b = self.backend.clone();
         if self.status == "Running" {
             self.command(

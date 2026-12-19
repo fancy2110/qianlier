@@ -1,10 +1,60 @@
 use super::*;
+#[cfg(test)]
+use gpui_kit::test::TestSupportExt;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
+// The compatibility DTO includes full packets and WS payloads. Project one
+// record at a time, retaining only the server-issued ID and summary fields.
+#[derive(Clone)]
+struct Row {
+    id: String,
+    record_type: String,
+    method: Option<String>,
+    title: String,
+    url: Option<String>,
+    path: Option<String>,
+    status_code: Option<u16>,
+    app_label: Option<String>,
+    host: Option<String>,
+    device_name: Option<String>,
+    protocol: String,
+    duration_ms: Option<u64>,
+    response_size: Option<u64>,
+    capture: Option<Endpoints>,
+}
+#[derive(Clone)]
+struct Endpoints {
+    timestamp: i64,
+    source: String,
+    destination: String,
+}
+fn summary(r: TrafficListRecord) -> Row {
+    Row {
+        id: r.id,
+        record_type: r.record_type,
+        method: r.method,
+        title: r.title,
+        url: r.url,
+        path: r.path,
+        status_code: r.status_code,
+        app_label: r.app_label,
+        host: r.host,
+        device_name: r.device_name,
+        protocol: r.protocol,
+        duration_ms: r.duration_ms,
+        response_size: r.response_size,
+        capture: r.raw.map(|raw| Endpoints {
+            timestamp: raw.timestamp,
+            source: raw.source,
+            destination: raw.destination,
+        }),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Inspector {
-    rows: Vec<TrafficListRecord>,
+    rows: Vec<Row>,
     groups: HashSet<String>,
     tree: bool,
     revision: u64,
@@ -34,25 +84,28 @@ fn pretty(value: impl serde::Serialize) -> String {
 }
 
 fn project(
-    records: Vec<TrafficListRecord>,
+    records: Vec<Row>,
     capture: bool,
     query: String,
     tree: bool,
     collapsed: HashSet<String>,
-) -> Vec<TrafficListRecord> {
+) -> Vec<Row> {
     let mut rows = records
         .into_iter()
         .filter(|r| r.record_type == if capture { "Capture" } else { "Proxy" })
         .filter(|r| {
             query.is_empty()
                 || format!(
-                    "{} {} {} {} {} {}",
+                    "{} {} {} {} {} {} {} {} {}",
                     r.method.as_deref().unwrap_or(&r.protocol),
                     r.title,
                     r.url.as_deref().unwrap_or_default(),
                     r.status_code.unwrap_or_default(),
                     r.app_label.as_deref().unwrap_or_default(),
-                    r.raw.as_ref().map_or("", |v| v.source.as_str())
+                    r.host.as_deref().unwrap_or_default(),
+                    r.device_name.as_deref().unwrap_or_default(),
+                    r.capture.as_ref().map_or("", |v| v.source.as_str()),
+                    r.capture.as_ref().map_or("", |v| v.destination.as_str())
                 )
                 .to_lowercase()
                 .contains(&query)
@@ -108,7 +161,7 @@ impl Inspector {
         self.groups.clear();
         self.begin_detail(String::new());
     }
-    fn apply_rows(&mut self, revision: u64, rows: Vec<TrafficListRecord>, expired: Option<String>) {
+    fn apply_rows(&mut self, revision: u64, rows: Vec<Row>, expired: Option<String>) {
         if revision != self.revision {
             return;
         }
@@ -175,7 +228,35 @@ impl Workspace {
             w,
             cx,
             async move {
-                let records = b.state.traffic_store.lock().await.list_records();
+                let (hot, mut records) = {
+                    let store = b.state.traffic_store.lock().await;
+                    let hot = store.hot_records().to_vec();
+                    let cold = if capture {
+                        vec![]
+                    } else {
+                        store
+                            .cold_summaries()
+                            .iter()
+                            .cloned()
+                            .map(summary)
+                            .collect()
+                    };
+                    (hot, cold)
+                };
+                let mut rows = Vec::with_capacity(hot.len() + records.len());
+                rows.extend(
+                    hot.iter()
+                        .filter(|r| {
+                            matches!(
+                                (r.as_ref(), capture),
+                                (TrafficRecord::Capture(_), true)
+                                    | (TrafficRecord::Proxy(_), false)
+                            )
+                        })
+                        .map(|r| summary(TrafficListRecord::from_record(r))),
+                );
+                rows.append(&mut records);
+                let records = rows;
                 // Check membership before search, grouping or the 5,000-row cap.
                 let expired = (!selected.is_empty() && !records.iter().any(|r| r.id == selected))
                     .then_some(selected);
@@ -342,6 +423,9 @@ impl Workspace {
         );
     }
     pub(super) fn har(&self, import: bool, w: &Window, cx: &Cx) {
+        self.har_selection(import, None, w, cx)
+    }
+    fn har_selection(&self, import: bool, ids: Option<Vec<String>>, w: &Window, cx: &Cx) {
         let b = self.backend.clone();
         if import {
             let reply = cx.prompt_for_paths(PathPromptOptions {
@@ -365,9 +449,9 @@ impl Workspace {
                     let content = tokio::fs::read_to_string(file)
                         .await
                         .map_err(|e| e.to_string())?;
-                    commands::traffic::import_traffic_har(&b.state, content)
-                        .await
-                        .map(Some)
+                    let count = commands::traffic::import_traffic_har(&b.state, content).await?;
+                    b.notify_traffic_changed();
+                    Ok(Some(count))
                 },
                 |s, n, w, cx| {
                     if let Some(n) = n {
@@ -392,7 +476,7 @@ impl Workspace {
                     else {
                         return Ok(false);
                     };
-                    let text = commands::traffic::export_traffic_har(&b.state, None).await?;
+                    let text = commands::traffic::export_traffic_har(&b.state, ids).await?;
                     tokio::fs::write(file, text)
                         .await
                         .map_err(|e| e.to_string())?;
@@ -425,13 +509,23 @@ impl Workspace {
             row = row.child(r.title.clone())
         } else {
             let status = r.status_code.map(|n| n.to_string()).unwrap_or_default();
-            let title = if let Some(raw) = &r.raw {
+            let title = if let Some(raw) = &r.capture {
                 format!("{} → {}", raw.source, raw.destination)
             } else if self.ins.tree {
                 r.path.clone().unwrap_or_default()
             } else {
                 url.clone()
             };
+            if let Some(raw) = &r.capture {
+                let ms = raw.timestamp.rem_euclid(86_400_000);
+                row = row.child(div().w_24().flex_shrink_0().child(format!(
+                    "{:02}:{:02}:{:02}.{:03}",
+                    ms / 3_600_000,
+                    ms / 60_000 % 60,
+                    ms / 1000 % 60,
+                    ms % 1000
+                )));
+            }
             row = row
                 .child(
                     div()
@@ -439,15 +533,17 @@ impl Workspace {
                         .flex_shrink_0()
                         .child(r.method.clone().unwrap_or_else(|| r.protocol.clone())),
                 )
-                .child(
-                    div()
-                        .w_8()
-                        .flex_shrink_0()
-                        .when(r.status_code.is_some_and(|n| n >= 400), |d| {
-                            d.text_color(cx.theme().danger)
-                        })
-                        .child(status),
-                )
+                .when(r.capture.is_none(), |row| {
+                    row.child(
+                        div()
+                            .w_8()
+                            .flex_shrink_0()
+                            .when(r.status_code.is_some_and(|n| n >= 400), |d| {
+                                d.text_color(cx.theme().danger)
+                            })
+                            .child(status),
+                    )
+                })
                 .child(div().flex_1().min_w_0().truncate().child(title))
                 .child(
                     div().text_color(cx.theme().muted_foreground).child(
@@ -457,6 +553,8 @@ impl Workspace {
                     ),
                 );
         }
+        #[cfg(test)]
+        let row = row.test_support();
         row.context_menu(move |m, _, _| {
             let url = url.clone();
             m.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
@@ -478,6 +576,7 @@ impl Workspace {
                         self.t("Start", "启动")
                     },
                 )
+                .disabled(self.transitioning())
                 .on_click(cx.listener(|s, _, w, cx| s.toggle(w, cx))),
             )
             .child(
@@ -518,7 +617,10 @@ impl Workspace {
                     .px_2()
                     .text_xs()
                     .child(if cap {
-                        "Protocol       Source → Destination"
+                        self.t(
+                            "UTC                 Protocol   Source → Destination   ·   Bytes",
+                            "UTC                协议       源 → 目标   ·   字节",
+                        )
                     } else {
                         "Method    HTTP     URL"
                     })
@@ -636,7 +738,19 @@ impl Workspace {
                         },
                     )),
                 );
-            if let Some(host) = r.request.host.clone() {
+            tools = tools.child(
+                button("export-selected", self.t("Export selected…", "导出所选…")).on_click(
+                    cx.listener(|s, _, w, cx| {
+                        s.har_selection(false, Some(vec![s.ins.selected.clone()]), w, cx)
+                    }),
+                ),
+            );
+            if let Some(host) = r
+                .request
+                .host
+                .as_deref()
+                .map(commands::ssl_proxying::normalize_host)
+            {
                 let enabled = self.settings.ssl_proxying_hosts.contains(&host);
                 tools = tools.child(
                     button(
@@ -664,7 +778,7 @@ impl Workspace {
             if self.ins.tab == 6 || self.ins.tab == 7 {
                 let tags = self.ins.tab == 6;
                 let editor = if tags {
-                    Input::new(&self.tags).into_any_element()
+                    Input::new(&self.tags).id("edit-tags").into_any_element()
                 } else {
                     Textarea::new(&self.notes).h(rems(9.)).into_any_element()
                 };
@@ -684,19 +798,40 @@ impl Workspace {
                                 .filter(|v| !v.is_empty())
                                 .map(str::to_owned)
                                 .collect();
-                            s.command(w, cx, async move {
-                                if tags {
-                                    b.state
-                                        .traffic_store
-                                        .lock()
-                                        .await
-                                        .update_tags(&id, values)
-                                        .map_err(|e| e.to_string())
-                                } else {
-                                    commands::traffic::update_traffic_notes(&b.state, id, text)
-                                        .await
-                                }
-                            });
+                            s.run(
+                                w,
+                                cx,
+                                async move {
+                                    if tags {
+                                        b.state
+                                            .traffic_store
+                                            .lock()
+                                            .await
+                                            .update_tags(&id, values)
+                                            .map_err(|e| e.to_string())?;
+                                    } else {
+                                        commands::traffic::update_traffic_notes(
+                                            &b.state,
+                                            id.clone(),
+                                            text,
+                                        )
+                                        .await?;
+                                    }
+                                    b.notify_traffic_changed();
+                                    let record = b.state.traffic_store.lock().await.get_by_id(&id);
+                                    Ok((id, record))
+                                },
+                                |s, (id, record), w, cx| {
+                                    if s.ins.selected == id {
+                                        s.ins.record = record.map(Arc::new);
+                                        if s.ins.record.is_none() {
+                                            s.ins.begin_detail(String::new());
+                                        }
+                                        s.format(w, cx);
+                                    }
+                                    w.push_notification(s.t("Saved", "已保存"), cx);
+                                },
+                            );
                         },
                     )))
                     .into_any_element();
@@ -841,11 +976,15 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inspector, TrafficListRecord, TrafficRecord, project};
-    fn records() -> Vec<TrafficListRecord> {
+    use super::{Inspector, Row, TrafficListRecord, TrafficRecord, project, summary};
+    fn records() -> Vec<Row> {
         proxy::mock::create_mock_traffic_records()
             .into_iter()
-            .map(|r| TrafficListRecord::from_record(&TrafficRecord::Proxy(Box::new(r))))
+            .map(|r| {
+                summary(TrafficListRecord::from_record(&TrafficRecord::Proxy(
+                    Box::new(r),
+                )))
+            })
             .collect()
     }
     #[test]
@@ -889,5 +1028,215 @@ mod tests {
         state.apply_rows(state.revision, vec![], Some(id.clone()));
         assert!(!state.accepts_detail(&id, pending));
         assert!(state.selected.is_empty());
+    }
+}
+#[cfg(test)]
+mod interactions {
+    use super::{TrafficRecord, Workspace};
+    use crate::{DesktopCommand, Route, WorkspaceEvent, mount};
+    use gpui_kit::{
+        AnyWindowHandle, AppContext, Entity, SharedString, TestAppContext, component::Root, px,
+        size, test::TestWindowExt,
+    };
+    use qianlier::{
+        Backend,
+        model::traffic::RawTraffic,
+        settings::{DaoSettings, NetworkMode},
+    };
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    struct Harness {
+        owner: Arc<Backend>,
+        window: AnyWindowHandle,
+        view: Entity<Workspace>,
+        events: Rc<RefCell<Vec<WorkspaceEvent>>>,
+        runtime: tokio::runtime::Runtime,
+    }
+    impl Harness {
+        fn new(cx: &mut TestAppContext) -> Self {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let owner = runtime.block_on(async { Arc::new(Backend::for_ui_tests()) });
+            cx.update(gpui_kit::init);
+            let mut view = None;
+            let events = Rc::new(RefCell::new(vec![]));
+            let received = events.clone();
+            let window = cx
+                .open_window(size(px(1220.), px(790.)), |w, cx| {
+                    let workspace = mount(
+                        owner.clone(),
+                        runtime.handle().clone(),
+                        DaoSettings::default(),
+                        w,
+                        cx,
+                    );
+                    cx.subscribe(&workspace, move |_, _, e: &WorkspaceEvent, _| {
+                        received.borrow_mut().push(e.clone())
+                    })
+                    .detach();
+                    view = Some(workspace.clone());
+                    Root::new(workspace, w, cx)
+                })
+                .into();
+            let harness = Self {
+                owner,
+                window,
+                view: view.unwrap(),
+                events,
+                runtime,
+            };
+            harness.wait(cx, |s| s.subscriptions.len() == 2);
+            harness
+        }
+        fn click(&self, cx: &mut TestAppContext, id: impl Into<SharedString>) {
+            cx.update_window(self.window, |_, w, cx| {
+                w.render_frame(cx);
+                w.click(id.into(), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        fn dispatch(&self, cx: &mut TestAppContext, cmd: DesktopCommand) {
+            cx.update_window(self.window, |_, w, cx| {
+                self.view.update(cx, |s, cx| s.dispatch(cmd, w, cx));
+            })
+            .unwrap();
+        }
+        fn wait(&self, cx: &mut TestAppContext, ready: impl Fn(&Workspace) -> bool) {
+            // Drive both runtimes on GPUI’s deterministic test thread.
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                self.runtime.block_on(tokio::task::yield_now());
+                cx.run_until_parked();
+                if cx.update(|cx| ready(self.view.read(cx))) {
+                    return;
+                }
+                if Instant::now() > deadline {
+                    cx.update(|cx| {
+                        let s = self.view.read(cx);
+                        panic!(
+                            "timed out: route={:?}, rows={}, selection={}, events={:?}",
+                            s.route,
+                            s.ins.rows.len(),
+                            s.ins.selected,
+                            self.events.borrow()
+                        );
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+    fn packet(value: u8) -> TrafficRecord {
+        TrafficRecord::Capture(RawTraffic {
+            timestamp: 42,
+            source: "local".into(),
+            destination: "example.test".into(),
+            protocol: "UDP".into(),
+            raw_bytes: vec![value],
+            size: 1,
+            captured_length: 1,
+            metadata: Default::default(),
+            truncated: false,
+            layers: vec![],
+        })
+    }
+    #[gpui_kit::test]
+    fn same_timestamp_clicks_filter_eviction_and_clear(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let store = &app.owner.state.traffic_store;
+        let rows = {
+            let mut store = store.blocking_lock();
+            store.add_traffic_record(packet(11));
+            store.add_traffic_record(packet(22));
+            store.list_records()
+        };
+        let (a, b) = (rows[1].id.clone(), rows[0].id.clone());
+        assert_ne!(a, b);
+        app.click(cx, "Capture");
+        app.wait(cx, |s| s.route == Route::Capture && s.ins.rows.len() == 2);
+        for (id, byte) in [(&a, 11), (&b, 22), (&a, 11)] {
+            app.click(cx, id.clone());
+            app.wait(cx,|s|s.ins.selected==*id && matches!(s.ins.record.as_deref(),Some(TrafficRecord::Capture(raw)) if raw.raw_bytes==[byte]));
+            println!("capture {id} → {byte}");
+        }
+        store.blocking_lock().add_traffic_record(packet(33));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| {
+            s.ins.rows.len() == 3 && s.ins.selected == a && s.ins.rows[2].id == a
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("traffic-query", cx);
+            w.input("hidden", cx);
+        })
+        .unwrap();
+        app.wait(cx, |s| {
+            s.ins.rows.is_empty() && s.ins.selected == a && s.ins.record.is_some()
+        });
+        {
+            let mut store = store.blocking_lock();
+            for _ in 0..4998 {
+                store.add_traffic_record(packet(44))
+            }
+            assert!(store.get_by_id(&a).is_none());
+            assert!(store.get_by_id(&b).is_some());
+        }
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .query
+                .clone()
+                .update(cx, |q, cx| q.set_value("", w, cx));
+        })
+        .unwrap();
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| {
+            s.ins.rows.len() == 5000
+                && s.ins.selected.is_empty()
+                && s.ins.record.is_none()
+                && s.ins.rows.iter().all(|r| {
+                    r.capture.as_ref().is_some_and(|v| {
+                        v.timestamp == 42 && v.source == "local" && v.destination == "example.test"
+                    }) && r.response_size == Some(1)
+                        && r.protocol == "UDP"
+                })
+        });
+        app.click(cx, "clear");
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("取消");
+        cx.run_until_parked();
+        assert_eq!(store.blocking_lock().len(), 5000);
+        app.click(cx, "clear");
+        cx.simulate_prompt_answer("删除");
+        app.wait(cx, |s| {
+            s.ins.rows.is_empty() && app.events.borrow().contains(&WorkspaceEvent::Cleared)
+        });
+        assert!(store.blocking_lock().is_empty());
+        app.click(cx, "Proxy");
+        app.wait(cx, |s| s.route == Route::Proxy && s.ins.selected.is_empty());
+    }
+    #[gpui_kit::test]
+    fn service_failure_updates_without_traffic(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        app.runtime.block_on(async {
+            let mut service = app.owner.state.service.lock().await;
+            service.set_mode(NetworkMode::Vpn).unwrap();
+            assert!(service.connect(&DaoSettings::default()).await.is_err());
+        });
+        app.wait(cx, |s| s.status().starts_with("Failed"));
+        assert!(
+            app.events
+                .borrow()
+                .contains(&WorkspaceEvent::ServiceChanged("Starting".into()))
+        );
+        assert!(!app.owner.revision.has_changed().unwrap());
     }
 }

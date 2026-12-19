@@ -61,8 +61,8 @@ impl Workspace {
                 ))
             },
             |s, (mut hits, mut notices, mut drops, mut changes, status), w, cx| {
-                s.status = status;
-                cx.spawn_in(w,async move|this,cx|{
+                s.apply_event(Event::Status(status), w, cx);
+                s.subscriptions.push(cx.spawn_in(w,async move|this,cx|{
                 loop{
                     let event=tokio::select!{
                         item=hits.recv()=>receive(item,|hit|Event::Hit(Box::new(hit))),
@@ -74,7 +74,7 @@ impl Workspace {
                     let Some(event)=event else{break};
                     if this.update_in(cx,|s,w,cx|s.apply_event(event,w,cx)).is_err(){break}
                 }
-            }).detach()
+            }));
             },
         );
     }
