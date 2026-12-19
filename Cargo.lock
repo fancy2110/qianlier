@@ -6788,6 +6788,7 @@ dependencies = [
  "tracing-subscriber",
  "util",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]

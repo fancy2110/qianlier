@@ -46,6 +46,7 @@ hyper-tls = {workspace = true, optional = true}
 
 # tls and cert management for server
 rcgen.workspace = true
+x509-parser = "0.16"
 rustls-pemfile = "2"
 rustls-platform-verifier.workspace = true
 rustls.workspace = true

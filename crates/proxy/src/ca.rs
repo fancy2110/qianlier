@@ -1,3 +1,6 @@
+mod public_cert;
+pub use public_cert::read_public_cert;
+
 use rcgen::KeyUsagePurpose;
 use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
 use std::fs;
