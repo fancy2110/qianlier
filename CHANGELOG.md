@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Place packet decoding below the Capture list with a resizable split and a single service control beside interface and BPF settings.
+
 - Count filtered Capture packets and the TLS/QUIC subset before viewport and display limits.
 
 - Restore the desktop title bar, icon navigation, service indicators and compact light and dark workbench themes.

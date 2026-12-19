@@ -153,7 +153,7 @@ impl Render for Workspace {
         // own a scrollable viewport when their controls no longer fit.
         let decisions = self.decisions(cx);
         let page = self.content(window, cx);
-        let content = if self.route == Route::Proxy
+        let content = if matches!(self.route, Route::Proxy | Route::Capture)
             || (!compact
                 && window.viewport_size().height >= window.rem_size() * 33.
                 && decisions.is_none())
@@ -176,6 +176,7 @@ impl Render for Workspace {
         };
         let footer = self.footer(cx);
         v_flex()
+            .on_action(cx.listener(|s, _: &TogglePacketDetail, _, cx| s.toggle_packet_detail(cx)))
             .size_full()
             .text_size(ui::unit(13.))
             .bg(cx.theme().background)
@@ -200,6 +201,7 @@ impl Render for Workspace {
             .child(footer)
     }
 }
+actions!(qianlier, [TogglePacketDetail]);
 mod body;
 mod events;
 mod inspector;

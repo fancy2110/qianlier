@@ -154,6 +154,7 @@ pub(super) struct Inspector {
     groups: HashSet<String>,
     tree: bool,
     show_details: bool,
+    packet_expanded: bool,
     revision: u64,
     selected: String,
     pub(super) ssl_feedback: Option<(bool, commands::ssl_proxying::HostUpdate)>,
@@ -330,6 +331,10 @@ fn project(
 
 impl Inspector {
     fn begin_detail(&mut self, id: String) -> u64 {
+        if id.is_empty() {
+            self.packet_expanded = false;
+            self.show_details = false;
+        }
         self.selected = id;
         self.ssl_feedback = None;
         self.record = None;
@@ -791,11 +796,18 @@ impl Workspace {
             }))
         })
     }
+    pub(super) fn toggle_packet_detail(&mut self, cx: &mut Cx) {
+        if self.route == Route::Capture && !self.ins.selected.is_empty() {
+            self.ins.packet_expanded = !self.ins.packet_expanded;
+            cx.notify();
+        }
+    }
+
     pub(super) fn workbench(&self, w: &Window, cx: &mut Cx) -> AnyElement {
         let cap = self.route == Route::Capture;
         let compact = w.viewport_size().width < w.rem_size() * 52.;
         let bar = ui::toolbar(cx)
-            .child(self.run_button(cx))
+            .when(!cap, |bar| bar.child(self.run_button(cx)))
             .child(
                 div()
                     .flex_1()
@@ -952,6 +964,39 @@ impl Workspace {
                 .into_any_element();
         }
         let rem = w.rem_size();
+        if cap {
+            // Keep the second panel mounted at the same keyed position. Its
+            // selection, byte highlight and the first panel's saved size survive.
+            let expanded = self.ins.packet_expanded;
+            let split = gpui_kit::component::v_resizable("capture-workbench")
+                .child(
+                    resizable_panel()
+                        .visible(!expanded)
+                        .size((w.viewport_size().height - rem * 10.7) * 0.58)
+                        .size_range(rem * 6.0..Pixels::MAX)
+                        .child(
+                            v_flex()
+                                .size_full()
+                                .child(bar)
+                                .child(div().flex_1().min_h_0().child(left)),
+                        ),
+                )
+                .child(
+                    resizable_panel().size_range(rem * 7.0..Pixels::MAX).child(
+                        v_flex()
+                            .size_full()
+                            .when(!expanded, |p| p.pt(ui::unit(5.)).bg(cx.theme().border))
+                            .child(
+                                div()
+                                    .size_full()
+                                    .min_h_0()
+                                    .bg(cx.theme().background)
+                                    .child(self.details(cx)),
+                            ),
+                    ),
+                );
+            return split.into_any_element();
+        }
         let split = h_resizable("workbench")
             .child(
                 resizable_panel()
