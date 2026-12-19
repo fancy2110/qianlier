@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{io::Write, path::Path};
 
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
@@ -42,12 +42,17 @@ pub fn load(path: &Path) -> Option<RecoverySnapshot> {
 }
 
 pub fn persist(path: &Path, snapshot: &RecoverySnapshot) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, serde_json::to_vec_pretty(snapshot)?)?;
-    std::fs::rename(temporary, path)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("No recovery directory"))?;
+    std::fs::create_dir_all(parent)?;
+    // Same-volume private file. Never overwrite an unreadable or foreign snapshot.
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(&serde_json::to_vec_pretty(snapshot)?)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist_noclobber(path).map_err(|e| e.error)?;
+    #[cfg(unix)]
+    std::fs::File::open(parent)?.sync_all()?;
     debug!(
         target: "qianlier_system_proxy",
         path = %path.display(),

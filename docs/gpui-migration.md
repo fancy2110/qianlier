@@ -83,3 +83,16 @@ one `WorkspaceEvent::HarExported(PathBuf)` after writing. Cancellation emits
 nothing, errors produce a notice. Reveal the file only on explicit request.
 `CloseInspector` and `QuitInspector` are actions of the standalone binary.
 Embedded windows use their own host's lifecycle.
+
+## macOS proxy ownership
+
+Query `get_system_proxy_status_for_service(service, state)` after changing
+the selected network service. Other adapters' proxies are outside that
+selection. Only a matching recovery snapshot grants ownership. Both Web and
+Secure Web slots use the plaintext HTTP listener (CONNECT for HTTPS).
+Enabling checks the listener and refuses external HTTP/HTTPS, PAC, SOCKS
+and authenticated settings. A private, synced snapshot is installed before
+any change and the service is read again before writing. Read-back verifies
+both slots and bypass domains. Partial writes roll back only known values.
+A failed rollback or an intervening third-party change keeps the snapshot
+for diagnosis. macOS networksetup does not provide an atomic compare-and-set.

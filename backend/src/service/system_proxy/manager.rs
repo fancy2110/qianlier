@@ -2,7 +2,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use super::RECOVERY_FILE;
 use super::backend::{EnableSystemProxyRequest, SystemProxyBackend};
@@ -62,54 +62,61 @@ impl SystemProxyManager {
         &self,
         endpoint: Option<&AppliedProxyEndpoint>,
     ) -> anyhow::Result<SystemProxyStatus> {
+        self.status_for_service(None, endpoint)
+    }
+
+    pub fn status_for_service(
+        &self,
+        requested: Option<&str>,
+        endpoint: Option<&AppliedProxyEndpoint>,
+    ) -> anyhow::Result<SystemProxyStatus> {
         let services = self.backend.list_services()?;
-        let managed = endpoint
-            .as_ref()
-            .zip(services.iter().next())
-            .and_then(|(endpoint, _)| {
-                services.iter().find_map(|service| {
-                    self.backend
-                        .query_service(service)
-                        .inspect_err(|error| {
-                            debug!(
-                                target: "qianlier_system_proxy",
-                                %service,
-                                %error,
-                                "system_proxy.status_query_failed"
-                            );
-                        })
-                        .ok()
-                        .filter(|state| service_points_to_endpoint(state, endpoint))
-                })
-            });
-        let recovery_stale = self.recovery.is_some() && managed.is_none();
-        let selected_service = managed
-            .as_ref()
-            .map(|state| state.service.clone())
+        let selected = requested
             .or_else(|| {
                 self.recovery
                     .as_ref()
-                    .map(|snapshot| snapshot.applied.service.clone())
+                    .map(|snapshot| snapshot.applied.service.as_str())
             })
-            .or_else(|| services.first().cloned());
-
-        let mut queried_services: Vec<NetworkServiceProxyState> = Vec::new();
-        if endpoint.is_some() || self.recovery.is_some() {
-            queried_services = services
-                .iter()
-                .map(|service| self.backend.query_service(service))
-                .collect::<anyhow::Result<Vec<_>>>()?;
-        }
-        let competing_proxy = queried_services
-            .iter()
-            .any(|state| state.environment.has_competing_proxy());
-        let external_conflict = endpoint.as_ref().is_some_and(|endpoint| {
-            queried_services
-                .iter()
-                .any(|state| has_external_endpoint(state, endpoint))
-        });
-        let endpoint_ready = endpoint.map(is_endpoint_ready).unwrap_or(false);
-
+            .or_else(|| {
+                ["Wi-Fi", "Wi Fi", "WLAN", "Ethernet"]
+                    .into_iter()
+                    .find_map(|name| {
+                        services
+                            .iter()
+                            .find(|s| s.eq_ignore_ascii_case(name))
+                            .map(String::as_str)
+                    })
+            })
+            .or_else(|| services.first().map(String::as_str));
+        let selected_service = selected.map(str::to_owned);
+        let current = match selected {
+            Some(service) if services.iter().any(|s| s == service) => {
+                Some(self.backend.query_service(service)?)
+            }
+            Some(service) if requested.is_some() => {
+                anyhow::bail!("Network service is unavailable or disabled: {service}")
+            }
+            _ => None,
+        };
+        let snapshot = self
+            .recovery
+            .as_ref()
+            .filter(|r| Some(r.applied.service.as_str()) == selected);
+        let managed = current
+            .as_ref()
+            .filter(|s| snapshot.is_some_and(|r| matches_applied_snapshot(s, r)))
+            .cloned();
+        let recovery_stale = (snapshot.is_some() && managed.is_none())
+            || (self.recovery.is_none() && self.recovery_path.try_exists()?);
+        let competing_proxy = current
+            .as_ref()
+            .is_some_and(|s| s.environment.has_competing_proxy());
+        let external_conflict = managed.is_none() && current.as_ref().is_some_and(unmanaged_proxy);
+        let endpoint_ready = if let Some(managed) = &managed {
+            check_port_ready(&managed.web.server, managed.web.port).is_ok()
+        } else {
+            endpoint.is_some_and(is_endpoint_ready)
+        };
         Ok(SystemProxyStatus {
             services,
             managed,
@@ -165,6 +172,11 @@ impl SystemProxyManager {
             "system_proxy.restore.start"
         );
         let current = self.backend.query_service(&snapshot.applied.service)?;
+        // A crash after preparing the journal but before the first OS write
+        // needs no restoration. Also handle a failed unlink after a restore.
+        if restored(&current, &snapshot) {
+            return self.clear_snapshot();
+        }
         if !matches_applied_snapshot(&current, &snapshot) {
             warn!(
                 target: "qianlier_system_proxy",
@@ -175,15 +187,48 @@ impl SystemProxyManager {
                 "System proxy changed outside Qianlier; refusing to overwrite the newer configuration"
             );
         }
-        self.backend.apply_state(&snapshot.original)?;
-        recovery::clear(&self.recovery_path)?;
-        self.recovery = None;
+        self.restore_snapshot(&snapshot)?;
         info!(
             target: "qianlier_system_proxy",
             service = %snapshot.applied.service,
             "system_proxy.restore.complete"
         );
         Ok(())
+    }
+
+    fn clear_snapshot(&mut self) -> anyhow::Result<()> {
+        recovery::clear(&self.recovery_path)?;
+        self.recovery = None;
+        Ok(())
+    }
+
+    fn restore_snapshot(&mut self, snapshot: &RecoverySnapshot) -> anyhow::Result<()> {
+        self.backend.apply_state(&snapshot.original)?;
+        let after = self.backend.query_service(&snapshot.original.service)?;
+        anyhow::ensure!(
+            restored(&after, snapshot),
+            "Restore verification failed. Recovery snapshot retained"
+        );
+        self.clear_snapshot()
+    }
+
+    fn rollback(&mut self, snapshot: &RecoverySnapshot) -> anyhow::Result<()> {
+        let current = self.backend.query_service(&snapshot.original.service)?;
+        if restored(&current, snapshot) {
+            return self.clear_snapshot();
+        }
+        // networksetup writes the slots and bypass list separately. A foreign
+        // change at any step wins over our rollback.
+        anyhow::ensure!(
+            current.service == snapshot.original.service
+                && (current.web == snapshot.original.web || current.web == snapshot.applied.web)
+                && (current.secure_web == snapshot.original.secure_web
+                    || current.secure_web == snapshot.applied.secure_web)
+                && (current.environment == snapshot.original.environment
+                    || current.environment == snapshot.applied.environment),
+            "System proxy changed outside Qianlier. Recovery snapshot retained"
+        );
+        self.restore_snapshot(snapshot)
     }
 
     fn enable_validated(
@@ -218,6 +263,14 @@ impl SystemProxyManager {
                 "This network service already has PAC or SOCKS proxy enabled; disable it manually before Qianlier manages HTTP/HTTPS proxy"
             );
         }
+        anyhow::ensure!(
+            original.service == request.service,
+            "Unexpected network service"
+        );
+        anyhow::ensure!(
+            !unmanaged_proxy(&original),
+            "An external HTTP or HTTPS proxy is already enabled on this service"
+        );
         let applied = NetworkServiceProxyState {
             service: request.service,
             web: ProxyEndpointState {
@@ -244,46 +297,35 @@ impl SystemProxyManager {
             // check would reject the externally-visible state.
             environment: original.environment.with_managed_bypass(),
         };
-        self.backend.apply_state(&applied).inspect_err(|error| {
-            warn!(
-                target: "qianlier_system_proxy",
-                service = %applied.service,
-                %error,
-                "system_proxy.apply_failed_rolling_back"
-            );
-            if let Err(rollback_error) = self.backend.apply_state(&original) {
-                warn!(
-                    target: "qianlier_system_proxy",
-                    service = %applied.service,
-                    %rollback_error,
-                    "system_proxy.rollback_failed"
-                );
-            }
-        })?;
         let snapshot = RecoverySnapshot {
             original,
             applied,
             environment_known: true,
         };
-        if let Err(error) = recovery::persist(&self.recovery_path, &snapshot) {
-            warn!(
-                target: "qianlier_system_proxy",
-                path = %self.recovery_path.display(),
-                %error,
-                "system_proxy.persist_failed_rolling_back"
-            );
-            if let Err(rollback_error) = self.backend.apply_state(&snapshot.original) {
-                warn!(
-                    target: "qianlier_system_proxy",
-                    service = %snapshot.applied.service,
-                    %rollback_error,
-                    "system_proxy.rollback_failed"
-                );
-            }
-            return Err(error);
+        recovery::persist(&self.recovery_path, &snapshot)?;
+        self.recovery = Some(snapshot.clone());
+        let service = &snapshot.applied.service;
+        // Recheck the requested service after disk I/O, before any OS writes.
+        let verified = self.backend.query_service(service);
+        if verified.as_ref().ok() != Some(&snapshot.original) {
+            self.clear_snapshot()?;
+            verified?;
+            anyhow::bail!("System proxy changed outside Qianlier before enable");
         }
-        self.recovery = Some(snapshot);
-        self.status_for(Some(&managed_endpoint))
+        let result = self.backend.apply_state(&snapshot.applied).and_then(|()| {
+            let status = self.status_for_service(Some(service), Some(&managed_endpoint))?;
+            anyhow::ensure!(
+                status.managed.is_some(),
+                "System proxy write could not be verified"
+            );
+            Ok(status)
+        });
+        if let Err(error) = &result
+            && let Err(rollback) = self.rollback(&snapshot)
+        {
+            anyhow::bail!("{error}. Rollback failed: {rollback}. Recovery snapshot retained");
+        }
+        result
     }
 
     fn validate_local_endpoint(&self, endpoint: &AppliedProxyEndpoint) -> anyhow::Result<()> {
@@ -312,36 +354,35 @@ fn is_endpoint_ready(endpoint: &AppliedProxyEndpoint) -> bool {
     check_port_ready(&endpoint.host, endpoint.http_port).is_ok()
 }
 
-fn service_points_to_endpoint(
-    state: &NetworkServiceProxyState,
-    endpoint: &AppliedProxyEndpoint,
-) -> bool {
-    endpoint_state_matches(&state.web, &endpoint.host, endpoint.http_port)
-        && endpoint_state_matches(&state.secure_web, &endpoint.host, endpoint.http_port)
+fn unmanaged_proxy(state: &NetworkServiceProxyState) -> bool {
+    state.web.enabled
+        || state.secure_web.enabled
+        || state.web.authenticated
+        || state.secure_web.authenticated
 }
 
-fn endpoint_state_matches(state: &ProxyEndpointState, host: &str, port: u16) -> bool {
-    state.enabled && state.server == host && state.port == port
-}
-
-fn has_external_endpoint(
-    state: &NetworkServiceProxyState,
-    endpoint: &AppliedProxyEndpoint,
-) -> bool {
-    is_external_endpoint(&state.web, endpoint) || is_external_endpoint(&state.secure_web, endpoint)
-}
-
-fn is_external_endpoint(
-    state: &ProxyEndpointState,
-    managed_endpoint: &AppliedProxyEndpoint,
-) -> bool {
-    if !state.enabled {
-        return false;
-    }
-    // Both managed slots use the single plaintext proxy port.
-    let points_to_managed =
-        state.server == managed_endpoint.host && state.port == managed_endpoint.http_port;
-    !points_to_managed
+fn restored(current: &NetworkServiceProxyState, snapshot: &RecoverySnapshot) -> bool {
+    // With no original server, networksetup turns the slot off but leaves the
+    // most recent (inactive) host and port in its fields.
+    let slot = |actual: &ProxyEndpointState,
+                original: &ProxyEndpointState,
+                applied: &ProxyEndpointState| {
+        actual == original
+            || (!actual.enabled
+                && !actual.authenticated
+                && !original.enabled
+                && original.server.is_empty()
+                && actual.server == applied.server
+                && actual.port == applied.port)
+    };
+    current.service == snapshot.original.service
+        && slot(&current.web, &snapshot.original.web, &snapshot.applied.web)
+        && slot(
+            &current.secure_web,
+            &snapshot.original.secure_web,
+            &snapshot.applied.secure_web,
+        )
+        && (!snapshot.environment_known || current.environment == snapshot.original.environment)
 }
 
 fn native_read_available() -> bool {
@@ -406,7 +447,7 @@ mod tests {
         NetworkServiceProxyState {
             service: "Wi-Fi".to_string(),
             web: ProxyEndpointState {
-                enabled: true,
+                enabled: false,
                 server: "old.proxy".to_string(),
                 port: 3128,
                 authenticated: false,
@@ -529,7 +570,9 @@ mod tests {
 
     #[test]
     fn status_reports_existing_http_proxy_as_external_conflict() {
-        let state = Arc::new(Mutex::new(original_state()));
+        let mut original = original_state();
+        original.web.enabled = true;
+        let state = Arc::new(Mutex::new(original));
         let path = recovery_path("status-external");
         let manager = manager_with_state(state.clone(), path.clone());
         let http_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind HTTP");
@@ -626,5 +669,199 @@ mod tests {
             vec!["*.local".to_string()]
         );
         let _ = std::fs::remove_file(path);
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Fault {
+        None,
+        Race,
+        Partial,
+        Foreign,
+        Rollback,
+    }
+    struct Recorder {
+        state: NetworkServiceProxyState,
+        writes: usize,
+        reads: usize,
+        fault: Fault,
+        path: PathBuf,
+    }
+    struct JournalBackend(Arc<Mutex<Recorder>>);
+    impl SystemProxyBackend for JournalBackend {
+        fn kind(&self) -> SystemProxyBackendKind {
+            SystemProxyBackendKind::NetworkSetup
+        }
+        fn list_services(&self) -> anyhow::Result<Vec<String>> {
+            Ok(vec!["Ethernet".into(), "Wi-Fi".into()])
+        }
+        fn query_service(&self, name: &str) -> anyhow::Result<NetworkServiceProxyState> {
+            if name == "Ethernet" {
+                let mut other = original_state();
+                other.service = name.into();
+                other.environment.socks_enabled = true;
+                other.web.enabled = true;
+                return Ok(other);
+            }
+            let mut r = self.0.lock().unwrap();
+            r.reads += 1;
+            if r.fault == Fault::Race && r.reads == 2 {
+                r.state.web.enabled = true;
+            }
+            Ok(r.state.clone())
+        }
+        fn apply_state(&self, next: &NetworkServiceProxyState) -> anyhow::Result<()> {
+            let mut r = self.0.lock().unwrap();
+            let journal =
+                recovery::load(&r.path).expect("every OS write must have a readable journal");
+            assert_eq!(journal.original.service, next.service);
+            r.writes += 1;
+            if r.writes == 1 && matches!(r.fault, Fault::Partial | Fault::Rollback | Fault::Foreign)
+            {
+                r.state.web = next.web.clone();
+                if r.fault == Fault::Foreign {
+                    r.state.environment.pac_enabled = true;
+                }
+                anyhow::bail!("second slot failed");
+            }
+            if r.writes > 1 && r.fault == Fault::Rollback {
+                anyhow::bail!("rollback denied")
+            }
+            r.state = next.clone();
+            Ok(())
+        }
+    }
+    fn scenario(path: PathBuf, fault: Fault) -> (SystemProxyManager, Arc<Mutex<Recorder>>) {
+        let log = Arc::new(Mutex::new(Recorder {
+            state: original_state(),
+            writes: 0,
+            reads: 0,
+            fault,
+            path: path.clone(),
+        }));
+        let manager =
+            SystemProxyManager::with_backend(Box::new(JournalBackend(log.clone())), false, path);
+        (manager, log)
+    }
+    fn request() -> EnableSystemProxyRequest {
+        EnableSystemProxyRequest {
+            service: "Wi-Fi".into(),
+            endpoint: AppliedProxyEndpoint {
+                host: "127.0.0.1".into(),
+                http_port: 8080,
+            },
+        }
+    }
+    #[test]
+    fn unreadable_or_unwritable_recovery_never_touches_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("existing");
+        std::fs::write(&bad, b"broken").unwrap();
+        for path in [bad.join("journal"), bad.clone()] {
+            let (mut manager, log) = scenario(path, Fault::None);
+            assert!(manager.enable_validated(request()).is_err());
+            assert_eq!(log.lock().unwrap().writes, 0);
+        }
+        assert_eq!(std::fs::read(bad).unwrap(), b"broken");
+    }
+    #[test]
+    fn selected_service_diagnostics_and_connect_share_one_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut manager, log) = scenario(dir.path().join("journal"), Fault::None);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let endpoint = AppliedProxyEndpoint {
+            host: "127.0.0.1".into(),
+            http_port: port,
+        };
+        let status = manager.status_for(Some(&endpoint)).unwrap();
+        assert_eq!(
+            status.diagnostics.selected_service.as_deref(),
+            Some("Wi-Fi")
+        );
+        assert!(!status.diagnostics.external_conflict && !status.diagnostics.competing_proxy);
+        let other = manager
+            .status_for_service(Some("Ethernet"), Some(&endpoint))
+            .unwrap();
+        assert!(other.diagnostics.external_conflict && other.diagnostics.competing_proxy);
+        assert!(
+            manager
+                .status_for_service(Some("missing"), Some(&endpoint))
+                .is_err()
+        );
+        assert!(manager.enable("Wi-Fi", "127.0.0.1", 0).is_err());
+        assert_eq!(log.lock().unwrap().writes, 0);
+        let state = manager
+            .enable("Wi-Fi", "127.0.0.1", port)
+            .unwrap()
+            .managed
+            .unwrap();
+        assert_eq!((state.web.port, state.secure_web.port), (port, port));
+        assert!(
+            manager
+                .status_for_service(Some("Ethernet"), Some(&endpoint))
+                .unwrap()
+                .managed
+                .is_none()
+        );
+        manager.restore().unwrap();
+        assert_eq!(log.lock().unwrap().state, original_state());
+    }
+    #[test]
+    fn conflict_before_or_during_prepare_blocks_all_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        for fault in [Fault::Race, Fault::None] {
+            let path = dir.path().join("journal");
+            let (mut manager, log) = scenario(path.clone(), fault);
+            if fault == Fault::None {
+                log.lock().unwrap().state.web.enabled = true;
+            }
+            assert!(manager.enable_validated(request()).is_err());
+            assert_eq!(log.lock().unwrap().writes, 0);
+            assert!(!path.exists());
+        }
+    }
+    #[test]
+    fn partial_apply_rolls_back_only_known_values_and_keeps_failed_recovery() {
+        for fault in [Fault::Partial, Fault::Rollback, Fault::Foreign] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("journal");
+            let (mut manager, log) = scenario(path.clone(), fault);
+            assert!(manager.enable_validated(request()).is_err());
+            let r = log.lock().unwrap();
+            assert_eq!(r.writes, if fault == Fault::Foreign { 1 } else { 2 });
+            if fault == Fault::Partial {
+                assert_eq!(r.state, original_state());
+                assert!(!path.exists() && manager.recovery.is_none());
+            } else {
+                assert_eq!(recovery::load(&path).unwrap().original, original_state());
+                assert!(manager.recovery.is_some());
+                if fault == Fault::Foreign {
+                    assert!(r.state.environment.pac_enabled);
+                }
+            }
+        }
+    }
+    #[test]
+    fn prepared_only_crash_clears_without_rewriting_and_legacy_active_proxy_restores() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal");
+        let mut old = original_state();
+        old.web.enabled = true;
+        let mut applied = old.clone();
+        applied.web.server = "127.0.0.1".into();
+        let journal = RecoverySnapshot {
+            original: old.clone(),
+            applied: applied.clone(),
+            environment_known: true,
+        };
+        for (current, writes) in [(old.clone(), 0), (applied, 1)] {
+            recovery::persist(&path, &journal).unwrap();
+            let (mut manager, log) = scenario(path.clone(), Fault::None);
+            log.lock().unwrap().state = current;
+            manager.recover_after_unclean_exit().unwrap();
+            assert_eq!(log.lock().unwrap().writes, writes);
+            assert_eq!(log.lock().unwrap().state, old);
+            assert!(!path.exists());
+        }
     }
 }

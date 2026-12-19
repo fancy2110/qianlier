@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- System proxy diagnostics now target the selected network service. Enablement saves recovery data before writing and checks for outside changes. Failed rollback retains the recovery file.
+
 - Added a read-only HTTP port query for device certificate links. It reflects the active proxy runtime through settings changes and restarts.
 
 - The close action still closes a sole inspector after focus loss and avoids choosing between inactive windows.

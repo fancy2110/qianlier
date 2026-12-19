@@ -32,12 +32,26 @@ where
 }
 
 pub async fn get_system_proxy_status(state: &AppState) -> Result<SystemProxyStatus, String> {
-    with_manager(state, |manager, settings| {
+    selected_status(None, state).await
+}
+
+pub async fn get_system_proxy_status_for_service(
+    service: String,
+    state: &AppState,
+) -> Result<SystemProxyStatus, String> {
+    selected_status(Some(service), state).await
+}
+
+async fn selected_status(
+    service: Option<String>,
+    state: &AppState,
+) -> Result<SystemProxyStatus, String> {
+    with_manager(state, move |manager, settings| {
         let endpoint = crate::service::system_proxy::AppliedProxyEndpoint {
             host: "127.0.0.1".to_string(),
             http_port: settings.http_port.unwrap_or(8080),
         };
-        manager.status_for(Some(&endpoint)).map_err(|error| {
+        manager.status_for_service(service.as_deref(), Some(&endpoint)).map_err(|error| {
             warn!(target: "qianlier_ipc", command = "get_system_proxy_status", %error, "ipc.command.failed");
             error.to_string()
         })
@@ -49,11 +63,8 @@ pub async fn enable_system_proxy(
     service: String,
     state: &AppState,
 ) -> Result<SystemProxyStatus, String> {
-    let http_port = {
-        let settings = state.settings.lock().await.clone();
-        settings.http_port.unwrap_or(8080)
-    };
-    with_manager(state, move |manager, _settings| {
+    with_manager(state, move |manager, settings| {
+        let http_port = settings.http_port.unwrap_or(8080);
         manager.enable(&service, "127.0.0.1", http_port).map_err(|error| {
             warn!(target: "qianlier_ipc", command = "enable_system_proxy", %service, %error, "ipc.command.failed");
             error.to_string()

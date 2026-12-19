@@ -21,6 +21,7 @@ dirs = "5.0"
 base64.workspace = true
 reqwest.workspace = true
 uuid.workspace = true
+tempfile.workspace = true
 
 # 引用内部 crates
 proxy = { path = "../crates/proxy" }
@@ -47,9 +48,6 @@ objc2-foundation.workspace = true
 objc2-system-extensions = { version = "0.3", features = ["dispatch2"] }
 block2 = "0.6"
 dispatch2 = "0.3"
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true
