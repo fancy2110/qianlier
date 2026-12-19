@@ -29,6 +29,20 @@ pub struct Page {
     pub error: Option<String>,
 }
 
+/// Size of stored payload data before cloning or decoding it. Base64 uses
+/// STANDARD padding. This estimate is for admission only, not validation.
+pub(crate) fn stored_len(body: &BodyRecord) -> usize {
+    match &body.content {
+        BodyContent::Text(v) => v.len(),
+        BodyContent::Binary(v) => v.len(),
+        BodyContent::Base64(v) => {
+            let padding = usize::from(v.ends_with('=')) + usize::from(v.ends_with("=="));
+            (v.len() / 4 * 3).saturating_sub(padding)
+        }
+        BodyContent::Empty => 0,
+    }
+}
+
 pub fn bytes(body: &BodyRecord) -> Result<Vec<u8>, String> {
     match &body.content {
         BodyContent::Text(v) => Ok(v.as_bytes().to_vec()),

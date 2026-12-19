@@ -1,10 +1,14 @@
 use super::*;
 
-fn json(body: &proxy::BodyRecord) -> Result<Value, String> {
-    if body.truncated || body.size > body::LIMIT {
-        return Err("Incomplete JSON".into());
+fn complete_bytes(body: &proxy::BodyRecord) -> Result<Vec<u8>, String> {
+    if body.truncated || body.size > body::LIMIT || body::stored_len(body) > body::LIMIT {
+        return Err("Incomplete or oversized body".into());
     }
-    body::parse_json(&body::bytes(body)?)
+    let bytes = body::bytes(body)?;
+    if bytes.len() != body.size {
+        return Err("Body size mismatch".into());
+    }
+    Ok(bytes)
 }
 
 fn request(req: &proxy::RequestRecord) -> Result<Value, String> {
@@ -33,18 +37,16 @@ fn request(req: &proxy::RequestRecord) -> Result<Value, String> {
         }
         Ok(result)
     } else {
-        let data = req.body.as_ref().ok_or("No body")?;
+        let bytes = complete_bytes(req.body.as_ref().ok_or("No body")?)?;
         if req.content_type.as_deref().is_some_and(|m| {
             m.split(';')
                 .next()
                 .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/graphql"))
-        }) && !data.truncated
-            && data.size <= body::LIMIT
-        {
-            let text = String::from_utf8(body::bytes(data)?).map_err(|e| e.to_string())?;
+        }) {
+            let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
             return Ok(serde_json::json!({"query":text}));
         }
-        json(data)
+        body::parse_json(&bytes)
     }
 }
 
@@ -71,17 +73,29 @@ fn operation(value: &Value) -> Option<String> {
 }
 
 pub(in crate::inspector) fn render(record: &proxy::TrafficRecord, locale: Locale) -> String {
-    let request = request(&record.request)
-        .ok()
-        .and_then(|v| operation(&v))
-        .unwrap_or_else(|| {
-            locale
-                .text(
-                    "No readable GraphQL operation",
-                    "未找到可读取的 GraphQL 操作",
-                )
-                .into()
-        });
+    let req = &record.request;
+    let get = req.method.eq_ignore_ascii_case("GET");
+    let request = if !get && req.body_omitted() {
+        locale
+            .text("Request body not retained", "请求正文未保留")
+            .into()
+    } else if !get && req.body.as_ref().is_some_and(|b| b.truncated) {
+        locale
+            .text("Truncated request. Open Raw.", "请求已截断，请查看 Raw。")
+            .into()
+    } else {
+        request(req)
+            .ok()
+            .and_then(|v| operation(&v))
+            .unwrap_or_else(|| {
+                locale
+                    .text(
+                        "No readable GraphQL operation",
+                        "未找到可读取的 GraphQL 操作",
+                    )
+                    .into()
+            })
+    };
     let mut text = format!("{request}\n\n{}\n", locale.text("Response", "响应"));
     let response = match &record.response {
         None => locale.text("No response", "未收到响应"),
@@ -95,7 +109,7 @@ pub(in crate::inspector) fn render(record: &proxy::TrafficRecord, locale: Locale
                 locale.text("Truncated response. Open Raw.", "响应已截断，请查看 Raw。")
             }
             Some(b) if b.size == 0 => locale.text("Empty response", "响应为空"),
-            Some(b) => match json(b) {
+            Some(b) => match complete_bytes(b).and_then(|bytes| body::parse_json(&bytes)) {
                 Err(_) => locale.text(
                     "Cannot parse response. Open Raw.",
                     "响应无法解析，请查看 Raw。",

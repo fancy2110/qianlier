@@ -106,12 +106,18 @@ pub(super) fn preview(
                 .as_ref()
                 .is_some_and(|r| empty_response(record, r))
         };
-        let state = if !omitted && empty {
-            locale.text("Empty body", "正文为空")
+        let (state, original) = if omitted {
+            let known = body.filter(|b| b.size > 0).map(|b| b.size as u64);
+            (
+                locale.text("Body not retained", "正文未保留"),
+                length.or(known),
+            )
+        } else if empty {
+            (locale.text("Empty body", "正文为空"), Some(0))
         } else {
-            locale.text("Body not retained or unavailable", "正文未保留或无法确认")
+            (locale.text("Body unavailable", "正文不可用"), length)
         };
-        let size = if empty && !omitted { Some(0) } else { length }
+        let size = original
             .map(|n| format!("{n} B"))
             .unwrap_or_else(|| locale.text("unknown", "未知").into());
         view.text = format!("{state} · {} {size}", locale.text("Original", "原长"));
@@ -133,6 +139,17 @@ pub(super) fn preview(
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
+    let image = mode == 0 && mime.starts_with("image/");
+    let stored = body::stored_len(data);
+    if image && stored > body::LIMIT {
+        view.error = Some(
+            locale
+                .text("Image > 2 MiB. Use Hex.", "图片超过 2 MiB，请查看 Hex。")
+                .into(),
+        );
+        view.text = format!("{}\n", size_label(data, stored, locale));
+        return view;
+    }
     let bytes = match body::bytes(data) {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -142,10 +159,13 @@ pub(super) fn preview(
     };
     let mut label = size_label(data, bytes.len(), locale);
     if bytes.is_empty() {
-        if !data.truncated && data.size == 0 {
-            view.text = locale.text("Empty body", "正文为空").into();
+        view.text = if data.truncated || data.size > 0 {
+            locale.text("No bytes retained", "未保留正文字节")
+        } else {
+            locale.text("Empty body", "正文为空")
         }
-    } else if mode == 0 && mime.starts_with("image/") {
+        .into();
+    } else if image {
         if !data.truncated && data.size == bytes.len() {
             view.image = image_preview(&bytes, &mime);
         }
