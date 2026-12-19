@@ -193,7 +193,7 @@ impl TransparentIngress {
         };
         record.add_tag("tcp-connected".into());
         self.record(record);
-        relay(conn, id, socket, rx, out).await
+        relay(conn, id, socket, rx, out, IDLE_TIMEOUT).await
     }
 
     fn record(&self, record: TrafficRecord) {
@@ -218,13 +218,17 @@ async fn relay(
     mut socket: TcpStream,
     mut rx: mpsc::Receiver<StreamFrame>,
     out: &Frames,
+    idle: Duration,
 ) -> anyhow::Result<()> {
     let (mut reader, mut writer) = socket.split();
+    // One idle clock per stream. A large one-way transfer may outlast the timeout.
+    let progress = tokio::sync::Notify::new();
     let upload = async {
-        while let Some(frame) = timeout(IDLE_TIMEOUT, rx.recv()).await? {
-            if frame.flags.contains(StreamFlags::DATA) {
-                timeout(IDLE_TIMEOUT, writer.write_all(&frame.payload)).await??;
+        while let Some(frame) = rx.recv().await {
+            if frame.flags.contains(StreamFlags::DATA) && !frame.payload.is_empty() {
+                timeout(idle, writer.write_all(&frame.payload)).await??;
                 conn.received(frame.payload.len());
+                progress.notify_one();
             }
             if frame.flags.contains(StreamFlags::FIN) {
                 break;
@@ -236,19 +240,30 @@ async fn relay(
     let download = async {
         let mut buf = vec![0; UPSTREAM_READ_BUF];
         loop {
-            let n = timeout(IDLE_TIMEOUT, reader.read(&mut buf)).await??;
+            let n = reader.read(&mut buf).await?;
             if n == 0 {
                 out.send(control(id, StreamFlags::FIN)).await?;
                 break;
             }
             out.send(StreamFrame::data(id, buf[..n].to_vec())).await?;
             conn.sent(n);
+            progress.notify_one();
         }
         Ok::<_, anyhow::Error>(())
     };
-    tokio::try_join!(upload, download)?;
-    Ok(())
+    let transfer = async {
+        tokio::try_join!(upload, download)?;
+        Ok(())
+    };
+    tokio::pin!(transfer);
+    loop {
+        tokio::select! {
+            result = &mut transfer => return result,
+            activity = timeout(idle, progress.notified()) => activity?,
+        }
+    }
 }
+
 pub fn detect_protocol(bytes: &[u8]) -> ProtocolHint {
     if bytes.len() < 2 {
         return ProtocolHint::Unknown;
@@ -280,6 +295,37 @@ pub fn detect_protocol(bytes: &[u8]) -> ProtocolHint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn downstream_progress_keeps_the_stream_alive_until_both_sides_idle() {
+        let sessions = std::sync::Arc::new(crate::SessionManager::new());
+        let device = tunnel_core::types::DeviceId("download".into());
+        sessions.authorize_device(device.clone(), "Lab".into());
+        let connection = sessions.admit(device).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut server = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (client, _) = listener.accept().await.unwrap();
+        let (_input, rx) = mpsc::channel(1);
+        let (out, mut output) = mpsc::channel(1);
+        let idle = Duration::from_millis(300);
+        let download = async {
+            for byte in 0..5 {
+                server.write_all(&[byte]).await.unwrap();
+                let frame: StreamFrame = output.recv().await.unwrap();
+                assert_eq!(&frame.payload[..], &[byte]);
+                tokio::time::sleep(idle / 3).await;
+            }
+        };
+        let flow = relay(&connection, 1, client, rx, &out, idle);
+        tokio::pin!(flow);
+        tokio::select! {
+            result = &mut flow => panic!("active download closed: {result:?}"),
+            () = download => {}
+        }
+        assert!(timeout(idle * 2, flow).await.unwrap().is_err());
+    }
 
     #[test]
     fn detect_tls_client_hello() {
