@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Editing DNS spoof rules now flags the running proxy for restart. Restoring the active rules clears the flag.
+
 - Recover sessions from the early macOS ~/.config/zed directory and pre-tunnel records. Upgrade older SQLite traffic tables before indexing them.
 
 - Mode and per-host SSL edits now surface save failures before changing shared settings or the running service.

@@ -400,6 +400,7 @@ impl DaoSettings {
             || self.rewrite_rules != other.rewrite_rules
             || self.breakpoint_rules != other.breakpoint_rules
             || self.map_rules != other.map_rules
+            || self.dns_spoof_rules != other.dns_spoof_rules
     }
 
     fn migrate_legacy_rules(&mut self) {

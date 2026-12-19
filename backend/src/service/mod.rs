@@ -529,6 +529,35 @@ mod tests {
     }
 
     #[test]
+    fn dns_only_edits_require_restart_until_reverted() {
+        let (tx, _) = broadcast::channel(4);
+        let (status, _) = broadcast::channel(4);
+        let mut service = Service::new(NetworkMode::Proxy, tx, status);
+        let mut current = crate::settings::DaoSettings::default();
+        service.active_proxy_settings = Some(current.clone());
+        service.is_active = true;
+        assert!(!service.proxy_restart_required(&current));
+        current.dns_spoof_rules.push(crate::settings::DnsSpoofRule {
+            id: "dns".into(),
+            name: "local".into(),
+            host_pattern: "local.test".into(),
+            target_ip: "127.0.0.1".into(),
+            enabled: true,
+        });
+        assert!(service.proxy_restart_required(&current));
+        service.active_proxy_settings = Some(current.clone());
+        assert!(!service.proxy_restart_required(&current));
+        current.dns_spoof_rules[0].enabled = false;
+        assert!(service.proxy_restart_required(&current));
+        current.dns_spoof_rules[0].enabled = true;
+        assert!(!service.proxy_restart_required(&current));
+        current.dns_spoof_rules.clear();
+        assert!(service.proxy_restart_required(&current));
+        service.is_active = false;
+        assert!(!service.proxy_restart_required(&current));
+    }
+
+    #[test]
     fn dropped_traffic_telemetry_accumulates_and_resets() {
         let telemetry = DroppedTrafficTelemetry::new();
         let mut receiver = telemetry.subscribe();
