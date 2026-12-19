@@ -1,11 +1,14 @@
 //! Device options belong to the window. The shared Inspector owns display
 //! filtering, record identity, stop and clear.
 use super::*;
+use crate::ui::{Glyph, icon_button, toolbar, unit};
 use gpui_kit::component::{
-    checkbox::Checkbox,
     label::Label,
     select::{Select, SelectEvent, SelectItem, SelectState},
+    switch::Switch,
 };
+#[cfg(test)]
+use gpui_kit::test::TestSupportExt;
 use qianlier::{
     commands::capture::{self, SYSTEM_EXTENSION_DEVICE},
     model::traffic::RawTraffic,
@@ -54,7 +57,7 @@ struct Controls {
     promiscuous: bool,
     extension_enabled: bool,
     extension_unavailable: bool,
-    has_devices: bool,
+    interfaces: usize,
 }
 
 #[derive(Default)]
@@ -105,7 +108,7 @@ impl State {
         !self.loading
             && !self.starting.get()
             && self.controls.as_ref().is_some_and(|c| {
-                c.has_devices
+                c.interfaces > 0
                     && c.selected(cx).is_some_and(|name| {
                         name != SYSTEM_EXTENSION_DEVICE || !c.extension_unavailable
                     })
@@ -116,7 +119,7 @@ impl State {
         let state = &mut s.pages.capture;
         if state.loading
             || state.starting.get()
-            || (busy(&s.status) && state.controls.as_ref().is_some_and(|c| c.has_devices))
+            || (busy(&s.status) && state.controls.as_ref().is_some_and(|c| c.interfaces > 0))
         {
             return;
         }
@@ -153,7 +156,7 @@ impl State {
             let extension = devices.iter().find(|d| d.name == SYSTEM_EXTENSION_DEVICE);
             controls.extension_enabled = extension.is_some_and(|d| d.active);
             controls.extension_unavailable = extension.is_some_and(Device::disabled);
-            controls.has_devices = devices.iter().any(|d| !d.disabled());
+            controls.interfaces = devices.iter().filter(|d| !d.disabled()).count();
             // Kit preserves the selected value by name, and drops vanished
             // interfaces. Never silently fall back to system-wide capture.
             controls.device.update(cx, |d, cx| {
@@ -168,65 +171,41 @@ impl State {
         }
     }
 
-    fn controls(&self, s: &Workspace, cx: &mut Cx) -> AnyElement {
+    fn controls(&self, s: &Workspace, w: &Window, cx: &mut Cx) -> AnyElement {
         let Some(c) = &self.controls else {
             return div().into_any_element();
         };
         let locked = self.loading || self.starting.get() || busy(&s.status);
         let system = c.selected(cx) == Some(SYSTEM_EXTENSION_DEVICE);
-        let mut bar = h_flex()
-            .gap_2()
-            .px_2()
-            .pt_2()
-            .text_xs()
-            .child(s.t("Interface", "抓包接口"))
+        let narrow = w.viewport_size().width < w.rem_size() * 46.;
+        let wide = w.viewport_size().width >= w.rem_size() * 64.;
+        let promisc = s.t("Promiscuous mode", "混杂模式");
+        let bar = toolbar(cx)
+            .when(narrow, |b| b.px_2().gap_1())
             .child(
-                // Kit's Select fills its parent, regardless of the width on
-                // the inner trigger. Give it a bounded slot in this row.
-                div().w(rems(11.)).h_6().flex_shrink_0().child(
-                    Select::new(&c.device)
-                        .id("capture-interface")
-                        .small()
-                        .menu_width(rems(24.))
-                        .accessibility_label(s.t("Capture interface", "抓包接口"))
-                        .placeholder(s.t("Select interface", "选择接口"))
-                        .disabled(locked || !c.has_devices),
-                ),
-            )
-            .child(
-                button("capture-refresh", s.t("Refresh", "刷新"))
-                    .loading(self.loading)
-                    .disabled(locked)
-                    .on_click(cx.listener(|s, _, w, cx| Self::load(s, w, cx))),
-            );
-        if system {
-            bar = bar.child(div().flex_1().min_w_0().child(if c.extension_enabled {
-                s.t(
-                    "System filter enabled · No BPF",
-                    "系统过滤器已启用 · 不支持 BPF",
-                )
-            } else {
-                s.t(
-                    "Start requests extension and filter approval. BPF is unavailable.",
-                    "启动时需授权系统扩展和过滤器。不支持 BPF。",
-                )
-            }));
-        } else {
-            bar = bar
-                .child(s.t("Capture BPF", "抓包 BPF"))
-                .child(
-                    div().flex_1().min_w_24().child(
-                        Input::new(&c.bpf)
-                            .id("capture-bpf")
+                div()
+                    .w(unit(if narrow { 112. } else { 218. }))
+                    .flex_shrink_0()
+                    .child(
+                        Select::new(&c.device)
+                            .id("capture-interface")
                             .small()
-                            .disabled(locked),
+                            .h_7()
+                            .bg(cx.theme().sidebar)
+                            .menu_width(rems(22.))
+                            .accessibility_label(s.t("Capture interface", "抓包接口"))
+                            .placeholder(s.t("Interface", "选择接口"))
+                            .disabled(locked || c.interfaces == 0),
                     ),
-                )
-                .child(
-                    Checkbox::new("capture-promiscuous")
+            )
+            .when(!system, |bar| {
+                bar.child(
+                    Switch::new("capture-promiscuous")
                         .small()
                         .checked(c.promiscuous)
-                        .label(s.t("Promiscuous", "混杂模式"))
+                        .accessibility_label(promisc)
+                        .when(!narrow, |v| v.label(promisc))
+                        .when(narrow, |v| v.tooltip(promisc))
                         .disabled(locked)
                         .on_change(cx.listener(|s, value, _, cx| {
                             if let Some(c) = &mut s.pages.capture.controls {
@@ -234,8 +213,78 @@ impl State {
                                 cx.notify();
                             }
                         })),
-                );
-        }
+                )
+            })
+            .when(!narrow, |b| {
+                b.child(div().w_px().h_5().bg(cx.theme().border))
+            })
+            .child(
+                icon_button(
+                    "capture-refresh",
+                    Glyph::RefreshCw,
+                    s.t("Refresh interfaces", "刷新接口"),
+                )
+                .when(wide, |b| {
+                    b.w_auto()
+                        .h(unit(26.))
+                        .px_2()
+                        .bg(cx.theme().sidebar)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .label(if self.loading {
+                            s.t("Loading…", "加载中…").to_owned()
+                        } else if s.chinese {
+                            format!("{} 个可用接口", c.interfaces)
+                        } else {
+                            format!("Interfaces · {}", c.interfaces)
+                        })
+                })
+                .loading(self.loading)
+                .disabled(locked)
+                .on_click(cx.listener(|s, _, w, cx| Self::load(s, w, cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(!narrow, |v| v.flex().justify_end())
+                    .child(if system {
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(if c.extension_enabled {
+                                s.t("System filter on · No BPF", "系统过滤器已启用 · 不支持 BPF")
+                            } else {
+                                s.t(
+                                    "Approval required · No BPF",
+                                    "需授权扩展和过滤器 · 不支持 BPF",
+                                )
+                            })
+                            .into_any_element()
+                    } else {
+                        div()
+                            .w_full()
+                            .max_w(unit(460.))
+                            .child(
+                                Input::new(&c.bpf)
+                                    .id("capture-bpf")
+                                    .aria_label(s.t("BPF capture filter", "BPF 抓包过滤器"))
+                                    .prefix(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("BPF"),
+                                    )
+                                    .small()
+                                    .h(unit(28.))
+                                    .bg(cx.theme().sidebar)
+                                    .disabled(locked),
+                            )
+                            .into_any_element()
+                    }),
+            )
+            .when(wide, |bar| bar.child(div().w(unit(6.))))
+            .child(s.run_button(cx));
         let mut messages = v_flex().text_xs().px_2();
         if c.extension_unavailable {
             messages = messages.child(
@@ -247,7 +296,7 @@ impl State {
                 .text_color(cx.theme().muted_foreground),
             );
         }
-        if !self.loading && !c.has_devices && self.error.is_none() {
+        if !self.loading && c.interfaces == 0 && self.error.is_none() {
             messages = messages.child(
                 Label::new(s.t(
                     "No capture interfaces available. Check permissions and refresh.",
@@ -280,7 +329,7 @@ impl Panel for State {
                 promiscuous: true,
                 extension_enabled: false,
                 extension_unavailable: false,
-                has_devices: false,
+                interfaces: 0,
             });
         }
         Self::load(s, w, cx);
@@ -289,7 +338,7 @@ impl Panel for State {
     fn render(&self, s: &Workspace, w: &mut Window, cx: &mut Cx) -> AnyElement {
         v_flex()
             .size_full()
-            .child(self.controls(s, cx))
+            .child(self.controls(s, w, cx))
             .when(self.starting.get(), |v| {
                 v.child(
                     div()
@@ -310,6 +359,7 @@ impl Panel for State {
                     )
                 },
             )
+            .child(metrics(s, w, cx))
             .child(div().flex_1().min_h_0().child(s.workbench(w, cx)))
             .into_any_element()
     }
@@ -395,4 +445,70 @@ pub(crate) fn packet(raw: &RawTraffic) -> String {
         raw.source,
         raw.destination
     )
+}
+
+// Counts describe the filtered Inspector projection. Ring-buffer retention and
+// filtering make packet timestamps unsuitable as a service clock or live rate.
+fn metrics(s: &Workspace, w: &Window, cx: &App) -> impl IntoElement {
+    let (total, encrypted) = s.capture_counts();
+    let compact = w.viewport_size().width < w.rem_size() * 46.;
+    let share = if total == 0 {
+        "—".to_owned()
+    } else {
+        format!("{:.0}%", 100. * encrypted as f64 / total as f64)
+    };
+    let values = [
+        (s.t("Packets", "数据包"), total.to_string()),
+        (s.t("Live rate", "实时速率"), "—".into()),
+        (s.t("Dropped", "丢弃"), s.dropped.to_string()),
+        ("TLS / QUIC", share),
+        (s.t("Duration", "捕获时长"), "—".into()),
+    ];
+    let row = h_flex()
+        .id("capture-metrics")
+        .items_stretch()
+        .flex_shrink_0()
+        .h(unit(61.))
+        .bg(cx.theme().background)
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .font_family(cx.theme().mono_font_family.clone());
+    #[cfg(test)]
+    let row = row.test_support();
+    row.children(values.into_iter().enumerate().map(|(ix, (title, value))| {
+        let item = v_flex()
+            .id(("capture-metric", ix))
+            .role(Role::Status)
+            .aria_label(format!("{title} {value}"))
+            .flex_1()
+            .min_w_0()
+            .justify_center()
+            .gap(unit(2.))
+            .px(unit(if compact { 6. } else { 16. }))
+            .when(ix < 4, |v| {
+                v.border_r_1().border_color(cx.theme().border.opacity(0.55))
+            })
+            .child(
+                div()
+                    .text_size(unit(10.5))
+                    .line_height(unit(16.))
+                    .text_color(cx.theme().muted_foreground)
+                    .truncate()
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(unit(if compact { 13. } else { 15. }))
+                    .line_height(unit(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(ix == 2 && s.dropped > 0, |v| {
+                        v.text_color(cx.theme().warning)
+                    })
+                    .truncate()
+                    .child(value),
+            );
+        #[cfg(test)]
+        let item = item.test_support();
+        item
+    }))
 }
