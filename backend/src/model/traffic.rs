@@ -762,6 +762,18 @@ impl TrafficStore {
     }
 
     pub fn update_notes(&mut self, id: &str, notes: String) -> anyhow::Result<()> {
+        self.annotate(id, |p| {
+            p.metadata.notes = (!notes.is_empty()).then_some(notes)
+        })
+    }
+    pub fn update_tags(&mut self, id: &str, tags: Vec<String>) -> anyhow::Result<()> {
+        self.annotate(id, |p| p.metadata.tags = tags)
+    }
+    fn annotate(
+        &mut self,
+        id: &str,
+        apply: impl FnOnce(&mut proxy::TrafficRecord),
+    ) -> anyhow::Result<()> {
         if let Some(record) = self
             .hot
             .iter_mut()
@@ -770,7 +782,7 @@ impl TrafficStore {
             let TrafficRecord::Proxy(proxy) = Arc::make_mut(record) else {
                 anyhow::bail!("Traffic notes are only supported for proxy records");
             };
-            proxy.metadata.notes = (!notes.is_empty()).then_some(notes);
+            apply(proxy);
             if self.full_persistence {
                 self.persist();
             }
@@ -786,7 +798,7 @@ impl TrafficStore {
                 .map_err(|error| anyhow::anyhow!("read cold record: {error}"))?
                 .ok_or_else(|| anyhow::anyhow!("Proxy traffic record not found: {id}"))?;
             if let TrafficRecord::Proxy(proxy) = &mut record {
-                proxy.metadata.notes = (!notes.is_empty()).then_some(notes);
+                apply(proxy);
                 spill
                     .put(proxy)
                     .map_err(|error| anyhow::anyhow!("update cold record: {error}"))?;

@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Support editing tags alongside notes for resident and spilled proxy sessions.
+
 - Move the inspector, tunnel, capture and recovery lifecycle into a Rust library shared with the desktop.
 
 - Start the native GPUI desktop workspace with seven destinations and light and dark themes.
