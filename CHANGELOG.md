@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Recover sessions from the early macOS ~/.config/zed directory and pre-tunnel records. Upgrade older SQLite traffic tables before indexing them.
+
 - Mode and per-host SSL edits now surface save failures before changing shared settings or the running service.
 
 - Give captured packets stable, distinct detail IDs even when timestamps match or the traffic store is cleared.

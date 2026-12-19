@@ -34,15 +34,14 @@ impl TrafficStorage {
             });
         }
         let db_path = config.storage_path.join(crate::constants::STORAGE_DB_NAME);
-        let connection = Self::open_connection(&db_path)?;
+        let mut connection = Self::open_connection(&db_path)?;
+        Self::initialize_schema(&mut connection)
+            .map_err(|e| ProxyError::StorageError(e.to_string()))?;
 
-        let storage = Self {
+        Ok(Self {
             config,
             connection: Some(Arc::new(Mutex::new(connection))),
-        };
-
-        storage.initialize_schema().await?;
-        Ok(storage)
+        })
     }
 
     /// A disabled placeholder retained for API compatibility. Prefer
@@ -59,13 +58,9 @@ impl TrafficStorage {
         rusqlite::Connection::open(path).map_err(|e| ProxyError::StorageError(e.to_string()))
     }
 
-    async fn initialize_schema(&self) -> ProxyResult<()> {
-        let Some(connection) = self.connection.as_ref() else {
-            return Ok(());
-        };
-        let conn = connection.lock().await;
-
-        conn.execute_batch(
+    fn initialize_schema(conn: &mut rusqlite::Connection) -> rusqlite::Result<()> {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS traffic_records (
                 id TEXT PRIMARY KEY,
@@ -102,7 +97,36 @@ impl TrafficStorage {
                 traffic_source TEXT NOT NULL DEFAULT 'proxy',
                 created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000)
             );
+            "#,
+        )?;
 
+        // CREATE TABLE IF NOT EXISTS leaves older schemas untouched. Upgrade
+        // both pre-tunnel and partial tunnel schemas before indexing them.
+        let columns = tx
+            .prepare("PRAGMA table_info(traffic_records)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (name, definition) in [
+            ("device_id", "TEXT"),
+            ("device_name", "TEXT"),
+            ("connection_id", "TEXT"),
+            ("tunnel_type", "TEXT"),
+            ("inspection_mode", "TEXT"),
+            ("traffic_source", "TEXT NOT NULL DEFAULT 'proxy'"),
+        ] {
+            if !columns
+                .iter()
+                .any(|column| column.eq_ignore_ascii_case(name))
+            {
+                tx.execute(
+                    &format!("ALTER TABLE traffic_records ADD COLUMN {name} {definition}"),
+                    [],
+                )?;
+            }
+        }
+
+        tx.execute_batch(
+            r#"
             CREATE INDEX IF NOT EXISTS idx_traffic_start_time ON traffic_records(start_time);
             CREATE INDEX IF NOT EXISTS idx_traffic_method ON traffic_records(method);
             CREATE INDEX IF NOT EXISTS idx_traffic_host ON traffic_records(host);
@@ -111,21 +135,8 @@ impl TrafficStorage {
             CREATE INDEX IF NOT EXISTS idx_traffic_device_id ON traffic_records(device_id);
             CREATE INDEX IF NOT EXISTS idx_traffic_connection_id ON traffic_records(connection_id);
             "#,
-        )
-        .map_err(|e| ProxyError::StorageError(e.to_string()))?;
-
-        for migration in [
-            "ALTER TABLE traffic_records ADD COLUMN device_name TEXT",
-            "ALTER TABLE traffic_records ADD COLUMN inspection_mode TEXT",
-        ] {
-            if let Err(error) = conn.execute(migration, []) {
-                if !error.to_string().contains("duplicate column name") {
-                    return Err(ProxyError::StorageError(error.to_string()));
-                }
-            }
-        }
-
-        Ok(())
+        )?;
+        tx.commit()
     }
 
     pub async fn save(&self, record: &TrafficRecord) -> ProxyResult<()> {

@@ -587,8 +587,14 @@ impl TimingRecord {
     }
 }
 
+// Before tunnel support, only proxy records were persisted.
+fn legacy_traffic_source() -> TrafficSource {
+    TrafficSource::Proxy
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetadataRecord {
+    #[serde(default = "legacy_traffic_source")]
     pub source: TrafficSource,
     pub client_addr: String,
     pub server_addr: String,

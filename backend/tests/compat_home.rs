@@ -187,6 +187,36 @@ fn migrates_native_zed_store() -> Result<()> {
     isolated(|home, dir| check_zed_move(&home.join("Library/Application Support/zed"), dir))
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn native_zed_precedes_dot_config_zed_and_keeps_current_settings() -> Result<()> {
+    isolated(|home, dir| {
+        let native = home.join("Library/Application Support/zed");
+        let old = home.join(".config/zed");
+        let previous = home.join(".config/qianlier");
+        for path in [dir, &native, &old, &previous] {
+            fs::create_dir_all(path)?;
+        }
+        let current = r#"{"http_port": 9001}"#;
+        let stale = r#"{"http_port": 9002}"#;
+        fs::write(dir.join("dao_settings.json"), current)?;
+        fs::write(previous.join("dao_settings.json"), stale)?;
+        fs::write(native.join("session_store.json"), SESSION)?;
+        fs::write(old.join("session_store.json"), "older")?;
+
+        assert_eq!(DaoSettings::load_from_file().http_port, Some(9001));
+        assert_eq!(fs::read_to_string(dir.join("dao_settings.json"))?, current);
+        assert_eq!(
+            fs::read_to_string(previous.join("dao_settings.json"))?,
+            stale
+        );
+        assert_eq!(fs::read_to_string(dir.join("session_store.json"))?, SESSION);
+        assert!(!native.join("session_store.json").try_exists()?);
+        assert_eq!(fs::read_to_string(old.join("session_store.json"))?, "older");
+        Ok(())
+    })
+}
+
 #[test]
 fn zed_cannot_overwrite_current_session() -> Result<()> {
     isolated(|home, dir| {
@@ -274,8 +304,40 @@ fn pre_tunnel_session_defaults_to_proxy_without_losing_other_records() -> Result
         let detail = record.as_proxy().context("expected proxy detail")?;
         assert_eq!(detail.metadata.source, proxy::TrafficSource::Proxy);
         assert_eq!(detail.metadata.notes.as_deref(), Some("保留备注"));
+
+        store.persist();
+        let reopened = TrafficStore::new(true, false);
+        assert_eq!(reopened.len(), 2);
+        for row in &mut rows[1..] {
+            let id = row["id"].as_str().context("fixture ID")?;
+            let record = reopened.get_by_id(id).context("missing reopened record")?;
+            let mut expected = row["detail"].take();
+            expected["ws_frames"] = json!([]);
+            expected["response"]["body_omitted"] = json!(false);
+            if expected["metadata"].get("source").is_none() {
+                expected["metadata"]["source"] = json!("proxy");
+                for key in ["device_id", "device_name", "connection_id", "tunnel_type"] {
+                    expected["metadata"][key] = Value::Null;
+                }
+            }
+            assert_eq!(serde_json::to_value(record.as_proxy())?, expected);
+        }
         Ok(())
     })
+}
+
+#[test]
+fn legacy_source_default_does_not_accept_invalid_metadata() -> Result<()> {
+    let mut detail = serde_json::from_str::<Value>(SESSION)?[1]["detail"].take();
+    for invalid in [Value::Null, json!("unknown"), json!(1)] {
+        detail["metadata"]["source"] = invalid;
+        assert!(serde_json::from_value::<proxy::TrafficRecord>(detail.clone()).is_err());
+    }
+    let metadata = detail["metadata"].as_object_mut().context("metadata")?;
+    metadata.remove("source").context("source")?;
+    metadata.remove("client_addr").context("client_addr")?;
+    assert!(serde_json::from_value::<proxy::TrafficRecord>(detail).is_err());
+    Ok(())
 }
 
 #[test]

@@ -129,6 +129,40 @@ async fn pre_tunnel_sqlite_opens_and_reads_proxy_row() -> Result<()> {
     assert_eq!(record.metadata.source, TrafficSource::Proxy);
     assert_eq!(record.metadata.device_id, None);
     assert_eq!(record.metadata.notes.as_deref(), Some("keep me"));
+    assert_eq!(record.metadata.replay_of.as_deref(), Some("original"));
+    assert_eq!(record.request.headers["accept"], ["*/*"]);
+    let response = record.response.as_ref().context("response")?;
+    let body = response.body.as_ref().context("response body")?;
+    assert!(matches!(&body.content, BodyContent::Text(text) if text == "ok"));
+
+    let mut new = record.clone();
+    new.id = "new".into();
+    new.metadata.source = TrafficSource::Tunnel;
+    new.metadata.device_id = Some("phone".into());
+    store.save(&new).await?;
+    drop(store);
+
+    let reopened = TrafficStorage::new(StorageConfig {
+        enabled: true,
+        storage_path: temp.path().to_owned(),
+        ..Default::default()
+    })
+    .await?;
+    assert_eq!(reopened.count().await?, 2);
+    let old = reopened.get("old").await?.context("lost old row")?;
+    assert_eq!(serde_json::to_value(old)?, serde_json::to_value(record)?);
+    let added = reopened.get("new").await?.context("lost new row")?;
+    assert_eq!(added.metadata.source, TrafficSource::Tunnel);
+    assert_eq!(added.metadata.device_id.as_deref(), Some("phone"));
+
+    let db = Connection::open(temp.path().join("proxy_traffic.db"))?;
+    let indexes: i64 = db.query_row(
+        "SELECT count(*) FROM pragma_index_list('traffic_records')
+         WHERE name IN ('idx_traffic_device_id', 'idx_traffic_connection_id')",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(indexes, 2);
     Ok(())
 }
 

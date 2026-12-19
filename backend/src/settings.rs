@@ -115,12 +115,18 @@ fn migrate_legacy_dirs(new_dir: &Path) {
         }
     }
 
-    // First-build location: session_store.json alone under ~/.config/zed.
-    if let Some(legacy_file) = dirs::config_dir().map(|d| {
-        d.join("zed")
-            .join(crate::model::traffic::SESSION_STORE_FILE)
-    }) {
-        migrate_zed_session_store(new_dir, &legacy_file);
+    // Only the session belongs to us in Zed's directory. On macOS keep the
+    // native Zed location ahead of the earliest ~/.config/zed fallback.
+    let zed_roots = [
+        dirs::config_dir(),
+        #[cfg(target_os = "macos")]
+        dirs::home_dir().map(|home| home.join(".config")),
+    ];
+    for root in zed_roots.into_iter().flatten() {
+        let file = root
+            .join("zed")
+            .join(crate::model::traffic::SESSION_STORE_FILE);
+        migrate_zed_session_store(new_dir, &file);
     }
 }
 
