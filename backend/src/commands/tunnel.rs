@@ -29,6 +29,10 @@ use crate::service::tunnel::{BindPolicy, TunnelGatewayState, TunnelService};
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TunnelDeviceDto {
+    #[serde(skip)]
+    pub paired_at: String,
+    #[serde(skip)]
+    pub session_count: usize,
     pub device_id: String,
     pub device_name: String,
     pub connected: bool,
@@ -53,6 +57,9 @@ pub struct TunnelGatewayStatusDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingSessionDto {
+    /// Native views use the precise deadline for countdown and scoped cancellation.
+    #[serde(skip)]
+    pub expires_at: std::time::Instant,
     pub code: String,
     pub expires_in_secs: u64,
     pub device_name: Option<String>,
@@ -101,14 +108,30 @@ fn build_status_dto(service: &TunnelService, sessions: &SessionManager) -> Tunne
         .authorized_devices()
         .into_iter()
         .map(|device| {
-            let session = active.iter().find(|s| s.device_id == device.device_id.0);
+            let sessions = active
+                .iter()
+                .filter(|s| s.device_id == device.device_id.0)
+                .collect::<Vec<_>>();
+            let connected = !sessions.is_empty();
+            let (bytes_received, bytes_sent, active_streams) =
+                sessions
+                    .iter()
+                    .fold((0u64, 0u64, 0u64), |(recv, sent, streams), s| {
+                        (
+                            recv.saturating_add(s.bytes_recv),
+                            sent.saturating_add(s.bytes_sent),
+                            streams.saturating_add(s.active_streams),
+                        )
+                    });
             TunnelDeviceDto {
+                paired_at: device.paired_at.to_rfc3339(),
+                session_count: sessions.len(),
                 device_id: device.device_id.0,
                 device_name: device.device_name,
-                connected: session.is_some(),
-                bytes_received: session.map_or(0, |v| v.bytes_recv),
-                bytes_sent: session.map_or(0, |v| v.bytes_sent),
-                active_streams: session.map_or(0, |v| v.active_streams),
+                connected,
+                bytes_received,
+                bytes_sent,
+                active_streams,
             }
         })
         .collect();
@@ -169,11 +192,7 @@ pub async fn start_tunnel_gateway(
         host: input.host.trim().to_string(),
         port: input.port,
     };
-    service.set_bind_policy(bind_policy).map_err(|e| {
-        warn!(target: "qianlier_ipc", command = "start_tunnel_gateway", error = %e, "ipc.command.failed");
-        format!("Invalid gateway bind address: {}", e)
-    })?;
-    service.start().await.map_err(|e| {
+    service.start_with_policy(bind_policy).await.map_err(|e| {
         warn!(target: "qianlier_ipc", command = "start_tunnel_gateway", error = %e, "ipc.command.failed");
         format!("Failed to start gateway: {}", e)
     })?;
@@ -194,23 +213,7 @@ pub async fn start_tunnel_pairing(
     sessions: &SessionManager,
 ) -> Result<PairingSessionDto, String> {
     info!(target: "qianlier_tunnel", "ipc.tunnel_pairing.start");
-    match service.state() {
-        TunnelGatewayState::Listening
-        | TunnelGatewayState::Pairing
-        | TunnelGatewayState::Connected => {}
-        state => {
-            warn!(
-                target: "qianlier_tunnel",
-                state = state.as_str(),
-                "ipc.tunnel_pairing.rejected_gateway_not_listening"
-            );
-            return Err(format!(
-                "Gateway must be listening before pairing (current: {})",
-                state.as_str()
-            ));
-        }
-    }
-    let session = sessions.start_pairing();
+    let session = service.begin_pairing(sessions)?;
     let elapsed = session
         .expires_at
         .checked_duration_since(std::time::Instant::now())
@@ -222,6 +225,7 @@ pub async fn start_tunnel_pairing(
     );
     Ok(PairingSessionDto {
         code: session.code,
+        expires_at: session.expires_at,
         expires_in_secs: elapsed.as_secs(),
         device_name: session.device_name,
     })
@@ -252,6 +256,8 @@ pub async fn confirm_tunnel_pairing(
         })?;
 
     Ok(TunnelDeviceDto {
+        paired_at: info.paired_at.to_rfc3339(),
+        session_count: 0,
         device_id: info.device_id.0,
         device_name: info.device_name,
         connected: false,
@@ -265,6 +271,15 @@ pub async fn revoke_tunnel_device(
     device_id: String,
     sessions: &SessionManager,
 ) -> Result<(), String> {
+    revoke_current_device(device_id, None, sessions)
+}
+
+/// A delayed confirmation must not revoke a newer pairing of the same device.
+pub fn revoke_current_device(
+    device_id: String,
+    paired_at: Option<&str>,
+    sessions: &SessionManager,
+) -> Result<(), String> {
     let trimmed = device_id.trim();
     if trimmed.is_empty() {
         warn!(target: "qianlier_tunnel", "ipc.tunnel_device.revoke.rejected_empty_id");
@@ -275,6 +290,8 @@ pub async fn revoke_tunnel_device(
         device_id = %trimmed,
         "ipc.tunnel_device.revoke"
     );
-    sessions.revoke_device(&DeviceId(trimmed.to_string()));
+    if !sessions.revoke_if_current(&DeviceId(trimmed.to_string()), paired_at) {
+        return Err("Device authorization changed. Refresh and try again.".into());
+    }
     Ok(())
 }

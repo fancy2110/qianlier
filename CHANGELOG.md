@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Isolate tunnel streams by connection, report live device totals and wait for gateway shutdown. Revocation closes the device’s tunnels while ordinary disconnects preserve authorization. Canceling a pending code leaves other pairings intact.
+
 - Avoid copying full captured packets, protocol trees and WebSocket frames while refreshing Inspector rows.
 
 - Show the latest host-specific SSL outcome inline. Rules and Settings share the pending restart state across routes, including edits made before either page opens.

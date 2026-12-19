@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex, RwLock, atomic::Ordering};
 use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 
 /// How many failed pairing confirmations are tolerated within
 /// [`PAIRING_ATTEMPT_WINDOW`] before further attempts are rejected. Pairing
@@ -85,11 +86,71 @@ struct PersistedDeviceEntry {
 // SessionManager
 // ---------------------------------------------------------------------------
 
+#[derive(Debug)]
+struct LiveSession {
+    session: TunnelSession,
+    cancel: CancellationToken,
+}
+
+/// Dropping a connection removes only its own registration. Revocation may
+/// already have removed it while another connection was being accepted.
+pub(crate) struct Connection {
+    manager: Arc<SessionManager>,
+    pub(crate) id: SessionId,
+    pub(crate) device: DeviceId,
+    pub(crate) name: String,
+    pub(crate) cancel: CancellationToken,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.manager.remove(&self.id);
+    }
+}
+
+impl Connection {
+    pub(crate) fn received(&self, bytes: usize) {
+        if let Some(live) = sync::read(&self.manager.sessions, "sessions").get(&self.id.0) {
+            live.session.add_bytes_recv(bytes as u64);
+        }
+    }
+    pub(crate) fn sent(&self, bytes: usize) {
+        if let Some(live) = sync::read(&self.manager.sessions, "sessions").get(&self.id.0) {
+            live.session.add_bytes_sent(bytes as u64);
+        }
+    }
+
+    /// Serialize reservations across sessions so a device cannot exceed
+    /// its limit by opening multiple TLS connections.
+    pub(crate) fn reserve(&self, limit: u64) -> Option<StreamSlot<'_>> {
+        let sessions = sync::write(&self.manager.sessions, "sessions");
+        let active: u64 = sessions
+            .values()
+            .filter(|l| l.session.device_id == self.device.0)
+            .map(|l| l.session.active_streams.load(Ordering::Relaxed))
+            .sum();
+        if active >= limit {
+            return None;
+        }
+        sessions.get(&self.id.0)?.session.inc_streams();
+        Some(StreamSlot(self))
+    }
+}
+pub(crate) struct StreamSlot<'a>(&'a Connection);
+impl Drop for StreamSlot<'_> {
+    fn drop(&mut self) {
+        if let Some(live) = sync::read(&self.0.manager.sessions, "sessions").get(&self.0.id.0) {
+            live.session.dec_streams();
+        }
+    }
+}
+
 /// Manages paired devices and active tunnel sessions with disk persistence.
 #[derive(Debug)]
 pub struct SessionManager {
     authorized: RwLock<HashMap<String, DeviceInfo>>,
-    sessions: RwLock<HashMap<String, TunnelSession>>,
+    sessions: RwLock<HashMap<String, LiveSession>>,
+    persist: Mutex<()>,
     /// Reconnect tokens for session resumption.
     reconnect_tokens: RwLock<HashMap<String, ReconnectToken>>,
     /// Time-limited pairing sessions keyed by pairing code.
@@ -109,6 +170,7 @@ impl SessionManager {
         let mgr = Self {
             authorized: RwLock::new(HashMap::new()),
             sessions: RwLock::new(HashMap::new()),
+            persist: Mutex::new(()),
             reconnect_tokens: RwLock::new(HashMap::new()),
             pairing_sessions: RwLock::new(HashMap::new()),
             pairing_failures: RwLock::new(Vec::new()),
@@ -185,17 +247,31 @@ impl SessionManager {
 
     /// Revoke a device authorization.
     pub fn revoke_device(&self, device_id: &DeviceId) {
-        let removed = {
-            let mut auth = sync::write(&self.authorized, "authorized_devices");
-            auth.remove(&device_id.0).is_some()
-        };
-        if removed {
-            let mut sessions = sync::write(&self.sessions, "tunnel_sessions");
-            sessions.retain(|_, s| s.device_id != device_id.0);
-            drop(sessions);
-            let mut tokens = sync::write(&self.reconnect_tokens, "reconnect_tokens");
-            tokens.retain(|_, t| t.device_id != device_id.0);
-            drop(tokens);
+        self.revoke_if_current(device_id, None);
+    }
+
+    pub fn revoke_if_current(&self, device_id: &DeviceId, paired_at: Option<&str>) -> bool {
+        // Lock order is authorization → sessions → tokens, also used by admission.
+        let mut auth = sync::write(&self.authorized, "authorized_devices");
+        if let Some(expected) = paired_at
+            && !auth
+                .get(&device_id.0)
+                .is_some_and(|d| d.paired_at.to_rfc3339() == expected)
+        {
+            return false;
+        }
+        if auth.remove(&device_id.0).is_some() {
+            sync::write(&self.sessions, "sessions").retain(|_, live| {
+                if live.session.device_id == device_id.0 {
+                    live.cancel.cancel();
+                    false
+                } else {
+                    true
+                }
+            });
+            sync::write(&self.reconnect_tokens, "reconnect_tokens")
+                .retain(|_, t| t.device_id != device_id.0);
+            drop(auth);
             self.save_to_disk();
             info!(
                 target: "qianlier_tunnel",
@@ -203,6 +279,7 @@ impl SessionManager {
                 "tunnel.device.revoked"
             );
         }
+        true
     }
 
     /// List authorized devices.
@@ -230,30 +307,31 @@ impl SessionManager {
 
     // ── Session management ──
 
-    /// Register an active session.
-    pub fn register(&self, session_id: SessionId, session: TunnelSession) {
-        let device_id = session.device_id.clone();
-        sync::write(&self.sessions, "tunnel_sessions").insert(session_id.to_string(), session);
-        info!(
-            target: "qianlier_tunnel",
-            session_id = %session_id,
-            device_id = %device_id,
-            "tunnel.session_manager.session_registered"
+    pub(crate) fn admit(self: &Arc<Self>, device: DeviceId) -> Option<Connection> {
+        let auth = sync::read(&self.authorized, "authorized_devices");
+        let name = auth.get(&device.0)?.device_name.clone();
+        let mut session = TunnelSession::new(device.0.clone());
+        session.state = tunnel_core::session::SessionState::Active;
+        let id = session.session_id.clone();
+        let cancel = CancellationToken::new();
+        sync::write(&self.sessions, "sessions").insert(
+            id.0.clone(),
+            LiveSession {
+                session,
+                cancel: cancel.clone(),
+            },
         );
+        Some(Connection {
+            manager: self.clone(),
+            id,
+            device,
+            name,
+            cancel,
+        })
     }
 
-    /// Remove a session.
-    pub fn remove(&self, session_id: &SessionId) {
-        let removed =
-            sync::write(&self.sessions, "tunnel_sessions").remove(&session_id.to_string());
-        if let Some(session) = removed {
-            info!(
-                target: "qianlier_tunnel",
-                session_id = %session_id,
-                device_id = %session.device_id,
-                "tunnel.session_manager.session_removed"
-            );
-        }
+    fn remove(&self, id: &SessionId) {
+        sync::write(&self.sessions, "sessions").remove(&id.0);
     }
 
     /// Update last-activity timestamp.
@@ -261,20 +339,26 @@ impl SessionManager {
         if let Some(s) =
             sync::write(&self.sessions, "tunnel_sessions").get_mut(&session_id.to_string())
         {
-            s.touch();
+            s.session.touch();
         }
     }
 
     /// Find a session by reconnect token.
     pub fn find_by_reconnect_token(&self, token: &ReconnectToken) -> Option<TunnelSession> {
         let sessions = sync::read(&self.sessions, "tunnel_sessions");
-        sessions.get(&token.session_id.0).cloned()
+        sessions
+            .get(&token.session_id.0)
+            .map(|live| live.session.clone())
     }
 
     // ── Reconnect tokens ──
 
     /// Store a reconnect token.
     pub fn store_reconnect_token(&self, token: ReconnectToken) {
+        let auth = sync::read(&self.authorized, "authorized_devices");
+        if !auth.contains_key(&token.device_id) {
+            return;
+        }
         let session_id = token.session_id.clone();
         let device_id = token.device_id.clone();
         sync::write(&self.reconnect_tokens, "reconnect_tokens").insert(session_id.0.clone(), token);
@@ -312,6 +396,7 @@ impl SessionManager {
     pub fn active_sessions(&self) -> Vec<SessionInfo> {
         sync::read(&self.sessions, "tunnel_sessions")
             .values()
+            .map(|live| &live.session)
             .map(|s| SessionInfo {
                 session_id: s.session_id.clone(),
                 device_id: s.device_id.clone(),
@@ -328,21 +413,44 @@ impl SessionManager {
 
     /// Start a new pairing session. Returns the session with a random 6-digit code.
     /// Sessions expire after 120 seconds.
-    pub fn start_pairing(&self) -> PairingSession {
-        let code: u32 = rand::rng().random_range(0u32..=999999u32);
-        let code = format!("{:06}", code);
+    pub fn start_pairing(&self) -> anyhow::Result<PairingSession> {
+        let mut pending = sync::write(&self.pairing_sessions, "pairing_sessions");
+        pending.retain(|_, v| v.expires_at > Instant::now());
+        anyhow::ensure!(pending.len() < 64, "Too many pending pairings");
+        let code = loop {
+            let candidate = format!("{:06}", rand::rng().random_range(0u32..1_000_000));
+            if !pending.contains_key(&candidate) {
+                break candidate;
+            }
+        };
         let session = PairingSession {
             code: code.clone(),
             expires_at: Instant::now() + Duration::from_secs(120),
             device_name: None,
         };
-        sync::write(&self.pairing_sessions, "pairing_sessions").insert(code, session.clone());
+        pending.insert(code, session.clone());
         info!(
             target: "qianlier_tunnel",
             expires_in_secs = 120,
             "tunnel.pairing.started"
         );
-        session
+        Ok(session)
+    }
+
+    /// Match both fields so a delayed cancellation cannot remove a reused code.
+    pub fn cancel_pairing(&self, code: &str, expires_at: Instant) -> bool {
+        let mut pending = sync::write(&self.pairing_sessions, "pairing_sessions");
+        if pending
+            .get(code)
+            .is_some_and(|p| p.expires_at == expires_at)
+        {
+            return pending.remove(code).is_some();
+        }
+        false
+    }
+
+    pub fn cancel_all_pairings(&self) {
+        sync::write(&self.pairing_sessions, "pairing_sessions").clear();
     }
 
     /// Confirm a pairing: verify the code is valid, authorize the device, remove the
@@ -515,6 +623,7 @@ impl SessionManager {
             Some(d) => d.clone(),
             None => return,
         };
+        let _guard = sync::lock(&self.persist, "devices_file");
         let path = self.devices_path(&data_dir);
         let entries: Vec<PersistedDeviceEntry> = sync::read(&self.authorized, "authorized_devices")
             .values()
@@ -559,6 +668,7 @@ impl Default for SessionManager {
         Self {
             authorized: RwLock::new(HashMap::new()),
             sessions: RwLock::new(HashMap::new()),
+            persist: Mutex::new(()),
             reconnect_tokens: RwLock::new(HashMap::new()),
             pairing_sessions: RwLock::new(HashMap::new()),
             pairing_failures: RwLock::new(Vec::new()),
@@ -625,16 +735,24 @@ mod tests {
 
     #[test]
     fn session_lifecycle() {
-        let mgr = SessionManager::new();
+        let mgr = Arc::new(SessionManager::new());
         let dev_id = DeviceId("session-device".into());
         mgr.authorize_device(dev_id.clone(), "SessionPhone".into());
 
-        let session = TunnelSession::new(dev_id.0.clone());
-        let sid = session.session_id.clone();
-        mgr.register(sid.clone(), session);
-        assert_eq!(mgr.active_sessions().len(), 1);
-
-        mgr.remove(&sid);
+        let first = mgr.admit(dev_id.clone()).unwrap();
+        let second = mgr.admit(dev_id.clone()).unwrap();
+        let slot = first.reserve(1).unwrap();
+        assert!(second.reserve(1).is_none());
+        drop(slot);
+        assert!(second.reserve(1).is_some());
+        mgr.revoke_device(&dev_id);
+        assert!(first.cancel.is_cancelled() && second.cancel.is_cancelled());
+        assert!(mgr.admit(dev_id.clone()).is_none());
+        mgr.authorize_device(dev_id.clone(), "New".into());
+        let fresh = mgr.admit(dev_id).unwrap();
+        drop((first, second));
+        assert_eq!(mgr.active_sessions()[0].session_id, fresh.id);
+        drop(fresh);
         assert_eq!(mgr.active_sessions().len(), 0);
     }
 
@@ -642,7 +760,9 @@ mod tests {
     fn reconnect_token_storage() {
         let mgr = SessionManager::new();
         let sid = SessionId::new();
-        let token = ReconnectToken::new(sid.clone(), "reconnect-dev".into());
+        let device = DeviceId("reconnect-dev".into());
+        mgr.authorize_device(device.clone(), "Lab".into());
+        let token = ReconnectToken::new(sid.clone(), device.0.clone());
         mgr.store_reconnect_token(token.clone());
 
         let valid = mgr.verify_reconnect_token(&sid, &token.secret);
@@ -651,6 +771,10 @@ mod tests {
         // Token consumed after verification
         let consumed = mgr.verify_reconnect_token(&sid, &token.secret);
         assert!(!consumed);
+        mgr.store_reconnect_token(token.clone());
+        mgr.revoke_device(&device);
+        mgr.store_reconnect_token(token.clone());
+        assert!(!mgr.verify_reconnect_token(&sid, &token.secret));
     }
 
     #[test]
@@ -672,7 +796,7 @@ mod tests {
     #[test]
     fn pairing_session_lifecycle() {
         let mgr = SessionManager::new();
-        let session = mgr.start_pairing();
+        let session = mgr.start_pairing().unwrap();
         assert_eq!(session.code.len(), 6);
 
         let dev_id = DeviceId("paired-dev".into());
@@ -693,25 +817,53 @@ mod tests {
 
     #[test]
     fn pairing_code_expired() {
-        // This test is tricky because we rely on Instant. Just verify
-        // confirm_pairing with a wrong code fails.
         let mgr = SessionManager::new();
-        let result = mgr.confirm_pairing("000000", DeviceId("x".into()), "x".into(), None);
+        let p = mgr.start_pairing().unwrap();
+        mgr.pairing_sessions
+            .write()
+            .unwrap()
+            .get_mut(&p.code)
+            .unwrap()
+            .expires_at = Instant::now() - Duration::from_secs(1);
+        let result = mgr.confirm_pairing(&p.code, DeviceId("x".into()), "x".into(), None);
         assert!(result.is_err());
     }
 
     #[test]
     fn pairing_code_wrong_code_rejected() {
         let mgr = SessionManager::new();
-        mgr.start_pairing();
-        let result = mgr.confirm_pairing("999999", DeviceId("x".into()), "x".into(), None);
+        let a = mgr.start_pairing().unwrap();
+        let wrong = if a.code == "999999" {
+            "000000"
+        } else {
+            "999999"
+        };
+        let result = mgr.confirm_pairing(wrong, DeviceId("x".into()), "x".into(), None);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn cancellation_is_scoped_to_pending_generation() {
+        let mgr = SessionManager::new();
+        let a = mgr.start_pairing().unwrap();
+        let b = mgr.start_pairing().unwrap();
+        assert!(!mgr.cancel_pairing(&a.code, b.expires_at + Duration::from_secs(1)));
+        assert!(mgr.cancel_pairing(&a.code, a.expires_at));
+        let id = DeviceId("lab".into());
+        assert!(
+            mgr.confirm_pairing(&a.code, id.clone(), "Lab".into(), None)
+                .is_err()
+        );
+        mgr.confirm_pairing(&b.code, id.clone(), "Lab".into(), None)
+            .unwrap();
+        assert!(!mgr.cancel_pairing(&b.code, b.expires_at));
+        assert!(mgr.is_device_authorized(&id));
     }
 
     #[test]
     fn pairing_brute_force_is_rate_limited() {
         let mgr = SessionManager::new();
-        mgr.start_pairing();
+        mgr.start_pairing().unwrap();
         // Burn attempts on malformed (7-digit) codes that can never match a
         // real 6-digit code, so the test never depends on the random draw.
         for _ in 0..PAIRING_MAX_FAILED_ATTEMPTS {
