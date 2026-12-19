@@ -58,6 +58,10 @@ fn revoke_closes_tcp_and_refuses_reconnect() {
     isolate("revoke")
 }
 #[test]
+fn revoke_reports_failed_save_and_retries() {
+    isolate("revoke-failed")
+}
+#[test]
 fn stop_releases_listener_and_existing_connections() {
     isolate("stop")
 }
@@ -206,6 +210,36 @@ async fn exercise(scenario: &str) {
         assert_eq!(record.request.uri, first.local_addr().unwrap().to_string());
     }
     match scenario {
+        "revoke-failed" => {
+            let other = DeviceId("kept".into());
+            sessions
+                .authorize_device(other.clone(), "Other".into())
+                .unwrap();
+            let path = crate::settings::config_dir().join("devices.json");
+            let backup = path.with_extension("saved");
+            fs::rename(&path, &backup).unwrap();
+            fs::create_dir(&path).unwrap();
+            let result = revoke_tunnel_device(device.0.clone(), &sessions).await;
+            closed(&mut a).await;
+            closed(&mut first).await;
+            closed(&mut connect(addr, &tls).await).await;
+            assert!(sessions.active_sessions().is_empty());
+            assert!(!sessions.is_device_authorized(&device));
+            assert!(bound_gateway_status(gateway, &sessions).unsaved_devices);
+            assert_eq!(retry_device_save(&sessions), Err(RegistryError::Unsaved));
+            fs::remove_dir(&path).unwrap();
+            fs::rename(&backup, &path).unwrap();
+            assert!(persisted());
+            let error = result.unwrap_err();
+            assert!(error.contains("Restarting") && error.contains("Retry"));
+            assert!(!error.contains(&device.0) && !error.contains("devices.json"));
+            retry_device_save(&sessions).unwrap();
+            assert!(!bound_gateway_status(gateway, &sessions).unsaved_devices);
+            let reloaded = SessionManager::with_data_dir(crate::settings::config_dir());
+            assert!(!reloaded.is_device_authorized(&device));
+            assert!(reloaded.is_device_authorized(&other));
+            closed(&mut connect(addr, &tls).await).await;
+        }
         "revoke" => {
             let mut b = connect(addr, &tls).await;
             let mut second = open(&mut b).await;

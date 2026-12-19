@@ -145,12 +145,29 @@ impl Drop for StreamSlot<'_> {
     }
 }
 
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum RegistryError {
+    #[error("Device authorization changed. Review the device again.")]
+    Changed,
+    #[error(
+        "Device changes are active but could not be saved. Restarting may restore revoked access. Retry saving before quitting."
+    )]
+    Unsaved,
+}
+
+#[derive(Debug, Default)]
+struct RegistryWriter {
+    pending: bool,
+    last_pairing: chrono::DateTime<chrono::Utc>,
+}
+
 /// Manages paired devices and active tunnel sessions with disk persistence.
 #[derive(Debug)]
 pub struct SessionManager {
     authorized: RwLock<HashMap<String, DeviceInfo>>,
     sessions: RwLock<HashMap<String, LiveSession>>,
-    persist: Mutex<()>,
+    // Serialize mutations through replacement. Admission never waits for disk I/O.
+    persist: Mutex<RegistryWriter>,
     /// Reconnect tokens for session resumption.
     reconnect_tokens: RwLock<HashMap<String, ReconnectToken>>,
     /// Time-limited pairing sessions keyed by pairing code.
@@ -168,13 +185,8 @@ impl SessionManager {
     /// Create with a data directory for persistence.
     pub fn with_data_dir(data_dir: PathBuf) -> Self {
         let mgr = Self {
-            authorized: RwLock::new(HashMap::new()),
-            sessions: RwLock::new(HashMap::new()),
-            persist: Mutex::new(()),
-            reconnect_tokens: RwLock::new(HashMap::new()),
-            pairing_sessions: RwLock::new(HashMap::new()),
-            pairing_failures: RwLock::new(Vec::new()),
             data_dir: Some(data_dir.clone()),
+            ..Self::default()
         };
         mgr.load_from_disk(&data_dir);
         mgr
@@ -187,99 +199,91 @@ impl SessionManager {
         sync::read(&self.authorized, "authorized_devices").contains_key(&device_id.0)
     }
 
-    /// Add an authorized device.
-    pub fn authorize_device(&self, device_id: DeviceId, name: String) {
-        let device_id_for_log = device_id.0.clone();
-        let name_for_log = name.clone();
-        {
-            let mut auth = sync::write(&self.authorized, "authorized_devices");
-            let now = chrono::Utc::now();
-            auth.insert(
-                device_id.0.clone(),
-                DeviceInfo {
-                    device_id,
-                    device_name: name,
-                    public_key_hex: None,
-                    paired_at: now,
-                    last_seen: now,
-                },
-            );
-        }
-        self.save_to_disk();
-        info!(
-            target: "qianlier_tunnel",
-            device_id = %device_id_for_log,
-            device_name = %name_for_log,
-            has_public_key = false,
-            "tunnel.device.authorized"
-        );
+    pub fn authorize_device(
+        &self,
+        device_id: DeviceId,
+        name: String,
+    ) -> Result<DeviceInfo, RegistryError> {
+        self.authorize(device_id, name, None)
     }
 
-    /// Authorize a device with a Noise public key.
     pub fn authorize_device_with_key(
         &self,
         device_id: DeviceId,
         name: String,
         public_key_hex: String,
-    ) -> DeviceInfo {
-        let now = chrono::Utc::now();
+    ) -> Result<DeviceInfo, RegistryError> {
+        self.authorize(device_id, name, Some(public_key_hex))
+    }
+
+    fn authorize(
+        &self,
+        device_id: DeviceId,
+        device_name: String,
+        public_key_hex: Option<String>,
+    ) -> Result<DeviceInfo, RegistryError> {
+        let mut writer = sync::lock(&self.persist, "devices_file");
+        // paired_at guards delayed confirmations even if the clock repeats or goes backwards.
+        let now = chrono::Utc::now().max(writer.last_pairing + chrono::Duration::nanoseconds(1));
+        writer.last_pairing = now;
         let info = DeviceInfo {
             device_id,
-            device_name: name,
-            public_key_hex: Some(public_key_hex),
+            device_name,
+            public_key_hex,
             paired_at: now,
             last_seen: now,
         };
-        {
-            let mut auth = sync::write(&self.authorized, "authorized_devices");
-            auth.insert(info.device_id.0.clone(), info.clone());
-        }
-        self.save_to_disk();
-        info!(
-            target: "qianlier_tunnel",
-            device_id = %info.device_id.0,
-            device_name = %info.device_name,
-            has_public_key = true,
-            "tunnel.device.authorized"
-        );
-        info
+        sync::write(&self.authorized, "authorized_devices")
+            .insert(info.device_id.0.clone(), info.clone());
+        self.save_to_disk(&mut writer)?;
+        info!(target: "qianlier_tunnel", has_public_key = info.public_key_hex.is_some(), "tunnel.device.authorized");
+        Ok(info)
     }
 
-    /// Revoke a device authorization.
-    pub fn revoke_device(&self, device_id: &DeviceId) {
-        self.revoke_if_current(device_id, None);
+    pub fn revoke_device(&self, device_id: &DeviceId) -> Result<(), RegistryError> {
+        self.revoke_if_current(device_id, None)
     }
 
-    pub fn revoke_if_current(&self, device_id: &DeviceId, paired_at: Option<&str>) -> bool {
+    pub fn revoke_if_current(
+        &self,
+        device_id: &DeviceId,
+        paired_at: Option<&str>,
+    ) -> Result<(), RegistryError> {
+        let mut writer = sync::lock(&self.persist, "devices_file");
         // Lock order is authorization → sessions → tokens, also used by admission.
         let mut auth = sync::write(&self.authorized, "authorized_devices");
-        if let Some(expected) = paired_at
-            && !auth
-                .get(&device_id.0)
-                .is_some_and(|d| d.paired_at.to_rfc3339() == expected)
-        {
-            return false;
+        let current = auth.get(&device_id.0).ok_or(RegistryError::Changed)?;
+        if paired_at.is_some_and(|expected| current.paired_at.to_rfc3339() != expected) {
+            return Err(RegistryError::Changed);
         }
-        if auth.remove(&device_id.0).is_some() {
-            sync::write(&self.sessions, "sessions").retain(|_, live| {
-                if live.session.device_id == device_id.0 {
-                    live.cancel.cancel();
-                    false
-                } else {
-                    true
-                }
-            });
-            sync::write(&self.reconnect_tokens, "reconnect_tokens")
-                .retain(|_, t| t.device_id != device_id.0);
-            drop(auth);
-            self.save_to_disk();
-            info!(
-                target: "qianlier_tunnel",
-                device_id = %device_id.0,
-                "tunnel.device.revoked"
-            );
+        auth.remove(&device_id.0);
+        sync::write(&self.sessions, "sessions").retain(|_, live| {
+            if live.session.device_id == device_id.0 {
+                live.cancel.cancel();
+                false
+            } else {
+                true
+            }
+        });
+        sync::write(&self.reconnect_tokens, "reconnect_tokens")
+            .retain(|_, t| t.device_id != device_id.0);
+        drop(auth);
+        self.save_to_disk(&mut writer)?;
+        info!(target: "qianlier_tunnel", "tunnel.device.revoked");
+        Ok(())
+    }
+
+    pub fn has_unsaved_devices(&self) -> bool {
+        sync::lock(&self.persist, "devices_file").pending
+    }
+
+    /// Flush only the latest registry. A delayed retry never replays a revocation.
+    pub fn retry_device_save(&self) -> Result<(), RegistryError> {
+        let mut writer = sync::lock(&self.persist, "devices_file");
+        if writer.pending {
+            self.save_to_disk(&mut writer)?;
         }
-        true
+        Ok(())
     }
 
     /// List authorized devices.
@@ -500,21 +504,14 @@ impl SessionManager {
             anyhow::bail!("Pairing code expired");
         }
         pairings.remove(code);
-        // Drop the write lock before calling authorize_device_with_key to avoid deadlock
+        // Release the pairing lock before registry I/O.
         drop(pairings);
 
-        let info = match public_key_hex {
-            Some(public_key_hex) if !public_key_hex.is_empty() => self.authorize_device_with_key(
-                device_id.clone(),
-                device_name.clone(),
-                public_key_hex,
-            ),
-            _ => {
-                self.authorize_device(device_id.clone(), device_name.clone());
-                self.device_info(&device_id)
-                    .ok_or_else(|| anyhow::anyhow!("paired device was not stored"))?
-            }
-        };
+        let info = self.authorize(
+            device_id,
+            device_name,
+            public_key_hex.filter(|key| !key.is_empty()),
+        )?;
         info!(
             target: "qianlier_tunnel",
             device_id = %info.device_id.0,
@@ -576,6 +573,7 @@ impl SessionManager {
         match std::fs::read_to_string(&path) {
             Ok(json) => match serde_json::from_str::<Vec<PersistedDeviceEntry>>(&json) {
                 Ok(entries) => {
+                    let mut writer = sync::lock(&self.persist, "devices_file");
                     let mut auth = sync::write(&self.authorized, "authorized_devices");
                     for e in entries {
                         let paired_at = chrono::DateTime::parse_from_rfc3339(&e.paired_at)
@@ -584,6 +582,7 @@ impl SessionManager {
                         let last_seen = chrono::DateTime::parse_from_rfc3339(&e.last_seen)
                             .map(|d| d.with_timezone(&chrono::Utc))
                             .unwrap_or_else(|_| chrono::Utc::now());
+                        writer.last_pairing = writer.last_pairing.max(paired_at);
                         auth.insert(
                             e.device_id.clone(),
                             DeviceInfo {
@@ -618,13 +617,20 @@ impl SessionManager {
         }
     }
 
-    fn save_to_disk(&self) {
-        let data_dir = match &self.data_dir {
-            Some(d) => d.clone(),
-            None => return,
+    fn save_to_disk(&self, writer: &mut RegistryWriter) -> Result<(), RegistryError> {
+        let Some(dir) = &self.data_dir else {
+            return Ok(());
         };
-        let _guard = sync::lock(&self.persist, "devices_file");
-        let path = self.devices_path(&data_dir);
+        writer.pending = true;
+        self.replace_registry(dir).map_err(|error| {
+            warn!(target: "qianlier_tunnel", kind = ?error.kind(), "tunnel.devices.write_failed");
+            RegistryError::Unsaved
+        })?;
+        writer.pending = false;
+        Ok(())
+    }
+
+    fn replace_registry(&self, dir: &std::path::Path) -> std::io::Result<()> {
         let entries: Vec<PersistedDeviceEntry> = sync::read(&self.authorized, "authorized_devices")
             .values()
             .map(|d| PersistedDeviceEntry {
@@ -636,30 +642,14 @@ impl SessionManager {
             })
             .collect();
 
-        match serde_json::to_string_pretty(&entries) {
-            Ok(json) => {
-                if let Err(e) = std::fs::write(&path, &json) {
-                    warn!(
-                        target: "qianlier_tunnel",
-                        path = %path.display(),
-                        error = %e,
-                        "tunnel.devices.write_failed"
-                    );
-                } else {
-                    debug!(
-                        target: "qianlier_tunnel",
-                        path = %path.display(),
-                        devices = entries.len(),
-                        "tunnel.devices.saved"
-                    );
-                }
-            }
-            Err(e) => warn!(
-                target: "qianlier_tunnel",
-                error = %e,
-                "tunnel.devices.serialize_failed"
-            ),
-        }
+        // Same-directory replacement keeps the previous complete file on write failure.
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(file.as_file_mut(), &entries)?;
+        file.as_file().sync_all()?;
+        file.persist(dir.join(DEVICES_FILE)).map_err(|e| e.error)?;
+        #[cfg(unix)]
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok(())
     }
 }
 
@@ -668,7 +658,7 @@ impl Default for SessionManager {
         Self {
             authorized: RwLock::new(HashMap::new()),
             sessions: RwLock::new(HashMap::new()),
-            persist: Mutex::new(()),
+            persist: Mutex::default(),
             reconnect_tokens: RwLock::new(HashMap::new()),
             pairing_sessions: RwLock::new(HashMap::new()),
             pairing_failures: RwLock::new(Vec::new()),
@@ -689,7 +679,8 @@ mod tests {
     fn authorize_device_basic() {
         let mgr = SessionManager::new();
         let dev_id = DeviceId("test-device".into());
-        mgr.authorize_device(dev_id.clone(), "Test Phone".into());
+        mgr.authorize_device(dev_id.clone(), "Test Phone".into())
+            .unwrap();
         assert!(mgr.is_device_authorized(&dev_id));
     }
 
@@ -697,8 +688,9 @@ mod tests {
     fn revoke_device_removes_authorization() {
         let mgr = SessionManager::new();
         let dev_id = DeviceId("test-device".into());
-        mgr.authorize_device(dev_id.clone(), "Test Phone".into());
-        mgr.revoke_device(&dev_id);
+        mgr.authorize_device(dev_id.clone(), "Test Phone".into())
+            .unwrap();
+        mgr.revoke_device(&dev_id).unwrap();
         assert!(!mgr.is_device_authorized(&dev_id));
     }
 
@@ -716,7 +708,8 @@ mod tests {
             dev_id.clone(),
             "Secured Phone".into(),
             "abcdef0123456789".into(),
-        );
+        )
+        .unwrap();
         assert!(mgr.is_device_authorized(&dev_id));
         assert_eq!(
             mgr.device_public_key(&dev_id),
@@ -728,7 +721,8 @@ mod tests {
     fn device_info_returns_correct_data() {
         let mgr = SessionManager::new();
         let dev_id = DeviceId("info-device".into());
-        mgr.authorize_device(dev_id.clone(), "My Android".into());
+        mgr.authorize_device(dev_id.clone(), "My Android".into())
+            .unwrap();
         let info = mgr.device_info(&dev_id).unwrap();
         assert_eq!(info.device_name, "My Android");
     }
@@ -737,7 +731,8 @@ mod tests {
     fn session_lifecycle() {
         let mgr = Arc::new(SessionManager::new());
         let dev_id = DeviceId("session-device".into());
-        mgr.authorize_device(dev_id.clone(), "SessionPhone".into());
+        mgr.authorize_device(dev_id.clone(), "SessionPhone".into())
+            .unwrap();
 
         let first = mgr.admit(dev_id.clone()).unwrap();
         let second = mgr.admit(dev_id.clone()).unwrap();
@@ -745,10 +740,10 @@ mod tests {
         assert!(second.reserve(1).is_none());
         drop(slot);
         assert!(second.reserve(1).is_some());
-        mgr.revoke_device(&dev_id);
+        mgr.revoke_device(&dev_id).unwrap();
         assert!(first.cancel.is_cancelled() && second.cancel.is_cancelled());
         assert!(mgr.admit(dev_id.clone()).is_none());
-        mgr.authorize_device(dev_id.clone(), "New".into());
+        mgr.authorize_device(dev_id.clone(), "New".into()).unwrap();
         let fresh = mgr.admit(dev_id).unwrap();
         drop((first, second));
         assert_eq!(mgr.active_sessions()[0].session_id, fresh.id);
@@ -761,7 +756,7 @@ mod tests {
         let mgr = SessionManager::new();
         let sid = SessionId::new();
         let device = DeviceId("reconnect-dev".into());
-        mgr.authorize_device(device.clone(), "Lab".into());
+        mgr.authorize_device(device.clone(), "Lab".into()).unwrap();
         let token = ReconnectToken::new(sid.clone(), device.0.clone());
         mgr.store_reconnect_token(token.clone());
 
@@ -772,9 +767,120 @@ mod tests {
         let consumed = mgr.verify_reconnect_token(&sid, &token.secret);
         assert!(!consumed);
         mgr.store_reconnect_token(token.clone());
-        mgr.revoke_device(&device);
+        mgr.revoke_device(&device).unwrap();
         mgr.store_reconnect_token(token.clone());
         assert!(!mgr.verify_reconnect_token(&sid, &token.secret));
+    }
+
+    #[test]
+    fn failed_revoke_drops_tokens_and_retry_persists_concurrent_pairings() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(SessionManager::with_data_dir(dir.path().to_owned()));
+        let revoked = DeviceId("revoked".into());
+        let kept = DeviceId("kept".into());
+        let new = DeviceId("new".into());
+        manager
+            .authorize_device(revoked.clone(), "Old".into())
+            .unwrap();
+        manager
+            .authorize_device_with_key(kept.clone(), "Other".into(), "abcd".into())
+            .unwrap();
+        let old = manager.admit(revoked.clone()).unwrap();
+        let other = manager.admit(kept.clone()).unwrap();
+        let token = ReconnectToken::new(old.id.clone(), revoked.0.clone());
+        manager.store_reconnect_token(token.clone());
+        let path = dir.path().join(DEVICES_FILE);
+        let backup = dir.path().join("old");
+        std::fs::rename(&path, &backup).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(manager.revoke_device(&revoked), Err(RegistryError::Unsaved));
+        assert!(old.cancel.is_cancelled());
+        assert!(!other.cancel.is_cancelled());
+        assert!(!manager.verify_reconnect_token(&old.id, &token.secret));
+        assert!(manager.admit(revoked.clone()).is_none());
+        assert!(manager.has_unsaved_devices());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&backup, &path).unwrap();
+
+        // An open reader of the old registry must see the complete original file.
+        let previous = std::fs::File::open(&path).unwrap();
+        let pairing = manager.start_pairing().unwrap();
+        std::thread::scope(|scope| {
+            let retry = scope.spawn(|| manager.retry_device_save());
+            manager
+                .confirm_pairing(&pairing.code, new.clone(), "New".into(), None)
+                .unwrap();
+            retry.join().unwrap().unwrap();
+        });
+        assert!(!manager.has_unsaved_devices());
+        assert!(!manager.verify_reconnect_token(&old.id, &token.secret));
+        let original: Vec<PersistedDeviceEntry> = serde_json::from_reader(previous).unwrap();
+        assert!(original.iter().any(|e| e.device_id == revoked.0));
+        let reopened = Arc::new(SessionManager::with_data_dir(dir.path().to_owned()));
+        assert!(reopened.admit(revoked).is_none());
+        assert!(reopened.admit(new).is_some());
+        assert_eq!(reopened.device_public_key(&kept), Some(vec![0xab, 0xcd]));
+    }
+
+    #[test]
+    fn stale_confirmation_and_retry_preserve_new_grant_for_same_id() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("registry");
+        let backup = root.path().join("previous");
+        std::fs::create_dir(&dir).unwrap();
+        let manager = Arc::new(SessionManager::with_data_dir(dir.clone()));
+        let device = DeviceId("same".into());
+        let first = manager
+            .authorize_device(device.clone(), "First".into())
+            .unwrap();
+        let at = first.paired_at.to_rfc3339();
+        std::fs::rename(&dir, &backup).unwrap();
+        std::fs::write(&dir, []).unwrap();
+        assert_eq!(
+            manager.revoke_if_current(&device, Some(&at)),
+            Err(RegistryError::Unsaved)
+        );
+        assert_eq!(manager.retry_device_save(), Err(RegistryError::Unsaved));
+        assert!(manager.has_unsaved_devices());
+        let side = DeviceId("concurrent".into());
+        let grant = manager.start_pairing().unwrap();
+        let failure = manager
+            .confirm_pairing(&grant.code, side.clone(), "Concurrent".into(), None)
+            .unwrap_err();
+        assert_eq!(
+            failure.downcast_ref::<RegistryError>(),
+            Some(&RegistryError::Unsaved)
+        );
+        assert!(manager.is_device_authorized(&side));
+        assert!(!manager.is_device_authorized(&device));
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::rename(&backup, &dir).unwrap();
+        let next = manager.start_pairing().unwrap();
+        let fresh = manager
+            .confirm_pairing(&next.code, device.clone(), "Second".into(), None)
+            .unwrap();
+        let connection = manager.admit(device.clone()).unwrap();
+        let token = ReconnectToken::new(connection.id.clone(), device.0.clone());
+        manager.store_reconnect_token(token.clone());
+        assert!(!manager.has_unsaved_devices());
+        assert_eq!(
+            manager.revoke_if_current(&device, Some(&at)),
+            Err(RegistryError::Changed)
+        );
+        manager.retry_device_save().unwrap();
+        assert!(!connection.cancel.is_cancelled());
+        assert!(manager.verify_reconnect_token(&connection.id, &token.secret));
+        let reloaded = SessionManager::with_data_dir(dir);
+        assert!(reloaded.is_device_authorized(&side));
+        assert_eq!(
+            reloaded.device_info(&device).unwrap().paired_at,
+            fresh.paired_at
+        );
+        assert_eq!(
+            reloaded.revoke_if_current(&device, Some(&at)),
+            Err(RegistryError::Changed)
+        );
     }
 
     #[test]
@@ -783,7 +889,8 @@ mod tests {
         let mgr = SessionManager::with_data_dir(dir.path().to_path_buf());
 
         let dev_id = DeviceId("persist-device".into());
-        mgr.authorize_device_with_key(dev_id.clone(), "Persisted Phone".into(), "deadbeef".into());
+        mgr.authorize_device_with_key(dev_id.clone(), "Persisted Phone".into(), "deadbeef".into())
+            .unwrap();
 
         // Create a new manager from disk
         let mgr2 = SessionManager::with_data_dir(dir.path().to_path_buf());

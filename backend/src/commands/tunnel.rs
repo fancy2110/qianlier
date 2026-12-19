@@ -4,6 +4,7 @@ use std::net::{IpAddr, UdpSocket};
 use tracing::{debug, info, warn};
 use tunnel_core::types::DeviceId;
 use tunnel_gateway::SessionManager;
+pub use tunnel_gateway::session_manager::RegistryError;
 
 /// Best-effort primary LAN IPv4 address for this machine.
 ///
@@ -46,6 +47,8 @@ pub struct TunnelDeviceDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TunnelGatewayStatusDto {
+    #[serde(skip)]
+    pub unsaved_devices: bool,
     pub state: String,
     pub host: String,
     pub port: u16,
@@ -147,6 +150,7 @@ pub fn bound_gateway_status(
         .collect();
 
     TunnelGatewayStatusDto {
+        unsaved_devices: sessions.has_unsaved_devices(),
         state: display_state.as_str().to_string(),
         host: bind_policy.host,
         port: bind_policy.port,
@@ -281,7 +285,12 @@ pub async fn revoke_tunnel_device(
     device_id: String,
     sessions: &SessionManager,
 ) -> Result<(), String> {
-    revoke_current_device(device_id, None, sessions)
+    if device_id.trim().is_empty() {
+        return Err("Device ID is required".into());
+    }
+    sessions
+        .revoke_device(&DeviceId(device_id.trim().to_owned()))
+        .map_err(|error| error.to_string())
 }
 
 /// A delayed confirmation must not revoke a newer pairing of the same device.
@@ -289,21 +298,16 @@ pub fn revoke_current_device(
     device_id: String,
     paired_at: Option<&str>,
     sessions: &SessionManager,
-) -> Result<(), String> {
-    let trimmed = device_id.trim();
-    if trimmed.is_empty() {
-        warn!(target: "qianlier_tunnel", "ipc.tunnel_device.revoke.rejected_empty_id");
-        return Err("Device ID is required".to_string());
+) -> Result<(), RegistryError> {
+    if device_id.trim().is_empty() {
+        return Err(RegistryError::Changed);
     }
-    info!(
-        target: "qianlier_tunnel",
-        device_id = %trimmed,
-        "ipc.tunnel_device.revoke"
-    );
-    if !sessions.revoke_if_current(&DeviceId(trimmed.to_string()), paired_at) {
-        return Err("Device authorization changed. Refresh and try again.".into());
-    }
-    Ok(())
+    sessions.revoke_if_current(&DeviceId(device_id), paired_at)
+}
+
+/// Retrying a failed write must never revoke by ID a second time.
+pub fn retry_device_save(sessions: &SessionManager) -> Result<(), RegistryError> {
+    sessions.retry_device_save()
 }
 
 /// Native-only snapshot. A valid file says nothing about trust or a matching key.

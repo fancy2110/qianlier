@@ -169,11 +169,34 @@ fn exercise(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(500));
     lab.settle(cx);
     assert_eq!(sessions.authorized_devices().len(), 1);
+    let path = qianlier::settings::config_dir().join("devices.json");
+    let saved = path.with_extension("saved");
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::create_dir(&path).unwrap();
     lab.click(cx, "revoke-lab");
     lab.click(cx, "ok");
     cx.executor().advance_clock(Duration::from_millis(500));
     lab.settle(cx);
     assert!(sessions.authorized_devices().is_empty());
+    assert!(sessions.has_unsaved_devices());
+    cx.update(|cx| {
+        let state = &lab.view.read(cx).pages.devices;
+        let error = state.error.as_deref().unwrap();
+        assert!(error.contains("Could not save") || error.contains("保存失败"));
+    });
+    lab.click(cx, "Settings");
+    lab.click(cx, "Devices");
+    lab.click(cx, "devices-retry-save");
+    assert!(sessions.has_unsaved_devices());
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&saved, &path).unwrap();
+    lab.click(cx, "devices-retry-save");
+    assert!(!sessions.has_unsaved_devices());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[]");
+    lab.window(cx, |w, _| {
+        assert!(w.try_find("devices-retry-save").is_none())
+    });
+    cx.update(|cx| assert!(lab.view.read(cx).pages.devices.error.is_none()));
     lab.click(cx, "pair-start");
     let other = sessions.start_pairing().unwrap();
     lab.click(cx, "Settings");
@@ -211,6 +234,7 @@ fn stale_results_cannot_restore_old_devices_or_certificate(cx: &mut TestAppConte
     lab.click(cx, "Devices");
     let data = |port| Snapshot {
         status: TunnelGatewayStatusDto {
+            unsaved_devices: false,
             state: "listening".into(),
             host: "0.0.0.0".into(),
             port: 19843,

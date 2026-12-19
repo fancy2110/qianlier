@@ -436,6 +436,7 @@ enum Action {
     Pair,
     Confirm(ConfirmPairingInput),
     Revoke(String, String),
+    RetrySave,
 }
 impl Action {
     async fn execute(self, b: Arc<Backend>, locale: Locale) -> Job<Option<Lease>> {
@@ -484,19 +485,29 @@ impl Action {
                     .await
                     .map_err(|_| {
                         locale.text(
-                            "Pairing failed. Check the code and retry.",
-                            "配对失败，请检查配对码后重试。",
+                            "Could not confirm pairing. Check the code and the authorized devices.",
+                            "无法确认配对结果，请核对配对码和已授权设备。",
                         )
                     })?;
             }
             Self::Revoke(id, at) => {
-                tunnel::revoke_current_device(id, Some(&at), &m).map_err(|_| {
-                    locale.text(
+                tunnel::revoke_current_device(id, Some(&at), &m).map_err(|error| match error {
+                    tunnel::RegistryError::Changed => locale.text(
                         "Authorization changed. Review the device again.",
                         "授权已变更，请重新核对设备。",
-                    )
+                    ),
+                    tunnel::RegistryError::Unsaved => locale.text(
+                        "Access revoked for this run. Could not save the change.",
+                        "本次运行中已撤销授权，但保存失败。",
+                    ),
                 })?
             }
+            Self::RetrySave => tunnel::retry_device_save(&m).map_err(|_| {
+                locale.text(
+                    "Could not save. Check disk space and permissions.",
+                    "保存失败，请检查磁盘空间和写入权限。",
+                )
+            })?,
         }
         Ok(None)
     }

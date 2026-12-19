@@ -42,6 +42,13 @@ state, byte counters, and stream count. Pairing is currently a desktop-confirmed
 code flow; a mobile-side code submission handshake is still required before
 pairing can be fully automatic.
 
+The native Devices view checks the displayed pairing timestamp before revocation.
+A stale confirmation returns `RegistryError::Changed` without side effects.
+A write failure returns `RegistryError::Unsaved` after the runtime change. The
+string command reports the restart risk. The native-only `unsaved_devices` flag
+survives navigation. `retry_device_save` takes no device ID and saves the current
+registry. Neither the flag nor the retry action changes the serialized protocol.
+
 ## Command Rules
 
 - Commands live under `src-tauri/src/commands/`.
@@ -106,7 +113,7 @@ not hand-written:
 | `stop_tunnel_gateway` | none | `TunnelGatewayStatus` | `commands/tunnel.rs` | Stops the desktop gateway and returns updated status. |
 | `start_tunnel_pairing` | none | `PairingSession` | `commands/tunnel.rs` | Creates a one-time 6-digit pairing code while the gateway is listening. |
 | `confirm_tunnel_pairing` | `{ input: { code: string, deviceId: string, deviceName: string, publicKeyHex?: string } }` | `TunnelDevice` | `commands/tunnel.rs` | Consumes a valid pairing code and authorizes the device. |
-| `revoke_tunnel_device` | `{ deviceId: string }` | `()` | `commands/tunnel.rs` | Removes a paired device authorization and active sessions for that device. |
+| `revoke_tunnel_device` | `{ deviceId: string }` | `()` | `commands/tunnel.rs` | Removes authorization, sessions and reconnect tokens. Reports a save failure even though the runtime revocation remains in effect. |
 
 ## Events
 

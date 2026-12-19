@@ -50,7 +50,7 @@ fn paired_devices_with_and_without_keys_survive_registry_rewrite() -> Result<()>
     check_phone(&manager)?;
     assert!(manager.is_device_authorized(&tablet));
     assert_eq!(manager.device_public_key(&tablet), None);
-    manager.revoke_device(&tablet);
+    manager.revoke_device(&tablet)?;
     let reopened = SessionManager::with_data_dir(dir.to_owned());
     assert!(!reopened.is_device_authorized(&tablet));
     check_phone(&reopened)

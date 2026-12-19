@@ -33,6 +33,18 @@ impl State {
             content = content.child(div().text_color(cx.theme().danger).child(error.clone()));
         }
         if let (Some(snapshot), Some(bind)) = (&self.snapshot, &self.bind) {
+            if snapshot.status.unsaved_devices {
+                content = content.child(
+                    v_flex().items_start().gap_1()
+                        .child(div().text_color(cx.theme().danger).child(s.t(
+                            "Device changes are unsaved. Restarting may restore revoked access. Retry saving before quitting.",
+                            "设备授权变更尚未保存，重启后旧授权可能恢复。请在退出前重试保存。",
+                        )))
+                        .child(button("devices-retry-save", s.t("Retry save", "重试保存"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|s, _, w, cx| Self::perform(s, w, cx, Action::RetrySave)))),
+                );
+            }
             content = content.child(self.gateway(s, snapshot, bind, cx));
             if let Some(pair) = &self.pair {
                 content = content.child(self.pairing(s, pair, cx));

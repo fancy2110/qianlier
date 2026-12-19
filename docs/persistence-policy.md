@@ -51,6 +51,20 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
 
 Capture and VPN records are not persisted by this store.
 
+## Device authorization
+
+The desktop gateway stores paired devices in `devices.json` under the same
+configuration directory regardless of traffic persistence. The shared
+`SessionManager` serializes pairing, revocation and retries. It writes a
+same-directory temporary file, syncs its contents, replaces the registry
+atomically and syncs the directory on Unix.
+
+A failed save leaves the current authorization list in effect. Revocation
+closes the device's connections and invalidates reconnect tokens even if
+the file cannot be replaced. The old grant can return on restart until a
+save succeeds. The pending flag lives in memory. A retry writes the latest
+list, including subsequent pairings, and never repeats a revoke by device ID.
+
 ## System Proxy Recovery
 
 For a selected macOS network service, `system_proxy_recovery.json` records

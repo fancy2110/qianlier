@@ -300,7 +300,9 @@ mod tests {
     async fn downstream_progress_keeps_the_stream_alive_until_both_sides_idle() {
         let sessions = std::sync::Arc::new(crate::SessionManager::new());
         let device = tunnel_core::types::DeviceId("download".into());
-        sessions.authorize_device(device.clone(), "Lab".into());
+        sessions
+            .authorize_device(device.clone(), "Lab".into())
+            .unwrap();
         let connection = sessions.admit(device).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut server = TcpStream::connect(listener.local_addr().unwrap())
