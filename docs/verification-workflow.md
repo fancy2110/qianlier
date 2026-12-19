@@ -60,6 +60,43 @@ integration targets or trafficgen.
   It requires successful termination after TLS, matching device claim,
   stream SYN and explicit PASS. It cannot verify desktop pairing or relay.
 
+## Native shell and rules
+
+On a clean candidate, record `git rev-parse HEAD`, `git status -sb`,
+`git diff --check 6c10f6a...HEAD` and `git diff --stat 6c10f6a...HEAD`.
+Run these focused checks inside an isolated HOME and XDG environment with
+synthetic data after verifying the test listener configuration.
+
+```bash
+cargo fmt --all -- --check
+cargo check --locked --workspace --all-targets
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked -p qianlier --lib service::tests::
+python3 scripts/verify_native.py kit
+QIANLIER_VERIFY_REAL_TIMEOUT=1 cargo test --locked -p qianlier-desktop --lib saved_rules_on_live_service -- --nocapture
+```
+
+The desktop dev dependency enables backend `test-support`. Its launch
+mapping explicitly sets both Proxy listener addresses to loopback.
+`Backend::for_ui_tests` also sets a loopback gateway. The rules test checks
+the origin, HTTP, HTTPS and automatic gateway sockets together on macOS,
+then checks listener release. Verify saved and restarted behavior separately.
+The optional deadline run exercises the same test with a real one-minute
+wait. Do not count it twice. Recorded WS frames require their own assertion.
+
+These checks use Kit test windows. Record real foreground work separately
+at 480×320, 880×540, 1220×790 and 1280×720 across the seven destinations.
+Check splitter extremes or the compact details toggle, long URLs, scrolling,
+Chinese composition, emoji, focus, both themes, preference reload, display
+removal and shutdown. Use an authorized account for the README launch.
+Production startup can restore system proxy settings and enabling a service
+can open a LAN gateway. Packaging and CI evidence follow [release](release.md).
+
+Before a full run in loopback-only environments, inspect upstream destinations
+as well as listeners. In `crates/proxy/tests/mitm_http2_test.rs` the origin
+address is discarded and the request targets `h2-mitm.test:443`. Without
+explicit loopback routing, omit this case and record the missing coverage.
+
 ## Scenario Corpus
 
 `crates/proxy/src/fixtures.rs` is the single source of truth. A `TrafficScenario`

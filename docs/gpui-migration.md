@@ -12,6 +12,24 @@
 | Tray, menus, dialogs and window state | native desktop adapters |
 | Mobile shell | outside this desktop branch |
 
+## Host differences
+
+The comparison baseline is the separate `6c10f6a` checkout. Each row names
+the evidence still needed before claiming equivalent behavior. The retained
+client, mobile tools and NE sources have separate owners. Keeping or removing
+them and approving a new deployment target are release decisions.
+
+| Area | Historical host | Native desktop and remaining evidence |
+| --- | --- | --- |
+| Launch and OS | `src-tauri/src/main.rs` calls `qianlier_lib::run()`. Its manifest pins Tauri 3.0.0-alpha.2 and its macOS metadata specifies 10.15. | `desktop/src/main.rs` mounts GPUI Kit. Follow the [README](../README.md) for the locked command. 15.0 is the validation target. Verify first frame, interaction, quit and relaunch on that OS and current macOS from both CLI and Finder. |
+| Backend and IPC | Registered Tauri commands, WebView events and generated TS bindings. | `backend/src/{commands,service,model}` and Rust workspace events. The retained TS snapshots cover the old API only. Registry retry and unsaved status belong to [native Devices](ipc-protocol.md#native-device-registry). |
+| Window and preferences | 480×320 minimum, window state plugin, browser-local language and theme. | Same minimum, compact navigation and list/detail toggle, separate placement and appearance files. No localStorage migration. Verify real displays, scale changes, IME and focus. |
+| Service status | WebView status bar and Capture report drops. | Live listener pair and cumulative losses across pages. Both system proxy slots still use HTTP/CONNECT. Live system proxy recovery needs dedicated OS validation. |
+| Session work | Device and app pickers, saved scopes, chips, favorites, tags, replay threads and body views. | [Structured filters and source metadata](#proxy-session-filters) use stored IDs. Named scopes last for the window. No import of browser-local marks. Favorites, combined mark filters, replay grouping, GraphQL and body-view equivalence require separate review. |
+| Rules and transport | Proxy policy and breakpoint controls, script examples. | Kit edits and loopback restarts can be exercised together. Scripts are read-only. A successful WebSocket upgrade can still yield zero stored frames. See [WebSocket records](#websocket-records). |
+| Shortcuts and lifecycle | Foreground shortcuts, global shortcut plugin present, window plugin. | Only app-local shortcuts. No default instance lock or second-launch focus. [Shutdown](gpui-system.md) waits for restoration once and can delay exit. Global chords, arbitrating instances and real crash recovery remain open. |
+| Distribution and recovery | Separate WebView bundle, Tauri packaging scripts, mobile and extension tooling. | Unsigned validation app without NE. Signing, installation, real devices and CI artifacts need independent evidence. Follow the [release guide](release.md). Roll back only to a separately built and verified host after quitting and checking proxy state and backups. |
+
 ## Mount contract
 
 The host initializes GPUI Kit once, creates a multi-thread Tokio runtime,

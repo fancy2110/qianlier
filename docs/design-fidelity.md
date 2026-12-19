@@ -1,9 +1,9 @@
 # Design Fidelity Standard
 
-This document defines how the running Svelte/Tauri app stays an exact
-implementation of the `Web-Prototype` design package, and how future iterations
-must extend the UI without drifting from it. The prototype is the visual and
-copy truth; this document is the process that keeps the app aligned with it.
+This standard covers the retained Svelte preview and the historical WebView
+host. The prototype gives visual guidance. Native desktop layout and behavior
+are owned by the [GPUI workspace](gpui-migration.md). Verify the native window
+separately from the browser layout checks.
 
 ## Scope
 

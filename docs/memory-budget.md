@@ -31,7 +31,10 @@ proxy handler
 - `desktop/src/inspector.rs` projects compatibility DTOs into `Row` values
   without retaining raw packet vectors, headers, bodies or WebSocket payloads.
   The compatibility DTO itself can carry raw data, so measure transient copies.
-  Filters select at most 5000 matching records before tree grouping.
+  Filters count all matches and select at most 5000 matching records before
+  tree grouping. Group headers have no record payload. Only the open filter
+  dimension builds a choice list, using IDs and labels from both tiers.
+  Window-local named scopes keep the selected IDs without holding records.
   `uniform_list` virtualizes row elements. Detail is loaded by stored ID
   through `TrafficStore::get_by_id`, with one spill read for a cold ID.
 

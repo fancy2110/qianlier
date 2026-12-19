@@ -16,6 +16,20 @@ come from the store and identify a hot record for its lifetime. Timestamp
 alone is ambiguous. The inspector retains summary fields, then reads detail
 from `TrafficStore::get_by_id`. Evicted Capture rows cannot be paged back.
 
+The status bar reads the running service mode and listener pair from
+`Service`. `WorkspaceEvent::Dropped` carries the current cumulative total.
+A subscription reads the current value and recovers it after broadcast lag.
+Identical totals can coalesce. A reset can publish zero.
+
+### Native device registry
+
+The native Devices view checks the displayed pairing timestamp before revocation.
+A stale confirmation returns `RegistryError::Changed` without side effects.
+A write failure returns `RegistryError::Unsaved` after the runtime change. The
+string command reports the restart risk. The native-only `unsaved_devices` flag
+survives navigation. `retry_device_save` takes no device ID and saves the current
+registry. Neither the flag nor the retry action changes the serialized protocol.
+
 No live WebView exports exist in the standalone backend. The retained
 `src/lib/types/generated/` files are frozen at `6c10f6a`. The snapshot check
 and frontend builds cover the retained client only. Reintroducing a live
@@ -41,13 +55,6 @@ status includes the reachable host, port, paired devices, active connection
 state, byte counters, and stream count. Pairing is currently a desktop-confirmed
 code flow; a mobile-side code submission handshake is still required before
 pairing can be fully automatic.
-
-The native Devices view checks the displayed pairing timestamp before revocation.
-A stale confirmation returns `RegistryError::Changed` without side effects.
-A write failure returns `RegistryError::Unsaved` after the runtime change. The
-string command reports the restart risk. The native-only `unsaved_devices` flag
-survives navigation. `retry_device_save` takes no device ID and saves the current
-registry. Neither the flag nor the retry action changes the serialized protocol.
 
 ## Command Rules
 

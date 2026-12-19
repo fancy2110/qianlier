@@ -207,7 +207,7 @@ ls -l /tmp/qianlier-packets.sock   # start_capture 后应存在
 | `src-tauri/nepacket-extension/QianlierPacketCapture.entitlements` | 扩展权限 |
 | `src-tauri/Qianlier.entitlements` | 主 app 权限（系统扩展安装 / NE / App Group） |
 | `src-tauri/build-nepacket-extension.sh` | 编译 + 签名 .systemextension |
-| `src-tauri/build-macos.sh` | 完整 macOS 构建 |
+| `src-tauri/build-macos.sh` | 旧 Tauri 宿主构建，不能用于 GPUI 安装 |
 | `backend/src/service/ne_capture.rs` | UDS 接收服务（/tmp 帧 → TrafficRecord::Capture） |
 | `backend/src/service/ne_activation.rs` | 两步激活（OSSystemExtensionRequest + NEFilterManager） |
 | `backend/src/service/capture_parser.rs` | libpcap / NE 共用包解析器 |

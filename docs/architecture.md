@@ -24,6 +24,12 @@ The seven main destinations are Proxy, Capture, Breakpoints, Rewrite, Scripts,
 Devices and Settings. VPN diagnostics are auxiliary. A route or command being
 defined does not guarantee that its panel or OS adapter is complete.
 
+The standalone binary opts into persisted appearance before the first
+frame. The mounted library leaves window placement and shutdown to its host.
+See [host differences](gpui-migration.md#host-differences) for comparison with
+the separate historical tree. Legacy shell path references in repository
+automation do not register commands or change Cargo workspace membership.
+
 ## Inspector and service
 
 The primary mode is Proxy or Capture. A device tunnel is an ingress to Proxy.

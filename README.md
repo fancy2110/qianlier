@@ -25,6 +25,10 @@ pnpm install --frozen-lockfile
 
 [验证分层与证据](docs/verification-workflow.md) · [架构](docs/architecture.md) · [迁移边界](docs/gpui-migration.md) · [构建与发行](docs/release.md) · [规范索引](docs/README.md)
 
+## 原生与旧版的边界
+
+[宿主差异表](docs/gpui-migration.md#host-differences)列出当前入口、配置、验收和待批准的差异。原生窗口下限为 480×320，语言和明暗偏好单独保存。开启 Proxy 或 Capture 时，生产宿主仍会尝试启动局域网网关。仅回环环境请用[隔离测试](docs/verification-workflow.md#native-shell-and-rules)，不要在正式宿主上启用服务。
+
 ## 兼容与回退
 
 浏览器预览及前端测试不能证明原生窗口可用。残留 `src-tauri/` 和移动插件不属于当前工作区，勿在本树运行旧打包或安装脚本。回退时先退出原生应用、核实代理已恢复、备份并验证数据副本，再使用单独构建的旧版 `6c10f6a` 或另行验收的混合默认壳。签名 NE、移动端及跨平台安装包仍需单独验证。

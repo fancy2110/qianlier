@@ -2,6 +2,11 @@
 
 This directory contains current product documentation. Code and tests win when a document disagrees with implementation; update the affected document in the same change.
 
+For this branch, follow the [native host and legacy differences](gpui-migration.md#host-differences).
+The root agent instructions still describe an earlier WebView layout. The
+native command and service directories are in `backend/src/`. Read the
+[IPC reference](ipc-protocol.md) at the boundary marked for each host.
+
 ## Normative Documents
 
 | Document | Owner | Update trigger |
@@ -15,7 +20,7 @@ This directory contains current product documentation. Code and tests win when a
 | [Standalone system integration](gpui-system.md) | menus, notifications, tray and window placement | host action or lifecycle changes |
 | [HTTPS MITM Design](https-mitm-design.md) | proxy/TLS behavior | CONNECT, certificate, TLS, or body capture changes |
 | [Verification Workflow](verification-workflow.md) | test/fixture strategy | verification tiers, scenario corpus, or fixture generation changes |
-| [Design Fidelity Standard](design-fidelity.md) | UI/prototype alignment | design tokens, preview mock corpus, i18n, or route visuals change |
+| [Design Fidelity Standard](design-fidelity.md) | retained Svelte preview | design tokens, preview mock corpus, i18n, or route visuals change |
 
 ## Desktop migration
 
