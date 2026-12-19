@@ -41,7 +41,10 @@ unambiguous.
   Use `TrafficListRecord.id` and `TrafficStore::get_by_id` unchanged. The selector and Start
   command share one availability check. Stop remains available if the device
   disappears. The packet view takes the selected Arc and request generation
-  directly, skipping the Proxy body formatter.
+  directly, skipping the Proxy body formatter. List refresh copies Arc
+  handles for the hot snapshot and projects borrowed display fields from both
+  tiers. It reads the store ID via `record_id` and never clones the full DTO,
+  packet metadata or frame payloads during filtering and grouping.
 - `desktop/src/routes/rules.rs` and its submodules own Breakpoints, Rewrite
   and readonly Scripts. Editors retain drafts across pages. The shared event
   layer owns the sole breakpoint queue, including during rule edits.

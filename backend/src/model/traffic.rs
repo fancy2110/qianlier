@@ -819,7 +819,7 @@ impl TrafficStore {
 }
 
 /// Identity shared by list projections and hot detail lookups.
-fn record_id(record: &TrafficRecord) -> Option<&str> {
+pub fn record_id(record: &TrafficRecord) -> Option<&str> {
     match record {
         TrafficRecord::Proxy(proxy) => Some(proxy.id.as_str()),
         TrafficRecord::Capture(raw) => raw.metadata.get(CAPTURE_ID).map(String::as_str),

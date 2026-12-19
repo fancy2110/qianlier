@@ -29,26 +29,80 @@ struct Endpoints {
     source: String,
     destination: String,
 }
-fn summary(r: TrafficListRecord) -> Row {
+// The hot snapshot shares Arcs. Do not materialize a TrafficListRecord,
+// which includes the full raw packet, protocol tree and WS payloads.
+fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
+    let id = qianlier::model::traffic::record_id(record)?;
+    match record {
+        TrafficRecord::Capture(raw) if capture => Some(Row {
+            id: id.into(),
+            record_type: "Capture".into(),
+            method: None,
+            title: if raw.destination.is_empty() {
+                raw.protocol.clone()
+            } else {
+                raw.destination.clone()
+            },
+            url: None,
+            path: None,
+            status_code: None,
+            app_label: None,
+            host: None,
+            device_name: None,
+            protocol: raw.protocol.clone(),
+            duration_ms: None,
+            response_size: Some(raw.size),
+            capture: Some(Endpoints {
+                timestamp: raw.timestamp,
+                source: raw.source.clone(),
+                destination: raw.destination.clone(),
+            }),
+        }),
+        TrafficRecord::Proxy(r) if !capture => Some(Row {
+            id: id.into(),
+            record_type: "Proxy".into(),
+            method: Some(r.request.method.clone()),
+            title: r.request.host.as_ref().unwrap_or(&r.request.path).clone(),
+            url: Some(r.request.uri.clone()),
+            path: Some(r.request.path.clone()),
+            status_code: r.response.as_ref().map(|v| v.status_code),
+            app_label: r.metadata.source_app.as_ref().and_then(|v| v.name.clone()),
+            host: r.request.host.clone(),
+            device_name: r.metadata.device_name.clone(),
+            protocol: if r.metadata.tls_enabled {
+                "HTTPS"
+            } else {
+                "HTTP"
+            }
+            .into(),
+            duration_ms: r.timing.total_duration_ms,
+            response_size: r.response.as_ref().and_then(|v| {
+                v.content_length
+                    .or_else(|| v.body.as_ref().map(|body| body.size as u64))
+            }),
+            capture: None,
+        }),
+        _ => None,
+    }
+}
+
+// Cold history only contains proxy records. Copy display fields, never frames.
+fn cold_summary(r: &TrafficListRecord) -> Row {
     Row {
-        id: r.id,
-        record_type: r.record_type,
-        method: r.method,
-        title: r.title,
-        url: r.url,
-        path: r.path,
+        id: r.id.clone(),
+        record_type: r.record_type.clone(),
+        method: r.method.clone(),
+        title: r.title.clone(),
+        url: r.url.clone(),
+        path: r.path.clone(),
         status_code: r.status_code,
-        app_label: r.app_label,
-        host: r.host,
-        device_name: r.device_name,
-        protocol: r.protocol,
+        app_label: r.app_label.clone(),
+        host: r.host.clone(),
+        device_name: r.device_name.clone(),
+        protocol: r.protocol.clone(),
         duration_ms: r.duration_ms,
         response_size: r.response_size,
-        capture: r.raw.map(|raw| Endpoints {
-            timestamp: raw.timestamp,
-            source: raw.source,
-            destination: raw.destination,
-        }),
+        capture: None,
     }
 }
 
@@ -238,27 +292,12 @@ impl Workspace {
                     let cold = if capture {
                         vec![]
                     } else {
-                        store
-                            .cold_summaries()
-                            .iter()
-                            .cloned()
-                            .map(summary)
-                            .collect()
+                        store.cold_summaries().iter().map(cold_summary).collect()
                     };
                     (hot, cold)
                 };
                 let mut rows = Vec::with_capacity(hot.len() + records.len());
-                rows.extend(
-                    hot.iter()
-                        .filter(|r| {
-                            matches!(
-                                (r.as_ref(), capture),
-                                (TrafficRecord::Capture(_), true)
-                                    | (TrafficRecord::Proxy(_), false)
-                            )
-                        })
-                        .map(|r| summary(TrafficListRecord::from_record(r))),
-                );
+                rows.extend(hot.iter().filter_map(|record| hot_summary(record, capture)));
                 rows.append(&mut records);
                 let records = rows;
                 // Check membership before search, grouping or the 5,000-row cap.
@@ -1113,15 +1152,11 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inspector, Row, TrafficListRecord, TrafficRecord, project, summary};
+    use super::{Inspector, Row, TrafficRecord, hot_summary, project};
     fn records() -> Vec<Row> {
         proxy::mock::create_mock_traffic_records()
             .into_iter()
-            .map(|r| {
-                summary(TrafficListRecord::from_record(&TrafficRecord::Proxy(
-                    Box::new(r),
-                )))
-            })
+            .map(|r| hot_summary(&TrafficRecord::Proxy(Box::new(r)), false).unwrap())
             .collect()
     }
     #[test]

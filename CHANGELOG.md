@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Avoid copying full captured packets, protocol trees and WebSocket frames while refreshing Inspector rows.
+
 - Show the latest host-specific SSL outcome inline. Rules and Settings share the pending restart state across routes, including edits made before either page opens.
 
 - Integrate native settings, certificate and service controls. Both system proxy slots require this instance’s running HTTP listener. An unrelated notification no longer ends an in-flight save.
