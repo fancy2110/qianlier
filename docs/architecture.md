@@ -44,6 +44,7 @@ owned fields against the latest snapshot and report restart requirements.
 - `backend/src/commands/` exposes typed Rust operations over borrowed state.
 - `backend/src/service/` owns runtime orchestration:
   - `Service` tracks active mode, status, active agent, relay task, traffic sender, and dropped event count.
+  - `Service::running_proxy_ports` checks the active HTTP agent and relay, then pairs the bound HTTP port with HTTPS from the same successful launch. `Service::mode` reports the service mode. `DroppedTrafficTelemetry::count` reads the cumulative count even after missed broadcasts. Start and mode changes reset that count.
   - `NetAgent` is the backend capture abstraction.
   - `capture` and `proxy` implement capture agents. VPN status inspection uses dedicated commands.
   - `ProxyLaunchConfig::try_from(&DaoSettings)` is the single mapping point for active proxy connection, capacity, body-capture, timeout, TLS mode, storage, and policy settings.

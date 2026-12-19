@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Expose the live HTTP and HTTPS listener pair, service mode and cumulative dropped record count to native views. System proxy routing is unchanged.
+
 - Devices warns when authorization changes cannot be saved. Revocation still closes active tunnels and blocks reconnection. Retry saving before quitting to prevent old grants from returning on restart.
 
 - Show stored WebSocket frames in bounded pages with direction, opcode, byte count, UTF-8 and hex previews. Live relay frame collection remains unavailable.

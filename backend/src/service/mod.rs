@@ -63,6 +63,11 @@ impl DroppedTrafficTelemetry {
         count
     }
 
+    /// Cumulative lost records since the most recent start or mode change.
+    pub fn count(&self) -> u64 {
+        self.count.load(Ordering::SeqCst)
+    }
+
     pub fn reset(&self) {
         self.count.store(0, Ordering::SeqCst);
         if let Err(error) = self.tx.send(TrafficDropped { count: 0 }) {
@@ -168,6 +173,18 @@ impl Service {
             return None;
         }
         self.agent.as_ref()?.running_http_port()
+    }
+
+    pub fn mode(&self) -> NetworkMode {
+        self.current_mode
+    }
+
+    /// Both listeners are bound before the agent reports ready. Read HTTPS
+    /// from that launch snapshot, never from pending settings edits.
+    pub fn running_proxy_ports(&self) -> Option<(u16, u16)> {
+        let http = self.running_http_port()?;
+        let active = self.active_proxy_settings.as_ref()?;
+        Some((http, active.https_port.unwrap_or(8443)))
     }
 
     pub fn dropped_traffic(&self) -> DroppedTrafficTelemetry {
@@ -693,6 +710,112 @@ mod tests {
         assert!(service.proxy_restart_required(&current));
         service.is_active = false;
         assert!(!service.proxy_restart_required(&current));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn saved_ports_wait_for_restart_and_mode_resets_drops() {
+        use super::{proxy::tests::assert_listeners, system_proxy::SystemProxyManager};
+        use crate::{
+            commands::settings::{patch_settings, set_network_mode},
+            model::traffic::TrafficStore,
+            settings::DaoSettings,
+            state::AppState,
+        };
+        const CHILD: &str = "QIANLIER_PORT_LAB";
+        let Some(home) = std::env::var_os(CHILD) else {
+            let dir = tempfile::tempdir().unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "service::tests::saved_ports_wait_for_restart_and_mode_resets_drops",
+                    "--nocapture",
+                ])
+                .env(CHILD, dir.path())
+                .env("HOME", dir.path())
+                .env("XDG_CONFIG_HOME", dir.path())
+                .env("XDG_DATA_HOME", dir.path())
+                .status()
+                .unwrap();
+            assert!(result.success() && dir.path().join("passed").exists());
+            return;
+        };
+        let home = std::path::PathBuf::from(home);
+        assert!(DaoSettings::config_dir().starts_with(&home));
+        let pair = || [0, 1].map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+        let old = pair();
+        let next = pair();
+        let [http, https] = old.each_ref().map(|s| s.local_addr().unwrap().port());
+        let [new_http, new_https] = next.each_ref().map(|s| s.local_addr().unwrap().port());
+        let initial = DaoSettings {
+            network_mode: NetworkMode::Proxy,
+            http_port: Some(http),
+            https_port: Some(https),
+            ssl_proxying_enabled: false,
+            storage_enabled: false,
+            ..Default::default()
+        };
+        let (tx, _rx) = broadcast::channel(8);
+        let service = Service::new(NetworkMode::Proxy, tx.clone(), broadcast::channel(16).0);
+        let dropped = service.dropped_traffic();
+        let state = AppState::new(
+            TrafficStore::new_in(&home, false, false),
+            service,
+            initial.clone(),
+            tx,
+            SystemProxyManager::new(),
+        );
+        drop(old);
+        state.service.lock().await.connect(&initial).await.unwrap();
+        let saved = patch_settings(&state, |s| {
+            s.http_port = Some(new_http);
+            s.https_port = Some(new_https);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(saved.restart_required);
+        dropped.record(7);
+        assert!(
+            set_network_mode(&state, NetworkMode::Capture)
+                .await
+                .is_err()
+        );
+        let settings = DaoSettings::load_from_file();
+        assert_eq!(settings.network_mode, NetworkMode::Proxy);
+        assert_eq!(
+            (settings.http_port, settings.https_port),
+            (Some(new_http), Some(new_https))
+        );
+        let mut owner = state.service.lock().await;
+        assert_listeners([http, https], true);
+        assert_eq!(owner.running_proxy_ports(), Some((http, https)));
+        assert_eq!(dropped.count(), 7);
+        owner.disconnect().await;
+        assert_eq!(owner.running_proxy_ports(), None);
+        assert_listeners([http, https], false);
+        assert!(owner.connect(&settings).await.is_err());
+        assert!(matches!(owner.status(), ServiceStatus::Failed(_)));
+        assert_eq!(owner.running_proxy_ports(), None);
+        assert_eq!(dropped.count(), 0);
+        drop(next);
+        owner.connect(&settings).await.unwrap();
+        assert_listeners([new_http, new_https], true);
+        assert_eq!(owner.running_proxy_ports(), Some((new_http, new_https)));
+        dropped.record(3);
+        owner.disconnect().await;
+        assert_listeners([new_http, new_https], false);
+        drop(owner);
+        set_network_mode(&state, NetworkMode::Capture)
+            .await
+            .unwrap();
+        assert_eq!(state.service.lock().await.mode(), NetworkMode::Capture);
+        assert_eq!(
+            DaoSettings::load_from_file().network_mode,
+            NetworkMode::Capture
+        );
+        assert_eq!(dropped.count(), 0);
+        std::fs::write(home.join("passed"), []).unwrap();
     }
 
     #[test]
