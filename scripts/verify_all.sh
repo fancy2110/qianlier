@@ -52,7 +52,7 @@ if (( MAX_TIER >= 2 )); then
     run_step "cargo test" isolated cargo test --locked --workspace --no-fail-fast
     run_step "GPUI Kit" isolated python3 scripts/verify_native.py kit
     run_step "compatibility" isolated python3 scripts/verify_native.py compat
-    run_step "legacy TS snapshot" python3 scripts/verify_native.py snapshot
+    run_step "IPC bindings" python3 scripts/verify_native.py bindings
     run_step "frontend tests" pnpm test
     run_step "frontend build" pnpm build
     run_step "layout contract" pnpm check:layout

@@ -6,13 +6,33 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from verify_native import kit_results, passed_tests, replay_results
+from verify_native import bindings, kit_results, passed_tests, replay_results
 from verify_tunnel import check_log
 from verify_performance import startup
 
 
 class Gates(unittest.TestCase):
+    def test_binding_gate_selects_from_locked_workspace(self):
+        host = dict(name="qianlier", id="host", manifest_path="backend/Cargo.toml", dependencies=[])
+        meta = dict(packages=[host], workspace_members=["host"])
+        with patch("verify_native.cargo", side_effect=lambda *_: json.dumps(meta)), \
+             patch("verify_native.snapshot") as frozen, patch("verify_native.subprocess.run") as live:
+            bindings()
+            frozen.assert_called_once()
+            live.assert_not_called()
+            host["dependencies"].append(dict(name="ts-rs"))
+            bindings()
+            live.assert_called_once_with(["./scripts/verify_ts_bindings.sh"], check=True)
+            live.side_effect = subprocess.CalledProcessError(1, "verify_ts_bindings.sh")
+            with self.assertRaises(subprocess.CalledProcessError):
+                bindings()
+            meta["packages"] = []
+            with self.assertRaises(ValueError):
+                bindings()
+            frozen.assert_called_once()
+
     def test_invalid_tiers(self):
         for args in (["--tier"], ["--tier", "0"], ["--tier", "4"], ["--tier", "x"],
                      ["--tier", "2", "extra"], ["--unknown"]):

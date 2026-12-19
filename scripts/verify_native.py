@@ -70,6 +70,20 @@ def graph():
                 require(versions[package] == {version}, f"expected only {package} {version}")
 
 
+def bindings():
+    meta = json.loads(cargo("metadata", "--format-version", "1", "--no-deps"))
+    members = set(meta["workspace_members"])
+    packages = {p["id"]: p for p in meta["packages"] if p["id"] in members}
+    require(members and members == set(packages), "incomplete workspace metadata")
+    if any(dep["name"] == "ts-rs" for p in packages.values() for dep in p["dependencies"]):
+        subprocess.run(["./scripts/verify_ts_bindings.sh"], check=True)
+    else:
+        require(any(p["name"] == BACKEND and
+                    Path(p["manifest_path"]).resolve() == Path("backend/Cargo.toml").resolve()
+                    for p in packages.values()), "unknown IPC host")
+        snapshot()
+
+
 def snapshot():
     # Git blobs from 6c10f6a. Works even in a shallow checkout.
     expected = {"ca.ts": "fd0abcb47b34a5a1f2770d2895f428f9ab974d21",
@@ -146,7 +160,7 @@ def replay():
 
 
 if __name__ == "__main__":
-    checks = {f.__name__: f for f in (graph, snapshot, kit, compat, replay)}
+    checks = {f.__name__: f for f in (graph, bindings, snapshot, kit, compat, replay)}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("check", choices=checks)
     try:

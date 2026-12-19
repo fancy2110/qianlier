@@ -11,6 +11,8 @@ This directory contains current product documentation. Code and tests win when a
 | [Persistence Policy](persistence-policy.md) | session data lifecycle | storage format, retention, or privacy changes |
 | [Memory Budget](memory-budget.md) | traffic memory/retention limits | capture window, body caps, buffering, or cache bounds |
 | [Settings Capability Matrix](settings-capabilities.md) | settings truthfulness | setting visibility or runtime ownership changes |
+| [Devices and VPN](gpui-devices.md) | pairing, live tunnel sessions and VPN diagnostics | gateway lifecycle, authorization or device UI changes |
+| [Standalone system integration](gpui-system.md) | menus, notifications, tray and window placement | host action or lifecycle changes |
 | [HTTPS MITM Design](https-mitm-design.md) | proxy/TLS behavior | CONNECT, certificate, TLS, or body capture changes |
 | [Verification Workflow](verification-workflow.md) | test/fixture strategy | verification tiers, scenario corpus, or fixture generation changes |
 | [Design Fidelity Standard](design-fidelity.md) | UI/prototype alignment | design tokens, preview mock corpus, i18n, or route visuals change |

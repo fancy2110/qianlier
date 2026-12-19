@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # Full offline verification before anything reaches the remote / main history.
-# Slow (~minutes); use --no-verify only if you are absolutely certain.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 echo "pre-push: running full offline verification ladder..."
 
-# Full ladder (Tier 1 fmt/clippy/check, Tier 2 workspace + vitest + layout,
-# Tier 3 fixture drift + offline traffic replay).
-./scripts/verify_all.sh
-./scripts/verify_ts_bindings.sh
+# Tier 2 selects the native snapshot or live ts-rs generation from locked
+# workspace metadata. A missing or failed check fails the whole ladder.
+./scripts/verify_all.sh --tier 3
 
 echo "pre-push: all gates passed"

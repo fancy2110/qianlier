@@ -125,3 +125,14 @@ plaintext CONNECT to that listener. The dedicated HTTPS port does not
 participate in system proxy readiness. Changing a saved port cannot redirect
 the active system proxy. The host restores through the same manager before
 disconnecting the service on exit.
+
+## Validation and packaging
+
+The [native verification ladder](verification-workflow.md) includes Kit
+interactions, legacy data compatibility, fixture drift, loopback replay,
+the gateway validator and a release build. The retained frontend remains
+under its own checks during migration. The native binary does not load it.
+Use [release checks](release.md) for an unsigned validation bundle. This
+build does not include a signed Network Extension. Extension entitlements,
+installation, user approval, distribution signing and notarization require
+separate validation. Legacy shell replacement scripts do not package GPUI.

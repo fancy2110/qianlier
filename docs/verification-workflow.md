@@ -49,7 +49,11 @@ integration targets or trafficgen.
   `pnpm check:layout`. Native builds use `python3 scripts/verify_native.py snapshot`
   for the exact legacy file set and Git blobs. A workspace ts-rs dependency
   invalidates this frozen policy. The separate `./scripts/verify_ts_bindings.sh`
-  is for live IPC hosts. It must fail on a native-only backend. It requires
+  is for live IPC hosts. The repository pre-push hook runs all three tiers.
+  Tier 2 uses `python3 scripts/verify_native.py bindings` to select the
+  snapshot for the native backend or invoke real generation when a workspace
+  member declares ts-rs. Incomplete metadata fails verification. The native
+  dependency graph independently rejects mixed stacks. The live script must fail on a native-only backend. It requires
   export tests and newly generated files, compares the full tree using
   `/usr/bin/diff` and rejects dirty or untracked outputs.
 - `./scripts/verify_tunnel.sh 127.0.0.1:19843` launches its own validator.
