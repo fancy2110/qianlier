@@ -146,15 +146,45 @@ impl Workspace {
         bar
     }
 
-    pub(super) fn filter_button(&self, cx: &mut Cx) -> Button {
+    pub(super) fn device_filter_label(&self) -> String {
+        let Some(devices) = self.ins.filters.selected.get(&Field::Device) else {
+            return self.t("All devices", "全部设备").into();
+        };
+        match devices.first().filter(|_| devices.len() == 1) {
+            Some(id) if id.is_empty() => self.t("Unknown device", "未知设备").into(),
+            Some(id) if id.chars().count() <= 14 => id.clone(),
+            Some(id) => format!("{}…", id.chars().take(13).collect::<String>()),
+            None => format!("{} {}", devices.len(), self.t("devices", "台设备")),
+        }
+    }
+
+    pub(super) fn filter_button(&self, compact: bool, cx: &mut Cx) -> Button {
         let filters = &self.ins.filters;
         let count = filters.selected.len();
         let label = if filters.open.is_some() {
             self.t("Done", "完成")
-        } else {
+        } else if compact {
             self.t("Filters", "筛选")
+        } else if let Some(source) = filters
+            .selected
+            .get(&Field::Source)
+            .filter(|s| s.len() == 1)
+        {
+            if source.contains("Tunnel") {
+                self.t("Device tunnel", "设备隧道")
+            } else {
+                self.t("Local proxy", "本机代理")
+            }
+        } else if filters.selected.contains_key(&Field::App) {
+            self.t("Filtered apps", "已筛选应用")
+        } else if filters.selected.contains_key(&Field::Device) {
+            self.t("Filtered devices", "已筛选设备")
+        } else {
+            self.t("All sources", "全部范围")
         };
         button("filters", label)
+            .tooltip(self.t("Filter sessions and sources", "筛选会话与来源"))
+            .when(!compact, |b| b.h_7().outline())
             .when(count > 0, |b| b.label(format!("{label} · {count}")))
             .selected(filters.open.is_some() || count > 0)
             .on_click(cx.listener(|s, _, w, cx| {

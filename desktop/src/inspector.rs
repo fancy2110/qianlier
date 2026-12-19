@@ -165,6 +165,8 @@ pub(super) struct Inspector {
     groups: HashSet<String>,
     tree: bool,
     show_details: bool,
+    headers_open: bool,
+    show_find: bool,
     packet_expanded: bool,
     scroll: UniformListScrollHandle,
     sidebar_width: Option<Pixels>,
@@ -363,6 +365,8 @@ impl Inspector {
             self.show_details = false;
         }
         self.selected = id;
+        self.headers_open = false;
+        self.show_find = false;
         self.ssl_feedback = None;
         self.record = None;
         self.difference = None;
@@ -784,6 +788,8 @@ impl Workspace {
             w.viewport_size().width - self.ins.sidebar_width.unwrap_or(rem * 20.5) - rem * 3.8125
         };
         let wide = width >= rem * 43.;
+        let compact = w.viewport_size().width < rem * 52.;
+        let short = w.viewport_size().height < rem * 30.;
 
         let Some(record) = &self.ins.record else {
             return v_flex()
@@ -810,7 +816,7 @@ impl Workspace {
         let mut pane = v_flex().size_full().min_w_0().overflow_hidden();
         if let Some(r) = record.as_proxy() {
             let mut tabs = h_flex()
-                .px_3()
+                .px(if wide { unit(12.) } else { unit(4.) })
                 .flex_wrap()
                 .flex_shrink_0()
                 .border_b_1()
@@ -818,14 +824,14 @@ impl Workspace {
             for (ix, &(en, zh)) in TABS.iter().enumerate() {
                 tabs = tabs.child(
                     v_flex()
-                        .h(unit(34.))
+                        .h(unit(if short { 27. } else { 34. }))
                         .justify_center()
                         .relative()
                         .child(
                             button(en, self.t(en, zh))
-                                .text_size(unit(12.5))
-                                .h_7()
-                                .px(if wide { unit(12.) } else { unit(6.) })
+                                .text_size(unit(if short { 11.5 } else { 12.5 }))
+                                .h(unit(if short { 24. } else { 28. }))
+                                .px(if wide { unit(12.) } else { unit(4.) })
                                 .text_color(if self.ins.tab == ix {
                                     cx.theme().foreground
                                 } else {
@@ -835,6 +841,7 @@ impl Workspace {
                                 .toggled(self.ins.tab == ix)
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     s.ins.tab = ix;
+                                    s.ins.headers_open = false;
                                     s.ins.page = 0;
                                     s.ins.path.clear();
                                     s.format(w, cx);
@@ -1012,7 +1019,20 @@ impl Workspace {
             }
             metadata.push(origin.into());
             let heading = h_flex()
-                .gap_2()
+                .gap(if wide { unit(8.) } else { unit(4.) })
+                .when(compact, |v| {
+                    v.child(
+                        icon_button(
+                            "toggle-details",
+                            Glyph::ArrowLeft,
+                            self.t("Back to sessions", "返回会话列表"),
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.ins.show_details = false;
+                            cx.notify();
+                        })),
+                    )
+                })
                 .child(
                     div()
                         .flex_shrink_0()
@@ -1034,7 +1054,8 @@ impl Workspace {
                         .overflow_hidden()
                         .child(
                             div()
-                                .max_w(relative(0.55))
+                                .flex_shrink_0()
+                                .max_w_full()
                                 .truncate()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(host.to_owned()),
@@ -1052,38 +1073,51 @@ impl Workspace {
                             gpui_kit::component::tooltip::Tooltip::new(url.clone()).build(w, cx)
                         }),
                 )
+                .when(short, |h| {
+                    h.when_some(status, |h, n| {
+                        h.child(
+                            div()
+                                .text_xs()
+                                .text_color(list::status_color(Some(n), cx))
+                                .child(n.to_string()),
+                        )
+                    })
+                })
                 .child(tools);
             pane = pane
                 .child(
                     v_flex()
-                        .h(unit(76.))
+                        .h(unit(if short { 38. } else { 76. }))
                         .justify_center()
                         .gap_2()
-                        .px_4()
+                        .px(if wide { unit(16.) } else { unit(6.) })
                         .flex_shrink_0()
                         .border_b_1()
                         .border_color(cx.theme().border)
                         .child(heading)
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .text_size(unit(11.))
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(list::status_color(status, cx))
-                                        .child(
-                                            status.map_or_else(|| "—".into(), |n| n.to_string()),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(metadata.join("  ·  ")),
-                                ),
-                        ),
+                        .when(!short, |v| {
+                            v.child(
+                                h_flex()
+                                    .gap_2()
+                                    .text_size(unit(11.))
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(list::status_color(status, cx))
+                                            .child(
+                                                status
+                                                    .map_or_else(|| "—".into(), |n| n.to_string()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(metadata.join("  ·  ")),
+                                    ),
+                            )
+                        }),
                 )
                 .child(tabs);
             if let Some((enabled, result)) = &self.ins.ssl_feedback {
@@ -1125,7 +1159,9 @@ impl Workspace {
                 let editor = if tags {
                     Input::new(&self.tags).id("edit-tags").into_any_element()
                 } else {
-                    Textarea::new(&self.notes).h(rems(9.)).into_any_element()
+                    Textarea::new(&self.notes)
+                        .h(rems(if short { 4. } else { 9. }))
+                        .into_any_element()
                 };
                 return pane
                     .child(editor)
@@ -1182,7 +1218,7 @@ impl Workspace {
                     .into_any_element();
             }
         }
-        self.body_view(pane, wide, cx)
+        self.body_view(pane, wide, short, cx)
     }
 }
 

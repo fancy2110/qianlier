@@ -245,8 +245,15 @@ impl Workspace {
             )
     }
 
-    pub(super) fn body_view(&self, frame: Div, wide: bool, cx: &mut Cx) -> AnyElement {
-        let inset = if wide { unit(22.) } else { unit(10.) };
+    pub(super) fn body_view(&self, frame: Div, wide: bool, short: bool, cx: &mut Cx) -> AnyElement {
+        let fold = short && !wide;
+        let inset = if short {
+            unit(5.)
+        } else if wide {
+            unit(22.)
+        } else {
+            unit(10.)
+        };
         let card = || {
             v_flex()
                 .min_h_0()
@@ -263,7 +270,13 @@ impl Workspace {
             h_flex()
                 .px_3()
                 .gap_1()
-                .h(unit(37.))
+                .h(unit(if short {
+                    26.
+                } else if wide {
+                    37.
+                } else {
+                    30.
+                }))
                 .flex_shrink_0()
                 .bg(cx.theme().sidebar.opacity(0.65))
                 .rounded_t(cx.theme().radius_lg)
@@ -297,6 +310,23 @@ impl Workspace {
                 } else {
                     self.t("Response headers", "响应头")
                 });
+                if fold {
+                    head = head.child(
+                        icon_button(
+                            "toggle-headers",
+                            if self.ins.headers_open {
+                                Glyph::ChevronDown
+                            } else {
+                                Glyph::ChevronRight
+                            },
+                            self.t("Toggle headers", "展开或收起头部字段"),
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.ins.headers_open = !s.ins.headers_open;
+                            cx.notify();
+                        })),
+                    );
+                }
                 let mut modes = heading(if request {
                     self.t("Request body", "请求体")
                 } else {
@@ -317,6 +347,7 @@ impl Workspace {
                             )
                             .on_click(cx.listener(move |s, _, w, cx| {
                                 s.ins.mode = ix;
+                                s.ins.headers_open = false;
                                 s.ins.path.clear();
                                 s.ins.page = 0;
                                 s.format(w, cx);
@@ -391,7 +422,7 @@ impl Workspace {
                 let headers = uniform_list(
                     "http-headers",
                     count,
-                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
                         range
                             .map(|ix| {
                                 let (key, value) = &s.ins.formatted.headers[ix];
@@ -400,7 +431,7 @@ impl Workspace {
                                     .id(("http-header", ix))
                                     .w_full()
                                     .min_w_0()
-                                    .h(unit(28.))
+                                    .h(unit(if short { 21. } else { 28. }))
                                     .px_3()
                                     .gap_2()
                                     .border_b_1()
@@ -430,10 +461,21 @@ impl Workspace {
                 header_pane = Some(
                     card()
                         .when(wide, |v| v.w(relative(0.455)))
-                        .when(!wide, |v| v.h(unit(96.)).flex_shrink_0())
+                        .when(!wide, |v| {
+                            v.h(unit(if fold {
+                                if self.ins.headers_open {
+                                    28. + 21. * count.clamp(1, 3) as f32
+                                } else {
+                                    28.
+                                }
+                            } else {
+                                116.
+                            }))
+                            .flex_shrink_0()
+                        })
                         .child(head)
-                        .child(headers)
-                        .when(count == 0, |v| {
+                        .when(!fold || self.ins.headers_open, |v| v.child(headers))
+                        .when(count == 0 && (!fold || self.ins.headers_open), |v| {
                             v.child(
                                 div()
                                     .p_3()
@@ -443,32 +485,58 @@ impl Workspace {
                             )
                         }),
                 );
-                pane = pane.child(modes).child(
-                    h_flex()
-                        .px_2()
-                        .h_8()
-                        .gap_1()
-                        .flex_shrink_0()
-                        .border_b_1()
-                        .border_color(cx.theme().border.opacity(0.6))
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.find)
-                                    .id("body-query")
-                                    .small()
-                                    .aria_label(self.t("Search body", "搜索正文"))
-                                    .cleanable(true),
-                            ),
+                if short {
+                    modes = modes.child(
+                        icon_button(
+                            "toggle-find",
+                            Glyph::Search,
+                            self.t("Search body", "搜索正文"),
                         )
-                        .child(
-                            icon_button("find", Glyph::Search, self.t("Search body", "搜索正文"))
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    s.ins.path.clear();
-                                    s.ins.page = 0;
-                                    s.format(w, cx)
-                                })),
-                        ),
-                );
+                        .selected(self.ins.show_find)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.ins.show_find = !s.ins.show_find;
+                            s.ins.headers_open = false;
+                            if s.ins.show_find {
+                                s.find.update(cx, |q, cx| q.focus(w, cx));
+                            }
+                            cx.notify();
+                        })),
+                    );
+                }
+                pane = pane.child(modes).when(!short || self.ins.show_find, |v| {
+                    v.child(
+                        h_flex()
+                            .px_2()
+                            .h_8()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .border_b_1()
+                            .border_color(cx.theme().border.opacity(0.6))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.find)
+                                        .id("body-query")
+                                        .small()
+                                        .aria_label(self.t("Search body", "搜索正文"))
+                                        .cleanable(true),
+                                ),
+                            )
+                            .child(
+                                icon_button(
+                                    "find",
+                                    Glyph::Search,
+                                    self.t("Search body", "搜索正文"),
+                                )
+                                .on_click(cx.listener(
+                                    |s, _, w, cx| {
+                                        s.ins.path.clear();
+                                        s.ins.page = 0;
+                                        s.format(w, cx)
+                                    },
+                                )),
+                            ),
+                    )
+                });
             }
             if self.ins.formatted.searching {
                 pane = pane.child(self.matches_bar(cx));
@@ -619,7 +687,7 @@ impl Workspace {
             .min_h_0()
             .track_scroll(&self.ins.navigation.scroll)
             .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained),
-        ).when_some(self.ins.formatted.caption.clone(), |v,label|v.child(div().flex_shrink_0().text_size(unit(10.5)).text_color(cx.theme().muted_foreground)
+        ).when_some(self.ins.formatted.caption.clone().filter(|_| !short || !self.ins.headers_open), |v,label|v.child(div().flex_shrink_0().text_size(unit(10.5)).text_color(cx.theme().muted_foreground)
                 .px_3().py_1().border_t_1().border_color(cx.theme().border).truncate().child(label)));
         let panels = div()
             .flex()
@@ -629,8 +697,20 @@ impl Workspace {
             .min_w_0()
             .bg(cx.theme().sidebar)
             .px(inset)
-            .py(if wide { unit(18.) } else { unit(8.) })
-            .gap(if wide { unit(18.) } else { unit(8.) })
+            .py(if short {
+                unit(3.)
+            } else if wide {
+                unit(18.)
+            } else {
+                unit(8.)
+            })
+            .gap(if short {
+                unit(4.)
+            } else if wide {
+                unit(18.)
+            } else {
+                unit(8.)
+            })
             .when(!wide, |v| v.flex_col())
             .children(header_pane)
             .child(content);

@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Show the current device and source filters in Proxy. Keep the return arrow, host, response modes and body visible in short windows with collapsible HTTP headers.
+
 - Separate the selected request and its actions from underlined detail tabs. Display HTTP headers alongside a searchable monospace body with independent virtual scrolling.
 
 - Align Proxy sessions and seven Capture columns, restore quick status filters and add keyboard selection to both virtual lists. Open system proxy settings directly from the toolbar.

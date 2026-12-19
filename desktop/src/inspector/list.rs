@@ -543,6 +543,7 @@ impl Workspace {
             .map(|p| p.0)
             .or(self.settings.http_port)
             .unwrap_or(8080);
+        let device = self.device_filter_label();
         let bar = ui::toolbar(cx)
             .when(compact, |v| v.gap_1().px_2())
             .child(
@@ -570,13 +571,18 @@ impl Workspace {
                 )
             })
             .child(
-                icon_button("device-link", Glyph::Smartphone, self.t("Devices", "设备"))
-                    .when(!compact, |b| {
-                        b.w_auto().label(self.t("Devices", "设备")).outline()
-                    })
-                    .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::Devices, w, cx))),
+                icon_button(
+                    "device-link",
+                    Glyph::Smartphone,
+                    format!("{} · {device}", self.t("Manage devices", "管理设备")),
+                )
+                .when(!compact, |b| b.w_auto().h_7().label(device).outline())
+                .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::Devices, w, cx))),
             )
-            .child(self.filter_button(cx).icon(icon(Glyph::ListFilter)))
+            .child(
+                self.filter_button(compact, cx)
+                    .icon(icon(Glyph::ListFilter)),
+            )
             .child(div().flex_1())
             .child(
                 icon_button("import", Glyph::Upload, self.t("Import HAR…", "导入 HAR…"))
@@ -668,31 +674,7 @@ impl Workspace {
             if let Some(field) = self.ins.filters.open {
                 self.filter_panel(field, cx)
             } else if details {
-                v_flex()
-                    .size_full()
-                    .child(
-                        h_flex()
-                            .h_7()
-                            .px_2()
-                            .flex_shrink_0()
-                            .child(self.toggle_details(true, cx)),
-                    )
-                    .child(
-                        div()
-                            .id("compact-detail")
-                            .flex_1()
-                            .min_h_0()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_h(rems(26.))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .child(self.details(w, cx)),
-                            )
-                            .overflow_y_scrollbar(),
-                    )
-                    .into_any_element()
+                self.details(w, cx)
             } else {
                 left.into_any_element()
             }
