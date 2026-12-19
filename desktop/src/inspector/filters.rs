@@ -81,7 +81,10 @@ impl Filters {
         let mut labels = BTreeMap::new();
         for row in rows {
             let id = field.value(row);
-            labels.entry(id).or_insert_with(|| field.name(row));
+            let label = labels.entry(id).or_insert(None);
+            if label.is_none() {
+                *label = field.name(row);
+            }
         }
         if let Some(values) = self.selected.get(&field) {
             for id in values {
@@ -121,7 +124,7 @@ impl Workspace {
                 Field::Status
             };
             let active = if label == "All" {
-                !self.ins.filters.active()
+                !self.ins.filters.selected.keys().any(|f| !SCOPE.contains(f))
             } else {
                 self.ins
                     .filters
@@ -138,7 +141,7 @@ impl Workspace {
                     .selected(active)
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if label == "All" {
-                            s.ins.filters.selected.clear()
+                            s.ins.filters.selected.retain(|f, _| SCOPE.contains(f))
                         } else {
                             s.ins.filters.toggle(field, label)
                         }

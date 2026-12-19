@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Target Proxy row actions at the clicked session, keep the selected scope when clearing quick filters, and support wildcard and anchored searches. Show when the inspected session sits outside the current list.
+
 - Open replay children without reading the original payload. Compare on demand and return to the same replay from its original request.
 
 - Keep captured size and search matches visible while freeing another line for the response on short displays.

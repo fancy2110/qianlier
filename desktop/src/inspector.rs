@@ -164,6 +164,10 @@ pub(super) struct Inspector {
     show_difference: bool,
     return_to: Option<String>,
     selection_epoch: u64,
+    pending_action: Option<list::RowAction>,
+    reconcile_favorite: bool,
+    has_traffic: bool,
+    selected_visible: bool,
     sending: bool,
     rows: Vec<Row>,
     groups: HashSet<String>,
@@ -200,6 +204,15 @@ const TABS: [(&str, &str); 9] = [
     ("Notes", "备注"),
     ("SSL", "SSL"),
 ];
+fn request_url(record: &proxy::TrafficRecord) -> String {
+    let req = &record.request;
+    if req.uri.starts_with('/') && req.host.is_some() {
+        commands::proxy::replay_url(record)
+    } else {
+        req.uri.clone()
+    }
+}
+
 fn pretty(value: impl serde::Serialize) -> String {
     serde_json::to_string_pretty(&value).unwrap_or_else(|e| e.to_string())
 }
@@ -256,7 +269,29 @@ impl Row {
         }
         text
     }
-    fn contains(&self, query: &str) -> bool {
+    fn matches_search(&self, query: &str, pattern: Option<&regex::Regex>) -> bool {
+        let matches = |value: &str| {
+            let value = value.to_lowercase();
+            if self.capture.is_some() {
+                return value.contains(query);
+            }
+            if let Some(pattern) = pattern {
+                return pattern.is_match(&value);
+            }
+            if let Some(literal) = query.strip_prefix('^').and_then(|s| s.strip_suffix('$')) {
+                return value == literal;
+            }
+            if let Some(rest) = query.strip_prefix('*') {
+                return rest.strip_suffix('*').map_or_else(
+                    || value.ends_with(rest),
+                    |needle| value.contains(needle),
+                );
+            }
+            query.strip_suffix('*').map_or_else(
+                || value.contains(query),
+                |prefix| value.starts_with(prefix),
+            )
+        };
         query.is_empty()
             || [
                 Some(self.protocol_label()),
@@ -265,6 +300,8 @@ impl Row {
                 self.url.as_deref(),
                 self.path.as_deref(),
                 self.app_label.as_deref(),
+                self.app_id.as_deref(),
+                self.device_id.as_deref(),
                 self.host.as_deref(),
                 self.device_name.as_deref(),
                 self.capture.as_ref().map(|v| v.source.as_str()),
@@ -272,10 +309,10 @@ impl Row {
             ]
             .into_iter()
             .flatten()
-            .any(|text| text.to_lowercase().contains(query))
+            .any(matches)
             || self
                 .status_code
-                .is_some_and(|n| n.to_string().contains(query))
+                .is_some_and(|n| matches(&n.to_string()))
     }
 }
 
@@ -295,10 +332,16 @@ fn project(
     let mut secure_packets = 0;
     let mut download = 0u64;
     let mut tunnel = false;
+    // Compile an anchored expression once per projection, never once per field.
+    let pattern = if !capture && query.starts_with('^') && query.ends_with('$') {
+        regex::Regex::new(&query).ok()
+    } else {
+        None
+    };
     records.retain(|r| {
         if r.capture.is_some() != capture
             || (!capture && !filters.matches(r))
-            || !r.contains(&query)
+            || !r.matches_search(&query, pattern.as_ref())
         {
             return false;
         }
@@ -325,6 +368,10 @@ fn project(
         records.shrink_to_fit();
     }
     if tree && !capture {
+        for row in &mut records {
+            row.host = Some(row.host.as_deref().filter(|h| !h.is_empty())
+                .unwrap_or(&row.title).to_lowercase());
+        }
         if pinned {
             // Group in first-seen order so hosts with favorites stay on top.
             let mut rank = std::collections::HashMap::new();
@@ -392,6 +439,7 @@ impl Inspector {
             self.packet_expanded = false;
             self.show_details = false;
         }
+        self.selected_visible = !id.is_empty() && self.rows.iter().any(|r| r.id == id);
         self.selected = id;
         self.headers_open = false;
         self.show_find = false;
@@ -402,6 +450,8 @@ impl Inspector {
         self.show_difference = false;
         self.return_to = None;
         self.selection_epoch += 1;
+        self.pending_action = None;
+        self.reconcile_favorite = false;
         self.request += 1;
         self.lines.clear();
         self.formatted = body::Page::default();
@@ -416,6 +466,7 @@ impl Inspector {
     pub(super) fn reset(&mut self) {
         self.revision += 1;
         self.rows.clear();
+        self.has_traffic = false;
         self.scroll = Default::default();
         self.matched = 0;
         self.secure_packets = 0;
@@ -433,6 +484,8 @@ impl Inspector {
             return;
         }
         self.rows = projection.rows;
+        self.selected_visible = !self.selected.is_empty()
+            && self.rows.iter().any(|row| row.id == self.selected);
         self.matched = projection.matched;
         self.secure_packets = projection.secure_packets;
         self.download = projection.download;
@@ -457,6 +510,7 @@ impl Workspace {
         if !ids.remove(id) {
             ids.insert(id.to_owned());
         }
+        self.ins.reconcile_favorite = self.ins.filters.favorites_only && id == self.ins.selected;
         self.save_favorites(&self.ins.filters.favorites, w, cx);
         self.refresh(w, cx);
         cx.notify();
@@ -555,11 +609,12 @@ impl Workspace {
         self.ins.revision += 1;
         let revision = self.ins.revision;
         let selected = self.ins.selected.clone();
+        let epoch = self.ins.selection_epoch;
         self.run(
             w,
             cx,
             async move {
-                let (hot, mut records) = {
+                let (hot, mut records, has_traffic) = {
                     let store = b.state.traffic_store.lock().await;
                     let hot = store.hot_records().to_vec();
                     let cold = if capture {
@@ -567,7 +622,7 @@ impl Workspace {
                     } else {
                         store.cold_summaries().iter().map(cold_summary).collect()
                     };
-                    (hot, cold)
+                    (hot, cold, !store.is_empty())
                 };
                 let mut rows = Vec::with_capacity(hot.len() + records.len());
                 rows.extend(hot.iter().filter_map(|record| hot_summary(record, capture)));
@@ -588,17 +643,21 @@ impl Workspace {
                     project(records, capture, query, tree, groups, &filters),
                     expired,
                     threads,
+                    has_traffic,
                 ))
             },
-            move |s, (rows, expired, threads), w, cx| {
-                if revision == s.ins.revision {
-                    s.ins.threads = threads;
+            move |s, (rows, expired, threads, has_traffic), w, cx| {
+                if revision != s.ins.revision {
+                    return;
                 }
+                s.ins.has_traffic = has_traffic;
+                s.ins.threads = threads;
+                let expired = expired.filter(|_| s.ins.selection_epoch == epoch);
                 s.ins.apply_rows(revision, rows, expired);
-                if revision == s.ins.revision
-                    && !capture
+                if !capture
+                    && std::mem::take(&mut s.ins.reconcile_favorite)
                     && s.ins.filters.favorites_only
-                    && !s.ins.rows.iter().any(|r| r.id == s.ins.selected)
+                    && !s.ins.selected_visible
                 {
                     if let Some(first) = s.ins.rows.iter().find(|r| r.record_type != "Group") {
                         s.select_detail(first.id.clone(), w, cx);
@@ -649,7 +708,7 @@ impl Workspace {
                     return;
                 }
                 let Some(r) = r else {
-                    s.ins.selected.clear();
+                    s.ins.begin_detail(String::new());
                     w.push_notification(s.t("Session expired", "记录已过期"), cx);
                     return;
                 };
@@ -663,6 +722,9 @@ impl Workspace {
                 s.ins.record = Some(r);
                 if s.route == Route::Proxy {
                     s.format(w, cx);
+                    if let Some(action) = s.ins.pending_action.take() {
+                        s.run_row_action(action, w, cx);
+                    }
                 }
             },
         );
@@ -856,6 +918,41 @@ impl Workspace {
         cx.notify();
     }
 
+    fn change_ssl_host(&mut self, host: String, enabled: bool, w: &Window, cx: &Cx) {
+        let b = self.backend.clone();
+        let epoch = self.ins.selection_epoch;
+        #[cfg(test)]
+        let injected = self.ins.ssl_result.take();
+        self.run(
+            w,
+            cx,
+            async move {
+                #[cfg(test)]
+                if let Some(result) = injected {
+                    let mut settings = b.state.settings.lock().await;
+                    settings.ssl_proxying_hosts.retain(|h| h != &host);
+                    if !enabled {
+                        settings.ssl_proxying_hosts.push(host);
+                    }
+                    return Ok((result, settings.clone()));
+                }
+                let result =
+                    commands::ssl_proxying::update_host(host, !enabled, &b.state)
+                        .await?;
+                Ok((result, commands::settings::get_settings(&b.state).await?))
+            },
+            move |s, (result, settings), _, cx| {
+                s.settings = settings;
+                cx.emit(WorkspaceEvent::SettingsSaved {
+                    restart_required: result.restart_required,
+                });
+                if s.ins.selection_epoch == epoch {
+                    s.ins.ssl_feedback = Some((enabled, result));
+                }
+            },
+        );
+    }
+
     fn details(&self, w: &Window, cx: &mut Cx) -> AnyElement {
         use ui::{Glyph, icon, icon_button, unit};
         let rem = w.rem_size();
@@ -942,6 +1039,12 @@ impl Workspace {
                         }),
                 );
             }
+            if !self.ins.selected_visible {
+                pane = pane.child(
+                    div().px_2().text_xs().text_color(cx.theme().muted_foreground)
+                        .child(self.t("Selected session outside the visible list", "所选会话不在当前列表中")),
+                );
+            }
             pane = pane.children(self.replay_thread(r, cx));
             let action =
                 |id: &'static str, glyph: Glyph, label: &'static str, title: &'static str| {
@@ -955,7 +1058,6 @@ impl Workspace {
                         .when(!wide, |b| b.w_7())
                         .when(compact, |b| b.size_6())
                 };
-            let uri = r.request.uri.clone();
             let mut tools = h_flex()
                 .gap_1()
                 .flex_shrink_0()
@@ -966,9 +1068,8 @@ impl Workspace {
                         self.t("Copy URL", "复制 URL"),
                         self.t("Copy URL", "复制 URL"),
                     )
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(uri.clone()));
-                        w.push_notification(s.t("URL copied", "已复制 URL"), cx);
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.run_row_action(list::RowAction::CopyUrl, w, cx);
                     })),
                 )
                 .child(
@@ -1046,46 +1147,14 @@ impl Workspace {
                     .size_7()
                     .when(compact, |b| b.size_6())
                     .on_click(cx.listener(move |s, _, w, cx| {
-                        let b = s.backend.clone();
-                        let host = host.clone();
-                        let selected = s.ins.selected.clone();
-                        #[cfg(test)]
-                        let injected = s.ins.ssl_result.take();
-                        s.run(
-                            w,
-                            cx,
-                            async move {
-                                #[cfg(test)]
-                                if let Some(result) = injected {
-                                    let mut settings = b.state.settings.lock().await;
-                                    settings.ssl_proxying_hosts.retain(|h| h != &host);
-                                    if !enabled {
-                                        settings.ssl_proxying_hosts.push(host);
-                                    }
-                                    return Ok((result, settings.clone()));
-                                }
-                                let result =
-                                    commands::ssl_proxying::update_host(host, !enabled, &b.state)
-                                        .await?;
-                                Ok((result, commands::settings::get_settings(&b.state).await?))
-                            },
-                            move |s, (result, settings), _, cx| {
-                                s.settings = settings;
-                                cx.emit(WorkspaceEvent::SettingsSaved {
-                                    restart_required: result.restart_required,
-                                });
-                                if s.ins.selected == selected {
-                                    s.ins.ssl_feedback = Some((enabled, result));
-                                }
-                            },
-                        );
+                        s.change_ssl_host(host.clone(), enabled, w, cx);
                     })),
                 );
             }
             let status = r.response.as_ref().map(|v| v.status_code);
             let method = list::method_color(&r.request.method, cx);
             let host = r.request.host.as_deref().unwrap_or_default();
-            let url = r.request.uri.clone();
+            let url = request_url(r);
             let path = url
                 .split_once("://")
                 .map_or(url.as_str(), |(_, rest)| rest)

@@ -205,7 +205,12 @@ summaries. Device IDs and app bundle IDs (or PID fallback) distinguish
 duplicate names. Unknown values remain selectable. **Save scope** retains
 the selected source, device and application IDs by name for this window.
 Applying a scope preserves method, status, protocol and text. **Reset**
-clears structured choices. None of these controls alters collection or
+clears structured choices. The quick **All** chip preserves source, device,
+application, favorites and text. Search matches substrings, a leading or
+trailing wildcard, or an anchored regular expression, including app and
+device IDs. A hidden selection is marked in the detail pane. Toggling the
+favorites filter or removing the selected favorite can move selection to
+the first visible favorite. Later refreshes preserve explicit thread jumps. None of these controls alters collection or
 device authorization.
 
 The session count excludes host headers and includes hidden children. When
