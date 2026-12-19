@@ -21,8 +21,59 @@ pub(crate) fn toolbar(cx: &App) -> Div {
         .border_color(cx.theme().border)
 }
 
+// Debug builds of RustEmbed can need filesystem access. Embed workbench
+// glyphs directly as well so a sandboxed host can paint its first frame.
+gpui_kit::assets::icon_assets!(
+    WorkbenchIcons,
+    [
+        Moon,
+        Sun,
+        Play,
+        Square,
+        RefreshCw,
+        Shield,
+        Search,
+        Copy,
+        Trash,
+        Upload,
+        Download,
+        ListTree,
+        ListFilter,
+        ChevronRight,
+        ChevronDown,
+        ChevronUp,
+        ChevronLeft,
+        Smartphone,
+        Maximize,
+        Minimize,
+        ArrowLeft,
+        ArrowRight,
+        Lock,
+        LockOpen,
+        RotateCw,
+        Terminal,
+        FileDown,
+        SlidersHorizontal,
+        Binary,
+        Clipboard,
+        Inbox,
+        ScanSearch,
+        Globe,
+        Settings,
+        ArrowUp,
+    ]
+);
+
 pub(crate) fn icon(glyph: Glyph) -> Icon {
-    Icon::new(glyph).size(unit(14.))
+    match WorkbenchIcons.load(&glyph.path()) {
+        Ok(Some(svg)) => Icon::default().data(&svg),
+        Ok(None) => Icon::new(glyph),
+        Err(error) => {
+            eprintln!("Could not load icon {glyph:?}: {error}");
+            Icon::new(glyph)
+        }
+    }
+    .size(unit(14.))
 }
 
 pub(crate) fn icon_button(
@@ -65,7 +116,7 @@ pub(super) fn install(cx: &mut App) {
             c.success = color("#137d41", "#56c37a");
             c.warning = color("#9d6810", "#eaaf49");
             c.danger = color("#be292d", "#f6635e");
-            c.info = color("#0073af", "#39b0e5");
+            c.info = color("#0073af", "#38b0e5");
             c.chart_5 = color("#764eaf", "#b191ea");
             c.list_active = color("#dcecf9", "#18283a");
             c.list_hover = c.muted.clone();
@@ -98,7 +149,7 @@ impl Workspace {
             "Starting" => self.t("Starting…", "正在启动…"),
             "Stopping" => self.t("Stopping…", "正在停止…"),
             "Running" => self.t("Stop", "停止"),
-            _ => self.t("Start", "启动"),
+            _ => self.t("Start", "开始"),
         };
         let tint = if stop {
             cx.theme().danger
@@ -110,9 +161,12 @@ impl Workspace {
             .h_7()
             .min_w(unit(84.))
             .text_xs()
-            .text_color(tint)
-            .bg(tint.opacity(0.12))
-            .border_color(tint.opacity(0.35))
+            .when(!stop, |b| b.primary())
+            .when(stop, |b| {
+                b.text_color(tint)
+                    .bg(tint.opacity(0.12))
+                    .border_color(tint.opacity(0.35))
+            })
             .disabled(!self.can_toggle(cx))
             .on_click(cx.listener(|s, _, w, cx| s.toggle(w, cx)))
     }
@@ -208,7 +262,7 @@ impl Workspace {
                 Button::new(id)
                     .ghost()
                     .small()
-                    .icon(nav_icon(route))
+                    .child(nav_icon(route))
                     .accessibility_label(label)
                     .tooltip(label)
                     .selected(active)
