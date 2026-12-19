@@ -233,7 +233,8 @@ fn byte_line(
                     .w(rems(width))
                     .selected(selected)
                     .toggled(selected)
-                    .label(label)
+                    // Fixed-width glyphs fit the cell without Button's ellipsis wrapper.
+                    .child(label)
                     .accessibility_label(format!("{kind} {offset:04X} · {byte:02X}"))
                     .on_click(move |_, _, cx| {
                         if let TrafficRecord::Capture(raw) = record.as_ref() {

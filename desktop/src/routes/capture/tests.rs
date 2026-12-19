@@ -336,6 +336,16 @@ fn same_ms_aba_tree_hex_ascii_truncation_and_clipboard(cx: &mut TestAppContext) 
         assert_eq!(w.find(("hex", 16383usize)).checked(), Some(true));
         assert!(w.find(("ascii", 16382usize)).visible());
         assert!(w.try_find(("hex", 0usize)).is_none());
+        for side in ["hex", "ascii"] {
+            let last = w.find((side, 16383usize));
+            assert!(last.visible());
+            assert_eq!(last.label(), Some(format!("{side} 3FFF · FF").as_str()));
+        }
+        w.click("field-1-2", cx);
+        assert_ne!(w.find(("hex", 16382usize)).checked(), Some(true));
+        w.click(("ascii", 16383usize), cx);
+        assert_eq!(w.find("field-1-0").checked(), Some(true));
+        assert_eq!(w.find(("hex", 16382usize)).checked(), Some(true));
     })
     .unwrap();
     for (request, bytes) in [(5, vec![0xff; 65535]), (6, vec![])] {
