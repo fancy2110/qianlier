@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Show the latest host-specific SSL outcome inline. Rules and Settings share the pending restart state across routes, including edits made before either page opens.
+
 - Integrate native settings, certificate and service controls. Both system proxy slots require this instance’s running HTTP listener. An unrelated notification no longer ends an in-flight save.
 
 - Report when adding the first SSL host requires a proxy restart. The Inspector distinguishes saved rules, active inspection for new connections and global policy overrides.

@@ -22,7 +22,6 @@ enum Page {
 pub(crate) struct State {
     page: Page,
     form: Option<form::Form>,
-    restart: bool,
     certificate: certificate::Certificate,
     system: system::System,
     changing_mode: bool,
@@ -33,20 +32,11 @@ impl Panel for State {
         if s.pages.settings.form.is_none() {
             s.pages.settings.form = Some(form::Form::new(&s.settings, w, cx));
             cx.subscribe_in(&cx.entity(), w, |s, _, event: &WorkspaceEvent, w, cx| {
-                let state = &mut s.pages.settings;
-                match event {
-                    WorkspaceEvent::SettingsSaved { restart_required } => {
-                        state.restart = *restart_required;
-                        if let Some(form) = &mut state.form {
-                            form.sync(&s.settings, w, cx);
-                        }
-                    }
-                    WorkspaceEvent::ServiceChanged(status) => {
-                        if status == "Idle" || status.starts_with("Failed") {
-                            state.restart = false;
-                        }
-                    }
-                    _ => return,
+                if !matches!(event, WorkspaceEvent::SettingsSaved { .. }) {
+                    return;
+                }
+                if let Some(form) = &mut s.pages.settings.form {
+                    form.sync(&s.settings, w, cx);
                 }
                 cx.notify();
             })

@@ -299,7 +299,7 @@ fn kit_edits_rules_against_isolated_settings(cx: &mut TestAppContext) {
     drain(&runtime, cx, &workspace, |s| {
         s.pages.rules.policies.editor.is_none() && s.settings.dns_spoof_rules.len() == 1
     });
-    assert!(!cx.read(|cx| workspace.read(cx).pages.rules.restart));
+    assert!(!cx.read(|cx| workspace.read(cx).restart_required));
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
         w.click("filter-Network", cx);

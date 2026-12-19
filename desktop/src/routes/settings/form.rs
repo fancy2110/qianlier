@@ -431,7 +431,7 @@ impl Form {
             .when_some(invalid, |v, e| {
                 v.child(div().text_color(cx.theme().danger).child(e.clone()))
             })
-            .when(s.pages.settings.restart, |v| {
+            .when(s.restart_required, |v| {
                 v.child(div().text_color(cx.theme().warning).child(s.t(
                     "Restart the proxy to use the saved configuration.",
                     "请重启代理以使用已保存的配置。",

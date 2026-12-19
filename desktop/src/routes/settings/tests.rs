@@ -144,13 +144,13 @@ fn invalid_ports_drafts_locale_and_theme(cx: &mut TestAppContext) {
     });
     app.inspect(cx, |w, cx| {
         assert_eq!(w.find("mode-proxy").disabled(), Some(true));
-        assert!(app.view.read(cx).pages.settings.restart);
+        assert!(app.view.read(cx).restart_required);
         app.view.update(cx, |s, cx| {
             s.status = "Idle".into();
             cx.emit(WorkspaceEvent::ServiceChanged("Idle".into()));
         });
     });
-    cx.update(|cx| assert!(!app.view.read(cx).pages.settings.restart));
+    cx.update(|cx| assert!(!app.view.read(cx).restart_required));
     app.click(cx, "settings-reload");
     app.wait(cx, |_| true);
     app.inspect(cx, |w, _| {

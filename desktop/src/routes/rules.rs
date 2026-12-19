@@ -38,8 +38,6 @@ pub(crate) struct State {
     policies: Page,
     filter: Filter,
     scripts: scripts::Examples,
-    events: Option<Subscription>,
-    restart: bool,
 }
 
 impl State {
@@ -62,17 +60,6 @@ impl State {
 impl Panel for State {
     fn enter(s: &mut Workspace, w: &mut Window, cx: &mut Cx) {
         let state = &mut s.pages.rules;
-        state.events.get_or_insert_with(|| {
-            cx.subscribe_self(|s, event: &WorkspaceEvent, cx| {
-                let restart = match event {
-                    WorkspaceEvent::SettingsSaved { restart_required } => *restart_required,
-                    WorkspaceEvent::ServiceChanged(status) if status == "Idle" => false,
-                    _ => return,
-                };
-                s.pages.rules.restart = restart;
-                cx.notify();
-            })
-        });
         if s.route == Route::Scripts {
             state.scripts.enter(w, cx);
             return;
@@ -97,7 +84,7 @@ impl Panel for State {
         let bp = s.route == Route::Breakpoints;
         let page = self.page(bp);
         let mut pane = v_flex().size_full().min_h_0().gap_3().p_4();
-        if self.restart {
+        if s.restart_required {
             let hint = s.t(
                 "Restart the proxy to apply saved changes.",
                 "请重启代理以应用已保存的更改。",

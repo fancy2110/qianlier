@@ -40,6 +40,7 @@ pub struct Workspace {
     status: String,
     ins: inspector::Inspector,
     pending: events::Pending,
+    restart_required: bool,
     subscriptions: Vec<Task<()>>,
     find: Entity<InputState>,
     notes: Entity<TextareaState>,
@@ -71,6 +72,7 @@ impl Workspace {
             status: "Idle".into(),
             ins: Default::default(),
             pending: events::Pending::new(window, cx),
+            restart_required: false,
             subscriptions: vec![],
             find: cx.new(|cx| InputState::new(window, cx)),
             notes: cx.new(|cx| TextareaState::new(window, cx)),
@@ -80,6 +82,23 @@ impl Workspace {
             chinese: true,
             query,
         };
+        // A host edit can precede the first visit to Settings or Rules.
+        cx.subscribe_self(|s, event: &WorkspaceEvent, cx| {
+            match event {
+                WorkspaceEvent::SettingsSaved { restart_required } => {
+                    s.restart_required = *restart_required
+                }
+                WorkspaceEvent::ServiceChanged(status) => {
+                    s.ins.ssl_feedback = None;
+                    if status == "Idle" || status.starts_with("Failed") {
+                        s.restart_required = false;
+                    }
+                }
+                _ => return,
+            }
+            cx.notify();
+        })
+        .detach();
         s.refresh(window, cx);
         s.listen(window, cx);
         s.events(window, cx);

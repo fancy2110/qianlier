@@ -59,6 +59,9 @@ pub(super) struct Inspector {
     tree: bool,
     revision: u64,
     selected: String,
+    pub(super) ssl_feedback: Option<(bool, commands::ssl_proxying::HostUpdate)>,
+    #[cfg(test)]
+    ssl_result: Option<commands::ssl_proxying::HostUpdate>,
     record: Option<Arc<TrafficRecord>>,
     tab: usize,
     mode: usize,
@@ -144,6 +147,7 @@ fn project(
 impl Inspector {
     fn begin_detail(&mut self, id: String) -> u64 {
         self.selected = id;
+        self.ssl_feedback = None;
         self.record = None;
         self.request += 1;
         self.lines.clear();
@@ -791,49 +795,75 @@ impl Workspace {
                     .on_click(cx.listener(move |s, _, w, cx| {
                         let b = s.backend.clone();
                         let host = host.clone();
+                        let selected = s.ins.selected.clone();
+                        #[cfg(test)]
+                        let injected = s.ins.ssl_result.take();
                         s.run(
                             w,
                             cx,
                             async move {
+                                #[cfg(test)]
+                                if let Some(result) = injected {
+                                    let mut settings = b.state.settings.lock().await;
+                                    settings.ssl_proxying_hosts.retain(|h| h != &host);
+                                    if !enabled {
+                                        settings.ssl_proxying_hosts.push(host);
+                                    }
+                                    return Ok((result, settings.clone()));
+                                }
                                 let result =
                                     commands::ssl_proxying::update_host(host, !enabled, &b.state)
                                         .await?;
                                 Ok((result, commands::settings::get_settings(&b.state).await?))
                             },
-                            move |s, (result, settings), w, cx| {
+                            move |s, (result, settings), _, cx| {
                                 s.settings = settings;
                                 cx.emit(WorkspaceEvent::SettingsSaved {
                                     restart_required: result.restart_required,
                                 });
-                                let notice = match (result.running, enabled, result.decrypting) {
-                                    (false, _, _) => s.t(
-                                        "Saved for the next proxy start.",
-                                        "已保存，下次启动代理时应用。",
-                                    ),
-                                    (true, false, false) => s.t(
-                                        "Saved. Restart the proxy to inspect this host.",
-                                        "已保存，重启代理后才能解密此主机。",
-                                    ),
-                                    (true, true, true) => s.t(
-                                        "Host removed. Global HTTPS inspection still applies.",
-                                        "已移除主机，全局 HTTPS 解密仍生效。",
-                                    ),
-                                    (true, _, true) => s.t(
-                                        "Saved. New connections will use HTTPS inspection.",
-                                        "已保存，新连接将启用 HTTPS 解密。",
-                                    ),
-                                    (true, _, false) => s.t(
-                                        "Host removed. New connections will pass through.",
-                                        "已移除主机，新连接将直接转发。",
-                                    ),
-                                };
-                                w.push_notification(notice, cx);
+                                if s.ins.selected == selected {
+                                    s.ins.ssl_feedback = Some((enabled, result));
+                                }
                             },
                         );
                     })),
                 );
             }
             pane = pane.child(tools);
+            if let Some((enabled, result)) = &self.ins.ssl_feedback {
+                let message = match (result.running, *enabled, result.decrypting) {
+                    (false, _, _) => self.t(
+                        "Saved for the next proxy start.",
+                        "已保存，下次启动代理时应用。",
+                    ),
+                    (true, false, false) => self.t(
+                        "Saved. Restart the proxy to inspect this host.",
+                        "已保存，重启代理后才能解密此主机。",
+                    ),
+                    (true, true, true) => self.t(
+                        "Host removed. Global HTTPS inspection still applies.",
+                        "已移除主机，全局 HTTPS 解密仍生效。",
+                    ),
+                    (true, _, true) => self.t(
+                        "Saved. New connections will use HTTPS inspection.",
+                        "已保存，新连接将启用 HTTPS 解密。",
+                    ),
+                    (true, _, false) => self.t(
+                        "Host removed. New connections will pass through.",
+                        "已移除主机，新连接将直接转发。",
+                    ),
+                };
+
+                let status = div()
+                    .id("ssl-feedback")
+                    .role(Role::Status)
+                    .aria_label(message)
+                    .text_xs()
+                    .child(message);
+                #[cfg(test)]
+                let status = status.test_support();
+                pane = pane.child(status);
+            }
             if self.ins.tab == 6 || self.ins.tab == 7 {
                 let tags = self.ins.tab == 6;
                 let editor = if tags {
@@ -1454,6 +1484,70 @@ mod interactions {
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer("关闭");
         app.wait(cx, |s| s.route == Route::Devices);
+    }
+
+    #[gpui_kit::test]
+    fn ssl_host_feedback_and_restart_scope(cx: &mut TestAppContext) {
+        use qianlier::commands::ssl_proxying::HostUpdate;
+        let app = Harness::new(cx);
+        let fixture = proxy::mock::create_mock_traffic_records().remove(0);
+        let id = fixture.id.clone();
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(fixture)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        app.click(cx, id);
+        app.wait(cx, |s| s.ins.record.is_some());
+        app.click(cx, "SSL");
+        // Alternate addition and removal. The fourth result still needs a
+        // restart for an unrelated change, but this host is no longer pending.
+        for (i, (running, decrypting, restart_required, expected)) in [
+            (true, false, true, "已保存，重启代理后才能解密此主机。"),
+            (true, false, false, "已移除主机，新连接将直接转发。"),
+            (true, true, false, "已保存，新连接将启用 HTTPS 解密。"),
+            (true, false, true, "已移除主机，新连接将直接转发。"),
+            (false, false, false, "已保存，下次启动代理时应用。"),
+            (true, true, false, "已移除主机，全局 HTTPS 解密仍生效。"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            cx.update(|cx| {
+                app.view.update(cx, |s, _| {
+                    s.ins.ssl_result = Some(HostUpdate {
+                        running,
+                        decrypting,
+                        restart_required,
+                    })
+                })
+            });
+            app.click(cx, "ssl-host");
+            app.wait(cx, |s| {
+                s.restart_required == restart_required
+                    && app
+                        .events
+                        .borrow()
+                        .iter()
+                        .filter(|e| matches!(e, WorkspaceEvent::SettingsSaved { .. }))
+                        .count()
+                        == i + 1
+            });
+            cx.update_window(app.window, |_, w, cx| {
+                w.render_frame(cx);
+                let feedback = w.find("ssl-feedback");
+                assert!(feedback.visible());
+                assert_eq!(feedback.label(), Some(expected));
+                println!(
+                    "ssl-host step={} restart={} feedback={expected}",
+                    i + 1,
+                    restart_required
+                );
+            })
+            .unwrap();
+        }
     }
 
     #[gpui_kit::test]
