@@ -281,6 +281,25 @@ impl Workspace {
             }));
     }
     fn navigate(&mut self, ix: Route, w: &mut Window, cx: &mut Cx) {
+        if matches!(ix, Route::Proxy | Route::Capture) && self.route != ix {
+            let requested = if ix == Route::Proxy {
+                qianlier::settings::NetworkMode::Proxy
+            } else {
+                qianlier::settings::NetworkMode::Capture
+            };
+            if self.transitioning()
+                || (self.status == "Running" && requested != self.settings.network_mode)
+            {
+                w.push_notification(
+                    self.t(
+                        "Stop the active service before switching modes.",
+                        "请先停止正在运行的服务再切换模式。",
+                    ),
+                    cx,
+                );
+                return;
+            }
+        }
         if self.route != ix {
             self.ins.reset();
         }

@@ -15,6 +15,12 @@ pub enum Route {
 pub enum DesktopCommand {
     Navigate(Route),
     Toggle,
+    Start,
+    Stop,
+    ToggleTree,
+    ClearSearch,
+    ReplaySelected,
+    CertificateGuide,
     Clear,
     ImportHar,
     ExportHar,
@@ -31,6 +37,7 @@ pub enum WorkspaceEvent {
     Notice(String),
     Dropped(u64),
     Cleared,
+    HarExported(std::path::PathBuf),
 }
 impl EventEmitter<WorkspaceEvent> for Workspace {}
 
@@ -68,6 +75,36 @@ impl Workspace {
         match action {
             DesktopCommand::Navigate(route) => self.navigate(route, w, cx),
             DesktopCommand::Toggle => self.toggle(w, cx),
+            DesktopCommand::Start => {
+                if self.status != "Running" && !self.transitioning() {
+                    self.toggle(w, cx);
+                }
+            }
+            DesktopCommand::Stop => {
+                if self.status == "Running" {
+                    self.toggle(w, cx);
+                }
+            }
+            DesktopCommand::ToggleTree => self.toggle_tree(w, cx),
+            DesktopCommand::ClearSearch => {
+                self.query.update(cx, |q, cx| q.set_value("", w, cx));
+                self.refresh(w, cx);
+            }
+            DesktopCommand::ReplaySelected => self.replay_selected(w, cx),
+            DesktopCommand::CertificateGuide => {
+                self.navigate(Route::Devices, w, cx);
+                let prompt=w.prompt(PromptLevel::Info,
+                    self.t("HTTPS certificate guide","HTTPS 证书引导"),
+                    Some(self.t("Use Devices to export the public Qianlier root certificate. Verify the certificate before granting trust on a test device. Remove trust after debugging. Never share the private key.",
+                    "在设备页导出 Qianlier 根证书。核对证书后，仅在测试设备上授予信任。调试完成后移除信任，勿分享私钥。")),
+                    &[self.t("Close","关闭")],cx);
+                cx.spawn(async move |_, _| {
+                    if let Err(e) = prompt.await {
+                        eprintln!("Guide closed: {e}")
+                    }
+                })
+                .detach();
+            }
             DesktopCommand::Clear => self.clear_sessions(w, cx),
             DesktopCommand::ImportHar => self.har(true, w, cx),
             DesktopCommand::ExportHar => self.har(false, w, cx),

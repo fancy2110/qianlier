@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Added shared menu commands for start and stop, search, host grouping, replay and certificate guidance. HAR export reports the saved path only after a successful write. Request and response views now copy headers, text or hex.
+
 - Opening Capture in an unsupported macOS host keeps ordinary interfaces available and marks the system extension unavailable. Activation fails before requesting approval if the filter manager is absent.
 
 - Breakpoint controls verify the rendered hit and proxy relay lifetime. Expired and duplicate hits are ignored and overflow aborts the new request.

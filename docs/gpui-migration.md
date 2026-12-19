@@ -71,3 +71,15 @@ available for plain hit consumers. The decision editor binds the rendered hit
 ID, rechecks the front of the queue on click and rejects stale, expired and
 duplicate hits. Overflow aborts the incoming request without advancing the
 visible queue. Rules panels consume `WorkspaceEvent::Breakpoint` by ID.
+
+## Standalone menu integration
+
+`DesktopCommand::Start` and `Stop` request explicit states. `Toggle` is for
+the toolbar. Mode navigation uses `Navigate(Route::Proxy)` or
+`Navigate(Route::Capture)`. Stop the active service before switching modes.
+`ToggleTree`, `Search`, `ClearSearch`, `ReplaySelected`, `CertificateGuide`
+and the HAR commands share the inspector handlers. A successful export emits
+one `WorkspaceEvent::HarExported(PathBuf)` after writing. Cancellation emits
+nothing, errors produce a notice. Reveal the file only on explicit request.
+`CloseInspector` and `QuitInspector` are actions of the standalone binary.
+Embedded windows use their own host's lifecycle.

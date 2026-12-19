@@ -474,20 +474,65 @@ impl Workspace {
                         .map_err(|e| e.to_string())?
                         .map_err(|e| e.to_string())?
                     else {
-                        return Ok(false);
+                        return Ok(None);
                     };
                     let text = commands::traffic::export_traffic_har(&b.state, ids).await?;
-                    tokio::fs::write(file, text)
+                    tokio::fs::write(&file, text)
                         .await
                         .map_err(|e| e.to_string())?;
-                    Ok(true)
+                    Ok(Some(file))
                 },
                 |s, saved, w, cx| {
-                    if saved {
+                    if let Some(file) = saved {
+                        cx.emit(WorkspaceEvent::HarExported(file));
                         w.push_notification(s.t("HAR saved", "已导出 HAR"), cx)
                     }
                 },
             );
+        }
+    }
+    pub(super) fn replay_selected(&self, w: &mut Window, cx: &mut Cx) {
+        if self
+            .ins
+            .record
+            .as_ref()
+            .and_then(|r| r.as_proxy())
+            .is_none()
+        {
+            w.push_notification(
+                self.t("Select a proxy session first.", "请先选择代理会话。"),
+                cx,
+            );
+            return;
+        }
+        let source_id = self.ins.selected.clone();
+        let b = self.backend.clone();
+        self.confirm(
+            self.t("Send this request again?", "重新发送该请求？"),
+            w,
+            cx,
+            async move {
+                commands::proxy::replay_request(
+                    &b.state,
+                    commands::proxy::ReplayRequestInput {
+                        source_id,
+                        method: None,
+                        url: None,
+                        headers: None,
+                        body: None,
+                        include_sensitive_headers: false,
+                    },
+                )
+                .await
+                .map(|_| b.notify_traffic_changed())
+            },
+        );
+    }
+    pub(super) fn toggle_tree(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.route == Route::Proxy {
+            self.ins.tree = !self.ins.tree;
+            self.refresh(w, cx);
+            cx.notify();
         }
     }
     fn row(&self, ix: usize, cx: &mut Cx) -> impl IntoElement + use<> {
@@ -589,10 +634,7 @@ impl Workspace {
                 bar.child(
                     button("tree", self.t("Hosts", "按主机"))
                         .selected(self.ins.tree)
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            s.ins.tree = !s.ins.tree;
-                            s.refresh(w, cx)
-                        })),
+                        .on_click(cx.listener(|s, _, w, cx| s.toggle_tree(w, cx))),
                 )
                 .child(
                     button("import", self.t("Import HAR…", "导入 HAR…"))
@@ -713,28 +755,7 @@ impl Workspace {
                 .child(
                     button("replay", self.t("Replay…", "重放…")).on_click(cx.listener(
                         |s, _, w, cx| {
-                            let source_id = s.ins.selected.clone();
-                            let b = s.backend.clone();
-                            s.confirm(
-                                s.t("Send this request again?", "重新发送该请求？"),
-                                w,
-                                cx,
-                                async move {
-                                    commands::proxy::replay_request(
-                                        &b.state,
-                                        commands::proxy::ReplayRequestInput {
-                                            source_id,
-                                            method: None,
-                                            url: None,
-                                            headers: None,
-                                            body: None,
-                                            include_sensitive_headers: false,
-                                        },
-                                    )
-                                    .await
-                                    .map(|_| ())
-                                },
-                            );
+                            s.dispatch(DesktopCommand::ReplaySelected, w, cx);
                         },
                     )),
                 );
@@ -856,6 +877,54 @@ impl Workspace {
                                 s.ins.page = 0;
                                 s.format(w, cx);
                                 cx.notify()
+                            })),
+                    );
+                }
+                for (kind, en, zh) in [
+                    (0, "Copy headers", "复制头部"),
+                    (1, "Copy body", "复制正文"),
+                    (2, "Copy hex", "复制十六进制"),
+                ] {
+                    modes = modes.child(
+                        button(en, self.t(en, zh))
+                            .disabled(kind != 0 && body.is_none())
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                let Some(record) = s.ins.record.clone() else {
+                                    return;
+                                };
+                                let request = s.ins.tab == 1;
+                                s.run(
+                                    w,
+                                    cx,
+                                    async move {
+                                        let r = record.as_proxy().ok_or("Session expired")?;
+                                        let (headers, body) = if request {
+                                            (&r.request.headers, r.request.body.as_ref())
+                                        } else {
+                                            let res = r.response.as_ref().ok_or("No response")?;
+                                            (&res.headers, res.body.as_ref())
+                                        };
+                                        if kind == 0 {
+                                            return Ok(headers
+                                                .iter()
+                                                .flat_map(|(k, vs)| {
+                                                    vs.iter().map(move |v| format!("{k}: {v}"))
+                                                })
+                                                .collect::<Vec<_>>()
+                                                .join("\r\n"));
+                                        }
+                                        let bytes = body::bytes(body.ok_or("No body")?)?;
+                                        if kind == 2 {
+                                            return Ok(body::hex(&bytes));
+                                        }
+                                        String::from_utf8(bytes)
+                                            .map_err(|_| "Binary data. Use Copy hex.".to_string())
+                                    },
+                                    |s, text, w, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                        w.push_notification(s.t("Copied", "已复制"), cx)
+                                    },
+                                );
                             })),
                     );
                 }
@@ -1238,5 +1307,178 @@ mod interactions {
                 .contains(&WorkspaceEvent::ServiceChanged("Starting".into()))
         );
         assert!(!app.owner.revision.has_changed().unwrap());
+    }
+
+    #[gpui_kit::test]
+    fn host_commands_dispatch_once_and_har_reports_only_success(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("selected.har");
+        let store = &app.owner.state.traffic_store;
+        let fixture = proxy::mock::create_mock_traffic_records().remove(0);
+        let id = fixture.id.clone();
+        store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(fixture)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        app.dispatch(cx, DesktopCommand::Search);
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("traffic-query").focused(), Some(true));
+            w.input("empty-filter", cx);
+        })
+        .unwrap();
+        app.wait(cx, |s| s.ins.rows.is_empty());
+        app.dispatch(cx, DesktopCommand::ClearSearch);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        app.dispatch(cx, DesktopCommand::ToggleTree);
+        app.wait(cx, |s| s.ins.tree && s.ins.rows.len() == 2);
+        let group = cx.update(|cx| app.view.read(cx).ins.rows[0].id.clone());
+        app.click(cx, group.clone());
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        app.click(cx, group);
+        app.wait(cx, |s| s.ins.rows.len() == 2);
+        app.click(cx, id);
+        app.wait(cx, |s| s.ins.record.is_some());
+        app.dispatch(cx, DesktopCommand::ReplaySelected);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("取消");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(store.blocking_lock().len(), 1);
+        app.dispatch(cx, DesktopCommand::ExportHar);
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+        assert!(!cx.did_prompt_for_new_path());
+        app.wait(cx, |_| true);
+        assert!(!file.exists());
+        let exports = || {
+            app.events
+                .borrow()
+                .iter()
+                .filter(|e| matches!(e, WorkspaceEvent::HarExported(_)))
+                .count()
+        };
+        assert_eq!(exports(), 0);
+        app.dispatch(cx, DesktopCommand::ExportHar);
+        cx.simulate_new_path_selection(|_| Some(dir.path().to_owned()));
+        app.wait(cx, |_| {
+            app.events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, WorkspaceEvent::Notice(_)))
+        });
+        assert_eq!(exports(), 0);
+        app.click(cx, "export-selected");
+        cx.simulate_new_path_selection(|_| Some(file.clone()));
+        app.wait(cx, |_| exports() == 1);
+        assert!(
+            app.events
+                .borrow()
+                .contains(&WorkspaceEvent::HarExported(file.clone()))
+        );
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(data["log"]["entries"].as_array().unwrap().len(), 1);
+        app.click(cx, "clear");
+        cx.simulate_prompt_answer("删除");
+        app.wait(cx, |_| {
+            app.events.borrow().contains(&WorkspaceEvent::Cleared)
+        });
+        let broken = dir.path().join("broken.har");
+        std::fs::write(&broken, "broken").unwrap();
+        app.dispatch(cx, DesktopCommand::ImportHar);
+        cx.simulate_path_prompt_response(|_| Some(vec![broken]));
+        app.wait(cx, |_| {
+            app.events
+                .borrow()
+                .iter()
+                .filter(|e| matches!(e, WorkspaceEvent::Notice(_)))
+                .count()
+                == 2
+        });
+        assert!(store.blocking_lock().is_empty());
+        app.dispatch(cx, DesktopCommand::ImportHar);
+        cx.simulate_path_prompt_response(|_| Some(vec![file]));
+        app.wait(cx, |s| s.ins.rows.iter().any(|r| r.record_type == "Proxy"));
+        assert_eq!(store.blocking_lock().len(), 1);
+        assert_eq!(exports(), 1);
+        app.dispatch(cx, DesktopCommand::CertificateGuide);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("关闭");
+        app.wait(cx, |s| s.route == Route::Devices);
+    }
+
+    #[gpui_kit::test]
+    fn save_notes_and_tags_without_clobbering_each_other(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let fixture = proxy::mock::create_mock_traffic_records().remove(0);
+        let id = fixture.id.clone();
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(fixture)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        app.click(cx, id);
+        app.wait(cx, |s| s.ins.record.is_some());
+        app.click(cx, "Tags");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .tags
+                .clone()
+                .update(cx, |n, cx| n.set_value("", w, cx));
+        })
+        .unwrap();
+        app.click(cx, "edit-tags");
+        cx.update_window(app.window, |_, w, cx| w.input("alpha, beta", cx))
+            .unwrap();
+        app.click(cx, "save");
+        app.wait(cx, |s| {
+            s.ins
+                .record
+                .as_ref()
+                .and_then(|r| r.as_proxy())
+                .is_some_and(|p| p.metadata.tags == ["alpha", "beta"])
+        });
+        app.click(cx, "Notes");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .notes
+                .clone()
+                .update(cx, |n, cx| n.set_value("备注", w, cx));
+        })
+        .unwrap();
+        app.click(cx, "save");
+        app.wait(cx, |s| {
+            s.ins
+                .record
+                .as_ref()
+                .and_then(|r| r.as_proxy())
+                .is_some_and(|p| {
+                    p.metadata.notes.as_deref() == Some("备注")
+                        && p.metadata.tags == ["alpha", "beta"]
+                })
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .notes
+                .clone()
+                .update(cx, |n, cx| n.set_value("", w, cx));
+        })
+        .unwrap();
+        app.click(cx, "save");
+        app.wait(cx, |s| {
+            s.ins
+                .record
+                .as_ref()
+                .and_then(|r| r.as_proxy())
+                .is_some_and(|p| p.metadata.notes.is_none() && p.metadata.tags == ["alpha", "beta"])
+        });
     }
 }
