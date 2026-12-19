@@ -1,3 +1,6 @@
+mod graphql;
+
+pub(crate) use graphql::operation as graphql_operation;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use proxy::{BodyContent, BodyRecord};
 use serde_json::Value;

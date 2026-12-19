@@ -1,5 +1,4 @@
 use super::*;
-use std::sync::LazyLock;
 
 fn json(body: &proxy::BodyRecord) -> Result<Value, String> {
     if body.truncated || body.size > body::LIMIT {
@@ -50,11 +49,6 @@ fn request(req: &proxy::RequestRecord) -> Result<Value, String> {
 }
 
 fn operation(value: &Value) -> Option<String> {
-    static OP: LazyLock<Result<regex::Regex, regex::Error>> = LazyLock::new(|| {
-        regex::Regex::new(
-            r"(?m)^\s*(query|mutation|subscription)\b(?:\s+([_A-Za-z][_A-Za-z0-9]*))?",
-        )
-    });
     let query = value
         .get("query")
         .and_then(Value::as_str)
@@ -63,34 +57,17 @@ fn operation(value: &Value) -> Option<String> {
         .get("operationName")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
-    if name.is_none() && query.trim().is_empty() {
-        return None;
-    }
-    let op = (*OP)
-        .as_ref()
-        .ok()?
-        .captures_iter(query)
-        .find(|op| name.is_none() || op.get(2).map(|m| m.as_str()) == name);
-    let kind = op
-        .as_ref()
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str())
-        .unwrap_or(if query.trim_start().starts_with('{') {
-            "query"
-        } else {
-            ""
-        });
-    let selected = name
-        .or_else(|| op.as_ref()?.get(2).map(|m| m.as_str()))
-        .unwrap_or_default();
+    let title = match body::graphql_operation(query, name) {
+        Some((kind, "")) => kind.to_ascii_uppercase(),
+        Some((kind, selected)) => format!("{} {selected}", kind.to_ascii_uppercase()),
+        // A persisted query can supply only a name. Do not guess its type.
+        None => name?.to_owned(),
+    };
     let variables = value
         .get("variables")
         .map(|v| body::pretty_json(v).unwrap_or_else(|_| v.to_string()))
         .unwrap_or_else(|| "—".into());
-    Some(format!(
-        "{} {selected}\n{query}\n\nvariables\n{variables}",
-        kind.to_uppercase()
-    ))
+    Some(format!("{title}\n{query}\n\nvariables\n{variables}"))
 }
 
 pub(in crate::inspector) fn render(record: &proxy::TrafficRecord, locale: Locale) -> String {
