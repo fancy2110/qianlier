@@ -158,6 +158,18 @@ impl Service {
         &self.status
     }
 
+    /// The bound plaintext HTTP/CONNECT listener, independent of pending edits.
+    pub fn running_http_port(&self) -> Option<u16> {
+        if !self.is_active
+            || self.current_mode != NetworkMode::Proxy
+            || self.status != ServiceStatus::Running
+            || self.relay_handle.as_ref()?.is_finished()
+        {
+            return None;
+        }
+        self.agent.as_ref()?.running_http_port()
+    }
+
     pub fn dropped_traffic(&self) -> DroppedTrafficTelemetry {
         self.dropped_traffic.clone()
     }
@@ -566,6 +578,40 @@ mod tests {
         changed.max_clients += 1;
         assert!(service.proxy_restart_required(&changed));
         assert!(!service.proxy_restart_required(&active));
+    }
+
+    #[tokio::test]
+    async fn running_http_port_tracks_listener_not_draft() {
+        let (tx, _keep) = broadcast::channel(4);
+        let (status, _) = broadcast::channel(4);
+        let mut service = Service::new(NetworkMode::Proxy, tx, status);
+        assert_eq!(service.running_http_port(), None);
+        let port = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (first, second, other) = (port(), port(), port());
+        let (initial, next, https) = (
+            first.local_addr().unwrap().port(),
+            second.local_addr().unwrap().port(),
+            other.local_addr().unwrap().port(),
+        );
+        let mut draft = crate::settings::DaoSettings {
+            http_port: Some(initial),
+            https_port: Some(https),
+            ssl_proxying_enabled: false,
+            storage_enabled: false,
+            ..Default::default()
+        };
+        drop((first, other));
+        service.connect(&draft).await.unwrap();
+        assert_eq!(service.running_http_port(), Some(initial));
+        draft.http_port = Some(next);
+        assert_eq!(service.running_http_port(), Some(initial));
+        service.disconnect().await;
+        assert_eq!(service.running_http_port(), None);
+        drop(second);
+        service.connect(&draft).await.unwrap();
+        assert_eq!(service.running_http_port(), Some(next));
+        service.disconnect().await;
+        assert_eq!(service.running_http_port(), None);
     }
 
     #[test]

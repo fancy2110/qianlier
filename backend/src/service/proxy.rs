@@ -274,6 +274,15 @@ impl ProxyService {
 }
 
 impl NetAgent for ProxyService {
+    fn running_http_port(&self) -> Option<u16> {
+        if !self.running || self.relay_thread.as_ref()?.is_finished() {
+            return None;
+        }
+        // The runtime is installed only after run() has bound its listeners.
+        self.proxy_runtime.lock().ok()?.as_ref()?;
+        self.config.http_port
+    }
+
     fn set_host_decryption(&mut self, host: &str, enabled: bool) -> Result<bool> {
         ProxyService::set_host_decryption(self, host, enabled)
     }

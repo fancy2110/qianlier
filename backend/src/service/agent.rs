@@ -11,6 +11,10 @@ pub(crate) trait NetAgent: Send + Sync {
 
     fn name(&self) -> &'static str;
 
+    fn running_http_port(&self) -> Option<u16> {
+        None
+    }
+
     fn traffic_storage(&self) -> Option<std::sync::Arc<proxy::TrafficStorage>> {
         None
     }
