@@ -1,6 +1,9 @@
 mod graphql;
+mod json;
 
 pub(crate) use graphql::operation as graphql_operation;
+pub(crate) use json::parse_json;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use proxy::{BodyContent, BodyRecord};
 use serde_json::Value;
@@ -95,57 +98,6 @@ pub fn ws_page(record: &proxy::TrafficRecord, number: usize) -> Page {
         }
     }
     page
-}
-
-/// Bound construction before allocating a Value tree. Only value starts
-/// count (object keys do not). Serde still validates the complete syntax.
-pub(crate) fn parse_json(bytes: &[u8]) -> Result<Value, String> {
-    if bytes.len() > LIMIT {
-        return Err("JSON > 2 MiB".into());
-    }
-    let mut stack = Vec::new();
-    let (mut string, mut escaped, mut value) = (false, false, true);
-    let mut nodes = 0;
-    for &byte in bytes {
-        if string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                string = false;
-            }
-            continue;
-        }
-        if byte.is_ascii_whitespace() {
-            continue;
-        }
-        if value && !matches!(byte, b']' | b'}') {
-            nodes += 1;
-            if nodes > MAX_NODES {
-                return Err("JSON > 200000 nodes".into());
-            }
-            value = false;
-        }
-        match byte {
-            b'"' => string = true,
-            b'[' | b'{' => {
-                stack.push(byte);
-                if stack.len() > 128 {
-                    return Err("JSON depth > 128".into());
-                }
-                value = byte == b'[';
-            }
-            b']' | b'}' => {
-                stack.pop();
-                value = false;
-            }
-            b':' => value = true,
-            b',' => value = stack.last() == Some(&b'['),
-            _ => {}
-        }
-    }
-    serde_json::from_slice(bytes).map_err(|e| e.to_string())
 }
 
 fn visit(
