@@ -105,9 +105,11 @@ impl Backend {
         self.notify.send_modify(|n| *n = n.wrapping_add(1));
     }
     pub async fn shutdown(&self) -> Result<(), String> {
+        tracing::info!("backend.shutdown.start");
         let restored = commands::system_proxy::disable_system_proxy(&self.state).await;
         self.state.service.lock().await.disconnect().await;
         self.gateway.stop().await;
+        tracing::info!(restored = restored.is_ok(), "backend.shutdown.complete");
         restored
     }
 }

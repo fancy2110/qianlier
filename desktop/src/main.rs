@@ -17,10 +17,7 @@ fn main() -> std::io::Result<()> {
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         // Standalone bindings belong to this host. Embedders own window lifecycle.
-        cx.bind_keys([
-            KeyBinding::new("secondary-w", CloseInspector, None),
-            KeyBinding::new("secondary-q", QuitInspector, None),
-        ]);
+        cx.bind_keys(inspector_bindings());
         cx.on_action(|_: &QuitInspector, cx| cx.quit());
         cx.on_action(|_: &CloseInspector, cx| {
             cx.defer(|cx| {
@@ -73,4 +70,35 @@ fn main() -> std::io::Result<()> {
         }
     });
     Ok(())
+}
+
+fn inspector_bindings() -> [KeyBinding; 2] {
+    let (close, quit) = if cfg!(target_os = "macos") {
+        ("cmd-w", "cmd-q")
+    } else {
+        ("ctrl-w", "ctrl-q")
+    };
+    [
+        KeyBinding::new(close, CloseInspector, None),
+        KeyBinding::new(quit, QuitInspector, None),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CloseInspector, QuitInspector, inspector_bindings};
+    #[test]
+    fn standalone_shortcuts_bind_close_and_quit_once() {
+        let [close, quit] = inspector_bindings();
+        assert_eq!(close.keystrokes().len(), 1);
+        assert_eq!(quit.keystrokes().len(), 1);
+        assert!(close.action().as_any().is::<CloseInspector>());
+        assert!(quit.action().as_any().is::<QuitInspector>());
+        for (binding, key) in [(close, "w"), (quit, "q")] {
+            let stroke = binding.keystrokes()[0].inner();
+            assert_eq!(stroke.key, key);
+            assert_eq!(stroke.modifiers.platform, cfg!(target_os = "macos"));
+            assert_eq!(stroke.modifiers.control, !cfg!(target_os = "macos"));
+        }
+    }
 }
