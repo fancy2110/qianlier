@@ -16,10 +16,10 @@ proxy handler
   -> per-record TrafficStorage::save    SQLite; no-op when storage disabled
   -> unbounded mpsc
   -> broadcast(1024) in the app
-  -> setup relay task
+  -> Backend relay task
        -> TrafficStore (Rust, owned)    hot + cold tiers, single source of truth
-       -> Tauri event "traffic-record"
-            -> trafficStore (frontend)  summaries only
+       -> revision watch
+            -> GPUI inspector           summary rows and selected detail
 ```
 
 - `TrafficStore` is the authoritative store with two resident tiers:
@@ -28,12 +28,12 @@ proxy handler
   - **Cold tier** — body-less `TrafficListRecord` summaries for records that
     left the hot window. Full payloads (including bodies) are spilled to a
     local SQLite cache and paged back on detail open.
-- The frontend list keeps **summary rows only**; bodies and headers are fetched
-  on demand with `get_traffic_detail` and are never part of the steady-state
-  list.
-- `get_traffic_records` returns hot projections followed by cold summaries;
-  `get_traffic_detail` returns one full record, reading the spill cache when
-  the id is cold.
+- `desktop/src/inspector.rs` projects compatibility DTOs into `Row` values
+  without retaining raw packet vectors, headers, bodies or WebSocket payloads.
+  The compatibility DTO itself can carry raw data, so measure transient copies.
+  Filters select at most 5000 matching records before tree grouping.
+  `uniform_list` virtualizes row elements. Detail is loaded by stored ID
+  through `TrafficStore::get_by_id`, with one spill read for a cold ID.
 
 ## 2. Steady-state budget
 
@@ -43,7 +43,7 @@ proxy handler
 | `TrafficStore` **cold** summaries (Rust) | ~30 MB | `MAX_COLD_RECORDS = 50_000` body-less rows |
 | Spilled full bodies on disk | bounded | `body_spill.db`, 7-day retention + 50k row cap |
 | Single request/response captured body | 2 MB default | `max_body_capture_size` |
-| Frontend summary list | ~128 MB | same count cap as Rust, summary rows |
+| Native summary list | ~128 MB | 5000 matching rows plus group headers |
 | On-demand detail payloads | transient | one/few records, dropped on close |
 | Cert cache | 256 host certs | LRU |
 | HTTP response cache (if re-enabled) | bounded | LRU with byte cap, never a raw `HashMap` |
@@ -60,10 +60,10 @@ a handful of responses are multi-megabyte.
 `TrafficStore` eviction on insert:
 
 1. Insert newest at front of the hot tier.
-2. Track a rolling approximate byte size of hot proxy records (computed **before**
+2. Track a rolling approximate byte size of hot records, including packet allocations (computed **before**
    moving the record into its `Arc`).
 3. While the hot tier exceeds the byte budget **or** the count cap, pop from
-   the tail (oldest).
+   the tail (oldest). The single newest record survives even if oversized.
 4. Each evicted proxy record:
    - With body spill enabled — the full record is upserted into
      `body_spill.db`, a body-less summary is pushed to the cold tier, and the
@@ -118,15 +118,48 @@ show "showing first N of M".
 - Detail open of a cold record does exactly one primary-key read from the spill
   cache; lists, filtering, and tree building never touch disk.
 - When `full_persistence` is on, persisting must be incremental/debounced.
-  Re-serialising and rewriting the entire session on every insert is forbidden
-  (see the persistence policy).
+  The current full-snapshot writer still rewrites hot Proxy records on inserts.
+  Track this gap separately when profiling persistence-enabled runs.
 
 ## 6. What must not regress
 
 - List rendering, filtering, and tree building operate on summaries (hot
   projected + cold) and stay O(n) over the visible window with no body decoding
   and no disk IO.
-- Opening one detail is one bounded `get_traffic_detail` call (one PK read when
+- Opening one detail is one bounded `get_by_id` call (one PK read when
   cold).
 - Hot byte/count bounds and cold spill round-trip/prune are covered by unit
   tests that insert oversize records and assert the bounds and body paging.
+
+## Native load and retention evidence (F1)
+
+Generate a reproducible input in a **new** scratch directory with
+`./scripts/verify_fixtures.sh` followed by
+`python3 -B scripts/verify_performance.py session "$DIR/session_store.json"`.
+The generator cycles the exported Rust HTTP text fixtures and adds searchable
+row IDs. The file is for isolated test accounts only. It never changes app
+settings or overwrites an existing session. Use a separate copy per build
+with full persistence enabled before launch. Confirm 5000 loaded hot rows
+and detail IDs `f1-5000` to `f1-0001` before measuring.
+
+Record empty release RSS first. For three rounds scroll end-to-end, select
+and check both ends, search and switch tree/list. Record the visible range,
+rendered element count, first and last IDs, missed frames and intervention
+times on video. Add controlled records past eviction, clear and repeat.
+Check bounded viewport prefetch and correct selection as data changes.
+Record the window size, scale, language, CPU, peak and steady RSS, spill
+and persistence settings and duration. With PID set to the measured process,
+sample from another terminal and use Instruments to inspect retained objects
+and main-thread stalls.
+
+```bash
+while kill -0 "$PID" 2>/dev/null
+do
+  date -u '+%FT%TZ'
+  ps -p "$PID" -o pid=,rss=,%cpu=,etime=
+  sleep 1
+done > rss-kib.log
+```
+
+Compare the roughly 512 MB steady target and the under-1 GB multi-day limit
+separately. A short sample cannot establish long-run stability.

@@ -1,90 +1,30 @@
 # Qianlier — Traffic Inspector
 
-HTTP/HTTPS 网络流量代理调试工具，支持 MITM 代理抓包、实时数据包捕获（Capture）、VPN 状态监控。
+本分支是 macOS 优先的 GPUI 原生桌面迁移版。入口为 `desktop/src/main.rs`，Cargo 包为 `qianlier-desktop`，共享后端包 `qianlier` 位于 `backend/`。代理和隧道协议仍由 `crates/` 提供。主模式为 Proxy 和 Capture。VPN 仅用于诊断。各面板、原生系统集成及签名版抓包能力须按同一候选版本验收。
 
-## 技术栈
+## 启动
 
-| 层 | 技术 |
-|---|------|
-| 桌面壳 | Tauri 3 (Rust) |
-| 前端 UI | Svelte 5 + Tailwind CSS 4 |
-| 状态管理 | Zustand v5 (vanilla) |
-| 代理引擎 | crates/proxy (MITM TLS) |
-| 包管理 | pnpm (前端) + Cargo (Rust) |
-
-## 快速开始
-
-### 前置条件
-
-- Rust toolchain (stable)
-- Node.js 20+ + pnpm
-- macOS 14+（构建与验证平台；应用部署目标为 macOS 10.15+）
-
-### 开发模式
+使用 Rust/Cargo 1.99.1 和带 macOS SDK 的 Xcode。验证构建以 macOS 15.0 为目标，尚未确认最低可运行系统及 Intel 支持。Kit 0.10.0、pre 和 pre-wgpu 0.3.12 由仓库锁定。原生启动无需 Node、Vite 或 WebView。
 
 ```bash
-# 1. 安装前端依赖
-pnpm install
-
-# 2. 启动 Tauri 开发环境 (自动启动 Vite + Rust)
-pnpm tauri dev
+export MACOSX_DEPLOYMENT_TARGET=15.0
+cargo run --locked --release -p qianlier-desktop
 ```
 
-### 仅前端预览
+首次验证使用专用测试账户。应用会读取用户设置、迁移旧数据并尝试恢复先前托管的系统代理。勿与旧宿主共用运行中的配置目录。完整会话持久化默认关闭，驱逐的 Proxy 详情默认可写入磁盘缓存，见[持久化政策](docs/persistence-policy.md)。
+
+## 验证
+
+完整验证保留 `src/` 的 Svelte 前端检查，另需 Python 3.9+、Node 22.13+、pnpm 11.21.0、rustfmt、clippy 和平台编译依赖。先缓存锁定的依赖。只在确认候选测试及回放均限制在回环地址的隔离环境运行网络测试。
 
 ```bash
-pnpm dev
-# 浏览器打开 http://localhost:1420
-```
-
-### 构建检查
-
-```bash
-# 离线验证阶梯（fmt/clippy/测试/布局/离线流量回放）
+pnpm install --frozen-lockfile
+./scripts/verify_all.sh --tier 1
 ./scripts/verify_all.sh
-
-# 前端构建
-pnpm build
 ```
 
-## 项目结构
+[验证分层与证据](docs/verification-workflow.md) · [架构](docs/architecture.md) · [迁移边界](docs/gpui-migration.md) · [构建与发行](docs/release.md) · [规范索引](docs/README.md)
 
-```
-src/                         # Svelte 5 前端
-├── lib/components/          # UI 组件 (proxy/capture/vpn 三大面板)
-├── lib/stores/              # Zustand stores (traffic/service/settings/vpn)
-└── lib/types/               # TypeScript 类型定义
+## 兼容与回退
 
-src-tauri/src/               # Tauri 3 Rust 后端
-├── commands/                # IPC 命令 (proxy/traffic/settings/capture/vpn)
-├── service/                 # 核心服务编排 (NetAgent trait)
-├── model/                   # 流量数据模型 + 持久化
-└── settings.rs              # 应用配置 (~/Library/Application Support/qianlier)
-
-crates/proxy/                # 独立 MITM 代理引擎
-docs/                        # 架构、IPC、持久化与验证文档
-.agents/skills/              # 项目级 Codex Skills
-```
-
-## 功能模式
-
-| 模式 | 状态 | 说明 |
-|------|------|------|
-| **Proxy** | 可用 | HTTP/HTTPS MITM 代理，支持 TLS 解密、请求/响应查看、cURL 导出、请求重放 |
-| **Capture** | 可用 | 实时数据包捕获（libpcap），设备选择、数据包表格、协议解析、Hex dump |
-| **VPN** | 基础 | VPN 接口检测 (WireGuard/IPSec)、连接追踪、DNS 泄露检测 |
-
-## AI 开发辅助
-
-项目级 AI 入口遵循 Codex 当前约定：
-
-- `AGENTS.md`：仓库通用规则；`src/`、`src-tauri/` 和 `crates/proxy/` 使用就近规则补充。
-- `.agents/skills/`：按开发流程 (`qianlier-dev-flow`)、Tauri/Rust (`qianlier-tauri-rust`)、Svelte/UI (`qianlier-svelte-ui`) 和代理调试 (`qianlier-proxy-debug`) 分组的可触发 Skills。
-- `docs/README.md`：文档状态、归属和更新触发条件。
-
-架构与协议入口:
-- [docs/architecture.md](docs/architecture.md)
-- [docs/ipc-protocol.md](docs/ipc-protocol.md)
-- [docs/persistence-policy.md](docs/persistence-policy.md)
-
-编码规则见 [AGENTS.md](AGENTS.md)、[src/AGENTS.md](src/AGENTS.md)、[src-tauri/AGENTS.md](src-tauri/AGENTS.md) 和 [crates/proxy/AGENTS.md](crates/proxy/AGENTS.md)。
+浏览器预览及前端测试不能证明原生窗口可用。残留 `src-tauri/` 和移动插件不属于当前工作区，勿在本树运行旧打包或安装脚本。回退时先退出原生应用、核实代理已恢复、备份并验证数据副本，再使用单独构建的旧版 `6c10f6a` 或另行验收的混合默认壳。签名 NE、移动端及跨平台安装包仍需单独验证。

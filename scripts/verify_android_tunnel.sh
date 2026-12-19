@@ -16,7 +16,7 @@ echo "Android reverse transport is ready: $DEVICE tcp:$PORT -> desktop tcp:$PORT
 echo "Start capture in the Android app, then open any app that creates network traffic."
 echo "Waiting for one Android stream..."
 
-exec cargo run -p tunnel-gateway --bin tunnel-validator -- \
+exec cargo run --locked -p tunnel-gateway --bin tunnel-validator -- \
   --bind "127.0.0.1:$PORT" \
   --device android-dev \
   --once

@@ -27,7 +27,7 @@ TMP="$(mktemp "${TMPDIR:-/tmp}/qianlier-fixtures.XXXXXX")"
 trap 'rm -f "$TMP"' EXIT
 
 printf "%bGenerating fixture export...%b\n" "${YELLOW}" "${NC}"
-cargo run -q -p trafficgen -- export-fixtures >"$TMP"
+cargo run --locked -q -p trafficgen -- export-fixtures >"$TMP"
 
 if [ "$MODE" = "--write" ]; then
     mv "$TMP" "$TARGET"

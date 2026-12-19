@@ -1,91 +1,74 @@
 #!/usr/bin/env bash
-# =============================================================================
-# verify_all.sh — layered verification entrypoint
-# =============================================================================
-# Runs the checks that need no running app, no device, and no internet, in
-# increasing cost order. This is the loop an agent or CI can drive end to end.
-#
-# Usage:
-#   ./scripts/verify_all.sh            # all offline tiers
-#   ./scripts/verify_all.sh --tier 2   # stop after tier 2
-#
-# Tiers:
-#   1  format + static analysis (cargo fmt, clippy, svelte-check)
-#   2  unit/integration tests (cargo test, UI layout contract)
-#   3  fixture drift gate + offline traffic replay (trafficgen)
-#
-# Not covered here (needs a running app or real device):
-#   ./scripts/verify_proxy.sh 8080 8443     external upstream response matrix
-#   ./scripts/verify_tunnel.sh              tunnel gateway handshake
-#   ./scripts/verify_android_tunnel.sh      Android VpnService validation
-# =============================================================================
-set -uo pipefail
-
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+# Run all offline tiers, or stop at a specified tier. See docs/verification-workflow.md.
+set -euo pipefail
+cd "$(dirname "$0")/.."
 
 MAX_TIER=3
-if [ "${1:-}" = "--tier" ]; then
-    MAX_TIER="${2:-3}"
+if (( $# )); then
+    if [[ $# != 2 || $1 != --tier || ! ${2:-} =~ ^[123]$ ]]; then
+        echo "Usage: $0 [--tier 1|2|3]" >&2
+        exit 2
+    fi
+    MAX_TIER="$2"
+fi
+if [[ $(uname -s) == Darwin ]]; then
+    export MACOSX_DEPLOYMENT_TARGET=15.0
 fi
 
-GREEN='\033[32m'; RED='\033[31m'; YELLOW='\033[33m'; NC='\033[0m'
-FAILED=()
+# Keep Rust tests away from the developer's settings, sessions and CA files.
+test_home="$(mktemp -d)"
+trap 'rm -rf "$test_home"' EXIT
+isolated() (
+    export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+    export HOME="$test_home" XDG_CONFIG_HOME="$test_home/.config"
+    "$@"
+)
 
+steps=0
+failed=()
 run_step() {
     local label="$1"
     shift
-    printf "\n%b▶ %s%b\n" "${YELLOW}" "${label}" "${NC}"
+    steps=$((steps + 1))
+    printf '\n▶ %s\n' "$label"
     if "$@"; then
-        printf "%b[PASS]%b %s\n" "${GREEN}" "${NC}" "${label}"
+        echo "[PASS] $label"
     else
-        printf "%b[FAIL]%b %s\n" "${RED}" "${NC}" "${label}"
-        FAILED+=("${label}")
+        echo "[FAIL] $label"
+        failed+=("$label")
     fi
 }
 
-svelte_check() {
-    CI=true ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json
-}
+echo "=== Tier 1: format, packages and static analysis ==="
+run_step "verification regression tests" python3 -B scripts/verify_gates_test.py
+run_step "native dependency graph" python3 scripts/verify_native.py graph
+run_step "cargo fmt" cargo fmt --all -- --check
+run_step "cargo check" cargo check --locked --workspace --all-targets
+run_step "cargo clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
+run_step "frontend types" pnpm check
 
-vitest_run() {
-    ./node_modules/.bin/vitest run
-}
-
-# ── Tier 1: static ──
-if [ "$MAX_TIER" -ge 1 ]; then
-    printf "%b=== Tier 1: format and static analysis ===%b\n" "${YELLOW}" "${NC}"
-    run_step "cargo fmt" cargo fmt --all -- --check
-    run_step "cargo clippy" cargo clippy --workspace --all-targets -- -D warnings
-    run_step "svelte-check" svelte_check
+if (( MAX_TIER >= 2 )); then
+    echo "=== Tier 2: workspace and retained frontend ==="
+    run_step "cargo test" isolated cargo test --locked --workspace --no-fail-fast
+    run_step "GPUI Kit" isolated python3 scripts/verify_native.py kit
+    run_step "compatibility" isolated python3 scripts/verify_native.py compat
+    run_step "legacy TS snapshot" python3 scripts/verify_native.py snapshot
+    run_step "frontend tests" pnpm test
+    run_step "frontend build" pnpm build
+    run_step "layout contract" pnpm check:layout
 fi
 
-# ── Tier 2: tests ──
-if [ "$MAX_TIER" -ge 2 ]; then
-    printf "\n%b=== Tier 2: automated tests ===%b\n" "${YELLOW}" "${NC}"
-    run_step "cargo test" cargo test --workspace
-    run_step "TS IPC bindings drift" ./scripts/verify_ts_bindings.sh
-    run_step "vitest (store logic)" vitest_run
-    run_step "UI layout contract" node scripts/verify-ui-layout.mjs
+if (( MAX_TIER >= 3 )); then
+    echo "=== Tier 3: fixtures, loopback traffic and native release ==="
+    run_step "fixture drift" ./scripts/verify_fixtures.sh
+    run_step "traffic replay" isolated python3 scripts/verify_native.py replay
+    run_step "validator handshake" isolated ./scripts/verify_tunnel.sh 127.0.0.1:19843
+    run_step "desktop release" cargo build --locked --release -p qianlier-desktop
 fi
 
-# ── Tier 3: offline traffic ──
-if [ "$MAX_TIER" -ge 3 ]; then
-    printf "\n%b=== Tier 3: offline traffic verification ===%b\n" "${YELLOW}" "${NC}"
-    run_step "fixture drift gate" ./scripts/verify_fixtures.sh
-    run_step "offline traffic replay" cargo run -q -p trafficgen -- verify
+if (( steps == 0 || ${#failed[@]} )); then
+    echo "${#failed[@]} of $steps steps failed"
+    printf '  %s\n' "${failed[@]}"
+    exit 1
 fi
-
-printf "\n%b┌─────────────────────────────────────────────┐%b\n" "${YELLOW}" "${NC}"
-if [ "${#FAILED[@]}" -eq 0 ]; then
-    printf "%b│%b  %ball offline verification passed%b\n" "${YELLOW}" "${NC}" "${GREEN}" "${NC}"
-    printf "%b└─────────────────────────────────────────────┘%b\n" "${YELLOW}" "${NC}"
-    exit 0
-fi
-
-printf "%b│%b  %b%s step(s) failed:%b\n" "${YELLOW}" "${NC}" "${RED}" "${#FAILED[@]}" "${NC}"
-for step in "${FAILED[@]}"; do
-    printf "%b│%b    - %s\n" "${YELLOW}" "${NC}" "${step}"
-done
-printf "%b└─────────────────────────────────────────────┘%b\n" "${YELLOW}" "${NC}"
-exit 1
+echo "Offline tiers 1–$MAX_TIER passed ($steps steps)"

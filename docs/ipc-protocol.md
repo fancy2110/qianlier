@@ -1,6 +1,32 @@
-# Qianlier IPC Protocol
+# Native host and legacy IPC contracts
 
-This document defines the frontend/backend boundary for the active Tauri application.
+## Native desktop
+
+The standalone host uses Rust calls. `desktop/src/host.rs` defines
+`DesktopCommand`, `WorkspaceEvent` and the route and locale types. Dispatch
+through the mounted Workspace. Subscribe to its events for navigation,
+settings saves, service transitions, breakpoint IDs, notices, drop counts,
+clear and successful HAR export. Do not forward sensitive payloads through
+notifications. `backend/src/commands/` accepts borrowed state. Check each
+operation's result and bind asynchronous detail to both ID and generation.
+
+`Backend::revision` is a coalescing invalidation signal. It cannot represent
+all service transitions or deliver a count of every packet. Capture list IDs
+come from the store and identify a hot record for its lifetime. Timestamp
+alone is ambiguous. The inspector retains summary fields, then reads detail
+from `TrafficStore::get_by_id`. Evicted Capture rows cannot be paged back.
+
+No live WebView exports exist in the standalone backend. The retained
+`src/lib/types/generated/` files are frozen at `6c10f6a`. The snapshot check
+and frontend builds cover the retained client only. Reintroducing a live
+bridge requires its own command registration, permission review, Rust/TS
+bindings and generation tests.
+
+---
+
+**Legacy reference only.** The following command tables, events, registration
+paths, Android plugin and TypeScript instructions describe the separate
+`6c10f6a` Tauri host. They do not advertise native IPC endpoints.
 
 ## Android Tunnel Plugin
 
@@ -36,8 +62,8 @@ not hand-written:
   (ts-rs maps `u64` to `bigint`, which does not match Tauri's JSON IPC).
 - Generated files are committed under `src/lib/types/generated/`; frontends
   import from there (see `src/lib/services/deviceGateway.ts`).
-- `./scripts/verify_ts_bindings.sh` regenerates and fails on drift; CI runs
-  the same gate. The tunnel command DTOs are the reference pilot covering
+- For live hosts, `./scripts/verify_ts_bindings.sh` requires actual export
+  tests and fresh output in an isolated directory. Missing output or drift fails. The tunnel command DTOs are the reference pilot covering
   `TunnelDeviceDto`, `TunnelGatewayStatusDto`, `PairingSessionDto`,
   `StartTunnelGatewayInput`, and `ConfirmPairingInput`.
 

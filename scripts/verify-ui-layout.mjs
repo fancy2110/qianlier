@@ -236,9 +236,10 @@ includesAll("devices route", read("src/lib/components/workbench/DevicesRoute.sve
 ]);
 check("devices route does not hard-code a fake LAN address",
     !read("src/lib/components/workbench/DevicesRoute.svelte").includes("192.168."));
-check("backend exposes get_local_lan_ip and registers it",
-    read("src-tauri/src/commands/tunnel.rs").includes("pub async fn get_local_lan_ip")
-    && read("src-tauri/src/lib.rs").includes("commands::tunnel::get_local_lan_ip"));
+check("native backend exposes the LAN helper to desktop callers",
+    read("backend/src/commands/tunnel.rs").includes("pub async fn get_local_lan_ip")
+    && read("backend/src/commands/mod.rs").includes("pub mod tunnel;")
+    && read("backend/src/lib.rs").includes("pub mod commands;"));
 includesAll("scripts route", read("src/lib/components/workbench/ScriptsRoute.svelte"), [
     "sc.soon",
     "readonly",
