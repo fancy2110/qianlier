@@ -170,21 +170,23 @@ impl State {
         let locked = self.loading || self.starting.get() || busy(&s.status);
         let system = c.selected(cx) == Some(SYSTEM_EXTENSION_DEVICE);
         let mut bar = h_flex()
-            .flex_wrap()
             .gap_2()
             .px_2()
             .pt_2()
             .text_xs()
             .child(s.t("Interface", "抓包接口"))
             .child(
-                Select::new(&c.device)
-                    .id("capture-interface")
-                    .small()
-                    .w(rems(11.))
-                    .menu_width(rems(24.))
-                    .accessibility_label(s.t("Capture interface", "抓包接口"))
-                    .placeholder(s.t("Select interface", "选择接口"))
-                    .disabled(locked || !c.has_devices),
+                // Kit's Select fills its parent, regardless of the width on
+                // the inner trigger. Give it a bounded slot in this row.
+                div().w(rems(11.)).h_6().flex_shrink_0().child(
+                    Select::new(&c.device)
+                        .id("capture-interface")
+                        .small()
+                        .menu_width(rems(24.))
+                        .accessibility_label(s.t("Capture interface", "抓包接口"))
+                        .placeholder(s.t("Select interface", "选择接口"))
+                        .disabled(locked || !c.has_devices),
+                ),
             )
             .child(
                 button("capture-refresh", s.t("Refresh", "刷新"))
@@ -250,7 +252,11 @@ impl State {
                 .text_color(cx.theme().muted_foreground),
             );
         }
-        v_flex().child(bar).child(messages).into_any_element()
+        v_flex()
+            .flex_shrink_0()
+            .child(bar)
+            .child(messages)
+            .into_any_element()
     }
 }
 

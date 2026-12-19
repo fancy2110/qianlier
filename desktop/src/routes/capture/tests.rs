@@ -48,6 +48,11 @@ fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppC
         w.render_frame(cx);
         w.click("Capture", cx);
         assert_eq!(w.find("capture-interface").disabled(), Some(true));
+        let picker = w.find("capture-interface").bounds();
+        let bpf = w.find("capture-bpf").bounds();
+        assert!(picker.right() < bpf.left());
+        assert_eq!(picker.center().y, bpf.center().y);
+        assert!(bpf.bottom() < w.find("traffic-query").bounds().top());
         view.update(cx, |s, cx| {
             s.pages.capture.loaded(
                 Ok(vec![device("test0"), device(SYSTEM_EXTENSION_DEVICE)]),
