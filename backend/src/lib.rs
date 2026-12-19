@@ -45,12 +45,20 @@ impl Backend {
         let (status, _) = broadcast::channel(64);
         let mut service = Service::new(settings.network_mode, tx.clone(), status);
         let dropped = service.dropped_traffic();
+        // Only the production owner wires the historical LAN policy. A
+        // fixture backend must stay loopback-only even on automatic start,
+        // before any Devices form has supplied its own bind address.
+        let bind_policy = if recover && !cfg!(test) {
+            BindPolicy {
+                host: "0.0.0.0".into(),
+                port: 9843,
+            }
+        } else {
+            BindPolicy::default()
+        };
         let gateway = Arc::new(TunnelService::new(
             TunnelConfig {
-                bind_policy: BindPolicy {
-                    host: "0.0.0.0".into(),
-                    port: 9843,
-                },
+                bind_policy,
                 cert_path: None,
                 key_path: None,
             },
@@ -115,5 +123,22 @@ impl Backend {
         self.gateway.stop().await;
         tracing::info!(restored = restored.is_ok(), "backend.shutdown.complete");
         restored
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn fixture_gateway_defaults_to_loopback_before_any_start() {
+        let owner = super::Backend::start(
+            super::settings::DaoSettings {
+                body_spill_enabled: false,
+                ..Default::default()
+            },
+            false,
+        );
+        let addr = owner.gateway.bind_policy().to_socket_addr().unwrap();
+        assert!(addr.ip().is_loopback());
+        assert_eq!(owner.gateway.state().as_str(), "idle");
     }
 }

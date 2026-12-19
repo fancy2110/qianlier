@@ -256,8 +256,24 @@ async fn exercise(scenario: &str) {
                 (d.active_streams, d.bytes_received, d.bytes_sent),
                 (2, 3, 3)
             );
+            let survivor = sessions
+                .active_sessions()
+                .into_iter()
+                .find(|s| s.session_id != id)
+                .unwrap()
+                .session_id;
             drop(a);
             closed(&mut first).await;
+            while sessions
+                .active_sessions()
+                .iter()
+                .any(|s| s.session_id == id)
+            {
+                tokio::task::yield_now().await;
+            }
+            let remaining = sessions.active_sessions();
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].session_id, survivor);
             exchange(&mut b, &mut second, 15).await;
         }
         _ => {
@@ -404,14 +420,26 @@ async fn certificate(backend: &Backend) {
         let port = draft.http_port.unwrap();
         let expected = format!("http://192.0.2.10:{port}/cert");
         assert_eq!(endpoint(lan).await.as_deref(), Some(expected.as_str()));
-        let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let request =
-            format!("GET /cert HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-        client.write_all(request.as_bytes()).await.unwrap();
-        let mut reply = Vec::new();
-        client.read_to_end(&mut reply).await.unwrap();
-        assert!(reply.starts_with(b"HTTP/1.1 200"));
-        assert!(reply.ends_with(&pem));
+        let download = || async {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let request = format!(
+                "GET /cert HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            );
+            client.write_all(request.as_bytes()).await.unwrap();
+            let mut reply = Vec::new();
+            client.read_to_end(&mut reply).await.unwrap();
+            reply
+        };
+        let reply = download().await;
+        assert!(reply.starts_with(b"HTTP/1.1 200") && reply.ends_with(&pem));
+        fs::write(&path, &key).unwrap();
+        let denied = download().await;
+        assert!(denied.starts_with(b"HTTP/1.1 403"));
+        assert!(!String::from_utf8_lossy(&denied).contains("PRIVATE KEY"));
+        fs::write(&path, other.cert.pem()).unwrap();
+        let rotated = download().await;
+        assert!(rotated.starts_with(b"HTTP/1.1 200"));
+        assert!(rotated.ends_with(other.cert.pem().as_bytes()) && !rotated.ends_with(&pem));
         draft.http_port = Some(second.local_addr().unwrap().port());
         *backend.state.settings.lock().await = draft.clone();
         assert_eq!(endpoint(lan).await.as_deref(), Some(expected.as_str()));

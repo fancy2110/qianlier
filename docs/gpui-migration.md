@@ -49,8 +49,11 @@ unambiguous.
   and readonly Scripts. Editors retain drafts across pages. The shared event
   layer owns the sole breakpoint queue, including during rule edits.
 - `desktop/src/routes/devices.rs`, `settings.rs` and `vpn.rs` own their respective
-  routes. Settings uses dedicated CA and system proxy commands. Devices and
-  the auxiliary VPN destination currently use the explicit unavailable state.
+  routes. Settings uses dedicated CA and system proxy commands. [Devices and VPN](gpui-devices.md)
+  use the mounted gateway, actual proxy HTTP endpoint and read-only diagnostics.
+  Standalone startup constructs an idle gateway. Production Proxy or Capture
+  startup retains automatic gateway activation with the historical LAN bind.
+  Fixture backends default to loopback even on automatic activation.
 - Each module implements `routes::Panel` on a default `State` retained at
   `s.pages.<module>`. Allocate inputs and load data in `enter`, read in
   `render`, mutate from listeners. `Workspace::run` delivers Tokio results to

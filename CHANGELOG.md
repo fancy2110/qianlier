@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Default fixture gateways to loopback and check that late disconnects preserve newer sessions. Production gateway activation is unchanged.
+
 - Manage the device gateway, pair and revoke devices, export a public certificate and inspect read-only VPN diagnostics in the native desktop.
 
 - Keep one-way tunnel transfers alive while data is flowing in either direction.
