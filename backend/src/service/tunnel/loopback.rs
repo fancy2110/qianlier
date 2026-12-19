@@ -130,6 +130,9 @@ async fn exercise(scenario: &str) {
         },
         false,
     );
+    if scenario == "certificate" {
+        return certificate(&backend).await;
+    }
     let gateway = &backend.gateway;
     let sessions = gateway.session_manager();
     let cert = rcgen::generate_simple_self_signed(vec!["qianlier.local".into()]).unwrap();
@@ -286,4 +289,152 @@ async fn exercise(scenario: &str) {
     }
     gateway.stop().await;
     assert!(TcpListener::bind(addr).is_ok());
+}
+
+#[test]
+fn certificate_listener_follows_runtime_and_skips_proxy_history() {
+    isolate("certificate")
+}
+
+async fn certificate(backend: &Backend) {
+    // Proxy normally starts its tunnel automatically. Pin that listener too.
+    let free = || TcpListener::bind("127.0.0.1:0").unwrap();
+    let first = free();
+    let second = free();
+    let https = free();
+    let gateway = free();
+    backend.gateway.config.write().unwrap().bind_policy = BindPolicy {
+        host: "127.0.0.1".into(),
+        port: gateway.local_addr().unwrap().port(),
+    };
+    let mut draft = DaoSettings {
+        network_mode: crate::settings::NetworkMode::Proxy,
+        http_port: Some(first.local_addr().unwrap().port()),
+        https_port: Some(https.local_addr().unwrap().port()),
+        ssl_proxying_enabled: false,
+        storage_enabled: false,
+        ..Default::default()
+    };
+    let lan = Some(std::net::Ipv4Addr::new(192, 0, 2, 10));
+    let snapshot = || device_certificate(&backend.state, lan);
+    let endpoint = |lan| async move {
+        match device_certificate(&backend.state, lan).await {
+            Certificate::Ready { url, .. } => url,
+            _ => None,
+        }
+    };
+    assert!(endpoint(lan).await.is_none());
+    drop((first, https, gateway));
+    backend
+        .state
+        .service
+        .lock()
+        .await
+        .connect(&draft)
+        .await
+        .unwrap();
+    assert!(endpoint(lan).await.is_none());
+    let path = proxy::ca::RootCa::default_cert_path();
+    assert!(!path.parent().unwrap().exists());
+    assert!(matches!(snapshot().await, Certificate::Missing));
+    assert!(!path.parent().unwrap().exists());
+    let cert = rcgen::generate_simple_self_signed(vec!["test.invalid".into()]).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, format!("{}extra", cert.cert.pem())).unwrap();
+    assert!(endpoint(lan).await.is_none());
+    fs::write(&path, cert.cert.pem()).unwrap();
+    let Certificate::Ready { pem, .. } = snapshot().await else {
+        panic!("missing public certificate")
+    };
+    let target = std::path::Path::new("export.pem");
+    export_device_certificate(&pem, target).unwrap();
+    assert!(fs::read(target).unwrap() == pem.as_ref());
+    assert_eq!(
+        export_device_certificate(&pem, target),
+        Err(ExportError::Exists)
+    );
+    fs::remove_file(target).unwrap();
+    let key = cert.key_pair.serialize_pem();
+    for invalid in [
+        key.clone(),
+        format!("{}{key}", cert.cert.pem()),
+        "broken".into(),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert!(matches!(snapshot().await, Certificate::Unavailable));
+        assert_eq!(
+            export_device_certificate(&pem, target),
+            Err(ExportError::Changed)
+        );
+        assert!(!target.exists());
+    }
+    let other = rcgen::generate_simple_self_signed(vec!["other.invalid".into()]).unwrap();
+    fs::write(&path, other.cert.pem()).unwrap();
+    assert_eq!(
+        export_device_certificate(&pem, target),
+        Err(ExportError::Changed)
+    );
+    assert!(!target.exists());
+    fs::remove_file(&path).unwrap();
+    assert_eq!(
+        export_device_certificate(&pem, target),
+        Err(ExportError::Changed)
+    );
+    assert!(!target.exists());
+    fs::write("sample.pem", &pem).unwrap();
+    std::os::unix::fs::symlink(env::current_dir().unwrap().join("sample.pem"), &path).unwrap();
+    assert!(matches!(snapshot().await, Certificate::Unavailable));
+    assert_eq!(
+        export_device_certificate(&pem, target),
+        Err(ExportError::Changed)
+    );
+    assert!(!target.exists());
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, &pem).unwrap();
+    assert!(!proxy::ca::RootCa::default_key_path().exists());
+    assert!(pem.starts_with(b"-----BEGIN CERTIFICATE-----"));
+    assert!(!String::from_utf8_lossy(&pem).contains("PRIVATE KEY"));
+    assert!(endpoint(None).await.is_none());
+    assert!(
+        endpoint(Some(std::net::Ipv4Addr::LOCALHOST))
+            .await
+            .is_none()
+    );
+    {
+        let port = draft.http_port.unwrap();
+        let expected = format!("http://192.0.2.10:{port}/cert");
+        assert_eq!(endpoint(lan).await.as_deref(), Some(expected.as_str()));
+        let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let request =
+            format!("GET /cert HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).await.unwrap();
+        assert!(reply.starts_with(b"HTTP/1.1 200"));
+        assert!(reply.ends_with(&pem));
+        draft.http_port = Some(second.local_addr().unwrap().port());
+        *backend.state.settings.lock().await = draft.clone();
+        assert_eq!(endpoint(lan).await.as_deref(), Some(expected.as_str()));
+        backend.state.service.lock().await.disconnect().await;
+        assert!(endpoint(lan).await.is_none());
+        assert!(backend.state.traffic_store.lock().await.is_empty());
+    }
+    drop(second);
+    backend
+        .state
+        .service
+        .lock()
+        .await
+        .connect(&draft)
+        .await
+        .unwrap();
+    assert_eq!(
+        endpoint(lan).await,
+        Some(format!(
+            "http://192.0.2.10:{}/cert",
+            draft.http_port.unwrap()
+        ))
+    );
+    backend.state.service.lock().await.disconnect().await;
+    assert!(endpoint(lan).await.is_none());
 }

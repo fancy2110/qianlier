@@ -295,3 +295,76 @@ pub fn revoke_current_device(
     }
     Ok(())
 }
+
+/// Native-only snapshot. A valid file says nothing about trust or a matching key.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Certificate {
+    Missing,
+    Unavailable,
+    Ready {
+        pem: std::sync::Arc<[u8]>,
+        url: Option<String>,
+    },
+}
+
+pub async fn device_certificate(
+    state: &crate::state::AppState,
+    lan: Option<std::net::Ipv4Addr>,
+) -> Certificate {
+    use proxy::ca::{RootCa, read_public_cert};
+    let port = state.service.lock().await.running_http_port();
+    let pem = match read_public_cert(&RootCa::default_cert_path()) {
+        Ok(pem) => pem,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Certificate::Missing,
+        Err(_) => return Certificate::Unavailable,
+    };
+    let url = lan
+        .filter(|ip| {
+            !ip.is_loopback()
+                && !ip.is_unspecified()
+                && !ip.is_link_local()
+                && !ip.is_multicast()
+                && !ip.is_broadcast()
+        })
+        .zip(port)
+        .map(|(ip, port)| format!("http://{ip}:{port}/cert"));
+    Certificate::Ready {
+        pem: pem.into(),
+        url,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExportError {
+    Changed,
+    Exists,
+    Write,
+}
+
+/// Validate after path selection. Never truncate a pre-existing destination.
+pub fn export_device_certificate(
+    displayed: &[u8],
+    path: &std::path::Path,
+) -> Result<(), ExportError> {
+    use std::io::Write;
+    let current = proxy::ca::read_public_cert(&proxy::ca::RootCa::default_cert_path())
+        .map_err(|_| ExportError::Changed)?;
+    if current != displayed {
+        return Err(ExportError::Changed);
+    }
+    let mut file = std::fs::File::create_new(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => ExportError::Exists,
+        _ => ExportError::Write,
+    })?;
+    if file
+        .write_all(&current)
+        .and_then(|()| file.sync_all())
+        .is_err()
+    {
+        if let Err(e) = std::fs::remove_file(path) {
+            warn!(kind=?e.kind(),"Failed to clean incomplete public certificate export");
+        }
+        return Err(ExportError::Write);
+    }
+    Ok(())
+}
