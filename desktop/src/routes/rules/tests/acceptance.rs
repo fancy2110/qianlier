@@ -738,6 +738,7 @@ fn saved_rules_on_live_service(cx: &mut TestAppContext) {
     assert_eq!(disk, before);
     assert_eq!(disk.max_clients, 73);
     verify_breakpoints(&app, cx, &disk);
+    transport::binary_breakpoints(&app, cx);
     verify_policies(&app);
     transport::tls_attempt(&app);
     transport::ssl_host(&app, cx, false);

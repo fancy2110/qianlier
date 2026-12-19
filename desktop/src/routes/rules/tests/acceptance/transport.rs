@@ -156,3 +156,69 @@ pub(super) fn tls_attempt(app: &Harness) {
     });
     println!("P7 post-restart invalid TLS -> 525, origin accepts=0");
 }
+
+pub(super) fn binary_breakpoints(app: &Harness, cx: &mut TestAppContext) {
+    use proxy::breakpoint::BreakpointPhase;
+    let mut hits = app
+        .owner
+        .state
+        .service
+        .blocking_lock()
+        .subscribe_breakpoints();
+    const PAYLOAD: &[u8] = b"\x00\xff\x80\xf0\x9f\x01";
+    for action in ["Forward", "Abort"] {
+        let mut client = app.run(async {
+            let dest = app.addr();
+            let mut client = TcpStream::connect(app.http).await.unwrap();
+            client.write_all(format!("GET http://{dest}/res HTTP/1.1\r\nHost: {dest}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+            let (mut origin, peer) = app.origin.accept().await.unwrap();
+            assert!(peer.ip().is_loopback());
+            assert!(head(&mut origin).await.starts_with("GET /res "));
+            let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",PAYLOAD.len());
+            origin.write_all(headers.as_bytes()).await.unwrap();
+            origin.write_all(PAYLOAD).await.unwrap();
+            client
+        });
+        let peer = client.local_addr().unwrap().to_string();
+        let hit = app.run(hits.recv()).unwrap();
+        assert_eq!(hit.phase, BreakpointPhase::Response);
+        app.wait(cx, |_| app.ids.borrow().last() == Some(&hit.id));
+        app.decide(cx, &hit, "Breakpoints", action);
+        let (headers, bytes) = app.run(async {
+            let headers = head(&mut client).await;
+            let mut bytes = Vec::new();
+            client.read_to_end(&mut bytes).await.unwrap();
+            (headers, bytes)
+        });
+        let (status, expected) = if action == "Forward" {
+            (200, PAYLOAD)
+        } else {
+            (502, b"Response aborted by breakpoint".as_slice())
+        };
+        assert!(headers.starts_with(&format!("HTTP/1.1 {status} ")));
+        assert_eq!(bytes, expected);
+        app.wait(cx, |_| {
+            let store = app.owner.state.traffic_store.blocking_lock();
+            let Some(row) = store
+                .hot_records()
+                .iter()
+                .filter_map(|r| r.as_proxy())
+                .find(|r| r.metadata.client_addr == peer)
+            else {
+                return false;
+            };
+            let response = row.response.as_ref().unwrap();
+            assert_eq!(response.status_code, status);
+            let body = response.body.as_ref().unwrap();
+            assert!(!body.truncated);
+            assert_eq!(body.size, expected.len());
+            assert_eq!(crate::body::bytes(body).unwrap(), expected);
+            true
+        });
+        app.stale(&hit);
+        println!(
+            "R1 binary {action} status={status} client and stored payload match {} bytes",
+            bytes.len()
+        );
+    }
+}
