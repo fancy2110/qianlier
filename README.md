@@ -1,15 +1,19 @@
 # Qianlier — Traffic Inspector
 
-本分支是 macOS 优先的 GPUI 原生桌面迁移版。入口为 `desktop/src/main.rs`，Cargo 包为 `qianlier-desktop`，共享后端包 `qianlier` 位于 `backend/`。代理和隧道协议仍由 `crates/` 提供。主模式为 Proxy 和 Capture。VPN 仅用于诊断。各面板、原生系统集成及签名版抓包能力须按同一候选版本验收。
+Qianlier 的默认桌面应用使用 GPUI Kit，优先支持 macOS。入口为 `desktop/src/main.rs`，Cargo 包为 `qianlier-desktop`，共享后端包 `qianlier` 位于 `backend/`。代理和隧道协议仍由 `crates/` 提供。主模式为 Proxy 和 Capture。VPN 仅用于诊断。各面板、原生系统集成及签名版抓包能力须按同一候选版本验收。
 
-## 启动
+## 开发、构建和运行
 
 使用 Rust/Cargo 1.99.1 和带 macOS SDK 的 Xcode。验证构建以 macOS 15.0 为目标，尚未确认最低可运行系统及 Intel 支持。Kit 0.10.0、pre 和 pre-wgpu 0.3.12 由仓库锁定。原生启动无需 Node、Vite 或 WebView。
 
 ```bash
 export MACOSX_DEPLOYMENT_TARGET=15.0
-cargo run --locked --release -p qianlier-desktop
+cargo run --locked -p qianlier-desktop            # 开发
+cargo build --locked --release -p qianlier-desktop # 构建
+cargo run --locked --release -p qianlier-desktop   # 运行
 ```
+
+工作区默认成员是 `desktop`，构建产物为 `target/release/qianlier-desktop`。已安装 pnpm 时也可使用 `pnpm dev`、`pnpm build` 和 `pnpm start`。保留的 Svelte 预览单独使用 `pnpm dev:web`、`pnpm build:web` 和 `pnpm preview:web`。
 
 首次验证使用专用测试账户。应用会读取用户设置、迁移旧数据并尝试恢复先前托管的系统代理。勿与旧宿主共用运行中的配置目录。完整会话持久化默认关闭，驱逐的 Proxy 详情默认可写入磁盘缓存，见[持久化政策](docs/persistence-policy.md)。
 
@@ -31,4 +35,4 @@ pnpm install --frozen-lockfile
 
 ## 兼容与回退
 
-浏览器预览及前端测试不能证明原生窗口可用。残留 `src-tauri/` 和移动插件不属于当前工作区，勿在本树运行旧打包或安装脚本。回退时先退出原生应用、核实代理已恢复、备份并验证数据副本，再使用单独构建的旧版 `6c10f6a` 或另行验收的混合默认壳。签名 NE、移动端及跨平台安装包仍需单独验证。
+浏览器预览及前端测试不能证明原生窗口可用。残留 `src-tauri/` 和移动插件不属于当前工作区，勿在本树运行旧打包或安装脚本。回退时先退出原生应用、核实代理已恢复、备份并验证数据副本，再使用单独构建的旧版 `6c10f6a`。签名 NE、移动端及跨平台安装包仍需单独验证。

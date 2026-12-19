@@ -117,7 +117,7 @@ per-page dictionaries are the source for keys and copy.
 
 Run the smallest relevant gate, then broaden for cross-boundary work.
 
-- Frontend-only: `pnpm check`, `pnpm test`, `pnpm check:layout`, `pnpm build`.
+- Frontend-only: `pnpm check`, `pnpm test`, `pnpm check:layout`, `pnpm build:web`.
 - Adding/changing a Rust enum, command, or DTO: `cargo check --workspace`,
   `cargo test -p proxy -p qianlier`, `cargo clippy --lib -p qianlier`,
   `cargo fmt --all -- --check`, and `./scripts/verify_ts_bindings.sh` when the

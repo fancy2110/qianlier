@@ -10,7 +10,7 @@ agents. It exists to keep durable context small, current, and explicit.
 | `AGENTS.md` | Current | Highest-priority coding and verification rules. |
 | `.codex/qianlier-context.md` | Current | Short model bootstrap and latest project summary. |
 | `docs/README.md` | Current | Index of normative product documents and live backlog documents. |
-| `.agents/skills/` | Current | Task-triggered workflows for development, UI, Tauri/Rust, and proxy debugging. |
+| `.agents/skills/` | Current | Use the development flow and proxy guidance with the current ownership map. Svelte and Tauri guidance applies to historical clients only. |
 | `docs/architecture.md` | Current | Active architecture, runtime ownership, and known product gaps. |
 | `docs/ipc-protocol.md` | Current | Frontend/backend command, event, and DTO boundary. |
 | `docs/settings-capabilities.md` | Current | Truth table for editable settings and restart-required fields. |

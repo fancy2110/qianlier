@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Make the native GPUI Kit desktop the default for development, builds and startup. Keep the historical Svelte preview under explicit web scripts. Legacy Tauri packaging stays outside the native release path.
+
 - Resolve selected GraphQL operations across definitions, restore JSON depth and search boundaries, bound image previews, and distinguish omitted, partial and empty bodies.
 
 - Target Proxy row actions at the clicked session, keep the selected scope when clearing quick filters, and support wildcard and anchored searches. Show when the inspected session sits outside the current list.

@@ -12,7 +12,7 @@ Run:
 
 ```bash
 pnpm check
-pnpm build
+pnpm build:web
 pnpm check:layout
 ```
 

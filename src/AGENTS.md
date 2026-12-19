@@ -10,4 +10,4 @@ Apply these rules to `src/`.
 - Keep repeated desktop controls dense and dimensionally stable. Use the tokens in `src/app.css`; do not add arbitrary spacing values when an existing token fits.
 - Preserve panel containment: flex/grid children that can shrink need `min-width: 0` or `min-height: 0`, and long URLs need explicit overflow behavior.
 - Use Lucide or the existing icon convention for icon controls, with a title/tooltip for unfamiliar actions.
-- Validate UI changes with `pnpm check`, `pnpm build`, `pnpm check:layout`, and browser screenshots at desktop and narrow supported widths.
+- Validate UI changes with `pnpm check`, `pnpm build:web`, `pnpm check:layout`, and browser screenshots at desktop and narrow supported widths.

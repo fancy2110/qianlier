@@ -45,7 +45,7 @@ integration targets or trafficgen.
 - `python3 scripts/verify_native.py compat` requires nonempty passing results
   for both isolated suites on macOS or Linux. Review [persistence](persistence-policy.md)
   and test `cargo test --locked -p qianlier --test capture_identity` separately.
-- The retained frontend uses `pnpm check`, `pnpm test`, `pnpm build` and
+- The retained frontend uses `pnpm check`, `pnpm test`, `pnpm build:web` and
   `pnpm check:layout`. Native builds use `python3 scripts/verify_native.py snapshot`
   for the exact legacy file set and Git blobs. A workspace ts-rs dependency
   invalidates this frozen policy. The separate `./scripts/verify_ts_bindings.sh`

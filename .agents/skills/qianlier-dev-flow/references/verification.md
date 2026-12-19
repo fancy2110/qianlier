@@ -2,7 +2,7 @@
 
 | Change | Required minimum |
 |---|---|
-| Svelte/component/store | `pnpm check`, `pnpm build` |
+| Svelte/component/store | `pnpm check`, `pnpm build:web` |
 | Layout/style | frontend checks, `pnpm check:layout`, desktop+narrow screenshots |
 | Tauri command/DTO | `cargo check --workspace --all-targets`, frontend checks, IPC doc review |
 | Service/model lifecycle | focused Rust tests, `cargo test --workspace` |

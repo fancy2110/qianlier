@@ -1,46 +1,29 @@
 # Contributing to Qianlier
 
-Qianlier is a Tauri 2 desktop application with a Svelte 5 frontend and a Rust proxy runtime. Keep pull requests focused, review generated code, and include verification appropriate to the changed boundary.
+Qianlier uses GPUI Kit and a shared Rust backend. See the [README](README.md) for startup precautions and the [migration map](docs/gpui-migration.md) for host boundaries.
 
 ## Setup
 
-Requirements:
-
-- macOS 14 or newer
-- stable Rust toolchain
-- Node.js 18 or newer
-- pnpm
-- libpcap development/runtime support
+Use Rust/Cargo 1.99.1, Xcode with the macOS SDK and libpcap. The native app starts independently of Node and the historical WebView.
 
 ```bash
-pnpm install
-cargo tauri dev
+export MACOSX_DEPLOYMENT_TARGET=15.0
+cargo run --locked -p qianlier-desktop
+cargo build --locked --release -p qianlier-desktop
 ```
 
-## Required Checks
+## Verification
 
-Run the checks that cover your change. Cross-boundary changes should run all of them.
+Follow the [verification workflow](docs/verification-workflow.md). The pre-push hook runs all three tiers, including the retained frontend. Use Node 22.13+, pnpm 11.21.0 and `pnpm install --frozen-lockfile` for that path. The preview uses `pnpm dev:web` and `pnpm build:web`. Inspect native layouts at desktop and narrow widths.
 
-```bash
-cargo check --workspace --all-targets
-cargo test --workspace
-cargo clippy --lib -p qianlier
-cargo fmt --all -- --check
-pnpm check
-pnpm build
-```
+## Code boundaries
 
-Proxy behavior changes should also run `./scripts/verify_proxy.sh 8080 8443` against a running app. Layout changes should run `pnpm check:layout` and be inspected at desktop and narrow-window sizes.
+- `desktop/` owns the GPUI inspector, views and native integrations.
+- `backend/src/{commands,service,model}` owns commands, lifecycle and session data.
+- `crates/proxy/` and the tunnel crates own reusable protocol behavior.
+- Keep the legacy TypeScript snapshot frozen. Use a separate historical checkout for Tauri rollback. See [release policy](docs/release.md).
 
-## Code Boundaries
-
-- `src/`: Svelte components, Zustand stores, and TypeScript IPC mirrors.
-- `src-tauri/src/commands/`: thin Tauri IPC adapters.
-- `src-tauri/src/service/`: runtime lifecycle and capture orchestration.
-- `src-tauri/src/model/`: application DTOs and session state.
-- `crates/proxy/`: reusable HTTP/HTTPS proxy engine; it must not depend on Tauri or Svelte.
-
-Follow the nearest `AGENTS.md` for directory-specific rules. Update Rust and TypeScript DTOs together whenever an IPC payload changes.
+Follow the nearest `AGENTS.md` for directory-specific rules.
 
 ## Pull Requests
 

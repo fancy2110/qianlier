@@ -243,7 +243,7 @@ Alternative: if a single-pane layout is not desired, raise Tauri `minWidth` to a
 **Verify**
 
 - Search finds no interactive height outside the approved `24/28/32px` scale, excluding shell and data visualization.
-- `pnpm check` and `pnpm build` pass.
+- `pnpm check` and `pnpm build:web` pass.
 - Visual snapshots show no text clipping at 100% and 125% scale.
 
 ### UI-02: Stabilize shell geometry - P0
@@ -370,7 +370,7 @@ Alternative: if a single-pane layout is not desired, raise Tauri `minWidth` to a
 
 - Snapshot matrix covers `1536x864`, `1024x768`, `720x640` and `480x640` where supported.
 - Automated checks fail on overlapping elements, body-level horizontal overflow and clipped primary actions.
-- `pnpm check`, `pnpm build` and the visual suite pass in CI.
+- `pnpm check`, `pnpm build:web` and the visual suite pass in CI.
 
 ## 8. Recommended execution order
 

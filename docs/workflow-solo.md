@@ -11,7 +11,7 @@ is small, reviewable units of work without the overhead of feature branches.
   - One logical change per commit (`feat:`, `fix:`, `refactor:`, `test:`,
     `docs:`, `chore:` …). Never mix unrelated files.
   - Every pushed commit must pass the gates below; `main` is always releasable.
-- Release by tag (`v0.2.0`), not by branch. If an urgent fix is needed while
+- Native candidate builds are [manual](release.md). Tags do not publish the desktop. If an urgent fix is needed while
   you have local WIP, commit the WIP as `chore: WIP <area> ...` or use
   `git stash -u`, then fix.
 

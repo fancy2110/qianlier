@@ -2,8 +2,8 @@
 
 This directory contains current product documentation. Code and tests win when a document disagrees with implementation; update the affected document in the same change.
 
-For this branch, follow the [native host and legacy differences](gpui-migration.md#host-differences).
-The root agent instructions still describe an earlier WebView layout. The
+Follow the [native host and legacy differences](gpui-migration.md#host-differences).
+The
 native command and service directories are in `backend/src/`. Read the
 [IPC reference](ipc-protocol.md) at the boundary marked for each host.
 
