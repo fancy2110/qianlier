@@ -18,9 +18,13 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use proxy::ca::{CaAlgorithm, CertCache, RootCa};
-use proxy::{ProxyConfig, ProxyOptions, ProxyRuntime, ensure_crypto_provider};
+use proxy::{
+    MapRemoteRule, ProxyConfig, ProxyOptions, ProxyPolicyConfig, ProxyRuntime,
+    ensure_crypto_provider,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 const HOST: &str = "h2-mitm.test";
@@ -34,39 +38,28 @@ async fn free_port() -> u16 {
         .port()
 }
 
-/// Plaintext local origin that the decrypted upstream leg reaches through a
-/// DNS-spoof rule. The client<->proxy leg is the one that must negotiate h2;
-/// the proxy upstream leg is irrelevant to that assertion, so a plain origin
-/// keeps the test independent of platform trust stores.
-async fn spawn_origin(body: &'static str) -> SocketAddr {
+/// The forwarder preserves HTTP/2. Serve h2c on loopback so only the
+/// client-to-proxy TLS leg needs a certificate and a private trust store.
+async fn spawn_origin() -> (SocketAddr, mpsc::Receiver<http::request::Parts>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let (tx, received) = mpsc::channel(1);
     tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            tokio::spawn(async move {
-                let io = TokioIo::new(stream);
-                let service = service_fn(move |_req: hyper::Request<Incoming>| {
-                    let body = Bytes::from_static(body.as_bytes());
-                    async move {
-                        Ok::<_, std::convert::Infallible>(
-                            http::Response::builder()
-                                .status(200)
-                                .header("content-type", "text/plain")
-                                .body(http_body_util::Full::new(body))
-                                .unwrap(),
-                        )
-                    }
-                });
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(io, service)
-                    .await;
-            });
-        }
+        let (stream, _) = listener.accept().await.unwrap();
+        let service = service_fn(move |req: hyper::Request<Incoming>| {
+            tx.try_send(req.into_parts().0).unwrap();
+            async {
+                Ok::<_, std::convert::Infallible>(http::Response::new(http_body_util::Full::new(
+                    Bytes::from_static(b"h2-body"),
+                )))
+            }
+        });
+        hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(stream), service)
+            .await
+            .unwrap();
     });
-    addr
+    (addr, received)
 }
 
 /// CONNECT to `host:443`, then speak h2 over the tunnel with an ALPN list of
@@ -119,6 +112,7 @@ async fn h2_via_connect(
         .header("host", HOST)
         .body(Empty::<Bytes>::new())?;
     let resp = sender.send_request(req).await?;
+    assert_eq!(resp.version(), http::Version::HTTP_2);
     let status = resp.status();
     let bytes = resp.collect().await?.to_bytes();
     Ok((negotiated, status, bytes))
@@ -132,7 +126,7 @@ async fn mitm_negotiates_and_serves_http2() {
     // SAFETY: single-threaded setup before proxy worker threads start.
     unsafe { std::env::set_var("HOME", tmp.path()) };
     let ca = RootCa::load_or_create(CaAlgorithm::EcdsaP256).unwrap();
-    let origin_addr = spawn_origin("h2-body").await;
+    let (origin_addr, mut received) = spawn_origin().await;
 
     let proxy_port = free_port().await;
     let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
@@ -144,27 +138,24 @@ async fn mitm_negotiates_and_serves_http2() {
         .max_clients(32)
         .build();
 
-    // Point the intercepted host at the local origin. The target_uri keeps the
-    // https scheme, so the forwarder attempts TLS to a plain origin; this test
-    // only needs the client<->proxy h2 leg to succeed. To keep the upstream
-    // leg meaningful we instead CONNECT to the origin port directly below.
-    let _ = origin_addr;
-
+    // Pre-sign before listening: a signing failure would otherwise select
+    // CONNECT passthrough and attempt to resolve the synthetic hostname.
     let cert_cache = Arc::new(CertCache::new(ca.clone(), 64));
+    cert_cache.get_or_sign(HOST).unwrap();
     let policy = proxy::mitm_policy::SharedMitmPolicy::new(true, Vec::new());
     let options = ProxyOptions::new(config)
         .with_storage(false)
+        .with_policy(ProxyPolicyConfig {
+            map_remote_rules: vec![MapRemoteRule::new(
+                "local h2 origin".into(),
+                format!("https://{HOST}/"),
+                format!("http://{origin_addr}/"),
+            )],
+            ..Default::default()
+        })
         .with_mitm_policy(policy);
     let runtime = ProxyRuntime::new(options, Some(cert_cache)).await.unwrap();
     let (mut records, _notices) = runtime.run().await.unwrap();
-    let drain = tokio::spawn(async move {
-        let mut methods = Vec::new();
-        while let Ok(Some(r)) = timeout(Duration::from_millis(1500), records.recv()).await {
-            methods.push(r.request.method.clone());
-        }
-        methods
-    });
-
     for _ in 0..50 {
         if tokio::net::TcpStream::connect(proxy_addr).await.is_ok() {
             break;
@@ -176,22 +167,37 @@ async fn mitm_negotiates_and_serves_http2() {
         .await
         .expect("h2 CONNECT must not time out");
 
-    let (negotiated, status, _body) = result.expect("h2-over-MITM request should succeed");
+    let (negotiated, status, body) = result.expect("h2-over-MITM request should succeed");
     assert_eq!(
         negotiated.as_deref(),
         Some(b"h2".as_slice()),
         "ALPN must select h2"
     );
-    // Any HTTP/2 response proves the proxy served an h2 connection. Before the
-    // fix the TLS handshake itself failed, so reaching a status is the guard.
-    assert!(status.is_client_error() || status.is_server_error() || status.is_success());
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(body, "h2-body");
 
-    // The decrypted h2 request must be recorded as its own session, in
-    // addition to the CONNECT tunnel handshake.
-    let methods = drain.await.unwrap();
-    assert!(
-        methods.iter().any(|m| m == "GET"),
-        "expected a decrypted GET session record, got {methods:?}"
+    // The origin reports the request before sending its response.
+    let request = received
+        .try_recv()
+        .expect("local origin must receive the GET");
+    assert_eq!(request.method, http::Method::GET);
+    assert_eq!(request.version, http::Version::HTTP_2);
+    assert_eq!(request.uri.to_string(), format!("http://{origin_addr}/"));
+
+    // Captures must retain the original HTTPS identity across the mapping.
+    let get = timeout(Duration::from_secs(3), async {
+        assert_eq!(records.recv().await.unwrap().request.method, "CONNECT");
+        records.recv().await.unwrap()
+    })
+    .await
+    .expect("missing decrypted session");
+    assert_eq!(get.request.method, "GET");
+    assert_eq!(get.request.uri, format!("https://{HOST}/"));
+    assert!(get.metadata.tls_enabled);
+    assert_eq!(get.metadata.http_version, "HTTP/2.0");
+    eprintln!(
+        "MITM {} {} -> local origin {:?} {} {} -> {status}",
+        get.request.method, get.request.uri, request.version, request.method, request.uri
     );
 
     runtime.shutdown();
