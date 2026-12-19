@@ -9,13 +9,31 @@ impl Workspace {
             return;
         };
         let Ok(command) = body::curl(record) else {
-            w.push_notification(
+            let request = &record.request;
+            let reason = if request.body_omitted() {
+                if request.body.is_none() {
+                    self.t(
+                        "Cannot confirm the full request body. Nothing copied.",
+                        "无法确认请求正文是否完整，未复制。",
+                    )
+                } else {
+                    self.t(
+                        "Request body was not saved. Nothing copied.",
+                        "请求正文未保存，未复制。",
+                    )
+                }
+            } else if request.body.as_ref().is_some_and(|b| b.truncated) {
+                self.t(
+                    "Request body was truncated. Nothing copied.",
+                    "请求正文已截断，未复制。",
+                )
+            } else {
                 self.t(
                     "Invalid HTTP request. Nothing copied.",
                     "HTTP 请求无效，未复制。",
-                ),
-                cx,
-            );
+                )
+            };
+            w.push_notification(reason, cx);
             return;
         };
         let warning = self.t(

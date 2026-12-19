@@ -289,9 +289,15 @@ fn incomplete_upload_requires_replacement_but_empty_chunked_is_valid(cx: &mut Te
         app.click(cx, id.clone());
         app.wait(cx, |s| s.ins.selected == id && s.ins.record.is_some());
         if case != "empty" {
+            cx.update(|cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("keep me".into()))
+            });
             app.click(cx, "curl");
             assert!(!cx.has_pending_prompt());
-            assert!(cx.read_from_clipboard().is_none());
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("keep me")
+            );
         }
         app.click(cx, "replay");
         let (replacement, expected): (&str, &[u8]) = match case {

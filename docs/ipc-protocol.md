@@ -26,7 +26,12 @@ Identical totals can coalesce. A reset can publish zero.
 The desktop calls `replay_preview` for validation and `replay_request` to
 send a request. The source is a stored Proxy ID. Replaying a child keeps
 the root ID in `metadata.replay_of`. The editor allows method, URL, header
-and text or Base64 body overrides. A truncated capture needs replacement.
+and text or Base64 body overrides. Omitted and truncated
+uploads require explicit nonempty replacement bytes different from the
+retained prefix. Editing the method or headers cannot bypass that check.
+A complete empty body is valid. For legacy data, a missing body with positive
+length or transfer encoding cannot prove completeness. Without either clue
+old missing uploads cannot be identified reliably.
 WS requests become ordinary HTTP GETs. The client removes transport-owned
 fields and does not follow redirects.
 
@@ -38,7 +43,9 @@ custom headers, URL paths, other query parameters and body bytes before
 sending or copying. The opt-in requires confirmation. The clipboard action
 also asks for confirmation, always filters known credentials and skips
 binary bodies. `body::curl` returns a Result. Conversion failure or
-cancellation leaves the clipboard unchanged. Captured text may be partial.
+cancellation leaves the clipboard unchanged. An incomplete request is rejected
+before any copy prompt. The notice distinguishes a missing upload, uncertain
+legacy data and a truncated prefix.
 
 ### Native device registry
 

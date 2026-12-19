@@ -5,6 +5,10 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Simplify fixed-width Capture byte buttons while retaining Hex and ASCII selection, copy actions and accessible labels.
+
+- Block replay and cURL copies of incomplete uploads until a valid replacement is supplied for replay. Keep the clipboard intact and explain missing or truncated data.
+
 - Keep response breakpoints pending until validation succeeds. Forward binary and oversized data unchanged unless a rule explicitly sets the body.
 
 - Distinguish omitted uploads from empty bodies and preserve original binary response bytes on breakpoint Forward. Disable replacement for response hits without editable text and clear drafts on each new hit.
