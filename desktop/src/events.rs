@@ -180,6 +180,7 @@ impl Workspace {
                 let service = s.backend.state.service.clone();
                 s.subscriptions.push(cx.spawn_in(w,async move |this,cx| {
                     use tokio::sync::broadcast::error::RecvError;
+                    let mut tick = cx.background_executor().timer(Duration::from_secs(1));
                     loop {
                         let event = tokio::select! {
                             biased;
@@ -199,7 +200,10 @@ impl Workspace {
                                 Err(RecvError::Closed) => None,
                                 _ => Some(Event::Dropped(telemetry.count())),
                             },
-                            _=cx.background_executor().timer(Duration::from_secs(1))=>Some(Event::Tick),
+                            _=&mut tick=>{
+                                tick = cx.background_executor().timer(Duration::from_secs(1));
+                                Some(Event::Tick)
+                            },
                         };
                         let Some(event)=event else{break};
                         if this.update_in(cx,|s,w,cx|s.apply_event(event,w,cx)).is_err(){break}
@@ -261,6 +265,7 @@ impl Workspace {
                     self.running = running;
                     cx.emit(WorkspaceEvent::ServiceChanged(status.clone()));
                     self.status = status;
+                    self.refresh_system(true, w, cx);
                     cx.notify()
                 }
                 if self.status != "Running" && !self.pending.queue.is_empty() {
@@ -268,7 +273,10 @@ impl Workspace {
                     self.pending.sync(w, cx);
                 }
             }
-            Event::Tick => {}
+            Event::Tick => {
+                self.refresh_devices(cx);
+                self.refresh_system(false, w, cx);
+            }
         }
     }
 

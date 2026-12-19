@@ -5,6 +5,10 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Keep Proxy filters beside session search. Select connected devices by ID, retain disconnected selections and clear the full query in one action. Show request actions and body sizes once, with routine feedback in place.
+- Control the macOS system proxy separately from the listener. Confirm the service and live HTTP port, and restore managed settings before stopping or leaving Proxy mode. Keep recovery data on conflicts.
+- Open the project repository from the GitHub icon beside the desktop language switch.
+
 - Show differences immediately after sending a replay when the original is still in memory. Keep comparisons open across sibling navigation without reading a cold original.
 
 - Make the native GPUI Kit desktop the default for development, builds and startup. Keep the historical Svelte preview under explicit web scripts. Legacy Tauri packaging stays outside the native release path.
@@ -23,7 +27,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 - Separate the selected request and its actions from underlined detail tabs. Display HTTP headers alongside a searchable monospace body with independent virtual scrolling.
 
-- Align Proxy sessions and seven Capture columns, restore quick status filters and add keyboard selection to both virtual lists. Open system proxy settings directly from the toolbar.
+- Align Proxy sessions and seven Capture columns, restore quick status filters and add keyboard selection to both virtual lists.
 
 - Give route panels the actual remaining window area so compact layouts can manage their own scrolling.
 

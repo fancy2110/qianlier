@@ -137,9 +137,14 @@ nothing, errors produce a notice. Reveal the file only on explicit request.
 `CloseInspector` and `QuitInspector` are actions of the standalone binary.
 Embedded windows use their own host's lifecycle.
 
+Proxy uses selection, control state or brief toolbar text for routine success.
+Errors and decisions still surface. The request menu groups cURL, selected
+HAR and SSL actions, plus replay and favorite in compact windows. Keyboard
+commands and the row context menu remain available.
+
 ## macOS proxy ownership
 
-Query `get_system_proxy_status_for_service(service, state)` after changing
+Query `system_proxy_snapshot(Some(service), state)` after changing
 the selected network service. Other adapters' proxies are outside that
 selection. Only a matching recovery snapshot grants ownership. Both Web and
 Secure Web slots use the plaintext HTTP listener (CONNECT for HTTPS).
@@ -150,14 +155,11 @@ both slots and bypass domains. Partial writes roll back only known values.
 A failed rollback or an intervening third-party change keeps the snapshot
 for diagnosis. macOS networksetup does not provide an atomic compare-and-set.
 
-
-## System proxy ownership (X2)
-
-Web and Secure Web both target the running HTTP listener. Secure Web sends
-plaintext CONNECT to that listener. The dedicated HTTPS port does not
-participate in system proxy readiness. Changing a saved port cannot redirect
-the active system proxy. The host restores through the same manager before
-disconnecting the service on exit.
+The toolbar switch and the Settings panel share the selected service,
+pending operation and diagnostic snapshot. Saved ports apply on restart.
+Stop restores managed settings before disconnecting. Switching away from
+Proxy requires an idle service and successful recovery. The host owns
+shutdown and startup recovery. See [ownership and conflicts](settings-capabilities.md#macos-system-proxy).
 
 ## Validation and packaging
 
@@ -185,7 +187,10 @@ injects tracker output and verifies display and navigation only.
 ## Body inspection
 
 The Request and Response tabs distinguish empty, omitted and truncated
-data. Older captures may lack the original length. The GraphQL tab shows
+data. The body toolbar shows a complete payload's size once. Truncated
+previews show retained and original sizes, with unknown length marked
+explicitly. Search opens from the body toolbar. Older captures may lack
+the original length. The GraphQL tab shows
 a readable GET or POST operation, variables, data and errors when available.
 Operation detection recognizes common declarations without parsing the
 full GraphQL language. It never executes the operation.
@@ -200,16 +205,25 @@ See [preview limits](memory-budget.md#native-preview-limits).
 
 ## Proxy session filters
 
-Open **Filters** to combine local or tunnel scope, device, application,
+The session header's device menu reads connected, authorized devices from
+the bound gateway and deduplicates by stable device ID. It refreshes on
+entry, on opening and on the workspace tick. This Mac and selected IDs form
+a union. All devices clears that restriction. Disconnected IDs remain
+selected and can still match historical records. The selection is part of
+a named scope and combines with the other dimensions below.
+
+Open **Filters** beside search to combine local or tunnel scope, historical device, application,
 method, status family and protocol. A record must match every active
 dimension and the search text. Multiple choices in a dimension form a
-union. Choices come from the whole available Proxy history, including cold
+union. Advanced filter choices come from the whole available Proxy history, including cold
 summaries. Device IDs and app bundle IDs (or PID fallback) distinguish
 duplicate names. Unknown values remain selectable. **Save scope** retains
 the selected source, device and application IDs by name for this window.
 Applying a scope preserves method, status, protocol and text. **Reset**
 clears structured choices. The quick **All** chip preserves source, device,
-application, favorites and text. Search matches substrings, a leading or
+application, favorites and text. Clear all removes every restriction,
+including text, device selection and favorites-only, while preserving the
+saved stars themselves. Search matches substrings, a leading or
 trailing wildcard, or an anchored regular expression, including app and
 device IDs. A hidden selection is marked in the detail pane. Toggling the
 favorites filter or removing the selected favorite can move selection to

@@ -1,5 +1,6 @@
 use super::*;
 use commands::system_proxy as api;
+use gpui_kit::component::{menu::DropdownMenu, switch::Switch};
 use qianlier::service::system_proxy::SystemProxyStatus;
 
 #[derive(Clone, Default)]
@@ -16,7 +17,6 @@ pub(super) struct Snapshot {
 
 impl Snapshot {
     fn from_status(status: SystemProxyStatus, port: u16) -> Self {
-        let port = status.managed.as_ref().map_or(port, |m| m.web.port);
         let d = status.diagnostics;
         Self {
             services: status.services,
@@ -69,7 +69,7 @@ async fn execute(b: Arc<Backend>, request: Request, locale: Locale) -> Job<Snaps
             }
             let status = api::enable_for_listener(service.clone(), Some(port), &b.state).await?;
             let after = Snapshot::from_status(status, port);
-            if after.managed.as_ref() != Some(&service) || after.stale {
+            if after.managed.as_ref() != Some(&service) || after.stale || !after.ready {
                 return Err(locale
                     .text(
                         "Could not verify the managed service. Check system settings.",
@@ -92,6 +92,10 @@ pub(super) struct System {
     pub(super) selection: Option<String>,
     pub(super) error: Option<String>,
     revision: u64,
+    confirming: bool,
+    failed_stop: bool,
+    reread: bool,
+    last_read: Option<std::time::Instant>,
     pending: Option<Request>,
     #[cfg(test)]
     pub(super) fake: Option<Arc<dyn Fn(Request) -> Job<Snapshot> + Send + Sync>>,
@@ -124,11 +128,20 @@ impl System {
                 {
                     self.selection = None;
                 }
+                if snapshot.managed.is_some() || snapshot.stale {
+                    self.selection = snapshot.selected.clone();
+                }
                 self.snapshot = Some(snapshot);
-                self.error = None;
+                if !std::mem::take(&mut self.failed_stop) {
+                    self.error = None;
+                }
             }
             Err(error) => {
-                self.error = Some(error);
+                self.error = Some(if std::mem::take(&mut self.failed_stop) {
+                    format!("{} · {error}", self.error.take().unwrap_or_default())
+                } else {
+                    error
+                });
                 self.snapshot = None;
                 self.selection = None;
             }
@@ -137,13 +150,17 @@ impl System {
 
     fn run(s: &mut Workspace, request: Request, w: &mut Window, cx: &mut Cx) {
         let panel = &mut s.pages.settings.system;
-        if panel.writing() || (panel.pending.is_some() && !matches!(request, Request::Read(_))) {
+        if panel.confirming || panel.writing() {
+            panel.reread |= matches!(request, Request::Read(_));
+            return;
+        }
+        if panel.pending.is_some() && !matches!(request, Request::Read(_)) {
             return;
         }
         panel.revision += 1;
         let revision = panel.revision;
         panel.pending = Some(request.clone());
-        panel.error = None;
+        panel.last_read = Some(std::time::Instant::now());
         #[cfg(test)]
         let fake = panel.fake.clone();
         let b = s.backend.clone();
@@ -154,26 +171,82 @@ impl System {
             async move {
                 #[cfg(test)]
                 if let Some(fake) = fake {
-                    return Ok(fake(request));
+                    return Ok((fake(request), None));
                 }
-                Ok(execute(b, request, locale).await)
+                let target = match &request {
+                    Request::Read(None) => None,
+                    Request::Read(Some(_)) | Request::Restore => Some(None),
+                    Request::Enable(service, _) => Some(Some(service.clone())),
+                };
+                let result = execute(b.clone(), request, locale).await;
+                if let (Err(error), Some(service)) = (&result, target) {
+                    // A failed write may still have changed one or more OS slots.
+                    return Ok((read(&b, service).await, Some(error.clone())));
+                }
+                Ok((result, None))
             },
-            move |s, result, w, cx| {
+            move |s, (result, failure), w, cx| {
                 let panel = &mut s.pages.settings.system;
                 if panel.revision != revision {
                     return;
                 }
                 panel.finish(revision, result);
-                if let Some(error) = &panel.error {
-                    notice(error.clone(), w, cx)
+                if let Some(error) = failure {
+                    panel.error = Some(match panel.error.take() {
+                        Some(read) => format!("{error} · {read}"),
+                        None => error,
+                    });
+                }
+                if std::mem::take(&mut panel.reread) {
+                    Self::refresh(s, w, cx);
                 }
             },
         );
         cx.notify();
     }
 
+    fn confirm_enable(s: &mut Workspace, request: Request, w: &mut Window, cx: &mut Cx) {
+        let Request::Enable(service, port) = &request else {
+            return;
+        };
+        let panel = &mut s.pages.settings.system;
+        if panel.confirming || panel.pending.is_some() {
+            return;
+        }
+        panel.confirming = true;
+        cx.notify();
+        let question = format!(
+            "{} · {service} → 127.0.0.1:{port}",
+            s.t("Enable system proxy?", "启用系统代理？")
+        );
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            &question,
+            Some(s.t("Route HTTP and HTTPS through this listener until you turn it off or stop the proxy.",
+                     "HTTP 和 HTTPS 将经此端口转发。关闭接管或停止代理时恢复原设置。")),
+            &[s.t("Cancel", "取消"), s.t("Enable", "启用")],
+            cx,
+        );
+        cx.spawn_in(w, async move |this, cx| {
+            let accepted = answer.await == Ok(1);
+            if let Err(error) = this.update_in(cx, |s, w, cx| {
+                let panel = &mut s.pages.settings.system;
+                panel.confirming = false;
+                if std::mem::take(&mut panel.reread) {
+                    Self::refresh(s, w, cx);
+                } else if accepted {
+                    Self::run(s, request, w, cx);
+                }
+                cx.notify();
+            }) {
+                eprintln!("System proxy confirmation closed: {error}");
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn render(&self, s: &Workspace, cx: &mut Cx) -> Div {
-        let busy = self.pending.is_some();
+        let busy = self.pending.is_some() || self.confirming || s.proxy_pending;
         let refresh = button("system-refresh", s.t("Refresh", "刷新"))
             .disabled(busy)
             .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx)));
@@ -185,7 +258,10 @@ impl System {
         let mut content = v_flex()
             .gap_3()
             .child(header)
-            .when(busy, |v| v.child(s.t("Working…", "处理中…")))
+            .when(
+                busy && (self.snapshot.is_none() || self.writing() || self.confirming),
+                |v| v.child(s.t("Working…", "处理中…")),
+            )
             .when_some(self.error.as_ref(), |v, e| {
                 v.child(div().text_color(cx.theme().danger).child(e.clone()))
             });
@@ -201,7 +277,12 @@ impl System {
                 Radio::new(format!("service-{service}"))
                     .label(service.clone())
                     .checked(self.selection.as_ref() == Some(service))
-                    .disabled(self.writing() || snapshot.managed.is_some() || snapshot.stale)
+                    .disabled(
+                        self.confirming
+                            || self.writing()
+                            || snapshot.managed.is_some()
+                            || snapshot.stale,
+                    )
                     .on_change(cx.listener(move |s, _, w, cx| {
                         s.pages.settings.system.selection = Some(name.clone());
                         Self::refresh(s, w, cx)
@@ -211,9 +292,6 @@ impl System {
         content = content
             .child(heading(s.t("Choose a network service", "选择网络服务")))
             .child(services);
-        if busy {
-            return content;
-        }
         if let Some(name) = &snapshot.selected {
             content = content.child(hint(
                 format!("{}  ·  {name}", s.t("Diagnostics", "诊断服务")),
@@ -283,8 +361,8 @@ impl System {
             .filter(|name| running && snapshot.allows(name, snapshot.port))
             .map(|name| Request::Enable(name.clone(), snapshot.port));
         let help = s.t(
-            "Both web proxies use the HTTP port via CONNECT. Enabling does not start the proxy. Stopping it leaves system preferences unchanged.",
-            "两项网页代理共用 HTTP 端口，HTTPS 使用 CONNECT。启用不会启动代理，停止代理也不会更改系统偏好。",
+            "Both web proxies use the HTTP port via CONNECT. Stopping the proxy restores the previous system settings.",
+            "两项网页代理共用 HTTP 端口，HTTPS 使用 CONNECT。停止代理时恢复原有系统设置。",
         );
         content
             .child(
@@ -313,6 +391,211 @@ impl System {
                     ),
             )
             .child(hint(help, cx))
+    }
+}
+
+impl Workspace {
+    pub(crate) fn refresh_system(&mut self, force: bool, w: &mut Window, cx: &mut Cx) {
+        if self.route != Route::Proxy
+            && !(self.route == Route::Settings && self.pages.settings.page == Page::System)
+        {
+            return;
+        }
+        let panel = &self.pages.settings.system;
+        #[cfg(test)]
+        if panel.fake.is_none() {
+            return;
+        }
+        if !cfg!(target_os = "macos") || self.transitioning() {
+            return;
+        }
+        if !force
+            && (!w.is_window_active()
+                || panel.pending.is_some()
+                || panel.confirming
+                || panel.error.is_some()
+                || panel
+                    .last_read
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(12)))
+        {
+            return;
+        }
+        System::refresh(self, w, cx);
+    }
+
+    pub(crate) fn system_failure(&mut self, error: String, w: &mut Window, cx: &mut Cx) {
+        let panel = &mut self.pages.settings.system;
+        panel.error = Some(error);
+        panel.failed_stop = true;
+        System::refresh(self, w, cx);
+    }
+
+    pub(crate) fn system_writing(&self) -> bool {
+        let panel = &self.pages.settings.system;
+        panel.writing() || panel.confirming
+    }
+
+    pub(crate) fn system_switch(&self, compact: bool, cx: &Cx) -> Div {
+        let panel = &self.pages.settings.system;
+        let snapshot = panel.snapshot.as_ref();
+        let busy = panel.pending.is_some()
+            || panel.confirming
+            || self.proxy_pending
+            || self.transitioning();
+        let port = self.running.and_then(|r| r.ports).map(|p| p.0);
+        let managed = snapshot.and_then(|v| v.managed.as_ref());
+        let service = snapshot.and_then(|v| v.selected.clone());
+        let on = managed.is_some() && snapshot.is_some_and(|v| v.ready && Some(v.port) == port);
+        let action = snapshot.and_then(|v| {
+            if managed.is_some() {
+                return on.then_some(Request::Restore);
+            }
+            let service = service.as_ref()?;
+            let port = port?;
+            v.allows(service, port)
+                .then(|| Request::Enable(service.clone(), port))
+        });
+        let title = self.t("System proxy", "系统代理");
+        let hint = if !cfg!(target_os = "macos") {
+            self.t("Available on macOS", "仅适用于 macOS")
+        } else if port.is_none() {
+            self.t("Start the HTTP proxy first", "请先启动 HTTP 代理")
+        } else if on {
+            self.t("Restore original settings", "恢复原设置")
+        } else {
+            self.t("Enable HTTP and HTTPS proxy…", "接管 HTTP 和 HTTPS…")
+        };
+        let switch_label = if (panel.writing() || panel.confirming) && compact {
+            self.t("Working…", "处理中…")
+        } else {
+            title
+        };
+        let switch = Switch::new("system-proxy")
+            .small()
+            .label(switch_label)
+            .accessibility_label(title)
+            .tooltip(hint)
+            .checked(on)
+            .disabled(busy || action.is_none())
+            .on_change(cx.listener(move |s, _, w, cx| match action.clone() {
+                Some(enable @ Request::Enable(..)) => System::confirm_enable(s, enable, w, cx),
+                Some(Request::Restore) => System::run(s, Request::Restore, w, cx),
+                _ => {}
+            }));
+        let owner = cx.weak_entity();
+        let services = snapshot.map(|v| v.services.clone()).unwrap_or_default();
+        let locked = managed.is_some() || snapshot.is_some_and(|v| v.stale);
+        let name = service.as_deref().unwrap_or_default();
+        let label = if panel.writing() || panel.confirming {
+            self.t("Working…", "处理中…")
+        } else {
+            name
+        };
+        let diagnostics = self.t("Diagnostics…", "系统代理诊断…");
+        let selector = ui::icon_button(
+            "system-service",
+            ui::Glyph::ChevronDown,
+            format!("{} {name}", self.t("Network service", "网络服务")),
+        )
+        .disabled(busy)
+        .when(!compact && !label.is_empty(), |b| {
+            b.w_auto().max_w_32().label(label.to_owned())
+        })
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            for name in &services {
+                let owner = owner.clone();
+                let key = name.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(name.clone())
+                        .checked(service.as_ref() == Some(name))
+                        .disabled(locked)
+                        .on_click(move |_, w, cx| {
+                            if let Some(owner) = owner.upgrade() {
+                                owner.update(cx, |s, cx| {
+                                    if s.system_writing() {
+                                        return;
+                                    }
+                                    s.pages.settings.system.selection = Some(key.clone());
+                                    System::refresh(s, w, cx);
+                                });
+                            }
+                        }),
+                );
+            }
+            let owner = owner.clone();
+            menu.separator()
+                .item(PopupMenuItem::new(diagnostics).on_click(move |_, w, cx| {
+                    if let Some(owner) = owner.upgrade() {
+                        owner.update(cx, |s, cx| s.open_system_proxy(w, cx));
+                    }
+                }))
+        });
+        h_flex()
+            .gap_1()
+            .flex_shrink_0()
+            .child(switch)
+            .child(selector)
+    }
+
+    pub(crate) fn system_warning(&self, cx: &Cx) -> Option<Div> {
+        let panel = &self.pages.settings.system;
+        let snapshot = panel.snapshot.as_ref();
+        let restore = snapshot.is_some_and(|v| v.stale || v.managed.is_some());
+        let message = if let Some(error) = &panel.error {
+            error.as_str()
+        } else {
+            let v = snapshot?;
+            if v.stale || v.conflict || v.competing {
+                self.t(
+                    "Proxy conflict. Check network settings.",
+                    "系统代理冲突，请检查网络设置。",
+                )
+            } else if v.services.is_empty() {
+                self.t("No enabled network services", "没有已启用的网络服务")
+            } else if v.managed.is_some() && !v.ready {
+                self.t("Managed proxy endpoint unavailable", "接管端口不可用")
+            } else if self.running.is_some_and(|r| r.ports.is_some()) && !v.ready {
+                self.t("HTTP listener unavailable", "HTTP 端口不可用")
+            } else {
+                return None;
+            }
+        };
+        let message = SharedString::from(message.to_owned());
+        let busy = panel.pending.is_some() || panel.confirming || self.proxy_pending;
+        Some(
+            h_flex()
+                .px_3()
+                .gap_2()
+                .h_8()
+                .flex_shrink_0()
+                .text_xs()
+                .bg(cx.theme().warning.opacity(0.09))
+                .child(
+                    div()
+                        .id("system-warning")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(message.clone())
+                        .tooltip(move |w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(message.clone()).build(w, cx)
+                        }),
+                )
+                .when(restore, |d| {
+                    d.child(
+                        button("retry-restore", self.t("Restore", "恢复"))
+                            .disabled(busy)
+                            .on_click(
+                                cx.listener(|s, _, w, cx| System::run(s, Request::Restore, w, cx)),
+                            ),
+                    )
+                })
+                .child(
+                    button("system-retry", self.t("Retry", "重试"))
+                        .disabled(busy)
+                        .on_click(cx.listener(|s, _, w, cx| System::refresh(s, w, cx))),
+                ),
+        )
     }
 }
 

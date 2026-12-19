@@ -93,6 +93,7 @@ impl NetworkSetupBackend {
         kind: &str,
         service: &str,
         state: &ProxyEndpointState,
+        verify: bool,
     ) -> anyhow::Result<()> {
         if !state.server.is_empty() && state.port > 0 {
             self.runner.run(&[
@@ -102,6 +103,20 @@ impl NetworkSetupBackend {
                 state.port.to_string(),
                 "off".to_string(),
             ])?;
+            // Setting an address can also enable the slot. Avoid toggling it
+            // twice or toggling a different address installed in between.
+            if verify {
+                let current = self.query_endpoint(&format!("-get{kind}proxy"), service)?;
+                anyhow::ensure!(
+                    current.server == state.server
+                        && current.port == state.port
+                        && !current.authenticated,
+                    "System proxy address changed during write"
+                );
+                if current.enabled == state.enabled {
+                    return Ok(());
+                }
+            }
         }
         self.runner.run(&[
             format!("-set{kind}proxystate"),
@@ -129,6 +144,11 @@ impl SystemProxyBackend for NetworkSetupBackend {
         SystemProxyBackendKind::NetworkSetup
     }
 
+    #[cfg(target_os = "macos")]
+    fn primary_service(&self) -> Option<String> {
+        super::system_configuration_macos::SystemConfigurationBackend::primary_service()
+    }
+
     fn list_services(&self) -> anyhow::Result<Vec<String>> {
         let output = self.runner.run(&["-listallnetworkservices".to_string()])?;
         Ok(parse_services(&output))
@@ -144,9 +164,38 @@ impl SystemProxyBackend for NetworkSetupBackend {
     }
 
     fn apply_state(&self, state: &NetworkServiceProxyState) -> anyhow::Result<()> {
-        self.apply_endpoint("web", &state.service, &state.web)?;
-        self.apply_endpoint("secureweb", &state.service, &state.secure_web)?;
+        self.apply_endpoint("web", &state.service, &state.web, false)?;
+        self.apply_endpoint("secureweb", &state.service, &state.secure_web, false)?;
         self.apply_bypass(&state.service, &state.environment.bypass_domains)?;
+        Ok(())
+    }
+
+    fn apply_checked(
+        &self,
+        expected: &NetworkServiceProxyState,
+        state: &NetworkServiceProxyState,
+    ) -> anyhow::Result<()> {
+        let service = &state.service;
+        for (kind, before, after) in [
+            ("web", &expected.web, &state.web),
+            ("secureweb", &expected.secure_web, &state.secure_web),
+        ] {
+            if before == after {
+                continue;
+            }
+            anyhow::ensure!(
+                self.query_endpoint(&format!("-get{kind}proxy"), service)? == *before,
+                "System proxy changed outside Qianlier"
+            );
+            self.apply_endpoint(kind, service, after, true)?;
+        }
+        if state.environment.bypass_domains != expected.environment.bypass_domains {
+            anyhow::ensure!(
+                self.query_environment(service)? == expected.environment,
+                "System proxy environment changed outside Qianlier"
+            );
+            self.apply_bypass(service, &state.environment.bypass_domains)?;
+        }
         Ok(())
     }
 }
@@ -208,6 +257,7 @@ fn parse_bypass_domains(output: &str) -> Vec<String> {
         .filter(|line| {
             !line.is_empty()
                 && !line.eq_ignore_ascii_case("There aren't any bypass domains set.")
+                && !line.starts_with("There aren't any bypass domains set on ")
                 && !line.ends_with(':')
         })
         .map(str::to_string)

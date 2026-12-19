@@ -18,6 +18,7 @@ pub struct SystemProxyManager {
     native_read_available: bool,
     recovery_path: PathBuf,
     recovery: Option<RecoverySnapshot>,
+    startup_recovery: bool,
 }
 
 impl SystemProxyManager {
@@ -39,12 +40,15 @@ impl SystemProxyManager {
             backend,
             native_read_available,
             recovery_path,
+            startup_recovery: recovery.is_some(),
             recovery,
         }
     }
 
     pub fn recover_after_unclean_exit(&mut self) -> anyhow::Result<()> {
-        if self.recovery.is_some() {
+        // A delayed startup job must never undo a new takeover, even if
+        // manual restoration and re-enable raced ahead of this worker.
+        if std::mem::take(&mut self.startup_recovery) {
             info!(
                 target: "qianlier_system_proxy",
                 "system_proxy.recovery.start"
@@ -76,6 +80,10 @@ impl SystemProxyManager {
                 self.recovery
                     .as_ref()
                     .map(|snapshot| snapshot.applied.service.as_str())
+            })
+            .or_else(|| {
+                let primary = self.backend.primary_service()?;
+                services.iter().find(|s| **s == primary).map(String::as_str)
             })
             .or_else(|| {
                 ["Wi-Fi", "Wi Fi", "WLAN", "Ethernet"]
@@ -163,7 +171,12 @@ impl SystemProxyManager {
     }
 
     pub fn restore(&mut self) -> anyhow::Result<()> {
+        self.startup_recovery = false;
         let Some(snapshot) = self.recovery.clone() else {
+            anyhow::ensure!(
+                !self.recovery_path.try_exists()?,
+                "Cannot read the recovery snapshot. Check system settings before retrying."
+            );
             return Ok(());
         };
         info!(
@@ -187,7 +200,7 @@ impl SystemProxyManager {
                 "System proxy changed outside Qianlier; refusing to overwrite the newer configuration"
             );
         }
-        self.restore_snapshot(&snapshot)?;
+        self.restore_snapshot(&snapshot, &current)?;
         info!(
             target: "qianlier_system_proxy",
             service = %snapshot.applied.service,
@@ -202,8 +215,16 @@ impl SystemProxyManager {
         Ok(())
     }
 
-    fn restore_snapshot(&mut self, snapshot: &RecoverySnapshot) -> anyhow::Result<()> {
-        self.backend.apply_state(&snapshot.original)?;
+    fn restore_snapshot(
+        &mut self,
+        snapshot: &RecoverySnapshot,
+        current: &NetworkServiceProxyState,
+    ) -> anyhow::Result<()> {
+        let mut original = snapshot.original.clone();
+        if !snapshot.environment_known {
+            original.environment = current.environment.clone();
+        }
+        self.backend.apply_checked(current, &original)?;
         let after = self.backend.query_service(&snapshot.original.service)?;
         anyhow::ensure!(
             restored(&after, snapshot),
@@ -228,7 +249,7 @@ impl SystemProxyManager {
                     || current.environment == snapshot.applied.environment),
             "System proxy changed outside Qianlier. Recovery snapshot retained"
         );
-        self.restore_snapshot(snapshot)
+        self.restore_snapshot(snapshot, &current)
     }
 
     fn enable_validated(
@@ -312,14 +333,17 @@ impl SystemProxyManager {
             verified?;
             anyhow::bail!("System proxy changed outside Qianlier before enable");
         }
-        let result = self.backend.apply_state(&snapshot.applied).and_then(|()| {
-            let status = self.status_for_service(Some(service), Some(&managed_endpoint))?;
-            anyhow::ensure!(
-                status.managed.is_some(),
-                "System proxy write could not be verified"
-            );
-            Ok(status)
-        });
+        let result = self
+            .backend
+            .apply_checked(&snapshot.original, &snapshot.applied)
+            .and_then(|()| {
+                let status = self.status_for_service(Some(service), Some(&managed_endpoint))?;
+                anyhow::ensure!(
+                    status.managed.is_some(),
+                    "System proxy write could not be verified"
+                );
+                Ok(status)
+            });
         if let Err(error) = &result
             && let Err(rollback) = self.rollback(&snapshot)
         {

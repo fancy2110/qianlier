@@ -31,7 +31,10 @@ pub(crate) trait Panel: Default {
 impl Workspace {
     pub(super) fn enter(&mut self, w: &mut Window, cx: &mut Cx) {
         match self.route {
-            Route::Proxy => (),
+            Route::Proxy => {
+                self.refresh_devices(cx);
+                self.refresh_system(true, w, cx);
+            }
             Route::Capture => capture::State::enter(self, w, cx),
             Route::Breakpoints | Route::Rewrite | Route::Scripts => {
                 rules::State::enter(self, w, cx)

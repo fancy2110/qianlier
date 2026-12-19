@@ -62,7 +62,7 @@ credential filtering, direct responses and clipboard boundary.
   - `ProxyLaunchConfig::try_from(&DaoSettings)` is the single mapping point for active proxy connection, capacity, body-capture, timeout, TLS mode, storage, and policy settings.
   - Rewrite, Breakpoint, Map, Throttle, and No-Cache are converted into one immutable `ProxyPolicyConfig` snapshot when the proxy starts. Policy edits require a proxy restart.
   - Breakpoint hits are coordinated by unique IDs. Pending decisions are isolated per request, expire after 60 seconds, and are aborted when the proxy runtime shuts down.
-  - `service/system_proxy/` owns conflict detection, endpoint readiness and recovery. The macOS writer applies Web and Secure Web proxy settings and merges managed bypass entries with existing domains. Stopping the listener leaves system settings alone. Shutdown and recovery on next launch attempt to restore the original state subject to conflict checks.
+  - `service/system_proxy/` owns conflict detection, endpoint readiness and recovery. The macOS writer applies Web and Secure Web proxy settings and merges managed bypass entries with existing domains. A Proxy stop or transition out of Proxy mode first restores any managed settings under the service lock. Failed restoration blocks that operation. Host shutdown attempts restoration before disconnecting. Startup recovery only acts on a snapshot present at launch.
 - `backend/src/model/traffic.rs` owns traffic DTOs, filtering, bounded session storage, list-summary projection, and optional full-detail persistence. The native inspector requests complete Proxy headers and bodies on demand.
 - `backend/src/settings.rs` owns `DaoSettings` load/save.
 
@@ -80,6 +80,10 @@ host cannot supply a fallback. Use a separate historical build as described
 in the [release guide](release.md).
 
 ## Security boundary
+
+The desktop title bar opens the fixed URL `https://github.com/fancy2110/qianlier`
+via GPUI's system URL handler on explicit activation. Hover and render use local
+assets and text. No captured, imported or configured data enters that URL.
 
 Native file, notification, certificate, URL and system-proxy actions must
 enforce their own authorization and validation. The former WebView CSP and

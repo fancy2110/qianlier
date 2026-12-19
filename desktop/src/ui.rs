@@ -26,6 +26,9 @@ pub(crate) fn toolbar(cx: &App) -> Div {
 gpui_kit::assets::icon_assets!(
     WorkbenchIcons,
     [
+        X,
+        Github,
+        Ellipsis,
         Moon,
         Sun,
         Play,
@@ -178,7 +181,13 @@ impl Workspace {
         let route = ROUTES
             .iter()
             .find(|(route, ..)| *route == self.route)
-            .map(|(_, en, zh)| self.t(en, zh))
+            .map(|(route, en, zh)| {
+                if *route == Route::Proxy {
+                    "Proxy"
+                } else {
+                    self.t(en, zh)
+                }
+            })
             .unwrap_or("VPN");
         let lang = self.t("切换到中文", "Switch to English");
         TitleBar::new()
@@ -202,6 +211,15 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_0p5()
+                    .flex_shrink_0()
+                    .child(
+                        icon_button("github", Glyph::Github, "GitHub · fancy2110/qianlier")
+                            .w_7()
+                            .cursor_pointer()
+                            .on_click(|_, _, cx| {
+                                cx.open_url("https://github.com/fancy2110/qianlier")
+                            }),
+                    )
                     .child(
                         button("locale", self.t("中", "EN"))
                             .w_7()
@@ -304,32 +322,11 @@ impl Workspace {
             .text_color(cx.theme().muted_foreground)
             .child(div().size(unit(7.)).flex_shrink_0().rounded_full().bg(tint))
             .child(div().min_w_0().truncate().text_color(tint).child(status))
-            .when(self.route == Route::Proxy, |bar| {
-                let (count, down, tunnel) = self.proxy_totals();
-                bar.child(div().w_px().h_3().bg(cx.theme().border))
-                    .child(format!("{count} {}", self.t("requests", "个请求")))
-                    .child(div().w_px().h_3().bg(cx.theme().border))
-                    .child(div().min_w_0().truncate().child(if tunnel {
-                        self.t("Device tunnel", "含设备隧道")
-                    } else {
-                        self.t("Local proxy", "本机代理")
-                    }))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .child(if down < 1024 {
-                                format!("↓ {down} B")
-                            } else {
-                                format!("↓ {:.1} KB", down as f64 / 1024.)
-                            }),
-                    )
-            })
             .when(self.route == Route::Capture, |bar| {
                 let (total, _) = self.capture_counts();
                 bar.child(format!("{} {}", total, self.t("packets", "个数据包")))
             })
-            .when(self.route != Route::Proxy, |bar| bar.child(div().flex_1()))
+            .child(div().flex_1())
             .when_some(self.selected_packet_number(), |bar, n| {
                 bar.child(format!("{} #{n}", self.t("Selected", "已选")))
             })

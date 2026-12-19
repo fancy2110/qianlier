@@ -44,6 +44,9 @@ pub struct Workspace {
     status: String,
     running: Option<events::Running>,
     dropped: u64,
+    feedback: Option<String>,
+    feedback_timer: Option<Task<()>>,
+    proxy_pending: bool,
     ins: inspector::Inspector,
     pending: events::Pending,
     restart_required: bool,
@@ -82,6 +85,9 @@ impl Workspace {
             status: "Idle".into(),
             running: None,
             dropped: 0,
+            feedback: None,
+            feedback_timer: None,
+            proxy_pending: false,
             ins: Default::default(),
             pending: events::Pending::new(window, cx),
             restart_required: false,
@@ -118,6 +124,14 @@ impl Workspace {
         s.refresh(window, cx);
         s.listen(window, cx);
         s.events(window, cx);
+        cx.observe_window_activation(window, |s, w, cx| {
+            if w.is_window_active() && !s.system_writing() {
+                s.refresh_system(true, w, cx);
+            }
+        })
+        .detach();
+        s.refresh_devices(cx);
+        s.refresh_system(true, window, cx);
         s
     }
     fn t(&self, en: &'static str, zh: &'static str) -> &'static str {
@@ -155,7 +169,7 @@ impl Render for Workspace {
         // Each route owns scrolling within the actual remaining viewport.
         let decisions = self.decisions(cx);
         let content = self.content(window, cx);
-        let footer = self.footer(cx);
+        let footer = (self.route != Route::Proxy).then(|| self.footer(cx));
         v_flex()
             .on_action(cx.listener(|s, _: &TogglePacketDetail, _, cx| s.toggle_packet_detail(cx)))
             .size_full()
@@ -179,7 +193,7 @@ impl Render for Workspace {
                             .child(div().flex_1().min_h_0().min_w_0().child(content)),
                     ),
             )
-            .child(footer)
+            .children(footer)
     }
 }
 actions!(qianlier, [TogglePacketDetail]);
@@ -233,7 +247,25 @@ impl Workspace {
         })
         .detach();
     }
+    fn proxy_feedback(&mut self, message: impl Into<String>, cx: &mut Cx) {
+        if self.route != Route::Proxy {
+            return;
+        }
+        self.feedback = Some(message.into());
+        self.feedback_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            if let Err(error) = this.update(cx, |s, cx| {
+                s.feedback = None;
+                cx.notify();
+            }) {
+                eprintln!("Feedback window closed: {error}");
+            }
+        }));
+        cx.notify();
+    }
+
     fn command(&self, w: &Window, cx: &Cx, task: impl Future<Output = Job<()>> + Send + 'static) {
+        let quiet = self.route == Route::Proxy;
         let b = self.backend.clone();
         self.run(
             w,
@@ -242,10 +274,12 @@ impl Workspace {
                 task.await?;
                 commands::settings::get_settings(&b.state).await
             },
-            |s, settings, w, cx| {
+            move |s, settings, w, cx| {
                 s.settings = settings;
                 s.refresh(w, cx);
-                w.push_notification(s.t("Done", "操作完成"), cx);
+                if !quiet {
+                    w.push_notification(s.t("Done", "操作完成"), cx);
+                }
             },
         );
     }
@@ -310,6 +344,8 @@ impl Workspace {
         }
         if self.route != ix {
             self.ins.reset();
+            self.feedback = None;
+            self.feedback_timer = None;
         }
         self.route = ix;
         self.sync_query_hint(w, cx);
@@ -335,16 +371,49 @@ impl Workspace {
     }
     fn can_toggle(&self, cx: &App) -> bool {
         !self.transitioning()
+            && !self.proxy_pending
+            && !self.system_writing()
             && (self.status == "Running"
                 || self.route != Route::Capture
                 || self.pages.capture.can_start(cx))
     }
-    fn toggle(&self, w: &mut Window, cx: &mut Cx) {
+    fn toggle(&mut self, w: &mut Window, cx: &mut Cx) {
         if !self.can_toggle(cx) {
             return;
         }
         let b = self.backend.clone();
-        if self.status == "Running" {
+        if self.route == Route::Proxy {
+            let stop = self.status == "Running";
+            self.proxy_pending = true;
+            cx.notify();
+            self.run(
+                w,
+                cx,
+                async move {
+                    let result = if stop {
+                        commands::proxy::stop_proxy(&b.state).await
+                    } else {
+                        commands::proxy::start_proxy(&b.state).await
+                    };
+                    Ok((result, commands::settings::get_settings(&b.state).await))
+                },
+                move |s, (result, settings), w, cx| {
+                    s.proxy_pending = false;
+                    match (result, settings) {
+                        (Ok(()), Ok(settings)) => s.settings = settings,
+                        (Err(error), _) | (_, Err(error)) => {
+                            cx.emit(WorkspaceEvent::Notice(error.clone()));
+                            if stop {
+                                s.system_failure(error, w, cx);
+                            } else {
+                                w.push_notification(error, cx);
+                            }
+                        }
+                    }
+                    s.refresh(w, cx);
+                },
+            );
+        } else if self.status == "Running" {
             self.command(
                 w,
                 cx,

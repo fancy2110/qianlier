@@ -46,16 +46,23 @@ to the dedicated editors. Settings never rewrites those lists.
 
 ## macOS system proxy
 
-Open System proxy to read the recovery service or the backend default. Choose
-a service explicitly to authorize enabling it. Each selection runs
-`system_proxy_snapshot` off the UI thread. Only the latest
-response can authorize a write. Diagnostics for other services do not block
-this selection. Enable checks again before calling the manager.
+The Proxy toolbar and Settings share one controller. A network service
+selection takes precedence, then the recovery service, then the enabled
+primary IPv4 or IPv6 service. If no primary service is available the manager
+suggests an enabled adapter. Confirm the named service and port on the
+toolbar or select a service explicitly in Settings before enabling it.
+The switch reflects verified ownership and readiness at the live HTTP port.
+
+Each selection runs `system_proxy_snapshot` off the UI thread. Only the
+latest response can authorize a write. Changes to service status and
+window activation refresh this snapshot. While active, the visible panel
+also refreshes periodically. Writes lock out repeat actions. Failure triggers
+read-back and leaves the error inline. Retry refreshes diagnostics. Restore
+checks the journal and current settings again before writing.
 
 Both Web and Secure Web point at `127.0.0.1:http_port`. HTTPS clients send
 CONNECT to that plaintext listener. Only that endpoint must be reachable.
-Enabling does not start the proxy. Stopping the proxy never changes macOS
-preferences. The command holds the service lock through the native write and requires
+Enabling does not start the proxy. The command holds the service lock through the native write and requires
 the running proxy’s own HTTP port to match the selected snapshot. A saved
 port change takes effect on restart. A reachable unrelated port, a stopped
 service or Capture mode cannot authorize enabling. Restore remains available.
@@ -66,11 +73,15 @@ PAC and SOCKS on the chosen service. It persists a private
 state again, preserves external bypass entries, adds loopback exclusions and
 verifies the applied state. It only rolls back known values. The panel shows
 `external_conflict`, competing modes, readiness and `recovery_stale`. An error
-requires a refresh before another write.
+with no usable read-back requires a refresh before another write.
 
-Explicit restore, startup recovery and host shutdown use the same manager.
-Only the host owns shutdown. Restore verifies the service, both slots and
-the environment when recorded. Legacy snapshots lack that last comparison.
+Explicit restore, stopping Proxy, leaving Proxy mode, startup recovery
+and host shutdown use the same manager. A failed restore blocks manual stop
+or mode change and preserves the snapshot. Only the host owns shutdown.
+It attempts restoration even if the UI has closed. A successful restore
+clears the journal so subsequent calls skip OS writes. A delayed startup
+recovery cannot undo a new takeover. Restore verifies the service, both slots and
+the environment when recorded. Legacy snapshots lack that last comparison and keep the current bypass list.
 A prepared or already restored snapshot needs no OS write. A third-party
 change blocks restore and retains the snapshot. The underlying macOS commands
 cannot atomically compare and change settings.

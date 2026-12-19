@@ -13,12 +13,8 @@ pub(super) fn status_color(code: Option<u16>, cx: &App) -> Hsla {
 
 pub(super) fn method_color(method: &str, cx: &App) -> Hsla {
     match method {
-        "GET" => cx.theme().info,
-        "POST" => cx.theme().success,
-        "PUT" | "PATCH" => cx.theme().warning,
-        "DELETE" => cx.theme().danger,
-        "WS" => cx.theme().chart_5,
-        _ => cx.theme().muted_foreground,
+        "GET" | "HEAD" => cx.theme().info,
+        _ => cx.theme().foreground,
     }
 }
 
@@ -83,6 +79,8 @@ fn packet_grid(values: [String; 7], narrow: bool, header: bool, cx: &App) -> Div
 #[derive(Clone, Copy)]
 pub(super) enum RowAction {
     CopyUrl,
+    Export,
+    Favorite,
     Curl,
     Replay,
     Tags,
@@ -106,10 +104,14 @@ impl Workspace {
 
     pub(super) fn run_row_action(&mut self, action: RowAction, w: &mut Window, cx: &mut Cx) {
         match action {
+            RowAction::Favorite => self.toggle_favorite(&self.ins.selected.clone(), w, cx),
+            RowAction::Export => {
+                self.har_selection(false, Some(vec![self.ins.selected.clone()]), w, cx)
+            }
             RowAction::CopyUrl => {
                 if let Some(r) = self.ins.record.as_ref().and_then(|r| r.as_proxy()) {
                     cx.write_to_clipboard(ClipboardItem::new_string(request_url(r)));
-                    w.push_notification(self.t("URL copied", "已复制 URL"), cx);
+                    self.proxy_feedback(self.t("URL copied", "已复制 URL"), cx);
                 }
             }
             RowAction::Curl => self.copy_curl(w, cx),
@@ -215,8 +217,14 @@ impl Workspace {
             row = row
                 .group("proxy-row")
                 .h(unit(if self.ins.tree { 29. } else { 50. }))
+                .border_l_2()
+                .border_color(if selected {
+                    cx.theme().primary
+                } else {
+                    cx.theme().transparent
+                })
                 .pr_3()
-                .pl_3()
+                .pl_1()
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_xs()
                 .aria_label(format!(
@@ -257,37 +265,19 @@ impl Workspace {
                     );
             } else {
                 let identity = h_flex()
-                    .min_w_0()
-                    .gap_2()
-                    .text_size(unit(10.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(r.tunnel, |v| {
-                        v.child(
-                            div()
-                                .text_color(cx.theme().info)
-                                .child(self.t("Tunnel", "隧道")),
-                        )
-                    })
-                    .when(r.graphql, |v| {
-                        v.child(
-                            div()
-                                .rounded_sm()
-                                .px_1()
-                                .bg(cx.theme().chart_5.opacity(0.14))
-                                .text_color(cx.theme().chart_5)
-                                .child("GraphQL"),
-                        )
-                    })
+                    .gap_1()
+                    .text_size(unit(11.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().min_w_12().child(method.to_owned()))
                     .child(
                         div()
-                            .text_color(method_color(method, cx))
-                            .child(method.to_owned()),
-                    )
-                    .child(
-                        div()
+                            .w_6()
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(status_color(r.status_code, cx))
                             .child(status),
-                    );
+                    )
+                    .when(r.tunnel, |v| v.child(icon(Glyph::Smartphone).size_3()))
+                    .when(r.graphql, |v| v.child("GraphQL"));
                 let secure = r.protocol_label() == "HTTPS";
                 let marked = self.ins.filters.favorites.contains(&r.id);
                 row = row.child(
@@ -332,6 +322,7 @@ impl Workspace {
                         .duration_ms
                         .map(|n| format!("{n} ms"))
                         .or_else(|| r.response_size.map(|n| format!("{n} B")));
+                    let full_address = SharedString::from(url.to_owned());
                     row = row.child(
                         v_flex()
                             .flex_1()
@@ -340,8 +331,23 @@ impl Workspace {
                             .child(
                                 div()
                                     .truncate()
-                                    .when(!selected, |v| v.text_color(cx.theme().muted_foreground))
-                                    .child(url.to_owned()),
+                                    .id(SharedString::from(format!("address-{}", r.id)))
+                                    .tooltip(move |w, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            full_address.clone(),
+                                        )
+                                        .build(w, cx)
+                                    })
+                                    .font_weight(if selected {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .child(if url.starts_with('/') {
+                                        format!("{}{url}", r.host.as_deref().unwrap_or_default())
+                                    } else {
+                                        without_http_scheme(url).to_owned()
+                                    }),
                             )
                             .child(
                                 h_flex()
@@ -365,6 +371,7 @@ impl Workspace {
                                         div()
                                             .text_size(unit(10.5))
                                             .text_color(cx.theme().muted_foreground)
+                                            .flex_shrink_0()
                                             .children(meta),
                                     ),
                             ),
@@ -566,13 +573,23 @@ impl Workspace {
                 .gap_2()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(icon(Glyph::Inbox).size_5())
+                .when(self.route == Route::Capture || !narrow, |d| {
+                    d.child(icon(Glyph::Inbox).size_5())
+                })
                 .child(
                     if self.query.read(cx).value().is_empty()
                         && (self.route == Route::Capture
                             || (!self.ins.filters.active() && !self.ins.filters.favorites_only))
                     {
-                        self.t("Start to collect traffic", "点击开始以采集流量")
+                        if self.route == Route::Proxy && self.running.is_some() {
+                            self.t("Waiting for requests", "正在等待请求")
+                        } else if self.route == Route::Proxy {
+                            self.t("Start the proxy", "启动代理以查看请求")
+                        } else {
+                            self.t("Start to collect traffic", "点击开始以采集流量")
+                        }
+                    } else if self.route == Route::Proxy {
+                        self.t("No matches", "暂无匹配请求")
                     } else {
                         self.t(
                             "No results · Adjust filters",
@@ -755,50 +772,58 @@ impl Workspace {
             .map(|p| p.0)
             .or(self.settings.http_port)
             .unwrap_or(8080);
-        let device = self.device_filter_label();
+        let short = w.viewport_size().height < rem * 26.;
+        let drops = format!("{} {}", self.t("Dropped", "丢弃记录"), self.dropped);
+        let status = self.service_label();
+        let summary = match (self.feedback.as_ref(), self.running.and_then(|r| r.ports)) {
+            (Some(message), _) if compact => message.clone(),
+            (_, Some((http, _))) if compact => format!("HTTP {http}"),
+            (_, None) if self.status == "Idle" && !compact => format!("127.0.0.1:{port}"),
+            _ => status.clone(),
+        };
         let bar = ui::toolbar(cx)
+            .id("service-status")
+            .role(Role::Status)
+            .aria_label(format!("{status} · {drops}"))
+            .h_10()
             .when(compact, |v| v.gap_1().px_2())
+            .child(div().size(unit(7.)).flex_shrink_0().rounded_full().bg(
+                if self.status.starts_with("Failed") {
+                    cx.theme().danger
+                } else if self.running.is_some() {
+                    cx.theme().success
+                } else {
+                    cx.theme().muted_foreground
+                },
+            ))
             .child(
                 div()
-                    .size(unit(7.))
-                    .rounded_full()
-                    .bg(if self.running.is_some() {
-                        cx.theme().success
-                    } else {
-                        cx.theme().muted_foreground
-                    }),
-            )
-            .child(
-                div()
+                    .id("proxy-listener")
                     .min_w_0()
                     .truncate()
                     .text_color(cx.theme().muted_foreground)
-                    .child(self.service_label()),
+                    .child(summary)
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(status.clone()).build(w, cx)
+                    }),
             )
-            .when(!compact && self.running.is_none(), |v| {
-                v.child(
-                    div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .child(format!("127.0.0.1:{port}")),
-                )
+            .when(self.dropped > 0, |bar| {
+                bar.child(div().text_color(cx.theme().warning).child(drops))
+            })
+            .child(div().flex_1())
+            .when(!compact, |bar| {
+                bar.when_some(self.feedback.as_ref(), |bar, message| {
+                    bar.child(
+                        div()
+                            .id("proxy-feedback")
+                            .role(Role::Status)
+                            .text_color(cx.theme().info)
+                            .child(message.clone()),
+                    )
+                })
             })
             .child(
-                icon_button(
-                    "device-link",
-                    Glyph::Smartphone,
-                    format!("{} · {device}", self.t("Manage devices", "管理设备")),
-                )
-                .when(!compact, |b| b.w_auto().h_7().label(device).outline())
-                .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::Devices, w, cx))),
-            )
-            .child(
-                self.filter_button(compact, cx)
-                    .icon(icon(Glyph::ListFilter)),
-            )
-            .child(div().flex_1())
-            .child(
                 icon_button("import", Glyph::Upload, self.t("Import HAR…", "导入 HAR…"))
-                    .when(!compact, |b| b.w_auto().label(self.t("Import", "导入")))
                     .on_click(cx.listener(|s, _, w, cx| s.har(true, w, cx))),
             )
             .child(
@@ -807,22 +832,22 @@ impl Workspace {
                     Glyph::Download,
                     self.t("Export HAR…", "导出 HAR…"),
                 )
-                .when(!compact, |b| b.w_auto().label("HAR"))
                 .on_click(cx.listener(|s, _, w, cx| s.har(false, w, cx))),
             )
             .child(div().w_px().h_5().bg(cx.theme().border))
-            .child(
-                icon_button(
-                    "system-proxy",
-                    Glyph::Settings,
-                    self.t("System proxy settings", "系统代理设置"),
-                )
-                .when(!compact, |b| {
-                    b.w_auto().label(self.t("System proxy", "系统代理"))
-                })
-                .on_click(cx.listener(|s, _, w, cx| s.open_system_proxy(w, cx))),
-            )
+            .child(self.system_switch(compact, cx))
             .child(self.run_button(cx));
+        #[cfg(test)]
+        let bar = bar.test_support();
+        let (_, download, tunnel) = self.proxy_totals();
+        let totals = format!(
+            "{} · ↓ {download} B",
+            if tunnel {
+                self.t("Includes tunnel traffic", "含设备隧道")
+            } else {
+                self.t("Local proxy", "本机代理")
+            }
+        );
         let count = if self.ins.matched > DISPLAY_LIMIT {
             format!("{DISPLAY_LIMIT} / {}", self.ins.matched)
         } else {
@@ -833,25 +858,35 @@ impl Workspace {
             .role(Role::Status)
             .aria_label(count.clone())
             .flex_shrink_0()
-            .rounded_sm()
-            .px_1()
-            .bg(cx.theme().muted)
-            .text_size(unit(10.5))
-            .child(count);
+            .text_xs()
+            .child(count)
+            .tooltip(move |w, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(totals.clone()).build(w, cx)
+            });
         #[cfg(test)]
         let count = count.test_support();
         let head = h_flex()
-            .h(unit(38.))
+            .h_8()
             .px_3()
-            .gap_2()
+            .gap_1()
             .flex_shrink_0()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .when(!details, |h| {
-                h.child(self.t("Sessions", "会话")).child(count)
-            })
+            .when(
+                self.chinese
+                    || self.ins.sidebar_width.is_none_or(|size| size >= rem * 19.)
+                    || compact,
+                |h| {
+                    h.child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().foreground)
+                            .child(self.t("Sessions", "会话")),
+                    )
+                },
+            )
+            .child(count)
+            .child(self.device_picker(cx))
             .child(div().flex_1())
             .when(compact, |h| h.child(self.toggle_details(details, cx)))
             .child(
@@ -860,7 +895,10 @@ impl Workspace {
                     Glyph::ListTree,
                     self.t("Group by host", "按主机分组"),
                 )
-                .selected(self.ins.tree)
+                .toggled(self.ins.tree)
+                .when(self.ins.tree, |b| {
+                    b.bg(cx.theme().accent).text_color(cx.theme().info)
+                })
                 .on_click(cx.listener(|s, _, w, cx| s.toggle_tree(w, cx))),
             )
             .child(
@@ -886,35 +924,40 @@ impl Workspace {
         let left = v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .child(head)
             .when(!details, |d| {
-                d.child(
-                    v_flex()
-                        .px_3()
-                        .py_2()
-                        .gap(unit(7.))
-                        .flex_shrink_0()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(self.search(cx))
-                        .child(self.quick_filters(cx)),
-                )
-                .child(self.sessions(false, cx))
+                d.child(head)
+                    .child(
+                        v_flex()
+                            .px_3()
+                            .pb_1()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .border_b_1()
+                            .border_color(cx.theme().border)
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .child(div().min_w_0().flex_1().child(self.search(cx)))
+                                    .child(self.filter_picker(short, cx)),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .child(self.quick_filters(cx))
+                                    .child(div().flex_1())
+                                    .children(self.active_filters(cx)),
+                            ),
+                    )
+                    .child(self.sessions(short, cx))
             });
         let panel = if compact {
-            if let Some(field) = self.ins.filters.open {
-                self.filter_panel(field, cx)
-            } else if details {
+            if details {
                 self.details(w, cx)
             } else {
                 left.into_any_element()
             }
         } else {
-            let detail = if let Some(field) = self.ins.filters.open {
-                self.filter_panel(field, cx)
-            } else {
-                self.details(w, cx)
-            };
+            let detail = self.details(w, cx);
             h_resizable("workbench")
                 .on_resize(cx.listener(
                     |s, state: &Entity<gpui_kit::component::ResizableState>, _, cx| {
@@ -933,8 +976,8 @@ impl Workspace {
                     resizable_panel().size_range(rem * 24.0..Pixels::MAX).child(
                         div()
                             .size_full()
-                            .pl(unit(7.))
-                            .bg(cx.theme().sidebar)
+                            .pl_px()
+                            .bg(cx.theme().border)
                             .child(div().size_full().bg(cx.theme().background).child(detail)),
                     ),
                 )
@@ -943,6 +986,7 @@ impl Workspace {
         v_flex()
             .size_full()
             .child(bar)
+            .children(self.system_warning(cx))
             .child(div().flex_1().min_h_0().child(panel))
             .into_any_element()
     }

@@ -152,6 +152,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
 #[derive(Default)]
 pub(super) struct Inspector {
     filters: Filters,
+    devices: filters::Devices,
     scopes: filters::Scopes,
     choices: Vec<(String, String)>,
     matched: usize,
@@ -204,6 +205,12 @@ const TABS: [(&str, &str); 9] = [
     ("Notes", "备注"),
     ("SSL", "SSL"),
 ];
+fn without_http_scheme(url: &str) -> &str {
+    url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url)
+}
+
 fn request_url(record: &proxy::TrafficRecord) -> String {
     let req = &record.request;
     if req.uri.starts_with('/') && req.host.is_some() {
@@ -477,6 +484,7 @@ impl Inspector {
         self.tunnel = false;
         self.choices.clear();
         self.filters.open = None;
+        self.devices.open = false;
         self.show_details = false;
         self.threads = Default::default();
         self.groups.clear();
@@ -852,6 +860,7 @@ impl Workspace {
     }
     fn har_selection(&self, import: bool, ids: Option<Vec<String>>, w: &Window, cx: &Cx) {
         let b = self.backend.clone();
+        let quiet = self.route == Route::Proxy;
         if import {
             let reply = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
@@ -878,10 +887,14 @@ impl Workspace {
                     b.notify_traffic_changed();
                     Ok(Some(count))
                 },
-                |s, n, w, cx| {
+                move |s, n, w, cx| {
                     if let Some(n) = n {
                         s.refresh(w, cx);
-                        w.push_notification(format!("HAR · {n}"), cx)
+                        if quiet {
+                            s.proxy_feedback(format!("HAR · {n}"), cx)
+                        } else {
+                            w.push_notification(format!("HAR · {n}"), cx)
+                        }
                     }
                 },
             );
@@ -907,10 +920,14 @@ impl Workspace {
                         .map_err(|e| e.to_string())?;
                     Ok(Some(file))
                 },
-                |s, saved, w, cx| {
+                move |s, saved, w, cx| {
                     if let Some(file) = saved {
                         cx.emit(WorkspaceEvent::HarExported(file));
-                        w.push_notification(s.t("HAR saved", "已导出 HAR"), cx)
+                        if quiet {
+                            s.proxy_feedback(s.t("HAR saved", "已导出 HAR"), cx)
+                        } else {
+                            w.push_notification(s.t("HAR saved", "已导出 HAR"), cx)
+                        }
                     }
                 },
             );
@@ -934,6 +951,7 @@ impl Workspace {
         self.ins.packet_expanded = false;
         self.ins.show_details = false;
         self.ins.filters.open = None;
+        self.ins.devices.open = false;
         cx.notify();
     }
 
@@ -970,6 +988,18 @@ impl Workspace {
         );
     }
 
+    fn select_detail_tab(&mut self, ix: usize, w: &mut Window, cx: &mut Cx) {
+        if self.ins.tab == ix {
+            return;
+        }
+        self.ins.tab = ix;
+        self.ins.headers_open = false;
+        self.ins.page = 0;
+        self.ins.path.clear();
+        self.format(w, cx);
+        cx.notify();
+    }
+
     fn details(&self, w: &Window, cx: &mut Cx) -> AnyElement {
         use ui::{Glyph, icon, icon_button, unit};
         let rem = w.rem_size();
@@ -992,7 +1022,7 @@ impl Workspace {
                 .text_color(cx.theme().muted_foreground)
                 .child(icon(Glyph::ScanSearch).size_6())
                 .child(if self.ins.selected.is_empty() {
-                    self.t("Select a row to inspect traffic", "选择一条记录查看详情")
+                    self.t("Select a session", "选择会话查看详情")
                 } else {
                     self.t("Loading…", "正在加载…")
                 })
@@ -1012,7 +1042,12 @@ impl Workspace {
                 .flex_shrink_0()
                 .border_b_1()
                 .border_color(cx.theme().border);
-            for (ix, &(en, zh)) in TABS.iter().enumerate() {
+            let visible = if !self.chinese && !wide {
+                4
+            } else {
+                TABS.len()
+            };
+            for (ix, &(en, zh)) in TABS.iter().take(visible).enumerate() {
                 tabs = tabs.child(
                     v_flex()
                         .h(unit(if short { 27. } else { 34. }))
@@ -1031,15 +1066,7 @@ impl Workspace {
                                 .when(self.ins.tab == ix, |b| b.font_weight(FontWeight::SEMIBOLD))
                                 .toggled(self.ins.tab == ix)
                                 .on_click(cx.listener(move |s, _, w, cx| {
-                                    if s.ins.tab == ix {
-                                        return;
-                                    }
-                                    s.ins.tab = ix;
-                                    s.ins.headers_open = false;
-                                    s.ins.page = 0;
-                                    s.ins.path.clear();
-                                    s.format(w, cx);
-                                    cx.notify();
+                                    s.select_detail_tab(ix, w, cx);
                                 })),
                         )
                         .when(self.ins.tab == ix, |v| {
@@ -1056,133 +1083,166 @@ impl Workspace {
                         }),
                 );
             }
+            if visible < TABS.len() {
+                let owner = cx.weak_entity();
+                let active = self.ins.tab;
+                let locale = self.locale();
+                let label = TABS
+                    .get(active)
+                    .filter(|_| active >= visible)
+                    .map_or("More", |tab| tab.0);
+                tabs = tabs.child(
+                    button("additional-tabs", label)
+                        .icon(icon(Glyph::ChevronDown))
+                        .toggled(active >= visible)
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                            for (ix, &(en, zh)) in TABS.iter().enumerate().skip(visible) {
+                                let owner = owner.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(locale.text(en, zh))
+                                        .checked(active == ix)
+                                        .on_click(move |_, w, cx| {
+                                            if let Some(owner) = owner.upgrade() {
+                                                owner.update(cx, |s, cx| {
+                                                    s.select_detail_tab(ix, w, cx)
+                                                });
+                                            }
+                                        }),
+                                );
+                            }
+                            menu
+                        }),
+                );
+            }
             if !self.ins.selected_visible {
                 pane = pane.child(
                     div()
                         .px_2()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(self.t(
-                            "Selected session outside the visible list",
-                            "所选会话不在当前列表中",
-                        )),
+                        .child(self.t("Outside current list", "所选请求不在列表中")),
                 );
             }
             pane = pane.children(self.replay_thread(r, cx));
-            let action =
-                |id: &'static str, glyph: Glyph, label: &'static str, title: &'static str| {
-                    icon_button(id, glyph, title)
-                        .h_7()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().sidebar)
-                        .text_color(cx.theme().muted_foreground)
-                        .when(wide, |b| b.w_auto().px_2().text_xs().label(label))
-                        .when(!wide, |b| b.w_7())
-                        .when(compact, |b| b.size_6())
-                };
-            let mut tools = h_flex()
-                .gap_1()
-                .flex_shrink_0()
-                .child(
-                    action(
-                        "copy-url",
-                        Glyph::Copy,
-                        self.t("Copy URL", "复制 URL"),
-                        self.t("Copy URL", "复制 URL"),
-                    )
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        s.run_row_action(list::RowAction::CopyUrl, w, cx);
-                    })),
-                )
-                .child(
-                    action(
-                        "curl",
-                        Glyph::Terminal,
-                        "cURL",
-                        self.t("Copy cURL…", "复制 cURL…"),
-                    )
-                    .on_click(cx.listener(|s, _, w, cx| s.copy_curl(w, cx))),
-                )
-                .child(
-                    action(
-                        "replay",
-                        Glyph::RotateCw,
-                        if self.ins.sending {
-                            self.t("Sending…", "发送中…")
-                        } else {
-                            self.t("Replay", "重放")
-                        },
-                        self.t("Replay…", "重放…"),
-                    )
-                    .disabled(self.ins.sending)
-                    .on_click(
-                        cx.listener(|s, _, w, cx| {
-                            s.dispatch(DesktopCommand::ReplaySelected, w, cx)
-                        }),
-                    ),
-                )
-                .child(
-                    self.favorite_button("favorite", self.ins.selected.clone(), cx)
-                        .when(!compact, |b| b.size_7())
-                        .when(wide, |b| {
-                            b.w_auto()
-                                .px_2()
-                                .text_xs()
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .label(if self.ins.filters.favorites.contains(&self.ins.selected) {
-                                    self.t("Starred", "已收藏")
-                                } else {
-                                    self.t("Favorite", "收藏")
-                                })
-                        }),
-                )
-                .child(
-                    action(
-                        "export-selected",
-                        Glyph::FileDown,
-                        "HAR",
-                        self.t("Export selected…", "导出所选…"),
-                    )
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        s.har_selection(false, Some(vec![s.ins.selected.clone()]), w, cx)
-                    })),
-                );
-            if let Some(host) = r
+            use gpui_kit::component::menu::DropdownMenu;
+            let owner = cx.weak_entity();
+            let locale = self.locale();
+            let selected = self.ins.selected.clone();
+            let ssl_host = r
                 .request
                 .host
                 .as_deref()
                 .map(commands::ssl_proxying::normalize_host)
-            {
-                let enabled = self.settings.ssl_proxying_hosts.contains(&host);
-                tools = tools.child(
-                    icon_button(
-                        "ssl-host",
-                        Glyph::Shield,
-                        if enabled {
-                            self.t("Remove SSL host", "移除 SSL 主机")
-                        } else {
-                            self.t("Add SSL host", "添加 SSL 主机")
-                        },
+                .map(|host| {
+                    let enabled = self.settings.ssl_proxying_hosts.contains(&host);
+                    (host, enabled)
+                });
+            let starred = self.ins.filters.favorites.contains(&selected);
+            let sending = self.ins.sending;
+            let more = icon_button(
+                "request-more",
+                Glyph::Ellipsis,
+                self.t("More request actions", "更多请求操作"),
+            )
+            .when(!compact, |b| b.size_7())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let item = |label: &'static str, action: list::RowAction| {
+                    let owner = owner.clone();
+                    let selected = selected.clone();
+                    PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                        if let Some(owner) = owner.upgrade() {
+                            owner.update(cx, |s, cx| {
+                                if s.ins.selected == selected {
+                                    s.run_row_action(action, w, cx);
+                                }
+                            });
+                        }
+                    })
+                };
+                let menu = if compact {
+                    let star = if starred {
+                        locale.text("Unfavorite", "取消收藏")
+                    } else {
+                        locale.text("Favorite", "收藏")
+                    };
+                    menu.item(
+                        item(locale.text("Replay…", "重放…"), list::RowAction::Replay)
+                            .disabled(sending),
                     )
-                    .selected(enabled)
-                    .size_7()
-                    .when(compact, |b| b.size_6())
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.change_ssl_host(host.clone(), enabled, w, cx);
-                    })),
-                );
-            }
+                    .item(item(star, list::RowAction::Favorite))
+                    .separator()
+                } else {
+                    menu
+                };
+                let mut menu = menu
+                    .item(item(
+                        locale.text("Copy cURL…", "复制 cURL…"),
+                        list::RowAction::Curl,
+                    ))
+                    .item(item(
+                        locale.text("Export selected HAR…", "导出所选 HAR…"),
+                        list::RowAction::Export,
+                    ));
+                if let Some((host, enabled)) = ssl_host.clone() {
+                    let owner = owner.clone();
+                    let selected = selected.clone();
+                    let label = if enabled {
+                        locale.text("Remove SSL host", "移除 SSL 主机")
+                    } else {
+                        locale.text("Add SSL host", "添加 SSL 主机")
+                    };
+                    menu = menu.separator().item(PopupMenuItem::new(label).on_click(
+                        move |_, w, cx| {
+                            if let Some(owner) = owner.upgrade() {
+                                owner.update(cx, |s, cx| {
+                                    if s.ins.selected == selected {
+                                        s.change_ssl_host(host.clone(), enabled, w, cx);
+                                    }
+                                });
+                            }
+                        },
+                    ));
+                }
+                menu
+            });
+            let tools = h_flex()
+                .gap_1()
+                .flex_shrink_0()
+                .child(
+                    icon_button("copy-url", Glyph::Copy, self.t("Copy URL", "复制 URL"))
+                        .when(!compact, |b| b.size_7())
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.run_row_action(list::RowAction::CopyUrl, w, cx)
+                        })),
+                )
+                .when(!compact, |tools| {
+                    tools
+                        .child(
+                            icon_button("replay", Glyph::RotateCw, self.t("Replay…", "重放…"))
+                                .size_7()
+                                .when(wide, |b| {
+                                    b.w_auto().text_xs().label(if self.ins.sending {
+                                        self.t("Sending…", "发送中…")
+                                    } else {
+                                        self.t("Replay…", "重放…")
+                                    })
+                                })
+                                .disabled(self.ins.sending)
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.dispatch(DesktopCommand::ReplaySelected, w, cx)
+                                })),
+                        )
+                        .child(
+                            self.favorite_button("favorite", self.ins.selected.clone(), cx)
+                                .size_7(),
+                        )
+                })
+                .child(more);
             let status = r.response.as_ref().map(|v| v.status_code);
             let method = list::method_color(&r.request.method, cx);
             let host = r.request.host.as_deref().unwrap_or_default();
             let url = request_url(r);
-            let path = url
-                .split_once("://")
-                .map_or(url.as_str(), |(_, rest)| rest)
-                .strip_prefix(host)
-                .unwrap_or(&url);
+            let path = without_http_scheme(&url).strip_prefix(host).unwrap_or(&url);
             let origin = if r.metadata.source == proxy::TrafficSource::Tunnel
                 || r.metadata.device_id.is_some()
             {
@@ -1199,16 +1259,8 @@ impl Workspace {
                         .unwrap_or_else(|| "TLS".into()),
                 );
             }
-            if let Some(bytes) = r.response.as_ref().and_then(|v| {
-                v.content_length
-                    .or_else(|| v.body.as_ref().map(|b| b.size as u64))
-            }) {
-                metadata.push(format!("↓ {bytes} B"));
-            }
-            if let Some(ms) = r.timing.total_duration_ms {
-                metadata.push(format!("{ms} ms"));
-            }
             metadata.push(origin.into());
+            let address = format!("{}\n{}", url, metadata.join(" · "));
             let heading = h_flex()
                 .gap(if wide { unit(8.) } else { unit(4.) })
                 .when(compact, |v| {
@@ -1261,54 +1313,33 @@ impl Workspace {
                                 .child(path.to_owned()),
                         )
                         .tooltip(move |w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(url.clone()).build(w, cx)
+                            gpui_kit::component::tooltip::Tooltip::new(address.clone()).build(w, cx)
                         }),
                 )
-                .when(short, |h| {
-                    h.when_some(status, |h, n| {
-                        h.child(
-                            div()
-                                .text_xs()
-                                .text_color(list::status_color(Some(n), cx))
-                                .child(n.to_string()),
-                        )
-                    })
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(list::status_color(status, cx))
+                        .child(status.map_or_else(|| "—".into(), |n| n.to_string())),
+                )
+                .when_some(r.timing.total_duration_ms, |h, ms| {
+                    h.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{ms} ms")),
+                    )
                 })
                 .child(tools);
             pane = pane
                 .child(
-                    v_flex()
-                        .h(unit(if short { 38. } else { 76. }))
-                        .justify_center()
-                        .gap_2()
-                        .px(if wide { unit(16.) } else { unit(6.) })
-                        .flex_shrink_0()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(heading)
-                        .when(!short, |v| {
-                            v.child(
-                                h_flex()
-                                    .gap_2()
-                                    .text_size(unit(11.))
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(list::status_color(status, cx))
-                                            .child(
-                                                status
-                                                    .map_or_else(|| "—".into(), |n| n.to_string()),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(metadata.join("  ·  ")),
-                                    ),
-                            )
-                        }),
+                    heading
+                        .h_10()
+                        .px(if wide { unit(12.) } else { unit(6.) })
+                        .flex_shrink_0(),
                 )
                 .child(tabs);
             if let Some((enabled, result)) = &self.ins.ssl_feedback {
@@ -1360,6 +1391,7 @@ impl Workspace {
                         move |s, _, w, cx| {
                             let b = s.backend.clone();
                             let id = s.ins.selected.clone();
+                            let epoch = s.ins.selection_epoch;
                             let text = s.notes.read(cx).value().to_string();
                             let values = s
                                 .tags
@@ -1393,15 +1425,15 @@ impl Workspace {
                                     let record = b.state.traffic_store.lock().await.get_by_id(&id);
                                     Ok((id, record))
                                 },
-                                |s, (id, record), w, cx| {
-                                    if s.ins.selected == id {
+                                move |s, (id, record), w, cx| {
+                                    if s.ins.selected == id && s.ins.selection_epoch == epoch {
                                         s.ins.record = record.map(Arc::new);
                                         if s.ins.record.is_none() {
                                             s.ins.begin_detail(String::new());
                                         }
                                         s.format(w, cx);
+                                        s.proxy_feedback(s.t("Saved", "已保存"), cx);
                                     }
-                                    w.push_notification(s.t("Saved", "已保存"), cx);
                                 },
                             );
                         },

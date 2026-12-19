@@ -324,9 +324,13 @@ pub async fn start_proxy(state: &AppState) -> Result<(), String> {
 
 pub async fn stop_proxy(state: &AppState) -> Result<(), String> {
     info!(target: "qianlier_ipc", command = "stop_proxy", "ipc.command.start");
-    // Stopping the proxy leaves the macOS system-proxy setting untouched; the
-    // dedicated system-proxy switch (and app-exit recovery) owns that state.
-    state.service.lock().await.disconnect().await;
+    // Serialize with enable and shutdown. Keep the listener alive if we cannot
+    // safely detach the OS from it. Capture shares this stop command.
+    let mut service = state.service.lock().await;
+    if service.mode() == crate::settings::NetworkMode::Proxy {
+        super::system_proxy::disable_system_proxy(state).await?;
+    }
+    service.disconnect().await;
     Ok(())
 }
 

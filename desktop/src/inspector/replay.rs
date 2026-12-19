@@ -49,9 +49,9 @@ impl Workspace {
         );
         cx.spawn_in(w, async move |this, cx| {
             if answer.await == Ok(1)
-                && let Err(error) = this.update_in(cx, |s, w, cx| {
+                && let Err(error) = this.update_in(cx, |s, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(command));
-                    w.push_notification(s.t("Copied cURL", "已复制 cURL"), cx);
+                    s.proxy_feedback(s.t("Copied cURL", "已复制 cURL"), cx);
                 })
             {
                 eprintln!("Clipboard window closed: {error}");

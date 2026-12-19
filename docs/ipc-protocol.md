@@ -16,10 +16,19 @@ come from the store and identify a hot record for its lifetime. Timestamp
 alone is ambiguous. The inspector retains summary fields, then reads detail
 from `TrafficStore::get_by_id`. Evicted Capture rows cannot be paged back.
 
-The status bar reads the running service mode and listener pair from
+The workspace reads the running service mode and listener pair from
 `Service`. `WorkspaceEvent::Dropped` carries the current cumulative total.
 A subscription reads the current value and recovers it after broadcast lag.
 Identical totals can coalesce. A reset can publish zero.
+
+### Native system proxy
+
+`system_proxy_snapshot` reads diagnostics and the listener port under the
+same service lock. `enable_for_listener` rechecks the displayed port.
+`stop_proxy` restores managed settings before disconnecting in Proxy mode.
+Leaving Proxy mode also requires successful restoration. A conflict returns
+an error and retains the recovery snapshot. Capture stops skip this step.
+See [macOS recovery](settings-capabilities.md#macos-system-proxy).
 
 ### Native replay
 

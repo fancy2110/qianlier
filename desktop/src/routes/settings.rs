@@ -28,8 +28,7 @@ pub(crate) struct State {
 }
 
 impl Workspace {
-    /// Enter through the normal settings lifecycle. Only the service controls
-    /// on the destination page may enable or restore system proxies.
+    /// Open the detailed diagnostics without triggering a write.
     pub(crate) fn open_system_proxy(&mut self, w: &mut Window, cx: &mut Cx) {
         self.pages.settings.page = Page::System;
         self.navigate(Route::Settings, w, cx);

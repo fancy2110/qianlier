@@ -5,16 +5,15 @@ pub(super) mod graphql;
 
 fn size_label(body: &proxy::BodyRecord, captured: usize, locale: Locale) -> String {
     let truncated = body.truncated || body.size > captured;
+    if !truncated {
+        return format!("{captured} B");
+    }
     let size = if body.size < captured || (truncated && body.size == captured) {
         locale.text("unknown", "未知").to_owned()
     } else {
         format!("{} B", body.size)
     };
-    let mark = if truncated {
-        locale.text(" · Truncated", " · 已截断")
-    } else {
-        ""
-    };
+    let mark = locale.text(" · Truncated", " · 已截断");
     match locale {
         Locale::En => format!("Captured {captured} B · Original {size}{mark}"),
         Locale::ZhCn => format!("已捕获 {captured} B · 原长 {size}{mark}"),
@@ -305,39 +304,29 @@ impl Workspace {
 
     pub(super) fn body_view(&self, frame: Div, wide: bool, short: bool, cx: &mut Cx) -> AnyElement {
         let fold = short && !wide;
-        let inset = if short {
-            unit(5.)
-        } else if wide {
-            unit(22.)
-        } else {
-            unit(10.)
-        };
         let card = || {
             v_flex()
                 .min_h_0()
                 .min_w_0()
-                .rounded(cx.theme().radius_lg)
-                .border_1()
-                .border_color(cx.theme().border)
                 .bg(cx.theme().background)
                 .overflow_hidden()
         };
+        let mut extended_caption = false;
         let mut pane = card().flex_1();
         let mut header_pane = None;
-        let heading = |text: &'static str| {
+        let heading = |text: &str| {
             h_flex()
                 .px_3()
                 .gap_1()
                 .h(unit(if short {
                     26.
                 } else if wide {
-                    37.
+                    32.
                 } else {
                     30.
                 }))
                 .flex_shrink_0()
                 .bg(cx.theme().sidebar.opacity(0.65))
-                .rounded_t(cx.theme().radius_lg)
                 .text_size(unit(11.))
                 .border_b_1()
                 .border_color(cx.theme().border)
@@ -346,7 +335,7 @@ impl Workspace {
                     div()
                         .flex_shrink_0()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(text),
+                        .child(text.to_owned()),
                 )
                 .child(div().flex_1())
         };
@@ -369,40 +358,34 @@ impl Workspace {
                     self.t("Response headers", "响应头")
                 });
                 if fold {
-                    head = head
-                        .when_some(self.ins.formatted.caption.clone(), |v, caption| {
-                            v.child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(unit(10.5))
-                                    .child(caption),
-                            )
-                        })
-                        .child(
-                            icon_button(
-                                "toggle-headers",
-                                if self.ins.headers_open {
-                                    Glyph::ChevronDown
-                                } else {
-                                    Glyph::ChevronRight
-                                },
-                                self.t("Toggle headers", "展开或收起头部字段"),
-                            )
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.ins.headers_open = !s.ins.headers_open;
-                                if s.ins.headers_open {
-                                    s.ins.show_find = false;
-                                }
-                                cx.notify();
-                            })),
-                        );
+                    head = head.child(
+                        icon_button(
+                            "toggle-headers",
+                            if self.ins.headers_open {
+                                Glyph::ChevronDown
+                            } else {
+                                Glyph::ChevronRight
+                            },
+                            self.t("Toggle headers", "展开或收起头部字段"),
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.ins.headers_open = !s.ins.headers_open;
+                            if s.ins.headers_open {
+                                s.ins.show_find = false;
+                            }
+                            cx.notify();
+                        })),
+                    );
                 }
-                let mut modes = heading(if request {
-                    self.t("Request body", "请求体")
-                } else {
-                    self.t("Response body", "响应体")
-                });
+                extended_caption = self.ins.formatted.image.is_some()
+                    || body.is_some_and(|b| b.truncated || b.size > body::stored_len(b));
+                let size = self
+                    .ins
+                    .formatted
+                    .caption
+                    .as_deref()
+                    .filter(|_| !extended_caption);
+                let mut modes = heading(size.unwrap_or_default());
                 for (ix, name) in ["Pretty", "Raw", "Hex", "JSON"].into_iter().enumerate() {
                     modes = modes.child(
                         button(name, name)
@@ -474,12 +457,12 @@ impl Workspace {
                                 String::from_utf8(bytes)
                                     .map_err(|_| "Binary data. Use Copy hex.".to_string())
                             },
-                            move |s, text, w, cx| {
+                            move |s, text, _, cx| {
                                 if generation != s.ins.request {
                                     return;
                                 }
                                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                w.push_notification(s.t("Copied", "已复制"), cx)
+                                s.proxy_feedback(s.t("Copied", "已复制"), cx)
                             },
                         );
                     }));
@@ -556,7 +539,7 @@ impl Workspace {
                             )
                         }),
                 );
-                if short {
+                {
                     modes = modes.child(
                         icon_button(
                             "toggle-find",
@@ -574,7 +557,7 @@ impl Workspace {
                         })),
                     );
                 }
-                pane = pane.child(modes).when(!short || self.ins.show_find, |v| {
+                pane = pane.child(modes).when(self.ins.show_find, |v| {
                     v.child(
                         h_flex()
                             .px_2()
@@ -764,7 +747,7 @@ impl Workspace {
             .formatted
             .caption
             .clone()
-            .filter(|_| !fold || header_pane.is_none());
+            .filter(|_| extended_caption);
         let content = pane.child(rows).when_some(caption, |v, label| {
             v.child(
                 div()
@@ -775,7 +758,6 @@ impl Workspace {
                     .py_1()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .truncate()
                     .child(label),
             )
         });
@@ -785,22 +767,8 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .bg(cx.theme().sidebar)
-            .px(inset)
-            .py(if short {
-                unit(3.)
-            } else if wide {
-                unit(18.)
-            } else {
-                unit(8.)
-            })
-            .gap(if short {
-                unit(4.)
-            } else if wide {
-                unit(18.)
-            } else {
-                unit(8.)
-            })
+            .bg(cx.theme().border)
+            .gap_px()
             .when(!wide, |v| v.flex_col())
             .children(header_pane)
             .child(content);

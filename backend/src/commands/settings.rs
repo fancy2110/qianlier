@@ -76,6 +76,9 @@ pub(super) async fn bind_mode(
     if service.is_active {
         return Err("Stop the active service before changing network mode".into());
     }
+    if service.mode() == NetworkMode::Proxy && mode != NetworkMode::Proxy {
+        super::system_proxy::disable_system_proxy(state).await?;
+    }
     let mut current = state.settings.lock().await;
     if current.network_mode != mode {
         let mut next = current.clone();

@@ -30,6 +30,28 @@ use super::model::{
 pub struct SystemConfigurationBackend;
 
 impl SystemConfigurationBackend {
+    /// Use the live route, including renamed services, before suggesting a
+    /// fallback. A primary VPN may have no enabled networksetup counterpart.
+    pub(super) fn primary_service() -> Option<String> {
+        let store =
+            system_configuration::dynamic_store::SCDynamicStoreBuilder::new("Qianlier").build()?;
+        let key = CFString::new("PrimaryService");
+        let services = Self::services().ok()?;
+        ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6"]
+            .into_iter()
+            .find_map(|path| {
+                let global = store.get(path)?.downcast::<CFDictionary>()?;
+                let id = cf_string(&global, key.as_concrete_TypeRef())?;
+                services.iter().find_map(|service| {
+                    if Self::service_enabled(&service) && service.id()?.to_string() == id {
+                        Self::service_name(&service)
+                    } else {
+                        None
+                    }
+                })
+            })
+    }
+
     pub fn read_available() -> bool {
         Self::new_preferences().is_ok()
     }
