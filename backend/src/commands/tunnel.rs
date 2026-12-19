@@ -87,6 +87,16 @@ pub struct ConfirmPairingInput {
 // ---------------------------------------------------------------------------
 
 fn build_status_dto(service: &TunnelService, sessions: &SessionManager) -> TunnelGatewayStatusDto {
+    let mut status = bound_gateway_status(service, sessions);
+    status.host = display_host(status.host);
+    status
+}
+
+/// Native views need the actual bind policy, independently of LAN discovery.
+pub fn bound_gateway_status(
+    service: &TunnelService,
+    sessions: &SessionManager,
+) -> TunnelGatewayStatusDto {
     let state = service.state();
     let active = sessions.active_sessions();
     let pairings = sessions.active_pairings();
@@ -138,7 +148,7 @@ fn build_status_dto(service: &TunnelService, sessions: &SessionManager) -> Tunne
 
     TunnelGatewayStatusDto {
         state: display_state.as_str().to_string(),
-        host: display_host(&bind_policy),
+        host: bind_policy.host,
         port: bind_policy.port,
         devices,
         error: (state == TunnelGatewayState::Failed)
@@ -146,9 +156,9 @@ fn build_status_dto(service: &TunnelService, sessions: &SessionManager) -> Tunne
     }
 }
 
-fn display_host(bind_policy: &BindPolicy) -> String {
-    if bind_policy.host != "0.0.0.0" {
-        return bind_policy.host.clone();
+fn display_host(host: String) -> String {
+    if host != "0.0.0.0" {
+        return host;
     }
 
     std::net::UdpSocket::bind("0.0.0.0:0")

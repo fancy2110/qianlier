@@ -1,0 +1,406 @@
+use super::*;
+
+fn title(text: &'static str) -> Div {
+    div().font_weight(FontWeight::SEMIBOLD).child(text)
+}
+fn field(id: &'static str, label: &'static str, value: &Entity<InputState>, busy: bool) -> Div {
+    v_flex()
+        .gap_1()
+        .min_w_0()
+        .child(div().text_xs().child(label))
+        .child(Input::new(value).id(id).small().disabled(busy))
+}
+
+impl State {
+    pub(super) fn page(&self, s: &Workspace, cx: &mut Cx) -> AnyElement {
+        let mut content = v_flex().gap_3().p_4().child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(title(s.t("Device gateway", "设备网关")))
+                .child(div().flex_1())
+                .child(
+                    button("vpn-diagnostics", s.t("VPN diagnostics", "VPN 诊断"))
+                        .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::Vpn, w, cx))),
+                )
+                .child(
+                    button("devices-refresh", s.t("Refresh", "刷新"))
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx))),
+                ),
+        );
+        if let Some(error) = &self.error {
+            content = content.child(div().text_color(cx.theme().danger).child(error.clone()));
+        }
+        if let (Some(snapshot), Some(bind)) = (&self.snapshot, &self.bind) {
+            content = content.child(self.gateway(s, snapshot, bind, cx));
+            if let Some(pair) = &self.pair {
+                content = content.child(self.pairing(s, pair, cx));
+            }
+            content = content
+                .child(self.devices(s, snapshot, cx))
+                .child(self.certificate(s, snapshot, cx));
+        } else {
+            content = content.child(s.t("Checking the gateway…", "正在检查网关…"));
+        }
+        div()
+            .id("devices-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .child(content)
+            .into_any_element()
+    }
+
+    fn gateway(&self, s: &Workspace, snapshot: &Snapshot, bind: &Bind, cx: &mut Cx) -> Div {
+        let status = &snapshot.status;
+        let label = match status.state.as_str() {
+            "listening" => s.t("Listening", "监听中"),
+            "connected" => s.t("Connected", "已连接"),
+            "pairing" => s.t("Pairing", "配对中"),
+            "failed" => s.t("Start failed", "启动失败"),
+            "starting" => s.t("Starting…", "正在启动…"),
+            "stopping" => s.t("Stopping…", "正在停止…"),
+            _ => s.t("Stopped", "已停止"),
+        };
+        let disabled = self.busy || matches!(status.state.as_str(), "starting" | "stopping");
+        let mut section = v_flex().gap_2();
+        if snapshot.listening() {
+            section = section.child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(format!("{label} · {}:{}", status.host, status.port))
+                    .child(
+                        Button::new("gateway-stop")
+                            .small()
+                            .disabled(disabled)
+                            .label(s.t("Stop gateway", "停止网关"))
+                            .on_click(
+                                cx.listener(|s, _, w, cx| Self::perform(s, w, cx, Action::Stop)),
+                            ),
+                    )
+                    .when(self.pair.is_none(), |row| {
+                        row.child(
+                            Button::new("pair-start")
+                                .small()
+                                .disabled(disabled)
+                                .label(s.t("Pair device…", "配对设备…"))
+                                .on_click(
+                                    cx.listener(|s, _, w, cx| {
+                                        Self::perform(s, w, cx, Action::Pair)
+                                    }),
+                                ),
+                        )
+                    }),
+            );
+            section = section.child(div().text_color(cx.theme().muted_foreground).child(s.t(
+                "Stopping closes all tunnels and keeps authorizations.",
+                "停止网关会断开所有隧道，并保留设备授权。",
+            )));
+        } else {
+            let start = Button::new("gateway-start")
+                .small()
+                .disabled(disabled)
+                .label(s.t("Start gateway", "启动网关"))
+                .on_click(cx.listener(|s, _, w, cx| Self::start(s, w, cx)));
+            let row = h_flex()
+                .gap_2()
+                .items_end()
+                .flex_wrap()
+                .child(
+                    field(
+                        "gateway-host",
+                        s.t("Bind IPv4", "绑定 IPv4"),
+                        &bind.host,
+                        disabled,
+                    )
+                    .w_40(),
+                )
+                .child(field("gateway-port", s.t("Port", "端口"), &bind.port, disabled).w_24())
+                .child(start)
+                .child(label);
+            let hint = s.t(
+                "127.0.0.1 accepts local clients only. Use a LAN address only on a trusted test network.",
+                "127.0.0.1 仅限本机连接。仅在可信的测试网络上使用局域网地址。",
+            );
+            section = section
+                .child(row)
+                .child(div().text_color(cx.theme().muted_foreground).child(hint));
+        }
+        section
+    }
+
+    fn pairing(&self, s: &Workspace, pair: &Pairing, cx: &mut Cx) -> Div {
+        let remaining = pair
+            .lease
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .as_secs_f64()
+            .ceil() as u64;
+        if remaining == 0 {
+            return div().child(s.t("Code expired", "配对码已过期"));
+        }
+        let disabled = self.busy;
+        let form = v_flex()
+            .gap_2()
+            .min_w_0()
+            .flex_1()
+            .child(title(
+                s.t("Check the code on the device", "核对设备上的配对码"),
+            ))
+            .child(format!("{}  ·  {remaining} s", pair.lease.code))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(field("pair-id", s.t("Device ID", "设备 ID"), &pair.id, disabled).w_40())
+                    .child(
+                        field(
+                            "pair-name",
+                            s.t("Device name", "设备名称"),
+                            &pair.name,
+                            disabled,
+                        )
+                        .w_40(),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .items_end()
+                    .child(
+                        field(
+                            "pair-code",
+                            s.t("Six-digit code", "六位配对码"),
+                            &pair.code,
+                            disabled,
+                        )
+                        .w_32(),
+                    )
+                    .child(
+                        Button::new("pair-confirm")
+                            .small()
+                            .disabled(disabled)
+                            .label(s.t("Authorize", "确认授权"))
+                            .on_click(cx.listener(|s, _, w, cx| Self::confirm(s, w, cx))),
+                    )
+                    .child(
+                        button("pair-cancel", s.t("Cancel", "取消"))
+                            .disabled(disabled)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.pages.devices.cancel_pair(w, cx);
+                                s.pages.devices.error = None;
+                                Self::refresh(s, w, cx);
+                            })),
+                    ),
+            );
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .flex_wrap()
+                    .items_start()
+                    .when_some(pair.image.clone(), |row, image| {
+                        row.child(img(image).size_40().flex_shrink_0())
+                    })
+                    .child(form),
+            )
+            .when(pair.image.is_none(), |col| {
+                col.child(div().text_color(cx.theme().muted_foreground).child(s.t(
+                    "No LAN QR available. Use manual pairing for a local connection.",
+                    "暂无可用的局域网二维码，本机连接请手动配对。",
+                )))
+            })
+    }
+
+    fn devices(&self, s: &Workspace, snapshot: &Snapshot, cx: &mut Cx) -> Div {
+        let mut section = v_flex()
+            .gap_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .pt_3()
+            .child(title(s.t("Authorized devices", "已授权设备")));
+        if snapshot.status.devices.is_empty() {
+            section = section.child(div().text_color(cx.theme().muted_foreground).child(s.t(
+                "Start the gateway and pair a device to see its connections.",
+                "启动网关并配对设备后，可在这里查看连接。",
+            )));
+        }
+        for device in &snapshot.status.devices {
+            let id = device.device_id.clone();
+            let name = device.device_name.clone();
+            let at = device.paired_at.clone();
+            let visit = self.visit;
+            let status = if device.connected {
+                let count = device.session_count;
+                let streams = device.active_streams;
+                let recv = device.bytes_received;
+                let sent = device.bytes_sent;
+                match s.locale() {
+                    Locale::ZhCn => format!(
+                        "在线 · {count} 个会话 · {streams} 条流 · 接收 {recv} B · 发送 {sent} B"
+                    ),
+                    Locale::En => format!(
+                        "Online · Sessions {count} · Streams {streams} · RX {recv} B · TX {sent} B"
+                    ),
+                }
+            } else {
+                s.t("Offline · Authorized", "离线 · 授权保留").to_string()
+            };
+            let identity = v_flex()
+                .min_w_0()
+                .flex_1()
+                .child(format!("{name} · {id}"))
+                .child(div().text_color(cx.theme().muted_foreground).child(status));
+            let revoke = Button::new(SharedString::from(format!("revoke-{id}")))
+                .small()
+                .label(s.t("Revoke…", "撤销授权…"))
+                .disabled(self.busy)
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if s.pages.devices.visit == visit {
+                        Self::confirm_revoke(s, &name, id.clone(), at.clone(), w, cx);
+                    }
+                }));
+            section = section.child(h_flex().gap_2().child(identity).child(revoke));
+        }
+        section
+    }
+
+    fn confirm_revoke(
+        s: &Workspace,
+        name: &str,
+        id: String,
+        at: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let view = cx.weak_entity();
+        let locale = s.locale();
+        let visit = s.pages.devices.visit;
+        let question = match locale {
+            Locale::ZhCn => format!("撤销「{name}」的授权？"),
+            Locale::En => format!("Revoke access for “{name}”?"),
+        };
+        let detail = format!(
+            "ID {id}\n{}",
+            locale.text(
+                "All its tunnels will close. Reconnecting requires pairing again.",
+                "该设备的所有隧道都将断开。再次连接需重新配对。",
+            )
+        );
+        w.open_alert_dialog(cx, move |alert, _, _| {
+            let (id, at, view) = (id.clone(), at.clone(), view.clone());
+            alert
+                .confirm()
+                .title(question.clone())
+                .description(detail.clone())
+                .cancel_text(locale.text("Cancel", "取消"))
+                .ok_text(locale.text("Revoke", "撤销授权"))
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, w, cx| {
+                    if let Err(error) = view.update(cx, |s, cx| {
+                        if s.pages.devices.visit == visit {
+                            Self::perform(s, w, cx, Action::Revoke(id.clone(), at.clone()));
+                        }
+                    }) {
+                        eprintln!("Devices window closed: {error}");
+                    }
+                    true
+                })
+        });
+    }
+
+    fn certificate(&self, s: &Workspace, snapshot: &Snapshot, cx: &mut Cx) -> Div {
+        let mut section = v_flex()
+            .gap_2()
+            .pt_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(title(s.t("Public root certificate", "公开根证书")));
+        match &snapshot.certificate {
+            Certificate::Missing => section.child(s.t(
+                "No certificate. Set up the CA in Settings before installing it on a test device.",
+                "尚无证书。请先在设置中配置 CA，再安装到测试设备。",
+            )),
+            Certificate::Unavailable => section.child(s.t(
+                "Cannot verify the public certificate. Check CA settings.",
+                "无法校验公开证书，请检查 CA 设置。",
+            )),
+            Certificate::Ready { pem, url } => {
+                let displayed = pem.clone();
+                if let Some(image) = &self.cert_image {
+                    section = section.child(img(image.clone()).size_40());
+                }
+                let hint = url.clone().unwrap_or_else(|| {
+                    s.t(
+                        "Start the HTTP proxy and connect to a LAN to share a link.",
+                        "请启动 HTTP 代理并连接局域网以显示链接。",
+                    )
+                    .into()
+                });
+                section
+                    .child(
+                        h_flex().gap_3().flex_wrap().child(hint).child(
+                            Button::new("cert-export")
+                                .small()
+                                .label(s.t("Export public certificate…", "导出公开证书…"))
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    Self::export(s, w, cx, displayed.clone())
+                                })),
+                        ),
+                    )
+                    .child(div().text_color(cx.theme().muted_foreground).child(s.t(
+                        "Verify the certificate before trusting it. Remove trust after testing.",
+                        "授予信任前请核对证书。测试完成后请移除信任。",
+                    )))
+            }
+        }
+    }
+
+    fn export(s: &Workspace, w: &Window, cx: &mut Cx, displayed: Arc<[u8]>) {
+        let reply = cx.prompt_for_new_path(
+            &dirs::download_dir().unwrap_or_default(),
+            Some("qianlier-ca.pem"),
+        );
+        let locale = s.locale();
+        let task = async move {
+            let prompt_error = locale.text("Could not select a destination.", "无法选择保存路径。");
+            let Some(path) = reply
+                .await
+                .map_err(|_| prompt_error)?
+                .map_err(|_| prompt_error)?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(tunnel::export_device_certificate(&displayed, &path)))
+        };
+        s.run(w, cx, task, |s, result, w, cx| {
+            use tunnel::ExportError;
+            let message = match result {
+                None => return,
+                Some(Ok(())) => s.t("Public certificate exported.", "公开证书已导出。"),
+                Some(Err(ExportError::Changed)) => {
+                    if s.route == Route::Devices {
+                        s.pages.devices.clear_certificate(w, cx);
+                        Self::refresh(s, w, cx);
+                    }
+                    s.t(
+                        "The certificate changed or is unavailable. Review it before exporting.",
+                        "证书已更改或不可用，请重新核对后导出。",
+                    )
+                }
+                Some(Err(ExportError::Exists)) => s.t(
+                    "File already exists. Choose a new name.",
+                    "文件已存在，请使用其他文件名。",
+                ),
+                Some(Err(ExportError::Write)) => s.t(
+                    "Cannot write the certificate. Check the destination.",
+                    "无法写入证书，请检查保存路径。",
+                ),
+            };
+            w.push_notification(message, cx);
+        });
+    }
+}

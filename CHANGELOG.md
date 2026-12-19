@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Manage the device gateway, pair and revoke devices, export a public certificate and inspect read-only VPN diagnostics in the native desktop.
+
 - Keep one-way tunnel transfers alive while data is flowing in either direction.
 
 - Device certificate links use the active HTTP listener and a validated public PEM. Export rechecks the displayed certificate and refuses to overwrite existing files.

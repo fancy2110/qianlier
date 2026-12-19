@@ -1,5 +1,503 @@
-use super::Panel;
+//! The window owns form fields and a single scoped pairing, never a copy of the registry.
+use super::*;
+use commands::tunnel::{
+    self, Certificate, ConfirmPairingInput, StartTunnelGatewayInput, TunnelGatewayStatusDto,
+};
+use std::{net::Ipv4Addr, time::Instant};
+
+mod qr;
+#[cfg(test)]
+pub(super) mod tests;
+mod view;
+
+struct Bind {
+    host: Entity<InputState>,
+    port: Entity<InputState>,
+}
+struct Pairing {
+    lease: Lease,
+    id: Entity<InputState>,
+    name: Entity<InputState>,
+    code: Entity<InputState>,
+    image: Option<Arc<RenderImage>>,
+}
+
+/// Even if a start result arrives after navigation, its code is retired.
+/// The exact deadline protects a reused six-digit code.
+struct Lease {
+    backend: Arc<Backend>,
+    code: String,
+    deadline: Instant,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.backend
+            .gateway
+            .session_manager()
+            .cancel_pairing(&self.code, self.deadline);
+    }
+}
+impl Lease {
+    fn active(&self) -> bool {
+        self.deadline > Instant::now()
+            && self
+                .backend
+                .gateway
+                .session_manager()
+                .active_pairings()
+                .iter()
+                .any(|p| p.code == self.code && p.expires_at == self.deadline)
+    }
+}
+
+struct Snapshot {
+    status: TunnelGatewayStatusDto,
+    lan: Option<Ipv4Addr>,
+    certificate: Certificate,
+}
+
+impl Snapshot {
+    async fn load(b: Arc<Backend>) -> Self {
+        #[cfg(not(test))]
+        let lan = tunnel::detect_lan_ipv4();
+        #[cfg(test)]
+        let lan = None;
+        let certificate = tunnel::device_certificate(&b.state, lan).await;
+        let mut status = tunnel::bound_gateway_status(&b.gateway, &b.gateway.session_manager());
+        status.devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+        Self {
+            status,
+            lan,
+            certificate,
+        }
+    }
+    fn listening(&self) -> bool {
+        matches!(
+            self.status.state.as_str(),
+            "listening" | "pairing" | "connected"
+        )
+    }
+    fn endpoint(&self) -> Option<(Ipv4Addr, u16)> {
+        let host = self.status.host.parse::<Ipv4Addr>().ok()?;
+        let ip = if host.is_unspecified() {
+            self.lan?
+        } else {
+            host
+        };
+        (self.listening()
+            && !ip.is_loopback()
+            && !ip.is_unspecified()
+            && !ip.is_link_local()
+            && !ip.is_multicast()
+            && !ip.is_broadcast()
+            && self.status.port != 0)
+            .then_some((ip, self.status.port))
+    }
+}
 
 #[derive(Default)]
-pub(crate) struct State;
-impl Panel for State {}
+pub(crate) struct State {
+    navigation: Option<Subscription>,
+    timer: Option<Task<()>>,
+    snapshot: Option<Snapshot>,
+    bind: Option<Bind>,
+    pair: Option<Pairing>,
+    cert_image: Option<Arc<RenderImage>>,
+    error: Option<String>,
+    busy: bool,
+    visit: u64,
+    request: u64,
+    read: Option<tokio::task::AbortHandle>,
+}
+
+impl Panel for State {
+    fn enter(s: &mut Workspace, w: &mut Window, cx: &mut Cx) {
+        if s.pages.devices.navigation.is_none() {
+            s.pages.devices.navigation = Some(cx.subscribe_in(
+                &cx.entity(),
+                w,
+                |s, _, event: &WorkspaceEvent, w, cx| match event {
+                    WorkspaceEvent::Navigated(route)
+                        if *route != Route::Devices && s.pages.devices.timer.is_some() =>
+                    {
+                        s.pages.devices.leave(w, cx)
+                    }
+                    WorkspaceEvent::ServiceChanged(_) if s.route == Route::Devices => {
+                        let state = &mut s.pages.devices;
+                        state.clear_certificate(w, cx);
+                        Self::refresh(s, w, cx);
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            ));
+        }
+        if s.pages.devices.timer.is_none() {
+            s.pages.devices.timer = Some(cx.spawn_in(w, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if !matches!(
+                        this.update_in(cx, |s, w, cx| {
+                            if s.route != Route::Devices {
+                                return false;
+                            }
+                            let state = &mut s.pages.devices;
+                            if let Some(pair) = &state.pair {
+                                if !pair.lease.active() {
+                                    if pair.lease.deadline <= Instant::now() {
+                                        state.error = Some(
+                                            if s.chinese {
+                                                "配对码已过期，请重新配对。"
+                                            } else {
+                                                "Code expired. Start pairing again."
+                                            }
+                                            .into(),
+                                        );
+                                    }
+                                    state.cancel_pair(w, cx);
+                                } else {
+                                    cx.notify();
+                                }
+                            }
+                            if state.read.is_none() && !state.busy {
+                                Self::refresh(s, w, cx);
+                            }
+                            true
+                        }),
+                        Ok(true)
+                    ) {
+                        break;
+                    }
+                }
+            }));
+        }
+        Self::refresh(s, w, cx);
+    }
+
+    fn render(&self, s: &Workspace, _: &mut Window, cx: &mut Cx) -> AnyElement {
+        self.page(s, cx)
+    }
+}
+
+impl State {
+    fn invalidate(&mut self) {
+        self.request = self.request.wrapping_add(1);
+        if let Some(job) = self.read.take() {
+            job.abort();
+        }
+    }
+
+    fn clear_certificate(&mut self, w: &mut Window, cx: &mut Cx) {
+        if let Some(image) = self.cert_image.take() {
+            cx.drop_image(image, Some(w));
+        }
+        if let Some(snapshot) = &mut self.snapshot {
+            snapshot.certificate = Certificate::Unavailable;
+        }
+    }
+
+    fn cancel_pair(&mut self, w: &mut Window, cx: &mut Cx) {
+        if let Some(image) = self.pair.take().and_then(|p| p.image) {
+            cx.drop_image(image, Some(w));
+        }
+        cx.notify();
+    }
+
+    fn leave(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.visit = self.visit.wrapping_add(1);
+        self.invalidate();
+        self.timer = None;
+        self.cancel_pair(w, cx);
+        self.clear_certificate(w, cx);
+        self.snapshot = None;
+        self.bind = None;
+        self.error = None;
+    }
+
+    fn refresh(s: &mut Workspace, w: &Window, cx: &mut Cx) {
+        let state = &mut s.pages.devices;
+        state.invalidate();
+        let request = state.request;
+        let job = s.runtime.spawn(Snapshot::load(s.backend.clone()));
+        state.read = Some(job.abort_handle());
+        cx.spawn_in(w, async move |this, cx| {
+            let result = job.await;
+            if let Err(error) = this.update_in(cx, |s, w, cx| {
+                Self::receive(s, request, result, w, cx);
+            }) {
+                eprintln!("Devices window closed: {error}");
+            }
+        })
+        .detach();
+    }
+
+    fn receive(
+        s: &mut Workspace,
+        request: u64,
+        result: Result<Snapshot, tokio::task::JoinError>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if s.route != Route::Devices || s.pages.devices.request != request {
+            return;
+        }
+        let locale = s.locale();
+        let state = &mut s.pages.devices;
+        state.read = None;
+        match result {
+            Ok(snapshot) => {
+                if let Some(Certificate::Ready { pem: previous, .. }) =
+                    state.snapshot.as_ref().map(|old| &old.certificate)
+                    && !matches!(&snapshot.certificate, Certificate::Ready{pem,..} if previous==pem)
+                {
+                    w.push_notification(
+                        locale.text(
+                            "Public certificate changed. Check it before sharing.",
+                            "公开证书已更改，请核对后再分享。",
+                        ),
+                        cx,
+                    );
+                }
+                state.apply(snapshot, w, cx);
+            }
+            Err(_) => {
+                state.clear_certificate(w, cx);
+                state.snapshot = None;
+                state.error = Some(
+                    locale
+                        .text("Device refresh failed.", "设备刷新失败。")
+                        .into(),
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    fn apply(&mut self, snapshot: Snapshot, w: &mut Window, cx: &mut Cx) {
+        if self.bind.is_none() {
+            let host = if snapshot.status.host == "0.0.0.0" {
+                "127.0.0.1".to_string()
+            } else {
+                snapshot.status.host.clone()
+            };
+            self.bind = Some(Bind {
+                host: cx.new(|cx| InputState::new(w, cx).default_value(host)),
+                port: cx.new(|cx| {
+                    InputState::new(w, cx).default_value(snapshot.status.port.to_string())
+                }),
+            });
+        }
+        let previous = self.snapshot.as_ref();
+        let cert_changed = previous.is_none_or(|old| old.certificate != snapshot.certificate);
+        let endpoint_changed = previous.and_then(Snapshot::endpoint) != snapshot.endpoint();
+        if cert_changed {
+            self.clear_certificate(w, cx);
+            if let Certificate::Ready { url: Some(url), .. } = &snapshot.certificate {
+                self.cert_image = qr::encode(url);
+            }
+        }
+        if self
+            .pair
+            .as_ref()
+            .is_some_and(|pair| !pair.lease.active() || !snapshot.listening())
+        {
+            self.cancel_pair(w, cx);
+        } else if endpoint_changed && let Some(pair) = &mut self.pair {
+            if let Some(image) = pair.image.take() {
+                cx.drop_image(image, Some(w));
+            }
+            pair.image = qr::pair(snapshot.endpoint(), &pair.lease.code);
+        }
+        self.snapshot = Some(snapshot);
+    }
+
+    fn perform(s: &mut Workspace, w: &Window, cx: &mut Cx, action: Action) {
+        if s.route != Route::Devices || s.pages.devices.busy {
+            return;
+        }
+        let state = &mut s.pages.devices;
+        let visit = state.visit;
+        state.invalidate();
+        state.busy = true;
+        state.error = None;
+        let b = s.backend.clone();
+        let locale = s.locale();
+        cx.notify();
+        s.run(
+            w,
+            cx,
+            async move { Ok(action.execute(b, locale).await) },
+            move |s, result, w, cx| {
+                let state = &mut s.pages.devices;
+                state.busy = false;
+                if s.route != Route::Devices || state.visit != visit {
+                    if s.route == Route::Devices {
+                        Self::refresh(s, w, cx);
+                    }
+                    return;
+                }
+                match result {
+                    Ok(Some(lease)) if lease.active() => {
+                        let endpoint = state.snapshot.as_ref().and_then(Snapshot::endpoint);
+                        let id = cx.new(|cx| InputState::new(w, cx));
+                        w.focus(&id.focus_handle(cx), cx);
+                        state.pair = Some(Pairing {
+                            image: qr::pair(endpoint, &lease.code),
+                            lease,
+                            id,
+                            name: cx.new(|cx| InputState::new(w, cx)),
+                            code: cx.new(|cx| InputState::new(w, cx).masked(true)),
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(message) => state.error = Some(message),
+                }
+                if state.pair.as_ref().is_some_and(|p| !p.lease.active()) {
+                    state.cancel_pair(w, cx);
+                }
+                Self::refresh(s, w, cx);
+            },
+        );
+    }
+
+    fn start(s: &mut Workspace, w: &Window, cx: &mut Cx) {
+        let Some(fields) = &s.pages.devices.bind else {
+            return;
+        };
+        let host = fields.host.read(cx).value();
+        let port = fields.port.read(cx).value();
+        let input = host
+            .trim()
+            .parse::<Ipv4Addr>()
+            .ok()
+            .filter(|ip| !ip.is_multicast() && !ip.is_broadcast())
+            .zip(port.trim().parse::<u16>().ok().filter(|port| *port != 0));
+        if let Some((host, port)) = input {
+            Self::perform(
+                s,
+                w,
+                cx,
+                Action::Start(StartTunnelGatewayInput {
+                    host: host.to_string(),
+                    port,
+                }),
+            );
+        } else {
+            s.pages.devices.error = Some(
+                s.t(
+                    "Enter an IPv4 address and a port from 1 to 65535.",
+                    "请输入 IPv4 地址和 1 至 65535 的端口。",
+                )
+                .into(),
+            );
+            cx.notify();
+        }
+    }
+
+    fn confirm(s: &mut Workspace, w: &Window, cx: &mut Cx) {
+        let Some(pair) = &s.pages.devices.pair else {
+            return;
+        };
+        let input = ConfirmPairingInput {
+            code: pair.code.read(cx).value().to_string(),
+            device_id: pair.id.read(cx).value().trim().to_owned(),
+            device_name: pair.name.read(cx).value().trim().to_owned(),
+            public_key_hex: None,
+        };
+        if input.code != pair.lease.code || !pair.lease.active() {
+            s.pages.devices.error = Some(
+                s.t(
+                    "Check the six-digit code or start a new pairing.",
+                    "请核对六位配对码，或重新配对。",
+                )
+                .into(),
+            );
+        } else if [&input.device_id, &input.device_name]
+            .iter()
+            .any(|v| v.is_empty() || v.len() > 256 || v.chars().any(char::is_control))
+        {
+            s.pages.devices.error = Some(
+                s.t(
+                    "Enter a device ID and name (up to 256 bytes each).",
+                    "请输入设备 ID 和名称，每项最多 256 字节。",
+                )
+                .into(),
+            );
+        } else {
+            Self::perform(s, w, cx, Action::Confirm(input));
+        }
+        cx.notify();
+    }
+}
+
+enum Action {
+    Start(StartTunnelGatewayInput),
+    Stop,
+    Pair,
+    Confirm(ConfirmPairingInput),
+    Revoke(String, String),
+}
+impl Action {
+    async fn execute(self, b: Arc<Backend>, locale: Locale) -> Job<Option<Lease>> {
+        let g = &b.gateway;
+        let m = g.session_manager();
+        match self {
+            Self::Start(input) => {
+                tunnel::start_tunnel_gateway(input, g, &m)
+                    .await
+                    .map_err(|_| {
+                        locale.text(
+                            "Cannot start. Check the address and port availability.",
+                            "无法启动，请检查绑定地址和端口占用。",
+                        )
+                    })?;
+            }
+            Self::Stop => {
+                tunnel::stop_tunnel_gateway(g, &m).await?;
+            }
+            Self::Pair => {
+                let session = tunnel::start_tunnel_pairing(g, &m).await.map_err(|_| {
+                    locale.text(
+                        "Pairing unavailable. Check the gateway and retry.",
+                        "配对不可用，请检查网关后重试。",
+                    )
+                })?;
+                return Ok(Some(Lease {
+                    backend: b,
+                    code: session.code,
+                    deadline: session.expires_at,
+                }));
+            }
+            Self::Confirm(input) => {
+                if m.authorized_devices()
+                    .iter()
+                    .any(|d| d.device_id.0 == input.device_id)
+                {
+                    return Err(locale
+                        .text(
+                            "Already authorized. Reconnect with this ID.",
+                            "此 ID 已授权，请直接重新连接。",
+                        )
+                        .into());
+                }
+                tunnel::confirm_tunnel_pairing(input, &m)
+                    .await
+                    .map_err(|_| {
+                        locale.text(
+                            "Pairing failed. Check the code and retry.",
+                            "配对失败，请检查配对码后重试。",
+                        )
+                    })?;
+            }
+            Self::Revoke(id, at) => {
+                tunnel::revoke_current_device(id, Some(&at), &m).map_err(|_| {
+                    locale.text(
+                        "Authorization changed. Review the device again.",
+                        "授权已变更，请重新核对设备。",
+                    )
+                })?
+            }
+        }
+        Ok(None)
+    }
+}
