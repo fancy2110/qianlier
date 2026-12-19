@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- The close action still closes a sole inspector after focus loss and avoids choosing between inactive windows.
+
 - Fixed a startup panic when registering the standalone close and quit actions. macOS uses Command and other platforms use Control. Shutdown logs record the result of proxy recovery.
 
 - Added shared menu commands for start and stop, search, host grouping, replay and certificate guidance. HAR export reports the saved path only after a successful write. Request and response views now copy headers, text or hex.

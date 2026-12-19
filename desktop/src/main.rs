@@ -21,7 +21,15 @@ fn main() -> std::io::Result<()> {
         cx.on_action(|_: &QuitInspector, cx| cx.quit());
         cx.on_action(|_: &CloseInspector, cx| {
             cx.defer(|cx| {
-                if let Some(window) = cx.active_window()
+                // The application can lose key-window status between dispatch and
+                // the deferred callback. Never guess among multiple windows.
+                let target = cx
+                    .active_window()
+                    .or_else(|| match cx.windows().as_slice() {
+                        [only] => Some(*only),
+                        _ => None,
+                    });
+                if let Some(window) = target
                     && let Err(e) = window.update(cx, |_, w, _| w.remove_window())
                 {
                     eprintln!("Close window failed: {e}");
