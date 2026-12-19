@@ -847,20 +847,9 @@ async fn test_cert_page_explains_missing_ca() {
 
 #[tokio::test]
 async fn capture_cap_preserves_full_upload_and_echo() {
-    use http_body_util::{BodyExt, Full};
+    use http_body_util::BodyExt;
     use hyper_util::rt::TokioIo;
 
-    fn wire_body(
-        bytes: bytes::Bytes,
-        chunked: bool,
-    ) -> http_body_util::combinators::BoxBody<bytes::Bytes, std::convert::Infallible> {
-        if chunked {
-            let frame = hyper::body::Frame::data(bytes);
-            http_body_util::StreamBody::new(futures::stream::iter([Ok(frame)])).boxed()
-        } else {
-            Full::new(bytes).boxed()
-        }
-    }
     ensure_crypto_provider();
     const CAP: usize = 2 * 1024 * 1024;
     for (size, chunked, rewrite, capture) in [
@@ -979,4 +968,108 @@ async fn capture_cap_preserves_full_upload_and_echo() {
         .unwrap();
         runtime.shutdown();
     }
+}
+
+fn wire_body(
+    bytes: bytes::Bytes,
+    chunked: bool,
+) -> http_body_util::combinators::BoxBody<bytes::Bytes, std::convert::Infallible> {
+    use http_body_util::{BodyExt, Full};
+    if chunked {
+        let frame = hyper::body::Frame::data(bytes);
+        http_body_util::StreamBody::new(futures::stream::iter([Ok(frame)])).boxed()
+    } else {
+        Full::new(bytes).boxed()
+    }
+}
+
+#[tokio::test]
+async fn response_breakpoint_forwards_binary_bytes() {
+    for chunked in [true, false] {
+        timeout(
+            Duration::from_secs(10),
+            response_case(proxy::MAX_BODY_CAPTURE_SIZE + 4, chunked, true),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+async fn response_case(size: usize, chunked: bool, binary: bool) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use http_body_util::{BodyExt, Empty};
+    use hyper_util::rt::TokioIo;
+    use proxy::breakpoint::{BreakpointDecision, BreakpointPhase, BreakpointRule};
+    ensure_crypto_provider();
+    let mut source = vec![b'x'; size];
+    if binary {
+        source[0] = 0xff;
+    }
+    let payload = bytes::Bytes::from(source);
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = origin.local_addr().unwrap();
+    let data = payload.clone();
+    tokio::spawn(async move {
+        let (stream, _) = origin.accept().await.unwrap();
+        let service = hyper::service::service_fn(move |_| {
+            let body = wire_body(data.clone(), chunked);
+            async move {
+                Ok::<_, hyper::Error>(
+                    http::Response::builder()
+                        .header("content-type", "text/plain")
+                        .body(body)
+                        .unwrap(),
+                )
+            }
+        });
+        hyper::server::conn::http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), service)
+            .await
+            .unwrap();
+    });
+    let port = ephemeral_port().await;
+    let mut policy = proxy::ProxyPolicyConfig::default();
+    policy.breakpoint_rules.push(BreakpointRule::new(
+        "pass".into(),
+        "/probe".into(),
+        BreakpointPhase::Response,
+    ));
+    let options = ProxyOptions::new(test_config(port))
+        .with_storage(false)
+        .with_policy(policy);
+    let runtime = ProxyRuntime::new(options, None).await.unwrap();
+    let mut hits = runtime.subscribe_breakpoints();
+    let (mut records, _notice) = runtime.run().await.unwrap();
+    let server = SocketAddr::from(([127, 0, 0, 1], port));
+    wait_for_listener(server).await;
+    let io = TokioIo::new(tokio::net::TcpStream::connect(server).await.unwrap());
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
+    tokio::spawn(conn);
+    let req = http::Request::get(format!("http://{addr}/probe"))
+        .header("host", addr.to_string())
+        .body(Empty::<bytes::Bytes>::new())
+        .unwrap();
+    let pass = async {
+        let hit = hits.recv().await.unwrap();
+        assert_eq!(hit.phase, BreakpointPhase::Response);
+        runtime
+            .respond_breakpoint(&hit.id, BreakpointDecision::Forward)
+            .unwrap();
+    };
+    let (response, ()) = tokio::join!(sender.send_request(req), pass);
+    let response = response.unwrap();
+    let received = response.into_body().collect().await.unwrap().to_bytes();
+    let result = records.recv().await.unwrap().response.unwrap();
+    runtime.shutdown();
+    assert!(received == payload);
+    let body = result.body.unwrap();
+    let cap = proxy::MAX_BODY_CAPTURE_SIZE;
+    assert_eq!((body.size, body.truncated), (size, size > cap));
+    let prefix = match body.content {
+        BodyContent::Text(t) => t.into_bytes(),
+        BodyContent::Base64(b) => STANDARD.decode(b).unwrap(),
+        BodyContent::Binary(b) => b,
+        BodyContent::Empty => vec![],
+    };
+    assert!(prefix == payload[..size.min(cap)]);
 }

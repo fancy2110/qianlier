@@ -835,30 +835,32 @@ impl HttpMessageHandler {
                     id: String::new(),
                     rule_id,
                     phase: BreakpointPhase::Response,
-                    message: original.clone(),
+                    message: original,
                 })
                 .await;
-            let message = match decision {
-                BreakpointDecision::Forward => original,
-                BreakpointDecision::ReplaceAndForward { message } => message,
-                BreakpointDecision::Abort => BreakpointMessage {
-                    status: Some(StatusCode::BAD_GATEWAY.as_u16()),
-                    body: Some("Response aborted by breakpoint".to_string()),
-                    headers: HashMap::new(),
-                    ..original
-                },
+            response = match decision {
+                BreakpointDecision::Forward => {
+                    Response::from_parts(parts, ResponseBody::from_bytes(Bytes::from(body)))
+                }
+                BreakpointDecision::ReplaceAndForward { message } => {
+                    let status =
+                        StatusCode::from_u16(message.status.unwrap_or(StatusCode::OK.as_u16()))
+                            .map_err(|error| {
+                                ProxyError::FailedToGenerateUpstreamRequest(error.to_string())
+                            })?;
+                    let mut edited =
+                        Response::new(ResponseBody::from_string(message.body.unwrap_or_default()));
+                    *edited.status_mut() = status;
+                    *edited.headers_mut() = values_to_header_map(&message.headers);
+                    edited
+                }
+                BreakpointDecision::Abort => {
+                    let mut aborted =
+                        Response::new(ResponseBody::from_static("Response aborted by breakpoint"));
+                    *aborted.status_mut() = StatusCode::BAD_GATEWAY;
+                    aborted
+                }
             };
-            let status = StatusCode::from_u16(message.status.unwrap_or(StatusCode::OK.as_u16()))
-                .map_err(|error| ProxyError::FailedToGenerateUpstreamRequest(error.to_string()))?;
-            let mut builder = Response::builder().status(status);
-            for (name, value) in values_to_header_map(&message.headers).iter() {
-                builder = builder.header(name, value);
-            }
-            response = builder
-                .body(ResponseBody::from_bytes(Bytes::from(
-                    message.body.unwrap_or_default(),
-                )))
-                .map_err(|error| ProxyError::FailedToGenerateUpstreamRequest(error.to_string()))?;
         }
 
         // Capture after rewrite and breakpoint edits so the inspector matches the client response.
