@@ -863,18 +863,22 @@ async fn capture_cap_preserves_full_upload_and_echo() {
     }
     ensure_crypto_provider();
     const CAP: usize = 2 * 1024 * 1024;
-    for (size, chunked, rewrite) in [
-        (CAP - 1, false, false),
-        (CAP, false, false),
-        (CAP + 4, false, false),
-        (CAP - 1, true, false),
-        (CAP, true, false),
-        (CAP + 4, true, false),
-        (16 * 1024 * 1024 + 4, false, false),
-        (16 * 1024 * 1024 + 4, true, false),
-        (CAP + 4, false, true),
+    for (size, chunked, rewrite, capture) in [
+        (0, true, false, false),
+        (10, true, false, false),
+        (0, true, false, true),
+        (0, false, false, true),
+        (CAP - 1, false, false, true),
+        (CAP, false, false, true),
+        (CAP + 4, false, false, true),
+        (CAP - 1, true, false, true),
+        (CAP, true, false, true),
+        (CAP + 4, true, false, true),
+        (16 * 1024 * 1024 + 4, false, false, true),
+        (16 * 1024 * 1024 + 4, true, false, true),
+        (CAP + 4, false, true, true),
     ] {
-        eprintln!("echo size={size} chunked={chunked} rewrite={rewrite}");
+        eprintln!("echo size={size} chunked={chunked} rewrite={rewrite} capture={capture}");
         let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = origin.local_addr().unwrap();
         tokio::spawn(async move {
@@ -899,6 +903,7 @@ async fn capture_cap_preserves_full_upload_and_echo() {
         let port = ephemeral_port().await;
         let mut config = test_config(port);
         config.max_body_capture_size = CAP;
+        config.capture_body = capture;
         let mut policy = proxy::ProxyPolicyConfig::default();
         if rewrite {
             let mut rule = proxy::RewriteRule::new("header".into(), "/echo".into());
@@ -920,7 +925,11 @@ async fn capture_cap_preserves_full_upload_and_echo() {
             .await
             .unwrap();
         tokio::spawn(connection);
-        let payload = bytes::Bytes::from("x".repeat(size - 4) + "tail");
+        let payload = if size == 0 {
+            bytes::Bytes::new()
+        } else {
+            bytes::Bytes::from("x".repeat(size - 4) + "tail")
+        };
         let request = http::Request::post(format!("http://{addr}/echo"))
             .header("host", addr.to_string())
             .header("content-type", "text/plain")
@@ -937,9 +946,20 @@ async fn capture_cap_preserves_full_upload_and_echo() {
                 .unwrap()
                 .to_bytes();
             assert!(echo == payload);
+            if !capture {
+                assert_eq!(record.request.body_omitted(), size != 0);
+                return;
+            }
             if size > 16 * 1024 * 1024 {
-                assert!(record.request.body.is_none());
+                let restored = TrafficRecord::from_json(&record.to_json().unwrap()).unwrap();
+                assert!(restored.request.body_omitted());
+                assert_eq!(restored.request.body.unwrap().size,if chunked {0} else {size});
                 assert!(record.response.unwrap().body_omitted);
+                return;
+            }
+            assert!(!record.request.body_omitted());
+            if size == 0 {
+                assert!(matches!(record.request.body.unwrap().content,BodyContent::Empty));
                 return;
             }
             let upload = record.request.body.unwrap();

@@ -169,7 +169,12 @@ impl HttpMessageHandler {
             return Ok(response);
         }
 
-        let request_record = RequestRecord::from_request(&req);
+        let mut request_record = RequestRecord::from_request(&req);
+        // Include short-circuited and uninspected streams. A completed capture
+        // below replaces this provisional marker, including an empty upload.
+        if !req.body().is_end_stream() {
+            request_record.omit_body();
+        }
         let mut traffic_record = TrafficRecord::new(request_record, client_addr, server_addr);
         if let Some(app) = source_app {
             traffic_record.set_source_app(app);
@@ -610,6 +615,7 @@ impl HttpMessageHandler {
             "proxy.forward.start"
         );
 
+        let mut empty_stream = None;
         let (mut body_data, request_body) = if self.config.capture_body {
             match Self::buffer_incoming(req.into_body()).await? {
                 ForwardBody::Buffered(data) => (Some(data), RequestBody::Empty),
@@ -618,6 +624,29 @@ impl HttpMessageHandler {
                     (None, RequestBody::boxed(stream))
                 }
             }
+        } else if req.body().size_hint().exact().is_none() {
+            // Observe EOF during forwarding, without retaining any payload or
+            // reading ahead. An early upstream reply remains unconfirmed.
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let empty = Arc::new(AtomicBool::new(false));
+            empty_stream = Some(empty.clone());
+            let mut incoming = req.into_body();
+            let mut seen = false;
+            let frames = futures::stream::poll_fn(move |cx| {
+                let frame = std::pin::Pin::new(&mut incoming).poll_frame(cx);
+                match &frame {
+                    std::task::Poll::Ready(Some(Ok(f))) => {
+                        seen |= f.data_ref().is_some_and(|b| !b.is_empty())
+                    }
+                    std::task::Poll::Ready(None) if !seen => empty.store(true, Ordering::Release),
+                    _ => {}
+                }
+                frame
+            });
+            (
+                None,
+                RequestBody::boxed(http_body_util::StreamBody::new(frames).boxed()),
+            )
         } else {
             (None, RequestBody::incoming(req.into_body()))
         };
@@ -709,6 +738,9 @@ impl HttpMessageHandler {
             .await
             .map_err(|e| ProxyError::FailedToGetResponseFromBackend(e.to_string()))?;
 
+        if empty_stream.is_some_and(|empty| empty.load(std::sync::atomic::Ordering::Acquire)) {
+            traffic_record.request.set_body(BodyRecord::empty());
+        }
         traffic_record.set_ttfb(current_timestamp_millis());
 
         let download_delay = {

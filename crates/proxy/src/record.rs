@@ -390,6 +390,38 @@ impl RequestRecord {
         }
     }
 
+    /// A missing payload is unsafe to replay when the sender declared bytes
+    /// or the stream was not retained. A captured prefix is handled separately.
+    pub fn body_omitted(&self) -> bool {
+        match &self.body {
+            Some(body) => body.truncated && matches!(body.content, BodyContent::Empty),
+            None => {
+                self.content_length.is_some_and(|n| n > 0)
+                    || self.headers.iter().any(|(name, values)| {
+                        (name.eq_ignore_ascii_case("content-length")
+                            && values
+                                .iter()
+                                .any(|v| v.trim().parse::<u64>().is_ok_and(|n| n > 0)))
+                            || (name.eq_ignore_ascii_case("transfer-encoding")
+                                && values.iter().any(|v| !v.trim().is_empty()))
+                    })
+            }
+        }
+    }
+
+    /// Empty + truncated distinguishes a skipped stream from a complete empty
+    /// body in both legacy JSON and SQLite. Zero size here means unknown.
+    pub(crate) fn omit_body(&mut self) {
+        self.body = Some(BodyRecord {
+            size: self
+                .content_length
+                .and_then(|n| n.try_into().ok())
+                .unwrap_or_default(),
+            truncated: true,
+            ..BodyRecord::empty()
+        });
+    }
+
     pub fn set_body(&mut self, body: BodyRecord) {
         self.body = Some(body);
     }
@@ -924,6 +956,30 @@ mod tests {
             BodyContent::Text(text) => assert_eq!(text, "Hello, World!"),
             _ => panic!("Expected Text content"),
         }
+    }
+
+    #[test]
+    fn omitted_stream_survives_legacy_request_json() {
+        let legacy = r#"{"method":"POST","uri":"/","path":"/","headers":{},"body":null}"#;
+        let mut request: RequestRecord = serde_json::from_str(legacy).unwrap();
+        assert!(!request.body_omitted());
+        request.content_length = Some(1);
+        assert!(request.body_omitted());
+        request.content_length = None;
+        request
+            .headers
+            .insert("Transfer-Encoding".into(), vec!["chunked".into()]);
+        assert!(request.body_omitted()); // legacy absence leaves completeness unconfirmed
+        request.set_body(BodyRecord::empty());
+        assert!(!request.body_omitted());
+        request.set_body(BodyRecord::from_bytes(b"abc", 2, Some("text/plain")));
+        assert!(!request.body_omitted());
+        request.headers.clear();
+        request.omit_body();
+        let json = serde_json::to_vec(&request).unwrap();
+        let restored: RequestRecord = serde_json::from_slice(&json).unwrap();
+        assert!(restored.body_omitted());
+        assert_eq!(restored.body.unwrap().size, 0);
     }
 
     #[test]
