@@ -844,3 +844,119 @@ async fn test_cert_page_explains_missing_ca() {
     verify_traffic_stream(proxy_addr, receiver, runtime).await;
     traces.assert_redacted(&missing, &[]);
 }
+
+#[tokio::test]
+async fn capture_cap_preserves_full_upload_and_echo() {
+    use http_body_util::{BodyExt, Full};
+    use hyper_util::rt::TokioIo;
+
+    fn wire_body(
+        bytes: bytes::Bytes,
+        chunked: bool,
+    ) -> http_body_util::combinators::BoxBody<bytes::Bytes, std::convert::Infallible> {
+        if chunked {
+            let frame = hyper::body::Frame::data(bytes);
+            http_body_util::StreamBody::new(futures::stream::iter([Ok(frame)])).boxed()
+        } else {
+            Full::new(bytes).boxed()
+        }
+    }
+    ensure_crypto_provider();
+    const CAP: usize = 2 * 1024 * 1024;
+    for (size, chunked, rewrite) in [
+        (CAP - 1, false, false),
+        (CAP, false, false),
+        (CAP + 4, false, false),
+        (CAP - 1, true, false),
+        (CAP, true, false),
+        (CAP + 4, true, false),
+        (16 * 1024 * 1024 + 4, false, false),
+        (16 * 1024 * 1024 + 4, true, false),
+        (CAP + 4, false, true),
+    ] {
+        eprintln!("echo size={size} chunked={chunked} rewrite={rewrite}");
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = origin.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = origin.accept().await.unwrap();
+            let echo = hyper::service::service_fn(
+                move |request: http::Request<hyper::body::Incoming>| async move {
+                    assert_eq!(request.headers().contains_key("x-body-test"), rewrite);
+                    let bytes = request.into_body().collect().await?.to_bytes();
+                    Ok::<_, hyper::Error>(
+                        http::Response::builder()
+                            .header("content-type", "text/plain")
+                            .body(wire_body(bytes, chunked))
+                            .unwrap(),
+                    )
+                },
+            );
+            hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), echo)
+                .await
+                .unwrap();
+        });
+        let port = ephemeral_port().await;
+        let mut config = test_config(port);
+        config.max_body_capture_size = CAP;
+        let mut policy = proxy::ProxyPolicyConfig::default();
+        if rewrite {
+            let mut rule = proxy::RewriteRule::new("header".into(), "/echo".into());
+            rule.actions.push(proxy::RewriteAction::SetHeader {
+                name: "x-body-test".into(),
+                value: "active".into(),
+            });
+            policy.rewrite_rules.push(rule);
+        }
+        let options = ProxyOptions::new(config)
+            .with_storage(false)
+            .with_policy(policy);
+        let runtime = ProxyRuntime::new(options, None).await.unwrap();
+        let (mut receiver, _notices) = runtime.run().await.unwrap();
+        let proxy = SocketAddr::from(([127, 0, 0, 1], port));
+        wait_for_listener(proxy).await;
+        let stream = tokio::net::TcpStream::connect(proxy).await.unwrap();
+        let (mut client, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        let payload = bytes::Bytes::from("x".repeat(size - 4) + "tail");
+        let request = http::Request::post(format!("http://{addr}/echo"))
+            .header("host", addr.to_string())
+            .header("content-type", "text/plain")
+            .body(wire_body(payload.clone(), chunked))
+            .unwrap();
+        timeout(Duration::from_secs(10), async {
+            let result = client.send_request(request).await;
+            let record = receiver.recv().await.unwrap();
+            let echo = result
+                .unwrap()
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes();
+            assert!(echo == payload);
+            if size > 16 * 1024 * 1024 {
+                assert!(record.request.body.is_none());
+                assert!(record.response.unwrap().body_omitted);
+                return;
+            }
+            let upload = record.request.body.unwrap();
+            let captured = size.min(CAP);
+            let download = record.response.unwrap().body.unwrap();
+            for body in [upload, download] {
+                assert_eq!(
+                    (body.size, body.truncated, body.retained_bytes()),
+                    (size, size > CAP, captured)
+                );
+                assert!(
+                    matches!(body.content, BodyContent::Text(t) if t.as_bytes() == &payload[..captured])
+                );
+            }
+        })
+        .await
+        .unwrap();
+        runtime.shutdown();
+    }
+}

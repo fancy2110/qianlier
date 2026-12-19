@@ -30,6 +30,11 @@ use tracing::{debug, error, info, warn};
 
 use crate::tunnel;
 
+enum ForwardBody {
+    Buffered(Vec<u8>),
+    Streaming(crate::body::BoxBody),
+}
+
 pub struct HttpMessageHandler {
     config: Arc<ProxyConfig>,
     forwarder: Arc<HttpsForwarder>,
@@ -606,7 +611,13 @@ impl HttpMessageHandler {
         );
 
         let (mut body_data, request_body) = if self.config.capture_body {
-            self.capture_request_body(req.into_body()).await?
+            match Self::buffer_incoming(req.into_body()).await? {
+                ForwardBody::Buffered(data) => (Some(data), RequestBody::Empty),
+                ForwardBody::Streaming(stream) => {
+                    warn!(target: "qianlier_proxy", max = crate::constants::MAX_BUFFERED_BODY_BYTES, "proxy.request.body.too_large.streaming_unbuffered");
+                    (None, RequestBody::boxed(stream))
+                }
+            }
         } else {
             (None, RequestBody::incoming(req.into_body()))
         };
@@ -644,8 +655,8 @@ impl HttpMessageHandler {
             );
         }
 
-        let request_body = if let Some(ref modified_body) = body_data {
-            RequestBody::from(Bytes::from(modified_body.clone()))
+        let request_body = if let Some(modified_body) = body_data {
+            RequestBody::from(modified_body)
         } else {
             request_body
         };
@@ -903,41 +914,43 @@ impl HttpMessageHandler {
         })
     }
 
-    async fn capture_request_body(
-        &self,
-        body: Incoming,
-    ) -> ProxyResult<(Option<Vec<u8>>, RequestBody)> {
-        // Avoid buffering an unbounded/oversize upload into memory. If the
-        // advertised size is over the forwarding cap, pass the request
-        // through streaming and skip body inspection for that request.
-        let max_buffered = crate::constants::MAX_BUFFERED_BODY_BYTES as u64;
+    /// Buffer only up to the forwarding limit. If an unknown-length body crosses
+    /// it, replay the buffered bytes and resume the stream without draining it.
+    async fn buffer_incoming(mut body: Incoming) -> ProxyResult<ForwardBody> {
+        use futures::StreamExt;
+        use http_body_util::{BodyStream, StreamBody};
+        use hyper::body::Frame;
+
+        const LIMIT: usize = crate::constants::MAX_BUFFERED_BODY_BYTES;
         let advertised = body.size_hint().exact();
-        if advertised.is_some_and(|size| size > max_buffered) {
-            warn!(
-                target: "qianlier_proxy",
-                max = crate::constants::MAX_BUFFERED_BODY_BYTES,
-                "proxy.request.body.too_large.streaming_unbuffered"
-            );
-            return Ok((None, RequestBody::incoming(body)));
+        if advertised.is_some_and(|size| size > LIMIT as u64) {
+            return Ok(ForwardBody::Streaming(BodyExt::boxed(body)));
         }
-
-        let collected = body
-            .collect()
-            .await
-            .map_err(|e| ProxyError::HyperBodyManipulationError(e.to_string()))?;
-
-        let bytes = collected.to_bytes();
-        let data = bytes.to_vec();
-
-        let captured = if data.len() > self.config.max_body_capture_size {
-            Some(data[..self.config.max_body_capture_size].to_vec())
-        } else {
-            Some(data.clone())
-        };
-
-        let new_body = RequestBody::from(Bytes::from(data));
-
-        Ok((captured, new_body))
+        let mut data = Vec::new();
+        while let Some(frame) = body.frame().await {
+            let frame = frame.map_err(ProxyError::HyperBodyError)?;
+            let Ok(chunk) = frame.into_data() else {
+                continue;
+            };
+            if chunk.len() > LIMIT - data.len() {
+                let prefix = futures::stream::iter([
+                    Ok(Frame::data(Bytes::from(data))),
+                    Ok(Frame::data(chunk)),
+                ]);
+                return Ok(ForwardBody::Streaming(BodyExt::boxed(StreamBody::new(
+                    prefix.chain(BodyStream::new(body)),
+                ))));
+            }
+            // Keep geometric growth within the cap even for irregular chunks.
+            if data.len() + chunk.len() > data.capacity() {
+                let capacity = (2 * data.capacity())
+                    .max(data.len() + chunk.len())
+                    .min(LIMIT);
+                data.reserve_exact(capacity - data.len());
+            }
+            data.extend_from_slice(&chunk);
+        }
+        Ok(ForwardBody::Buffered(data))
     }
 
     async fn process_response(
@@ -954,33 +967,15 @@ impl HttpMessageHandler {
         }
 
         let body_bytes = match body {
-            ResponseBody::Incoming(incoming) => {
-                let max_buffered = crate::constants::MAX_BUFFERED_BODY_BYTES as u64;
-                if incoming
-                    .size_hint()
-                    .exact()
-                    .is_some_and(|size| size > max_buffered)
-                {
-                    // Too large to buffer: forward streaming and record the
-                    // response metadata without a body to cap peak memory.
-                    warn!(
-                        target: "qianlier_proxy",
-                        max = crate::constants::MAX_BUFFERED_BODY_BYTES,
-                        "proxy.response.body.too_large.streaming_unbuffered"
-                    );
+            ResponseBody::Incoming(incoming) => match Self::buffer_incoming(incoming).await? {
+                ForwardBody::Buffered(data) => data,
+                ForwardBody::Streaming(stream) => {
+                    warn!(target: "qianlier_proxy", max = crate::constants::MAX_BUFFERED_BODY_BYTES, "proxy.response.body.too_large.streaming_unbuffered");
                     response_record.body_omitted = true;
                     traffic_record.set_response(response_record);
-                    return Ok(Response::from_parts(
-                        parts,
-                        ResponseBody::Incoming(incoming),
-                    ));
+                    return Ok(Response::from_parts(parts, ResponseBody::Boxed(stream)));
                 }
-                let collected = incoming
-                    .collect()
-                    .await
-                    .map_err(|e| ProxyError::HyperBodyManipulationError(e.to_string()))?;
-                collected.to_bytes().to_vec()
-            }
+            },
             ResponseBody::Boxed(boxed) => {
                 let collected = boxed
                     .collect()

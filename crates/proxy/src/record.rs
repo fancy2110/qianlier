@@ -524,14 +524,16 @@ impl BodyRecord {
             .map(|ct| is_text_content_type(ct))
             .unwrap_or(false);
 
-        if is_text {
+        let mut record = if is_text {
             match std::str::from_utf8(data_to_use) {
                 Ok(text) => Self::new_text(text.to_string(), truncated),
                 Err(_) => Self::new_base64(data_to_use, truncated),
             }
         } else {
             Self::new_base64(data_to_use, truncated)
-        }
+        };
+        record.size = data.len();
+        record
     }
 }
 
@@ -922,6 +924,15 @@ mod tests {
             BodyContent::Text(text) => assert_eq!(text, "Hello, World!"),
             _ => panic!("Expected Text content"),
         }
+    }
+
+    #[test]
+    fn capped_binary_reports_original_size() {
+        let data = vec![0xff; 2 * 1024 * 1024 + 1];
+        let body = BodyRecord::from_bytes(&data, 2 * 1024 * 1024, Some("text/plain"));
+        assert!(body.truncated);
+        assert_eq!(body.size, data.len());
+        assert!(matches!(body.content, BodyContent::Base64(_)));
     }
 
     #[test]
