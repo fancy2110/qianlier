@@ -126,7 +126,7 @@ impl Workspace {
                     && s.route == Route::Proxy
                     && s.ins.selection_epoch == epoch
                 {
-                    s.select_detail(id, w, cx);
+                    s.open_detail(id, true, w, cx);
                 }
             },
         );

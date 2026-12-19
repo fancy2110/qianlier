@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Show differences immediately after sending a replay when the original is still in memory. Keep comparisons open across sibling navigation without reading a cold original.
+
 - Make the native GPUI Kit desktop the default for development, builds and startup. Keep the historical Svelte preview under explicit web scripts. Legacy Tauri packaging stays outside the native release path.
 
 - Resolve selected GraphQL operations across definitions, restore JSON depth and search boundaries, bound image previews, and distinguish omitted, partial and empty bodies.

@@ -102,7 +102,10 @@ UI clear uses `Backend::clear_traffic`, invalidates list and detail generations,
 clears selection and actively refreshes. Filtering does not evict a selection.
 Replay navigation uses the unfiltered summary index. Selecting a child reads
 only that child. Compare loads the original on demand and retains only the
-difference for that selection. Opening the original offers a return to the
+difference for that selection. After an explicit send, or when stepping
+between siblings with the comparison open, an already selected or hot
+original can supply the difference immediately. A cold original still
+requires an explicit comparison. Opening the original offers a return to the
 specific child. Selection generations guard both comparisons and replay results
 independently of tab and body formatting changes.
 

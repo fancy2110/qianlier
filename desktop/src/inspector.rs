@@ -686,6 +686,10 @@ impl Workspace {
         self.select_detail(row.id.clone(), w, cx);
     }
     fn select_detail(&mut self, id: String, w: &mut Window, cx: &mut Cx) {
+        self.open_detail(id, false, w, cx);
+    }
+
+    fn open_detail(&mut self, id: String, compare_live: bool, w: &mut Window, cx: &mut Cx) {
         if self.route == Route::Proxy {
             if let Some(ix) = self.ins.rows.iter().position(|row| row.id == id) {
                 self.ins.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
@@ -696,6 +700,9 @@ impl Workspace {
                 return;
             }
         }
+        // The original may still be selected after sending, even if it has
+        // left the hot window. Share it only for this comparison.
+        let source = self.ins.record.as_ref().filter(|_| compare_live).cloned();
         let request = self.ins.begin_detail(id.clone());
         cx.notify();
         let b = self.backend.clone();
@@ -704,9 +711,16 @@ impl Workspace {
             cx,
             async move {
                 let record = load_record(&b, &id).await;
-                Ok((id, record))
+                let difference = if compare_live
+                    && let Some(child) = record.as_deref().and_then(TrafficRecord::as_proxy)
+                {
+                    replay::Difference::from_live_original(&b, source, child).await
+                } else {
+                    None
+                };
+                Ok((id, record, difference))
             },
-            move |s, (id, r), w, cx| {
+            move |s, (id, r, difference), w, cx| {
                 if !s.ins.accepts_detail(&id, request) {
                     return;
                 }
@@ -722,6 +736,8 @@ impl Workspace {
                     s.tags
                         .update(cx, |n, cx| n.set_value(r.metadata.tags.join(", "), w, cx));
                 }
+                s.ins.show_difference = difference.is_some();
+                s.ins.difference = difference;
                 s.ins.record = Some(r);
                 if s.route == Route::Proxy {
                     s.format(w, cx);

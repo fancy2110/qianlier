@@ -58,10 +58,25 @@ fn changed(a: Option<&proxy::BodyRecord>, b: Option<&proxy::BodyRecord>) -> bool
 }
 
 impl Difference {
-    pub(in crate::inspector) fn compare(
-        root: &proxy::TrafficRecord,
+    // A freshly sent replay and explicit navigation within an open
+    // comparison can reuse a resident original. Never page it in here.
+    pub(in crate::inspector) async fn from_live_original(
+        backend: &Backend,
+        source: Option<Arc<TrafficRecord>>,
         child: &proxy::TrafficRecord,
-    ) -> Self {
+    ) -> Option<Self> {
+        let id = child.metadata.replay_of.as_ref()?;
+        let is_root = |r: &Arc<TrafficRecord>| r.as_proxy().is_some_and(|r| &r.id == id);
+        let original = if let Some(source) = source.filter(is_root) {
+            source
+        } else {
+            let store = backend.state.traffic_store.lock().await;
+            store.hot_records().iter().find(|r| is_root(r)).cloned()?
+        };
+        Some(Self::compare(original.as_proxy()?, child))
+    }
+
+    fn compare(root: &proxy::TrafficRecord, child: &proxy::TrafficRecord) -> Self {
         let a = &root.request;
         let b = &child.request;
         let ar = root.response.as_ref();
@@ -168,7 +183,8 @@ impl Workspace {
                             .and_then(|r| r.as_proxy())
                             .filter(|r| r.metadata.replay_of.as_ref() == Some(id))
                             .map(|r| r.id.clone());
-                        s.select_detail(id.clone(), w, cx);
+                        let compare_live = back.is_none() && s.ins.show_difference;
+                        s.open_detail(id.clone(), compare_live, w, cx);
                         s.ins.return_to = back;
                     }
                 }))
