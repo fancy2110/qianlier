@@ -305,7 +305,9 @@ impl Workspace {
                         .update(cx, |n, cx| n.set_value(r.metadata.tags.join(", "), w, cx));
                 }
                 s.ins.record = Some(Arc::new(r));
-                s.format(w, cx);
+                if s.route == Route::Proxy {
+                    s.format(w, cx);
+                }
             },
         );
     }
@@ -397,8 +399,6 @@ impl Workspace {
                         }
                         _ => {}
                     }
-                } else if let TrafficRecord::Capture(raw) = record.as_ref() {
-                    view.text = routes::capture::packet(raw);
                 }
                 let mut lines = vec![];
                 for line in view.text.lines() {
@@ -621,7 +621,7 @@ impl Workspace {
                         self.t("Start", "启动")
                     },
                 )
-                .disabled(self.transitioning())
+                .disabled(!self.can_toggle(cx))
                 .on_click(cx.listener(|s, _, w, cx| s.toggle(w, cx))),
             )
             .child(
@@ -716,6 +716,12 @@ impl Workspace {
                 .child(self.t("Select a row to inspect traffic", "选择一条记录查看详情"))
                 .into_any_element();
         };
+        if self.route == Route::Capture
+            && !self.ins.selected.is_empty()
+            && matches!(record.as_ref(), TrafficRecord::Capture(_))
+        {
+            return routes::capture::details(Arc::clone(record), self.ins.request, self.locale());
+        }
         let mut pane = v_flex().size_full().min_w_0().gap_1();
         if let Some(r) = record.as_proxy() {
             let mut tabs = h_flex().gap_1().flex_wrap();
@@ -1229,11 +1235,19 @@ mod interactions {
         };
         let (a, b) = (rows[1].id.clone(), rows[0].id.clone());
         assert_ne!(a, b);
+        cx.update(|cx| {
+            app.view
+                .update(cx, |s, _| s.pages.capture.hold_enumeration())
+        });
         app.click(cx, "Capture");
         app.wait(cx, |s| s.route == Route::Capture && s.ins.rows.len() == 2);
         for (id, byte) in [(&a, 11), (&b, 22), (&a, 11)] {
             app.click(cx, id.clone());
             app.wait(cx,|s|s.ins.selected==*id && matches!(s.ins.record.as_deref(),Some(TrafficRecord::Capture(raw)) if raw.raw_bytes==[byte]));
+            cx.update(|cx| {
+                let state = &app.view.read(cx).ins;
+                assert!(state.lines.is_empty() && state.formatted.text.is_empty());
+            });
             println!("capture {id} → {byte}");
         }
         store.blocking_lock().add_traffic_record(packet(33));

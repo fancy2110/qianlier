@@ -1,5 +1,5 @@
 use super::{Device, Locale, SYSTEM_EXTENSION_DEVICE, details, packet};
-use crate::mount;
+use crate::{DesktopCommand, mount};
 use gpui_kit::{
     AppContext, Context, Render, TestAppContext, Window, component::Root, prelude::IntoElement, px,
     size, test::TestWindowExt,
@@ -48,6 +48,15 @@ fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppC
         w.render_frame(cx);
         w.click("Capture", cx);
         assert_eq!(w.find("capture-interface").disabled(), Some(true));
+        assert_eq!(w.find("run").disabled(), Some(true));
+        view.update(cx, |s, cx| {
+            s.dispatch(DesktopCommand::Start, w, cx);
+            assert!(!s.pages.capture.starting.get());
+            s.pages.capture.loaded(Ok(vec![]), w, cx);
+            assert!(!s.can_toggle(cx));
+            s.dispatch(DesktopCommand::Start, w, cx);
+            assert!(!s.pages.capture.starting.get());
+        });
         let picker = w.find("capture-interface").bounds();
         let bpf = w.find("capture-bpf").bounds();
         assert!(picker.right() < bpf.left());
@@ -66,6 +75,7 @@ fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppC
     cx.update_window(window.into(), |_, w, cx| {
         w.render_frame(cx);
         assert!(w.find("capture-bpf").visible());
+        assert_eq!(w.find("run").disabled(), Some(true));
         w.click("capture-bpf", cx);
         w.input("  tcp port 80  ", cx);
         w.click("traffic-query", cx);
@@ -88,10 +98,15 @@ fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppC
         assert_eq!(request.filter.as_deref(), Some("tcp port 80"));
         assert_eq!(request.promiscuous, Some(false));
         assert!(state.pages.capture.can_start(cx));
+        assert_ne!(w.find("run").disabled(), Some(true));
         // A second window won the race to start a service.
         backend.state.service.blocking_lock().is_active = true;
         w.click("run", cx);
-        w.click("run", cx);
+        assert_eq!(w.find("run").disabled(), Some(true));
+        view.update(cx, |s, cx| {
+            assert!(!s.can_toggle(cx));
+            s.dispatch(DesktopCommand::Start, w, cx);
+        });
         assert_eq!(w.find("capture-promiscuous").disabled(), Some(true));
         w.click("capture-promiscuous", cx);
     })
@@ -125,7 +140,7 @@ fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppC
             assert!(s.pages.capture.can_start(cx));
             // Exercise the actual preflight with the fake active service.
             // Do not dispatch to any real capture device.
-            super::start(s, w, cx);
+            s.dispatch(DesktopCommand::Start, w, cx);
             assert!(s.pages.capture.starting.get());
         });
     })
@@ -145,16 +160,23 @@ fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppC
             page.loaded(Ok(vec![unavailable.clone(), device("test0")]), w, cx);
             assert!(!page.can_start(cx));
             assert!(page.controls.as_ref().unwrap().selected(cx).is_none());
-            super::start(s, w, cx);
+            s.dispatch(DesktopCommand::Start, w, cx);
             assert!(!s.pages.capture.starting.get());
             s.pages.capture.loaded(Ok(vec![unavailable]), w, cx);
+            assert!(!s.can_toggle(cx));
+            for phase in ["Starting", "Stopping"] {
+                s.status = phase.into();
+                assert!(!s.can_toggle(cx));
+            }
             s.status = "Running".into();
+            assert!(s.can_toggle(cx));
             cx.notify();
         });
         w.render_frame(cx);
         assert_eq!(w.find("capture-interface").disabled(), Some(true));
         assert!(w.find("capture-extension-unavailable").visible());
         assert!(w.find("capture-no-interfaces").visible());
+        assert_ne!(w.find("run").disabled(), Some(true));
         w.click("run", cx);
     })
     .unwrap();

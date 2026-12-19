@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Wire Capture device and filter controls to the Inspector, with request-scoped packet highlights and a shared toolbar and menu startup check. Stop stays available after interface loss.
+
 - Connect native menus, tray, notifications and window restoration to the standalone GPUI host. Single-instance locking remains opt-in and shortcuts are application-local.
 
 - System proxy diagnostics now target the selected network service. Enablement saves recovery data before writing and checks for outside changes. Failed rollback retains the recovery file.

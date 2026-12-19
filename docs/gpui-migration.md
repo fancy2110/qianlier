@@ -38,8 +38,10 @@ unambiguous.
   `routes/mod.rs` own shared UI, events, traffic selection and integration.
 - `desktop/src/routes/capture.rs` owns Capture entry, device/filter controls,
   start and packet formatting. Compose `s.workbench(w,cx)` below the controls.
-  Use `TrafficListRecord.id` and `TrafficStore::get_by_id` unchanged. The selector
-  and start wiring are pending. Shared Inspector already owns stop and clear.
+  Use `TrafficListRecord.id` and `TrafficStore::get_by_id` unchanged. The selector and Start
+  command share one availability check. Stop remains available if the device
+  disappears. The packet view takes the selected Arc and request generation
+  directly, skipping the Proxy body formatter.
 - `desktop/src/routes/rules.rs` and its submodules own Breakpoints, Rewrite
   and readonly Scripts. Pending decisions remain in the shared event layer.
 - `desktop/src/routes/devices.rs`, `settings.rs` and `vpn.rs` own their respective

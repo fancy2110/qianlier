@@ -322,8 +322,14 @@ impl Workspace {
     fn transitioning(&self) -> bool {
         matches!(self.status.as_str(), "Starting" | "Stopping")
     }
+    fn can_toggle(&self, cx: &App) -> bool {
+        !self.transitioning()
+            && (self.status == "Running"
+                || self.route != Route::Capture
+                || self.pages.capture.can_start(cx))
+    }
     fn toggle(&self, w: &mut Window, cx: &mut Cx) {
-        if self.transitioning() {
+        if !self.can_toggle(cx) {
             return;
         }
         let b = self.backend.clone();

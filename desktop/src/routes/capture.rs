@@ -96,6 +96,11 @@ fn busy(status: &str) -> bool {
 }
 
 impl State {
+    #[cfg(test)]
+    pub(crate) fn hold_enumeration(&mut self) {
+        self.loading = true;
+    }
+
     pub(crate) fn can_start(&self, cx: &App) -> bool {
         !self.loading
             && !self.starting.get()
