@@ -34,6 +34,9 @@ impl NetworkMode {
     }
 }
 
+// Reserved by the store so a cloned detail projects back to the same row.
+const CAPTURE_ID: &str = "qianlier.capture_id";
+
 /// 通用原始流量记录（Capture/VPN 共用）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawTraffic {
@@ -146,8 +149,10 @@ impl TrafficListRecord {
     pub fn from_record(record: &TrafficRecord) -> Self {
         match record {
             TrafficRecord::Proxy(record) => Self::from_proxy(record),
-            TrafficRecord::Capture(raw) => Self::from_raw("Capture", "capture", raw),
-            TrafficRecord::Vpn(raw) => Self::from_raw("Vpn", "vpn", raw),
+            TrafficRecord::Capture(raw) => {
+                Self::from_raw("Capture", "capture", raw, record_id(record))
+            }
+            TrafficRecord::Vpn(raw) => Self::from_raw("Vpn", "vpn", raw, None),
         }
     }
 
@@ -223,9 +228,12 @@ impl TrafficListRecord {
         }
     }
 
-    fn from_raw(record_type: &str, source_type: &str, raw: &RawTraffic) -> Self {
+    fn from_raw(record_type: &str, source_type: &str, raw: &RawTraffic, id: Option<&str>) -> Self {
         Self {
-            id: format!("raw_{}", raw.timestamp),
+            // Unstored packets and VPN records retain the timestamp-only label.
+            id: id
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("raw_{}", raw.timestamp)),
             record_type: record_type.to_string(),
             method: None,
             path: None,
@@ -410,15 +418,13 @@ pub struct TrafficStore {
     cold: Vec<TrafficListRecord>,
     /// Disk store for full cold records; `None` when body spill is disabled.
     spill: Option<super::spill::BodySpillStore>,
-    persist_path: std::path::PathBuf,
+    /// Never reset on clear: stale selections must not resolve to new packets.
+    capture_sequence: u64,
+    config_dir: std::path::PathBuf,
     full_persistence: bool,
 }
 
 impl TrafficStore {
-    fn settings_path() -> std::path::PathBuf {
-        crate::settings::config_dir().join(STORE_FILE)
-    }
-
     /// Construct the store. When `body_spill` is enabled, records leaving the
     /// hot window keep a cold summary in memory and their full payload is
     /// paged out to a local SQLite cache, extending history without growing
@@ -427,7 +433,13 @@ impl TrafficStore {
         // config_dir() performs one-time migration of state written by earlier
         // builds (XDG location on macOS, and the original vendored Zed
         // location) on first access.
-        let path = Self::settings_path();
+        Self::new_in(&crate::settings::config_dir(), full_persistence, body_spill)
+    }
+
+    /// Keep session and spill files in an explicit directory, including when
+    /// spill is enabled later.
+    pub fn new_in(dir: &std::path::Path, full_persistence: bool, body_spill: bool) -> Self {
+        let path = dir.join(STORE_FILE);
         // Summary-only sessions cannot provide headers or bodies in the detail
         // inspector. Only restore sessions when full persistence is requested.
         let hot = if full_persistence {
@@ -440,33 +452,16 @@ impl TrafficStore {
             .map(|record| record_memory_estimate(record.as_ref()))
             .sum();
 
-        // Body spill is a session-level disk cache living in the app config
-        // directory. A failure to open it degrades to hot-only behavior rather
-        // than breaking capture.
-        let spill = if body_spill {
-            match super::spill::BodySpillStore::open(
-                &crate::settings::config_dir(),
-                MAX_COLD_RECORDS,
-                super::spill::DEFAULT_RETENTION_DAYS,
-            ) {
-                Ok(store) => Some(store),
-                Err(error) => {
-                    warn!("Failed to open body spill store, running hot-only: {error}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-        let store = Self {
+        let mut store = Self {
             hot,
             hot_bytes,
             cold: Vec::new(),
-            spill,
-            persist_path: path,
+            spill: None,
+            capture_sequence: 0,
+            config_dir: dir.to_owned(),
             full_persistence,
         };
+        store.set_body_spill(body_spill);
 
         info!(
             "TrafficStore initialized with {} hot records (~{} bytes retained), body_spill={}",
@@ -490,7 +485,7 @@ impl TrafficStore {
         }
         if enabled {
             match super::spill::BodySpillStore::open(
-                &crate::settings::config_dir(),
+                &self.config_dir,
                 MAX_COLD_RECORDS,
                 super::spill::DEFAULT_RETENTION_DAYS,
             ) {
@@ -507,26 +502,6 @@ impl TrafficStore {
             }
             self.spill = None;
             self.cold.clear();
-        }
-    }
-
-    /// Test-only: build a spilling store backed by an explicit directory
-    /// instead of the real app config directory.
-    #[cfg(test)]
-    fn new_with_spill_dir(dir: &std::path::Path) -> Self {
-        let spill = super::spill::BodySpillStore::open(
-            dir,
-            MAX_COLD_RECORDS,
-            super::spill::DEFAULT_RETENTION_DAYS,
-        )
-        .expect("open test spill store");
-        Self {
-            hot: Vec::new(),
-            hot_bytes: 0,
-            cold: Vec::new(),
-            spill: Some(spill),
-            persist_path: dir.join(STORE_FILE),
-            full_persistence: false,
         }
     }
 
@@ -577,16 +552,17 @@ impl TrafficStore {
             })
             .collect();
 
-        if let Some(parent) = self.persist_path.parent() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                warn!("Failed to create store directory {:?}: {}", parent, e);
-                return;
-            }
+        if let Err(e) = std::fs::create_dir_all(&self.config_dir) {
+            warn!(
+                "Failed to create store directory {:?}: {}",
+                self.config_dir, e
+            );
+            return;
         }
 
         match serde_json::to_string_pretty(&records) {
             Ok(json) => {
-                if let Err(e) = std::fs::write(&self.persist_path, &json) {
+                if let Err(e) = std::fs::write(self.config_dir.join(STORE_FILE), &json) {
                     warn!("Failed to persist records: {}", e);
                 }
             }
@@ -596,16 +572,22 @@ impl TrafficStore {
         }
     }
 
-    pub fn add_traffic_record(&mut self, record: TrafficRecord) {
-        // Idempotent by id: the replay command seeds the store directly and
-        // the traffic relay may persist the same record again, so replace an
-        // existing entry instead of storing a duplicate (and double-counting
-        // its bytes).
-        let incoming_id = record_id(&record);
-        let existing = incoming_id.and_then(|id| {
+    pub fn add_traffic_record(&mut self, mut record: TrafficRecord) {
+        // Each packet arrival is distinct, even when a timestamp, payload or
+        // previously assigned id is repeated. Assign before byte accounting.
+        if let TrafficRecord::Capture(raw) = &mut record {
+            self.capture_sequence += 1;
+            raw.metadata.insert(
+                CAPTURE_ID.to_owned(),
+                format!("raw_{}_{}", raw.timestamp, self.capture_sequence),
+            );
+        }
+
+        // Proxy replay and its relay can deliver the same record twice.
+        let existing = record.as_proxy().and_then(|incoming| {
             self.hot
                 .iter()
-                .position(|item| record_id(item.as_ref()) == Some(id))
+                .position(|item| item.as_proxy().is_some_and(|proxy| proxy.id == incoming.id))
         });
         if let Some(existing) = existing {
             let old_bytes = record_memory_estimate(self.hot[existing].as_ref());
@@ -836,12 +818,12 @@ impl TrafficStore {
     }
 }
 
-/// Identifier for a stored record, or `None` for packet kinds without a proxy
-/// id. Notes/detail/spill are proxy-only.
+/// Identity shared by list projections and hot detail lookups.
 fn record_id(record: &TrafficRecord) -> Option<&str> {
     match record {
         TrafficRecord::Proxy(proxy) => Some(proxy.id.as_str()),
-        TrafficRecord::Capture(_) | TrafficRecord::Vpn(_) => None,
+        TrafficRecord::Capture(raw) => raw.metadata.get(CAPTURE_ID).map(String::as_str),
+        TrafficRecord::Vpn(_) => None,
     }
 }
 
@@ -1197,14 +1179,9 @@ mod tests {
     }
 
     #[test]
-    fn store_spills_evicted_records_and_pages_body_back() {
-        let dir = std::env::temp_dir().join(format!(
-            "qianlier-cold-test-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut store = TrafficStore::new_with_spill_dir(&dir);
+    fn store_spills_evicted_records_and_pages_body_back() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = TrafficStore::new_in(dir.path(), false, true);
         let chunk = 64 * 1024 * 1024;
         for index in 0..8 {
             store.add_traffic_record(owned_proxy_record(&format!("s{index}"), chunk));
@@ -1224,6 +1201,7 @@ mod tests {
             .and_then(|response| response.body.as_ref())
             .expect("spilled body restored");
         assert_eq!(body.size, chunk);
+        Ok(())
     }
 
     #[test]

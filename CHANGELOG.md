@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Give captured packets stable, distinct detail IDs even when timestamps match or the traffic store is cleared.
+
 - Add a mountable inspector with virtual sessions, body views, JSON navigation, HAR, replay, notes, tags and breakpoint decisions.
 
 - Merge settings edits into the latest snapshot and propagate validation, save and restart results.
