@@ -1,0 +1,8 @@
+[package]
+name = "qianlier-desktop"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+gpui-kit = "=0.10.0"

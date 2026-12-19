@@ -1,10 +1,9 @@
 [workspace]
-default-members = ["src-tauri"]
+default-members = ["desktop"]
 members = [
-    "src-tauri",
+    "desktop",
     "crates/collections",
     "crates/proxy",
-    "crates/tauri-plugin-tunnel",
     "crates/tunnel-core",
     "crates/tunnel-gateway",
     "crates/util",

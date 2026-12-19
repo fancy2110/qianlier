@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Start the native GPUI desktop workspace with seven destinations and light and dark themes.
+
 ## [0.2.0] - 2026-11-07
 
 ### Added
