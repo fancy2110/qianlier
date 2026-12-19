@@ -1,4 +1,3 @@
-#[path = "acceptance.rs"]
 mod acceptance;
 
 use super::{BreakpointPhase, Change, Kind, Locale, Rule};

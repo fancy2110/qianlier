@@ -1,6 +1,5 @@
 //! One production Workspace and Service in a private process. Only the fixture
 //! owner, isolated ports and the disk reload between proxy runs are test setup.
-#[path = "acceptance/transport.rs"]
 mod transport;
 
 use super::{
