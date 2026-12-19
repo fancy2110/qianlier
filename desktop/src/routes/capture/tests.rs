@@ -381,3 +381,77 @@ fn summary_includes_origin_and_lengths_without_expanding_payload() {
     assert!(summary.contains("system-extension"));
     assert!(!summary.contains("00 01 02"));
 }
+
+#[gpui_kit::test]
+fn decoder_split_columns_keyboard_and_last_partial_line(cx: &mut TestAppContext) {
+    use gpui_kit::point;
+    cx.update(gpui_kit::init);
+    for (width, height, columns) in [(1166., 258., 16usize), (826., 155., 8), (426., 96., 4)] {
+        let window = cx.open_window(size(px(width), px(height)), |w, cx| {
+            let mut raw = sample(&[0xaa; 65535]);
+            raw.size = 65535;
+            raw.layers[1].fields[1].offset = 65534;
+            let host = cx.new(|_| DetailHost {
+                record: Arc::new(TrafficRecord::Capture(raw)),
+                request: 1,
+            });
+            Root::new(host, w, cx)
+        });
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.render_frame(cx);
+            let heading = w.find("packet-heading").bounds();
+            let tree = w.find("packet-tree-pane").bounds();
+            let bytes = w.find("packet-byte-pane").bounds();
+            assert_eq!(heading.size.height, px(32.));
+            assert_eq!(tree.right(), bytes.left());
+            assert_eq!(heading.bottom(), tree.top());
+            assert_eq!(bytes.bottom(), px(height));
+            assert!((tree.size.width - px(width * 0.54)).abs() <= px(1.));
+            for kind in ["hex", "ascii"] {
+                let a = w.find((kind, 0usize)).bounds();
+                let b = w.find((kind, columns - 1)).bounds();
+                let c = w.find((kind, columns)).bounds();
+                assert_eq!(a.top(), b.top());
+                assert_eq!(a.left(), c.left());
+                assert!(b.right() <= bytes.right());
+                assert_eq!(c.top(), a.bottom());
+            }
+            w.click(("hex", 0usize), cx);
+            w.press("end", cx);
+            let last = w.find(("ascii", 65534usize));
+            assert!(last.visible() && last.bounds().bottom() <= bytes.bottom());
+            assert_eq!(last.checked(), Some(true));
+            assert!(w.try_find(("hex", 65535usize)).is_none());
+            assert_eq!(w.find("field-1-1").checked(), Some(true));
+            w.press("home", cx);
+            assert_eq!(w.find(("hex", 0usize)).checked(), Some(true));
+            assert_eq!(w.find("field-0-0").checked(), Some(true));
+            w.click("field-0-0", cx);
+            w.press("left", cx);
+            w.press("left", cx);
+            assert!(w.try_find("field-0-0").is_none());
+            w.press("right", cx);
+            w.press("down", cx);
+            assert_eq!(w.find("field-0-0").checked(), Some(true));
+            if columns == 16 {
+                w.click(("hex", 0usize), cx);
+                w.press("end", cx);
+                let from = point(tree.right(), tree.center().y);
+                w.drag(from, point(from.x + px(110.), from.y), cx);
+                w.render_frame(cx);
+                let moved = w.find("packet-byte-pane").bounds();
+                assert!(moved.left() > bytes.left() + px(60.), "{moved:?}");
+                assert!(w.find(("hex", 65534usize)).visible());
+                w.click(("ascii", 65534usize), cx);
+                w.press("home", cx);
+                assert_eq!(
+                    w.find(("hex", 8usize)).bounds().left(),
+                    w.find(("hex", 0usize)).bounds().left()
+                );
+                assert_eq!(w.find(("ascii", 0usize)).checked(), Some(true));
+            }
+        })
+        .unwrap();
+    }
+}

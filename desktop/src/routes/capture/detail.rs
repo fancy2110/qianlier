@@ -1,4 +1,7 @@
 use super::*;
+use crate::ui::icon;
+use gpui_kit::base::ElementExt as _;
+use gpui_kit::component::{resizable::ResizableState, scroll::Scrollbar};
 use std::{collections::HashSet, ops::Range};
 
 /// Inspector has already checked the selected ID and the detail generation.
@@ -18,9 +21,6 @@ struct Packet {
     request: u64,
     locale: Locale,
 }
-
-// Eight columns keep both representations visible at the Inspector minimum.
-const COLUMNS: usize = 8;
 
 // Protocol layers and fields have immutable positions within a single packet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,8 +59,11 @@ impl Node {
     }
 }
 
-#[derive(Default)]
 struct Cursor {
+    tree_focus: FocusHandle,
+    byte_focus: FocusHandle,
+    offset: Option<usize>,
+    last_columns: Cell<usize>,
     collapsed: HashSet<usize>,
     node: Option<Node>,
     highlight: Range<usize>,
@@ -83,19 +86,21 @@ impl Cursor {
         nodes
     }
 
-    fn select_node(&mut self, node: Node, raw: &RawTraffic) {
-        if node.field.is_none() && !self.collapsed.remove(&node.layer) {
+    fn select_node(&mut self, node: Node, raw: &RawTraffic, columns: usize, toggle: bool) {
+        if toggle && node.field.is_none() && !self.collapsed.remove(&node.layer) {
             self.collapsed.insert(node.layer);
         }
         self.node = Some(node);
         self.highlight = node.range(raw);
+        self.offset = self.highlight.clone().next();
         if !self.highlight.is_empty() {
             self.bytes
-                .scroll_to_item(self.highlight.start / COLUMNS, ScrollStrategy::Center);
+                .scroll_to_item(self.highlight.start / columns, ScrollStrategy::Center);
         }
     }
 
     fn select_byte(&mut self, offset: usize, raw: &RawTraffic) {
+        self.offset = Some(offset);
         self.node = Node::at(raw, offset);
         self.highlight = if let Some(node) = self.node {
             self.collapsed.remove(&node.layer);
@@ -122,236 +127,567 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-fn tree_node(
-    record: &Arc<TrafficRecord>,
-    cursor: &Entity<Cursor>,
-    node: Node,
-    cx: &App,
-) -> AnyElement {
-    let TrafficRecord::Capture(raw) = record.as_ref() else {
-        return div().into_any_element();
-    };
-    let layer = &raw.layers[node.layer];
-    let state = cursor.read(cx);
-    let (id, label) = if let Some(ix) = node.field {
-        let f = &layer.fields[ix];
-        (
-            format!("field-{}-{ix}", node.layer),
-            format!("{}  {}", f.name, f.value),
-        )
-    } else {
-        let marker = if layer.fields.is_empty() {
-            ""
-        } else if state.collapsed.contains(&node.layer) {
-            "▸ "
-        } else {
-            "▾ "
+impl Cursor {
+    fn new(cx: &App) -> Self {
+        Self {
+            tree_focus: cx.focus_handle().tab_stop(true),
+            byte_focus: cx.focus_handle().tab_stop(true),
+            offset: None,
+            last_columns: Cell::default(),
+            collapsed: HashSet::new(),
+            node: None,
+            highlight: 0..0,
+            tree: UniformListScrollHandle::new(),
+            bytes: UniformListScrollHandle::new(),
+        }
+    }
+
+    fn move_byte(&mut self, raw: &RawTraffic, columns: usize, key: &str) -> bool {
+        let Some(last) = raw.raw_bytes.len().checked_sub(1) else {
+            return false;
         };
-        (
-            format!("layer-{}", node.layer),
-            format!("{marker}{}  {}", layer.name, layer.summary),
-        )
-    };
-    let record = record.clone();
-    let cursor = cursor.clone();
-    let span = node.range(raw);
-    h_flex()
-        .h_6()
-        .px_1()
-        .when(node.field.is_some(), |row| row.pl_5())
-        .child(
-            Button::new(SharedString::from(id))
-                .ghost()
-                .small()
-                .w_full()
-                .selected(state.node == Some(node))
-                .toggled(state.node == Some(node))
-                .accessibility_label(label.clone())
-                .tooltip(label.clone())
-                .child(div().flex_1().min_w_0().truncate().child(label))
-                .child(
-                    div()
-                        .text_xs()
-                        .child(format!("{:04X} +{}", span.start, span.len())),
-                )
-                .on_click(move |_, _, cx| {
-                    if let TrafficRecord::Capture(raw) = record.as_ref() {
-                        cursor.update(cx, |state, cx| {
-                            state.select_node(node, raw);
-                            cx.notify();
-                        });
-                    }
-                }),
-        )
-        .into_any_element()
+        let current = self.offset.unwrap_or_default();
+        let next = match key {
+            "left" => current.saturating_sub(1),
+            "right" => current + 1,
+            "up" => current.saturating_sub(columns),
+            "down" => current + columns,
+            "home" => 0,
+            "end" => last,
+            _ => return false,
+        }
+        .min(last);
+        self.select_byte(next, raw);
+        self.bytes
+            .scroll_to_item(next / columns, ScrollStrategy::Nearest);
+        true
+    }
+
+    fn move_node(&mut self, raw: &RawTraffic, columns: usize, key: &str) -> bool {
+        let nodes = self.nodes(raw);
+        let Some(last) = nodes.len().checked_sub(1) else {
+            return false;
+        };
+        let current = nodes.iter().position(|n| Some(*n) == self.node);
+        let ix = current.unwrap_or_default();
+        let node = nodes[ix];
+        let mut toggle = false;
+        let next = match key {
+            "home" => 0,
+            "end" => last,
+            "up" => ix.saturating_sub(1),
+            "down" => current.map_or(0, |i| (i + 1).min(last)),
+            "left" if node.field.is_some() => ix - node.field.unwrap_or_default() - 1,
+            "right"
+                if node.field.is_none()
+                    && !self.collapsed.contains(&node.layer)
+                    && !raw.layers[node.layer].fields.is_empty() =>
+            {
+                ix + 1
+            }
+            "left" | "right" | "enter" | "space" => {
+                toggle = match key {
+                    "right" => self.collapsed.contains(&node.layer),
+                    "left" => !self.collapsed.contains(&node.layer),
+                    _ => true,
+                };
+                ix
+            }
+            _ => return false,
+        };
+        self.select_node(nodes[next], raw, columns, toggle);
+        self.tree.scroll_to_item(next, ScrollStrategy::Nearest);
+        true
+    }
 }
 
-fn byte_line(
-    record: &Arc<TrafficRecord>,
-    cursor: &Entity<Cursor>,
-    start: usize,
-    cx: &App,
-) -> AnyElement {
-    let TrafficRecord::Capture(raw) = record.as_ref() else {
-        return div().into_any_element();
-    };
-    let bytes = &raw.raw_bytes[start..(start + COLUMNS).min(raw.raw_bytes.len())];
-    let mut line = h_flex()
-        .h_6()
-        .text_xs()
-        .font_family(cx.theme().mono_font_family.clone())
-        .child(
-            div()
-                .w_12()
-                .pl_1()
-                .text_color(cx.theme().muted_foreground)
-                .child(format!("{start:04X}")),
-        );
-    for ascii in [false, true] {
-        let width = if ascii { 1.0 } else { 1.5 };
-        let mut cells = h_flex().w(rems(width * COLUMNS as f32));
-        for (ix, &byte) in bytes.iter().enumerate() {
-            let offset = start + ix;
-            let selected = cursor.read(cx).highlight.contains(&offset);
-            let (kind, label) = if ascii {
-                let ch = if byte.is_ascii_graphic() || byte == b' ' {
-                    byte as char
-                } else {
-                    '.'
-                };
-                ("ascii", ch.to_string())
+// Each virtualized pane has one tab stop. Retain focus on the pane when
+// keyboard navigation scrolls the previous child out of the rendered range.
+#[derive(Clone)]
+struct Decoder {
+    record: Arc<TrafficRecord>,
+    cursor: Entity<Cursor>,
+    columns: usize,
+    tree_width: f32,
+}
+
+impl Decoder {
+    fn tree_node(&self, node: Node, cx: &App) -> AnyElement {
+        let TrafficRecord::Capture(raw) = self.record.as_ref() else {
+            return div().into_any_element();
+        };
+        let layer = &raw.layers[node.layer];
+        let state = self.cursor.read(cx);
+        let compact = self.tree_width < 460.;
+        let inset = if compact { 6. } else { 16. };
+        let (id, name, value) = if let Some(ix) = node.field {
+            let f = &layer.fields[ix];
+            (format!("field-{}-{ix}", node.layer), &f.name, &f.value)
+        } else {
+            (format!("layer-{}", node.layer), &layer.name, &layer.summary)
+        };
+        let span = node.range(raw);
+        let label = format!("{name}  {value}  ·  {:04X} +{}", span.start, span.len());
+        let selected = state.node == Some(node);
+        let decoder = self.clone();
+        let body = h_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .when(node.field.is_none(), |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .w(unit(if compact { 42. } else { 65. }))
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(unit(10.))
+                        .text_color(cx.theme().primary)
+                        .truncate()
+                        .child(name.clone()),
+                )
+            })
+            .when(node.field.is_some(), |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .w(if compact {
+                            relative(0.43)
+                        } else {
+                            unit(194.).into()
+                        })
+                        .truncate()
+                        .text_size(unit(11.5))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(name.clone()),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(unit(if node.field.is_some() { 11.5 } else { 11. }))
+                    .text_color(if node.field.is_some() {
+                        cx.theme().foreground
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(value.clone()),
+            )
+            .when(node.field.is_none() && !layer.fields.is_empty(), |row| {
+                row.child(
+                    icon(if state.collapsed.contains(&node.layer) {
+                        Glyph::ChevronRight
+                    } else {
+                        Glyph::ChevronDown
+                    })
+                    .text_color(cx.theme().muted_foreground),
+                )
+            });
+        h_flex()
+            .w_full()
+            .h(unit(22.))
+            .pr(unit(16.))
+            .pl(unit(if node.field.is_none() {
+                inset
+            } else if compact {
+                16.
             } else {
-                ("hex", format!("{byte:02X}"))
-            };
-            let cursor = cursor.clone();
-            let record = record.clone();
-            cells = cells.child(
-                Button::new((kind, offset))
+                88.
+            }))
+            .when(node.field.is_none() && node.layer > 0, |row| {
+                row.border_t_1()
+                    .border_color(cx.theme().border.opacity(0.55))
+            })
+            .child(
+                Button::new(SharedString::from(id))
                     .ghost()
                     .xsmall()
                     .p_0()
-                    .w(rems(width))
+                    .w_full()
+                    .tab_stop(false)
                     .selected(selected)
                     .toggled(selected)
-                    // Fixed-width glyphs fit the cell without Button's ellipsis wrapper.
-                    .child(label)
-                    .accessibility_label(format!("{kind} {offset:04X} · {byte:02X}"))
-                    .on_click(move |_, _, cx| {
-                        if let TrafficRecord::Capture(raw) = record.as_ref() {
-                            cursor.update(cx, |state, cx| {
-                                state.select_byte(offset, raw);
+                    .when(selected, |b| b.bg(cx.theme().warning.opacity(0.18)))
+                    .accessibility_label(label.clone())
+                    .tooltip(label)
+                    .child(body)
+                    .on_click(move |_, w, cx| {
+                        if let TrafficRecord::Capture(raw) = decoder.record.as_ref() {
+                            decoder.cursor.update(cx, |state, cx| {
+                                state.tree_focus.focus(w, cx);
+                                state.select_node(node, raw, decoder.columns, true);
                                 cx.notify();
                             });
                         }
                     }),
-            );
-        }
-        line = line.child(cells);
+            )
+            .into_any_element()
     }
-    line.into_any_element()
+
+    fn byte_line(&self, start: usize, w: &Window, cx: &App) -> AnyElement {
+        let TrafficRecord::Capture(raw) = self.record.as_ref() else {
+            return div().into_any_element();
+        };
+        let state = self.cursor.read(cx);
+        let bytes = &raw.raw_bytes[start..(start + self.columns).min(raw.raw_bytes.len())];
+        let compact = self.columns < 16;
+        let focus = state.byte_focus.is_focused(w);
+        let mut line = h_flex()
+            .h(unit(19.))
+            .pl(unit(if compact { 6. } else { 14. }))
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_color(cx.theme().muted_foreground)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(unit(11.))
+                    .w(unit(if compact { 42. } else { 60. }))
+                    .child(if compact {
+                        format!("{start:04x}")
+                    } else {
+                        format!("0x{start:04x}")
+                    }),
+            );
+        for ascii in [false, true] {
+            let width = if ascii { 7. } else { 18. };
+            let mut cells = h_flex()
+                .flex_shrink_0()
+                .w(unit(width * self.columns as f32))
+                .when(ascii, |v| v.ml(unit(if compact { 6. } else { 18. })));
+            for (ix, &byte) in bytes.iter().enumerate() {
+                let offset = start + ix;
+                let selected = state.highlight.contains(&offset);
+                let (kind, label) = if ascii {
+                    let ch = if byte.is_ascii_graphic() || byte == b' ' {
+                        byte as char
+                    } else {
+                        '.'
+                    };
+                    ("ascii", ch.to_string())
+                } else {
+                    ("hex", format!("{byte:02x}"))
+                };
+                let cursor = self.cursor.clone();
+                let record = self.record.clone();
+                cells = cells.child(
+                    // Base Toggle retains semantic pressed state without the
+                    // styled button content wrapper for every single glyph.
+                    gpui_kit::base::Toggle::new((kind, offset))
+                        .w(unit(width))
+                        .h(unit(19.))
+                        .flex_shrink_0()
+                        .text_size(unit(11.))
+                        .line_height(unit(19.))
+                        .tab_stop(false)
+                        .pressed(selected)
+                        .when(selected, |b| {
+                            b.bg(cx.theme().warning.opacity(0.26))
+                                .text_color(cx.theme().foreground)
+                        })
+                        .when(focus && state.offset == Some(offset), |b| {
+                            b.bg(cx.theme().primary)
+                                .text_color(cx.theme().primary_foreground)
+                        })
+                        .hover(|b| {
+                            b.bg(cx.theme().list_hover)
+                                .text_color(cx.theme().foreground)
+                        })
+                        .active(|b| b.bg(cx.theme().list_active))
+                        .child(label)
+                        .accessibility_label(format!("{kind} {offset:04X} · {byte:02X}"))
+                        .on_change(move |_, _, w, cx| {
+                            if let TrafficRecord::Capture(raw) = record.as_ref() {
+                                cursor.update(cx, |state, cx| {
+                                    state.byte_focus.focus(w, cx);
+                                    state.select_byte(offset, raw);
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                );
+            }
+            line = line.child(cells);
+        }
+        line.into_any_element()
+    }
+
+    fn pane(&self, tree: bool, raw: &RawTraffic, locale: Locale, cx: &App) -> AnyElement {
+        let state = self.cursor.read(cx);
+        let (id, scroll, focus, label) = if tree {
+            (
+                "packet-tree-pane",
+                &state.tree,
+                &state.tree_focus,
+                locale.text("Protocol fields", "协议字段"),
+            )
+        } else {
+            (
+                "packet-byte-pane",
+                &state.bytes,
+                &state.byte_focus,
+                "Hex / ASCII",
+            )
+        };
+        let decoder = self.clone();
+        let list = if tree {
+            let nodes = state.nodes(raw);
+            if nodes.is_empty() {
+                return empty(locale.text("No decoded layers", "无可解析的协议层"), cx);
+            }
+            uniform_list("protocol-tree", nodes.len(), move |range, _, cx| {
+                range.map(|ix| decoder.tree_node(nodes[ix], cx)).collect()
+            })
+        } else {
+            if raw.raw_bytes.is_empty() {
+                return empty(locale.text("No captured bytes", "未捕获到字节"), cx);
+            }
+            uniform_list(
+                "packet-bytes",
+                raw.raw_bytes.len().div_ceil(self.columns),
+                move |range, w, cx| {
+                    range
+                        .map(|ix| decoder.byte_line(ix * decoder.columns, w, cx))
+                        .collect()
+                },
+            )
+        };
+        let keys = self.clone();
+        let columns = self.columns;
+        let cursor = self.cursor.clone();
+        let pane = div()
+            .id(id)
+            .relative()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .role(Role::Group)
+            .aria_label(label)
+            .border_color(cx.theme().border)
+            .when(tree, |v| v.border_r(unit(2.5)))
+            .when(!tree, |v| v.border_l(unit(2.5)));
+        #[cfg(test)]
+        let pane = pane.test_support();
+        pane.track_focus(focus)
+            .when(!tree, |pane| {
+                pane.on_prepaint(move |_, _, cx| {
+                    // A row number cannot identify the same byte across a reflow.
+                    let state = cursor.read(cx);
+                    if state.last_columns.replace(columns) != columns
+                        && let Some(offset) = state.offset
+                    {
+                        state
+                            .bytes
+                            .scroll_to_item(offset / columns, ScrollStrategy::Nearest);
+                    }
+                })
+            })
+            .focus_visible(|v| v.bg(cx.theme().sidebar))
+            .on_key_down(move |event, w, cx| {
+                if !event.keystroke.modifiers.modified()
+                    && let TrafficRecord::Capture(raw) = keys.record.as_ref()
+                {
+                    keys.cursor.update(cx, |state, cx| {
+                        let key = event.keystroke.key.as_str();
+                        let handled = if tree {
+                            state.move_node(raw, keys.columns, key)
+                        } else {
+                            state.move_byte(raw, keys.columns, key)
+                        };
+                        if handled {
+                            if tree {
+                                state.tree_focus.focus(w, cx)
+                            } else {
+                                state.byte_focus.focus(w, cx)
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    })
+                }
+            })
+            .child(
+                div()
+                    .size_full()
+                    .pt(unit(if tree { 8. } else { 10. }))
+                    .child(list.track_scroll(scroll).size_full()),
+            )
+            .child(Scrollbar::vertical(scroll))
+            .into_any_element()
+    }
+}
+
+fn empty(message: &'static str, cx: &App) -> AnyElement {
+    div()
+        .p_2()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(message)
+        .into_any_element()
+}
+
+impl Packet {
+    fn heading(
+        &self,
+        raw: &RawTraffic,
+        wide: bool,
+        selected: Range<usize>,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let locale = self.locale;
+        let len = raw.raw_bytes.len();
+        let clipped = raw.truncated || (len as u64) < raw.size.max(raw.captured_length);
+        let copy = self.record.clone();
+        let number = qianlier::model::traffic::record_id(&self.record)
+            .and_then(|s| s.rsplit_once('_'))
+            .map(|(_, seq)| format!("#{seq}"));
+        let bar = h_flex()
+            .id("packet-heading")
+            .flex_shrink_0()
+            .h(unit(32.))
+            .pl(unit(if wide { 14. } else { 6. }))
+            .pr_2()
+            .gap_2()
+            .font_family(cx.theme().mono_font_family.clone())
+            .border_b_1()
+            .border_color(cx.theme().border);
+        #[cfg(test)]
+        let bar = bar.test_support();
+        bar.when_some(number, |v, n| {
+            v.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(unit(11.5))
+                    .text_color(cx.theme().primary)
+                    .font_weight(FontWeight::BOLD)
+                    .child(n),
+            )
+        })
+        .child(
+            div()
+                .id("packet-meta")
+                .min_w_0()
+                .truncate()
+                .text_color(cx.theme().muted_foreground)
+                .text_size(unit(11.))
+                .child(format!(
+                    "{} · {} → {}",
+                    raw.protocol, raw.source, raw.destination
+                ))
+                .tooltip({
+                    let info = packet(raw);
+                    move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(info.clone()).build(w, cx)
+                    }
+                }),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(unit(10.5))
+                .text_color(cx.theme().muted_foreground)
+                .when(clipped, |d| d.text_color(cx.theme().warning))
+                .child(if clipped {
+                    format!(
+                        "{} {len} / {} B",
+                        locale.text("Truncated", "已截断"),
+                        raw.size.max(raw.captured_length)
+                    )
+                } else {
+                    format!("{len} B")
+                }),
+        )
+        .when(!selected.is_empty(), |v| {
+            v.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(unit(10.5))
+                    .text_color(cx.theme().warning)
+                    .child(format!("0x{:04x} +{}", selected.start, selected.len())),
+            )
+        })
+        .child(div().flex_1().min_w_0())
+        .when(len > 0, |v| {
+            v.child(
+                icon_button("copy-hex", Glyph::Copy, locale.text("Copy hex", "复制 Hex")).on_click(
+                    move |_, w, cx| {
+                        if let TrafficRecord::Capture(raw) = copy.as_ref() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(hex(&raw.raw_bytes)));
+                            w.push_notification(
+                                locale.text("Packet hex copied", "已复制数据包 Hex"),
+                                cx,
+                            );
+                        }
+                    },
+                ),
+            )
+        })
+        .when(wide, |v| {
+            v.child(
+                icon_button(
+                    "maximize-packet",
+                    Glyph::Maximize,
+                    locale.text("Maximize or restore decoder", "最大化或还原解码区"),
+                )
+                .on_click(|_, w, cx| w.dispatch_action(Box::new(crate::TogglePacketDetail), cx)),
+            )
+        })
+    }
 }
 
 impl RenderOnce for Packet {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let record = self.record;
-        let TrafficRecord::Capture(raw) = record.as_ref() else {
+        let TrafficRecord::Capture(raw) = self.record.as_ref() else {
             return div().into_any_element();
         };
-        let locale = self.locale;
-        let cursor = w.use_keyed_state(("packet", self.request as usize), cx, |_, _| {
-            Cursor::default()
+        let cursor = w.use_keyed_state(("packet", self.request as usize), cx, |_, cx| {
+            Cursor::new(cx)
         });
-        let state = cursor.read(cx);
-        let selected = state.highlight.clone();
-        let len = raw.raw_bytes.len();
-        let clipped = raw.truncated || (len as u64) < raw.size.max(raw.captured_length);
-        let mut pane = v_flex()
+        let split = w.use_keyed_state("packet-columns", cx, |_, _| ResizableState::default());
+        let rem = w.rem_size();
+        let sizes = split.read(cx).sizes();
+        let width = |ix: usize| sizes.get(ix).map_or(0., |px| *px / rem * 16.);
+        let columns = if width(1) >= 510. {
+            16
+        } else if width(1) >= 270. {
+            8
+        } else {
+            4
+        };
+        let decoder = Decoder {
+            record: self.record.clone(),
+            cursor,
+            columns,
+            tree_width: width(0),
+        };
+        let selected = decoder.cursor.read(cx).highlight.clone();
+        v_flex()
             .size_full()
             .min_w_0()
-            .text_xs()
-            .child(div().p_2().child(packet(raw)))
-            .when(clipped, |v| {
-                v.child(
-                    div()
-                        .px_2()
-                        .text_color(cx.theme().warning)
-                        .child(locale.text(
-                            "Truncated packet · Only captured bytes are shown",
-                            "数据包已截断 · 仅显示已捕获字节",
-                        )),
-                )
-            });
-        if raw.layers.is_empty() {
-            pane = pane.child(
-                div()
-                    .px_2()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(locale.text("No decoded layers", "无可解析的协议层")),
-            );
-        } else {
-            let nodes = state.nodes(raw);
-            let record = record.clone();
-            let cursor = cursor.clone();
-            pane = pane.child(
-                uniform_list("protocol-tree", nodes.len(), move |range, _, cx| {
-                    range
-                        .map(|ix| tree_node(&record, &cursor, nodes[ix], cx))
-                        .collect()
-                })
-                .track_scroll(&state.tree)
-                .flex_1()
-                .min_h_0(),
-            );
-        }
-        if len == 0 {
-            return pane
-                .child(
-                    div()
-                        .p_2()
-                        .child(locale.text("No captured bytes", "未捕获到字节")),
-                )
-                .into_any_element();
-        }
-        let copy = record.clone();
-        pane.child(
-            h_flex()
-                .bg(cx.theme().muted)
-                .px_2()
-                .gap_2()
-                .child("Hex / ASCII")
-                .child(div().flex_1().when(!selected.is_empty(), |d| {
-                    d.child(format!("{:04X} +{}", selected.start, selected.len()))
-                }))
-                .child(
-                    button("copy-hex", locale.text("Copy hex", "复制 Hex")).on_click(
-                        move |_, w, cx| {
-                            if let TrafficRecord::Capture(raw) = copy.as_ref() {
-                                cx.write_to_clipboard(ClipboardItem::new_string(hex(
-                                    &raw.raw_bytes
-                                )));
-                                w.push_notification(
-                                    locale.text("Packet hex copied", "已复制数据包 Hex"),
-                                    cx,
-                                );
-                            }
-                        },
-                    ),
+            .min_h_0()
+            .bg(cx.theme().background)
+            .child(self.heading(raw, w.viewport_size().width >= rem * 52., selected, cx))
+            .child(
+                div().flex_1().min_h_0().min_w_0().child(
+                    h_resizable("packet-split")
+                        .with_state(&split)
+                        .child(
+                            resizable_panel()
+                                .flex_basis(relative(0.54))
+                                .size_range(rem * 10.5..Pixels::MAX)
+                                .child(decoder.pane(true, raw, self.locale, cx)),
+                        )
+                        .child(
+                            resizable_panel()
+                                .flex_basis(relative(0.46))
+                                .size_range(rem * 11.25..Pixels::MAX)
+                                .child(decoder.pane(false, raw, self.locale, cx)),
+                        ),
                 ),
-        )
-        .child(
-            uniform_list(
-                "packet-bytes",
-                len.div_ceil(COLUMNS),
-                move |range, _, cx| {
-                    range
-                        .map(|ix| byte_line(&record, &cursor, ix * COLUMNS, cx))
-                        .collect()
-                },
             )
-            .track_scroll(&state.bytes)
-            .flex_1()
-            .min_h_0(),
-        )
-        .into_any_element()
+            .into_any_element()
     }
 }
