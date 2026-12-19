@@ -24,3 +24,4 @@ global-hotkey = "0.8"
 [dev-dependencies]
 gpui-kit = { version = "=0.10.0", features = ["test-support"] }
 qianlier = { path = "../backend", features = ["test-support"] }
+tempfile.workspace = true

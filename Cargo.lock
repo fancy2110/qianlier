@@ -6880,6 +6880,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tray-icon",
 ]

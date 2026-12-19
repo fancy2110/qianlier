@@ -51,3 +51,127 @@ fn shared_clear_invalidates_views() {
         assert!(backend.state.traffic_store.lock().await.is_empty());
     });
 }
+
+#[cfg(test)]
+mod round_trip {
+    use qianlier::{
+        Backend,
+        commands::traffic::{export_traffic_har, import_traffic_har},
+        model::traffic::{RawTraffic, TrafficRecord, TrafficStore},
+    };
+    fn packet(byte: u8) -> TrafficRecord {
+        TrafficRecord::Capture(RawTraffic {
+            timestamp: 42,
+            source: "local".into(),
+            destination: "example.test".into(),
+            protocol: "UDP".into(),
+            raw_bytes: vec![byte],
+            size: 1,
+            captured_length: 1,
+            metadata: Default::default(),
+            truncated: false,
+            layers: vec![],
+        })
+    }
+    #[tokio::test]
+    async fn annotations_and_har_preserve_hot_and_spilled_proxy_records() {
+        let backend = Backend::for_ui_tests();
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TrafficStore::new_in(dir.path(), false, true);
+        let mut fixtures = proxy::mock::create_mock_traffic_records().into_iter();
+        let first = fixtures.next().unwrap();
+        let first_id = first.id.clone();
+        let second = fixtures.next().unwrap();
+        let second_id = second.id.clone();
+        store.add_traffic_record(TrafficRecord::Proxy(Box::new(first)));
+        store.update_notes(&first_id, "hot".into()).unwrap();
+        store.update_tags(&first_id, vec!["alpha".into()]).unwrap();
+        for _ in 0..5000 {
+            store.add_traffic_record(packet(1));
+        }
+        let capture = store.list_records()[0].id.clone();
+        assert!(store.update_tags(&capture, vec!["x".into()]).is_err());
+        assert!(store.update_notes(&capture, "x".into()).is_err());
+        assert_eq!(store.cold_summaries()[0].id, first_id);
+        let record = store.get_by_id(&first_id).unwrap();
+        let hot = &record.as_proxy().unwrap().metadata;
+        assert_eq!(hot.notes.as_deref(), Some("hot"));
+        assert_eq!(hot.tags, ["alpha"]);
+        store.update_tags(&first_id, vec!["beta".into()]).unwrap();
+        store.update_notes(&first_id, "cold".into()).unwrap();
+        let record = store.get_by_id(&first_id).unwrap();
+        let cold = &record.as_proxy().unwrap().metadata;
+        assert_eq!(cold.tags, ["beta"]);
+        assert_eq!(cold.notes.as_deref(), Some("cold"));
+        store.update_notes(&first_id, String::new()).unwrap();
+        store.update_tags(&first_id, vec![]).unwrap();
+        let record = store.get_by_id(&first_id).unwrap();
+        let cleared = &record.as_proxy().unwrap().metadata;
+        assert!(cleared.notes.is_none() && cleared.tags.is_empty());
+        store.add_traffic_record(TrafficRecord::Proxy(Box::new(second)));
+        *backend.state.traffic_store.lock().await = store;
+        let all = export_traffic_har(&backend.state, None).await.unwrap();
+        let hot: serde_json::Value = serde_json::from_str(&all).unwrap();
+        assert_eq!(hot["log"]["version"], "1.2");
+        assert_eq!(hot["log"]["entries"].as_array().unwrap().len(), 1);
+        let selected = export_traffic_har(
+            &backend.state,
+            Some(vec![first_id.clone(), second_id, capture]),
+        )
+        .await
+        .unwrap();
+        let entries: serde_json::Value = serde_json::from_str(&selected).unwrap();
+        assert_eq!(entries["log"]["entries"].as_array().unwrap().len(), 2);
+        backend.clear_traffic().await.unwrap();
+        assert!(
+            backend
+                .state
+                .traffic_store
+                .lock()
+                .await
+                .update_tags(&first_id, vec![])
+                .is_err()
+        );
+        assert!(
+            import_traffic_har(&backend.state, "broken".into())
+                .await
+                .is_err()
+        );
+        assert!(backend.state.traffic_store.lock().await.is_empty());
+        assert_eq!(
+            import_traffic_har(&backend.state, selected).await.unwrap(),
+            2
+        );
+        let again = export_traffic_har(&backend.state, None).await.unwrap();
+        let reexport: serde_json::Value = serde_json::from_str(&again).unwrap();
+        for item in entries["log"]["entries"].as_array().unwrap() {
+            let round_trip = reexport["log"]["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["request"]["url"] == item["request"]["url"])
+                .unwrap();
+            assert_eq!(
+                item["response"]["content"]["text"],
+                round_trip["response"]["content"]["text"]
+            );
+        }
+    }
+
+    #[test]
+    fn persisted_annotations_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TrafficStore::new_in(dir.path(), true, false);
+        let first = proxy::mock::create_mock_traffic_records().remove(0);
+        let id = first.id.clone();
+        store.add_traffic_record(TrafficRecord::Proxy(Box::new(first)));
+        store.update_tags(&id, vec!["stable".into()]).unwrap();
+        store.update_notes(&id, "review".into()).unwrap();
+        drop(store);
+        let reopened = TrafficStore::new_in(dir.path(), true, false);
+        let r = reopened.get_by_id(&id).unwrap();
+        let m = &r.as_proxy().unwrap().metadata;
+        assert_eq!(m.tags, ["stable"]);
+        assert_eq!(m.notes.as_deref(), Some("review"));
+    }
+}
