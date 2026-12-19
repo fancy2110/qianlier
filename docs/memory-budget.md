@@ -62,7 +62,11 @@ a handful of responses are multi-megabyte.
 
 `TrafficStore` eviction on insert:
 
-1. Insert newest at front of the hot tier.
+1. Insert newest at front of the hot tier. Replace a hot Proxy ID in place.
+   On restore, keep the first full entry for each ID in newest-first file
+   order and apply limits after configuring spill. Reuse an existing cold
+   copy on repeat restore to preserve newer annotations. A fresh arrival of
+   a cold ID removes its old session summary and becomes hot.
 2. Track a rolling approximate byte size of hot records, including packet allocations (computed **before**
    moving the record into its `Arc`).
 3. While the hot tier exceeds the byte budget **or** the count cap, pop from
@@ -75,9 +79,10 @@ a handful of responses are multi-megabyte.
    - With body spill disabled — the record is dropped outright (hot-only).
    - Capture/VPN raw packets are never spilled; they stay hot-only and are dropped
      on eviction.
-5. Eviction never blocks the capture loop; size is computed from stored
-   metadata (captured body sizes + header/string lengths) with no
-   re-serialization.
+5. The estimate includes retained body data and header/string lengths.
+   It excludes cold indexes, temporary deserialization buffers and external
+   references. A spill write can take time and can fail. Eviction still
+   enforces both limits if the cache is unavailable.
 
 Defaults:
 
@@ -91,9 +96,14 @@ Body spill is controlled by the `body_spill_enabled` setting (default on) and
 is independent of the opt-in engine persistence (`storage_enabled &&
 full_persistence`). Disabling it clears both the cold tier and the disk rows.
 
-Bodies larger than the capture size are truncated and flagged
-`BodyRecord.truncated = true`; the original `size` is preserved so the UI can
-show "showing first N of M".
+For buffered HTTP bodies, `BodyRecord::from_bytes` retains up to the capture
+limit, marks a shorter capture as truncated and records the original byte
+length in `size`. The forwarding buffer limit is separate (16 MiB). For
+ordinary forwarding, a larger known-length body streams directly. An
+unknown-length body crossing that limit streams its buffered prefix, the
+crossing chunk and the remainder. Neither case keeps a complete inspection
+copy. The response records `body_omitted`. This boundary does not establish
+the behavior of body edits or breakpoint substitutions.
 
 ## 4. Hot-path buffering rules
 

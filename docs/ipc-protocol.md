@@ -21,6 +21,25 @@ The status bar reads the running service mode and listener pair from
 A subscription reads the current value and recovers it after broadcast lag.
 Identical totals can coalesce. A reset can publish zero.
 
+### Native replay
+
+The desktop calls `replay_preview` for validation and `replay_request` to
+send a request. The source is a stored Proxy ID. Replaying a child keeps
+the root ID in `metadata.replay_of`. The editor allows method, URL, header
+and text or Base64 body overrides. A truncated capture needs replacement.
+WS requests become ordinary HTTP GETs. The client removes transport-owned
+fields and does not follow redirects.
+
+`include_sensitive_headers` defaults to false each time the editor opens.
+It controls **known** credential header names and decoded query names, such
+as Authorization, Cookie, X-API-Key and access_token. The list in
+`backend/src/commands/proxy.rs` cannot identify arbitrary secrets. Review
+custom headers, URL paths, other query parameters and body bytes before
+sending or copying. The opt-in requires confirmation. The clipboard action
+also asks for confirmation, always filters known credentials and skips
+binary bodies. `body::curl` returns a Result. Conversion failure or
+cancellation leaves the clipboard unchanged. Captured text may be partial.
+
 ### Native device registry
 
 The native Devices view checks the displayed pairing timestamp before revocation.

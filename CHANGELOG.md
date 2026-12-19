@@ -5,6 +5,12 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Edit Proxy replays and compare children with the root. Replay stops at redirects and filters known credentials by default. Review custom headers, paths and bodies before sending or confirming a cURL copy.
+
+- Keep complete HTTP uploads and echoes independent of the capture cap. Report original buffered sizes and stream oversized incoming bodies.
+
+- Enforce hot count and byte limits after restore and in-place updates. Only the newest record can exceed the byte limit alone.
+
 - Separate native desktop ownership, local verification and release evidence from the historical WebView host and document remaining differences.
 
 - Filter Proxy sessions by source, device, app, method, status family and protocol. Save named scopes in the window, see TLS and source metadata, and keep the session count stable on collapse.

@@ -2,6 +2,12 @@
 
 Qianlier uses structured `tracing` logs on the desktop runtime. Logs are designed to identify runtime state, stability issues, and performance bottlenecks without recording request bodies or sensitive headers.
 
+Native replay reports validation and transport failures without rendering
+the request, underlying client error or response body. This applies to
+replay diagnostics only. Other proxy logs, persisted traffic, copied cURL
+and edited requests can still contain secrets. Review the
+[credential exclusions](ipc-protocol.md#native-replay) before sharing.
+
 ## Console vs File
 
 Two tracing layers run side by side with independent level filters:

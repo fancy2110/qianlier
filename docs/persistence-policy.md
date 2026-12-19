@@ -7,7 +7,8 @@ Traffic details can contain credentials, personal data, and binary payloads. By 
 - `DaoSettings.full_persistence` defaults to `false`.
 - Sessions, request bodies, response bodies, and Capture/VPN payloads are not restored on the next launch.
 - Runtime hot session is bounded by `MAX_RECORDS` (5000) and a
-  256 MiB estimate on insertion, except that one oversized newest record survives.
+  256 MiB estimate on insertion, same-ID Proxy replacement and full-session
+  restore. The newest record may exceed the estimate only when it is alone.
   Evicted Proxy records can move to the disk cache.
 
 ## Disk Body Cache (cold tier)
