@@ -27,6 +27,15 @@ pub(crate) struct State {
     changing_mode: bool,
 }
 
+impl Workspace {
+    /// Enter through the normal settings lifecycle. Only the service controls
+    /// on the destination page may enable or restore system proxies.
+    pub(crate) fn open_system_proxy(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.pages.settings.page = Page::System;
+        self.navigate(Route::Settings, w, cx);
+    }
+}
+
 impl Panel for State {
     fn enter(s: &mut Workspace, w: &mut Window, cx: &mut Cx) {
         if s.pages.settings.form.is_none() {

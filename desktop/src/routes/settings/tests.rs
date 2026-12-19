@@ -307,6 +307,29 @@ fn checks_do_not_install_and_cancellation_preserves_trust(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn toolbar_navigation_only_reads_system_proxy(cx: &mut TestAppContext) {
+    let app = Harness::new(cx, 880., 540.);
+    app.click(cx, "Proxy");
+    let requests = Arc::new(Mutex::new(vec![]));
+    let log = requests.clone();
+    app.inspect(cx, |w, cx| {
+        app.view.update(cx, |s, cx| {
+            s.pages.settings.system.fake = Some(Arc::new(move |request| {
+                log.lock().unwrap().push(request);
+                Ok(service("Wi-Fi"))
+            }));
+            s.open_system_proxy(w, cx);
+        });
+    });
+    app.wait(cx, |s| s.pages.settings.system.snapshot.is_some());
+    app.inspect(cx, |w, _| assert!(w.find("system-refresh").visible()));
+    assert!(matches!(
+        requests.lock().unwrap().as_slice(),
+        [Request::Read(None)]
+    ));
+}
+
+#[gpui_kit::test]
 fn selected_service_conflicts_and_recovery_failure(cx: &mut TestAppContext) {
     let app = Harness::new(cx, 1220., 790.);
     let log = Arc::new(Mutex::new(vec![]));
