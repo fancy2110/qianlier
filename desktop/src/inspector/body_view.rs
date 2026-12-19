@@ -1,4 +1,5 @@
 use super::*;
+use ui::{Glyph, icon_button, unit};
 
 pub(super) mod graphql;
 
@@ -85,7 +86,7 @@ pub(super) fn preview(
             ..Default::default()
         };
     };
-    let headers_text = pretty(headers);
+
     let mut view = body::Page::default();
     let Some(data) = body.filter(|_| !omitted) else {
         let empty = if request {
@@ -104,10 +105,7 @@ pub(super) fn preview(
         let size = if empty && !omitted { Some(0) } else { length }
             .map(|n| format!("{n} B"))
             .unwrap_or_else(|| locale.text("unknown", "未知").into());
-        view.text = format!(
-            "{headers_text}\n{state} · {} {size}",
-            locale.text("Original", "原长")
-        );
+        view.text = format!("{state} · {} {size}", locale.text("Original", "原长"));
         return view;
     };
     let mime = mime
@@ -121,7 +119,6 @@ pub(super) fn preview(
     let bytes = match body::bytes(data) {
         Ok(bytes) => bytes,
         Err(_) => {
-            view.text = headers_text;
             view.error = Some(locale.text("Invalid body encoding", "正文编码损坏").into());
             return view;
         }
@@ -157,7 +154,7 @@ pub(super) fn preview(
             }
         });
     }
-    view.text = format!("{headers_text}\n{label}\n\n{}", view.text);
+    view.text = format!("{label}\n{}", view.text);
     view
 }
 
@@ -248,7 +245,41 @@ impl Workspace {
             )
     }
 
-    pub(super) fn body_view(&self, mut pane: Div, cx: &mut Cx) -> AnyElement {
+    pub(super) fn body_view(&self, frame: Div, wide: bool, cx: &mut Cx) -> AnyElement {
+        let inset = if wide { unit(22.) } else { unit(10.) };
+        let card = || {
+            v_flex()
+                .min_h_0()
+                .min_w_0()
+                .rounded(cx.theme().radius_lg)
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().background)
+                .overflow_hidden()
+        };
+        let mut pane = card().flex_1();
+        let mut header_pane = None;
+        let heading = |text: &'static str| {
+            h_flex()
+                .px_3()
+                .gap_1()
+                .h(unit(37.))
+                .flex_shrink_0()
+                .bg(cx.theme().sidebar.opacity(0.65))
+                .rounded_t(cx.theme().radius_lg)
+                .text_size(unit(11.))
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .text_color(cx.theme().muted_foreground)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(text),
+                )
+                .child(div().flex_1())
+        };
+
         use std::sync::LazyLock;
         if let Some(r) = self.ins.record.as_ref().and_then(|r| r.as_proxy()) {
             if matches!(self.ins.tab, 1 | 2) {
@@ -260,11 +291,27 @@ impl Workspace {
                 } else {
                     r.response.as_ref().and_then(|r| r.body.as_ref())
                 };
-                let mut modes = h_flex().gap_1().flex_wrap();
+                let request = self.ins.tab == 1;
+                let mut head = heading(if request {
+                    self.t("Request headers", "请求头")
+                } else {
+                    self.t("Response headers", "响应头")
+                });
+                let mut modes = heading(if request {
+                    self.t("Request body", "请求体")
+                } else {
+                    self.t("Response body", "响应体")
+                });
                 for (ix, name) in ["Pretty", "Raw", "Hex", "JSON"].into_iter().enumerate() {
                     modes = modes.child(
                         button(name, name)
-                            .selected(ix == self.ins.mode)
+                            .xsmall()
+                            .text_size(unit(11.))
+                            .px_1()
+                            .toggled(ix == self.ins.mode)
+                            .when(ix == self.ins.mode, |b| {
+                                b.text_color(cx.theme().primary).bg(cx.theme().accent)
+                            })
                             .disabled(
                                 ix == 3 && body.is_none_or(|b| b.truncated || b.size > body::LIMIT),
                             )
@@ -282,68 +329,144 @@ impl Workspace {
                     (1, "Copy body", "复制正文"),
                     (2, "Copy hex", "复制十六进制"),
                 ] {
-                    modes = modes.child(
-                        button(en, self.t(en, zh))
-                            .disabled(kind != 0 && body.is_none())
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                let Some(record) = s.ins.record.clone() else {
-                                    return;
+                    let copy = icon_button(
+                        en,
+                        if kind == 2 {
+                            Glyph::Binary
+                        } else {
+                            Glyph::Copy
+                        },
+                        self.t(en, zh),
+                    )
+                    .disabled(kind != 0 && body.is_none())
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        let Some(record) = s.ins.record.clone() else {
+                            return;
+                        };
+                        let request = s.ins.tab == 1;
+                        let generation = s.ins.request;
+                        s.run(
+                            w,
+                            cx,
+                            async move {
+                                let r = record.as_proxy().ok_or("Session expired")?;
+                                let (headers, body) = if request {
+                                    (&r.request.headers, r.request.body.as_ref())
+                                } else {
+                                    let res = r.response.as_ref().ok_or("No response")?;
+                                    (&res.headers, res.body.as_ref())
                                 };
-                                let request = s.ins.tab == 1;
-                                let generation = s.ins.request;
-                                s.run(
-                                    w,
-                                    cx,
-                                    async move {
-                                        let r = record.as_proxy().ok_or("Session expired")?;
-                                        let (headers, body) = if request {
-                                            (&r.request.headers, r.request.body.as_ref())
-                                        } else {
-                                            let res = r.response.as_ref().ok_or("No response")?;
-                                            (&res.headers, res.body.as_ref())
-                                        };
-                                        if kind == 0 {
-                                            return Ok(headers
-                                                .iter()
-                                                .flat_map(|(k, vs)| {
-                                                    vs.iter().map(move |v| format!("{k}: {v}"))
-                                                })
-                                                .collect::<Vec<_>>()
-                                                .join("\r\n"));
-                                        }
-                                        let bytes = body::bytes(body.ok_or("No body")?)?;
-                                        if kind == 2 {
-                                            return Ok(body::hex(&bytes));
-                                        }
-                                        String::from_utf8(bytes)
-                                            .map_err(|_| "Binary data. Use Copy hex.".to_string())
-                                    },
-                                    move |s, text, w, cx| {
-                                        if generation != s.ins.request {
-                                            return;
-                                        }
-                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                        w.push_notification(s.t("Copied", "已复制"), cx)
-                                    },
-                                );
-                            })),
-                    );
+                                if kind == 0 {
+                                    return Ok(headers
+                                        .iter()
+                                        .flat_map(|(k, vs)| {
+                                            vs.iter().map(move |v| format!("{k}: {v}"))
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join("\r\n"));
+                                }
+                                let bytes = body::bytes(body.ok_or("No body")?)?;
+                                if kind == 2 {
+                                    return Ok(body::hex(&bytes));
+                                }
+                                String::from_utf8(bytes)
+                                    .map_err(|_| "Binary data. Use Copy hex.".to_string())
+                            },
+                            move |s, text, w, cx| {
+                                if generation != s.ins.request {
+                                    return;
+                                }
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                w.push_notification(s.t("Copied", "已复制"), cx)
+                            },
+                        );
+                    }));
+                    if kind == 0 {
+                        head = head.child(copy)
+                    } else {
+                        modes = modes.child(copy)
+                    }
                 }
+                let count = self.ins.formatted.headers.len();
+                let headers = uniform_list(
+                    "http-headers",
+                    count,
+                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .map(|ix| {
+                                let (key, value) = &s.ins.formatted.headers[ix];
+                                let tooltip = format!("{key}: {value}");
+                                h_flex()
+                                    .id(("http-header", ix))
+                                    .w_full()
+                                    .min_w_0()
+                                    .h(unit(28.))
+                                    .px_3()
+                                    .gap_2()
+                                    .border_b_1()
+                                    .border_color(cx.theme().border.opacity(0.5))
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_size(unit(11.5))
+                                    .child(
+                                        div()
+                                            .w(unit(98.))
+                                            .flex_shrink_0()
+                                            .truncate()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(key.clone()),
+                                    )
+                                    .child(div().min_w_0().flex_1().truncate().child(value.clone()))
+                                    .tooltip(move |w, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
+                                            .build(w, cx)
+                                    })
+                            })
+                            .collect()
+                    }),
+                )
+                .flex_1()
+                .min_h_0()
+                .w_full();
+                header_pane = Some(
+                    card()
+                        .when(wide, |v| v.w(relative(0.455)))
+                        .when(!wide, |v| v.h(unit(96.)).flex_shrink_0())
+                        .child(head)
+                        .child(headers)
+                        .when(count == 0, |v| {
+                            v.child(
+                                div()
+                                    .p_3()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(self.t("No headers", "暂无头部字段")),
+                            )
+                        }),
+                );
                 pane = pane.child(modes).child(
                     h_flex()
+                        .px_2()
+                        .h_8()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .border_b_1()
+                        .border_color(cx.theme().border.opacity(0.6))
                         .child(
-                            div()
-                                .flex_1()
-                                .child(Input::new(&self.find).id("body-query").small()),
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.find)
+                                    .id("body-query")
+                                    .small()
+                                    .aria_label(self.t("Search body", "搜索正文"))
+                                    .cleanable(true),
+                            ),
                         )
                         .child(
-                            button("find", self.t("Search", "搜索")).on_click(cx.listener(
-                                |s, _, w, cx| {
+                            icon_button("find", Glyph::Search, self.t("Search body", "搜索正文"))
+                                .on_click(cx.listener(|s, _, w, cx| {
                                     s.ins.path.clear();
                                     s.ins.page = 0;
                                     s.format(w, cx)
-                                },
-                            )),
+                                })),
                         ),
                 );
             }
@@ -402,7 +525,7 @@ impl Workspace {
             );
         }
         let count = self.ins.lines.len() + self.ins.formatted.nodes.len();
-        pane.child(
+        let content=pane.child(
             uniform_list(
                 "body",
                 count,
@@ -446,7 +569,9 @@ impl Workspace {
                                             (
                                                 m.range(),
                                                 HighlightStyle {
-                                                    color: Some(if m.as_str().starts_with('"') {
+                                                    color: Some(if line[m.end()..].starts_with(':') {
+                                                        cx.theme().chart_5
+                                                    } else if m.as_str().starts_with('"') {
                                                         cx.theme().success
                                                     } else {
                                                         cx.theme().info
@@ -457,8 +582,9 @@ impl Workspace {
                                         }))
                                 }
                                 div()
-                                    .h_6()
-                                    .px_2()
+                                    .h(unit(19.)).line_height(unit(19.))
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .px_3()
                                     .text_xs()
                                     .whitespace_nowrap()
                                     .child(text)
@@ -493,8 +619,22 @@ impl Workspace {
             .min_h_0()
             .track_scroll(&self.ins.navigation.scroll)
             .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained),
-        )
-        .into_any_element()
+        ).when_some(self.ins.formatted.caption.clone(), |v,label|v.child(div().flex_shrink_0().text_size(unit(10.5)).text_color(cx.theme().muted_foreground)
+                .px_3().py_1().border_t_1().border_color(cx.theme().border).truncate().child(label)));
+        let panels = div()
+            .flex()
+            .items_stretch()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .bg(cx.theme().sidebar)
+            .px(inset)
+            .py(if wide { unit(18.) } else { unit(8.) })
+            .gap(if wide { unit(18.) } else { unit(8.) })
+            .when(!wide, |v| v.flex_col())
+            .children(header_pane)
+            .child(content);
+        frame.child(panels).into_any_element()
     }
 }
 

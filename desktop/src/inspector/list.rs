@@ -501,7 +501,7 @@ impl Workspace {
         if compact {
             return top
                 .when(details, |d| {
-                    d.child(div().flex_1().min_h_0().child(self.details(cx)))
+                    d.child(div().flex_1().min_h_0().child(self.details(w, cx)))
                 })
                 .into_any_element();
         }
@@ -523,7 +523,7 @@ impl Workspace {
                                 .size_full()
                                 .min_h_0()
                                 .bg(cx.theme().background)
-                                .child(self.details(cx)),
+                                .child(self.details(w, cx)),
                         ),
                 ),
             )
@@ -688,7 +688,7 @@ impl Workspace {
                                     .min_h(rems(26.))
                                     .h_full()
                                     .flex_shrink_0()
-                                    .child(self.details(cx)),
+                                    .child(self.details(w, cx)),
                             )
                             .overflow_y_scrollbar(),
                     )
@@ -700,9 +700,15 @@ impl Workspace {
             let detail = if let Some(field) = self.ins.filters.open {
                 self.filter_panel(field, cx)
             } else {
-                self.details(cx)
+                self.details(w, cx)
             };
             h_resizable("workbench")
+                .on_resize(cx.listener(
+                    |s, state: &Entity<gpui_kit::component::ResizableState>, _, cx| {
+                        s.ins.sidebar_width = state.read(cx).sizes().first().copied();
+                        cx.notify();
+                    },
+                ))
                 .child(
                     resizable_panel()
                         .size(rem * 20.5)

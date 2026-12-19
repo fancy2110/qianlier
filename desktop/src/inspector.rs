@@ -167,6 +167,7 @@ pub(super) struct Inspector {
     show_details: bool,
     packet_expanded: bool,
     scroll: UniformListScrollHandle,
+    sidebar_width: Option<Pixels>,
     revision: u64,
     selected: String,
     pub(super) ssl_feedback: Option<(bool, commands::ssl_proxying::HostUpdate)>,
@@ -627,7 +628,30 @@ impl Workspace {
                         }
                         1 | 2 => {
                             view =
-                                body_view::preview(r, tab == 1, mode, &path, &query, page, locale)
+                                body_view::preview(r, tab == 1, mode, &path, &query, page, locale);
+                            let headers = if tab == 1 {
+                                Some(&req.headers)
+                            } else {
+                                r.response.as_ref().map(|v| &v.headers)
+                            };
+                            if let Some(headers) = headers {
+                                view.headers = headers
+                                    .iter()
+                                    .flat_map(|(key, values)| {
+                                        values.iter().map(move |value| {
+                                            (
+                                                SharedString::from(key.clone()),
+                                                SharedString::from(value.clone()),
+                                            )
+                                        })
+                                    })
+                                    .collect();
+                                view.headers.sort_by(|a, b| a.0.cmp(&b.0));
+                            }
+                            if let Some((label, text)) = view.text.split_once('\n') {
+                                view.caption = Some(label.to_owned());
+                                view.text = text.to_owned();
+                            }
                         }
                         3 => view.text = pretty(&r.timing),
                         4 => view.text = body_view::graphql::render(r, locale),
@@ -751,12 +775,30 @@ impl Workspace {
         cx.notify();
     }
 
-    fn details(&self, cx: &mut Cx) -> AnyElement {
+    fn details(&self, w: &Window, cx: &mut Cx) -> AnyElement {
+        use ui::{Glyph, icon, icon_button, unit};
+        let rem = w.rem_size();
+        let width = if w.viewport_size().width < rem * 52. {
+            w.viewport_size().width - rem * 3.375
+        } else {
+            w.viewport_size().width - self.ins.sidebar_width.unwrap_or(rem * 20.5) - rem * 3.8125
+        };
+        let wide = width >= rem * 43.;
+
         let Some(record) = &self.ins.record else {
-            return div()
-                .p_4()
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .bg(cx.theme().sidebar)
                 .text_color(cx.theme().muted_foreground)
-                .child(self.t("Select a row to inspect traffic", "选择一条记录查看详情"))
+                .child(icon(Glyph::ScanSearch).size_6())
+                .child(if self.ins.selected.is_empty() {
+                    self.t("Select a row to inspect traffic", "选择一条记录查看详情")
+                } else {
+                    self.t("Loading…", "正在加载…")
+                })
                 .into_any_element();
         };
         if self.route == Route::Capture
@@ -765,51 +807,119 @@ impl Workspace {
         {
             return routes::capture::details(Arc::clone(record), self.ins.request, self.locale());
         }
-        let mut pane = v_flex().size_full().min_w_0().gap_1();
+        let mut pane = v_flex().size_full().min_w_0().overflow_hidden();
         if let Some(r) = record.as_proxy() {
-            let mut tabs = h_flex().gap_1().flex_wrap();
+            let mut tabs = h_flex()
+                .px_3()
+                .flex_wrap()
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(cx.theme().border);
             for (ix, &(en, zh)) in TABS.iter().enumerate() {
                 tabs = tabs.child(
-                    button(en, self.t(en, zh))
-                        .selected(self.ins.tab == ix)
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.ins.tab = ix;
-                            s.ins.page = 0;
-                            s.ins.path.clear();
-                            s.format(w, cx);
-                            cx.notify();
-                        })),
+                    v_flex()
+                        .h(unit(34.))
+                        .justify_center()
+                        .relative()
+                        .child(
+                            button(en, self.t(en, zh))
+                                .text_size(unit(12.5))
+                                .h_7()
+                                .px(if wide { unit(12.) } else { unit(6.) })
+                                .text_color(if self.ins.tab == ix {
+                                    cx.theme().foreground
+                                } else {
+                                    cx.theme().muted_foreground
+                                })
+                                .when(self.ins.tab == ix, |b| b.font_weight(FontWeight::SEMIBOLD))
+                                .toggled(self.ins.tab == ix)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.ins.tab = ix;
+                                    s.ins.page = 0;
+                                    s.ins.path.clear();
+                                    s.format(w, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .when(self.ins.tab == ix, |v| {
+                            v.child(
+                                div()
+                                    .absolute()
+                                    .left_2()
+                                    .right_2()
+                                    .bottom_0()
+                                    .h(unit(2.))
+                                    .rounded_t_sm()
+                                    .bg(cx.theme().primary),
+                            )
+                        }),
                 );
             }
-            pane = pane.children(self.replay_thread(r, cx)).child(tabs);
-            let mut tools = h_flex()
-                .gap_1()
-                .flex_wrap()
-                .child(
-                    button("curl", self.t("Copy cURL…", "复制 cURL…"))
-                        .on_click(cx.listener(|s, _, w, cx| s.copy_curl(w, cx))),
-                )
-                .child(
-                    button(
-                        "replay",
-                        if self.ins.sending {
-                            self.t("Sending…", "发送中…")
-                        } else {
-                            self.t("Replay…", "重放…")
-                        },
+            pane = pane.children(self.replay_thread(r, cx));
+            let action =
+                |id: &'static str, glyph: Glyph, label: &'static str, title: &'static str| {
+                    icon_button(id, glyph, title)
+                        .h_7()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().sidebar)
+                        .text_color(cx.theme().muted_foreground)
+                        .when(wide, |b| b.w_auto().px_2().text_xs().label(label))
+                        .when(!wide, |b| b.w_7())
+                };
+            let uri = r.request.uri.clone();
+            let mut tools =
+                h_flex()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(
+                        action(
+                            "copy-url",
+                            Glyph::Copy,
+                            self.t("Copy URL", "复制 URL"),
+                            self.t("Copy URL", "复制 URL"),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(uri.clone()));
+                            w.push_notification(s.t("URL copied", "已复制 URL"), cx);
+                        })),
                     )
-                    .disabled(self.ins.sending)
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        s.dispatch(DesktopCommand::ReplaySelected, w, cx);
-                    })),
-                );
-            tools = tools.child(
-                button("export-selected", self.t("Export selected…", "导出所选…")).on_click(
-                    cx.listener(|s, _, w, cx| {
-                        s.har_selection(false, Some(vec![s.ins.selected.clone()]), w, cx)
-                    }),
-                ),
-            );
+                    .child(
+                        action(
+                            "curl",
+                            Glyph::Terminal,
+                            "cURL",
+                            self.t("Copy cURL…", "复制 cURL…"),
+                        )
+                        .on_click(cx.listener(|s, _, w, cx| s.copy_curl(w, cx))),
+                    )
+                    .child(
+                        action(
+                            "replay",
+                            Glyph::RotateCw,
+                            if self.ins.sending {
+                                self.t("Sending…", "发送中…")
+                            } else {
+                                self.t("Replay", "重放")
+                            },
+                            self.t("Replay…", "重放…"),
+                        )
+                        .disabled(self.ins.sending)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.dispatch(DesktopCommand::ReplaySelected, w, cx)
+                        })),
+                    )
+                    .child(
+                        action(
+                            "export-selected",
+                            Glyph::FileDown,
+                            "HAR",
+                            self.t("Export selected…", "导出所选…"),
+                        )
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.har_selection(false, Some(vec![s.ins.selected.clone()]), w, cx)
+                        })),
+                    );
             if let Some(host) = r
                 .request
                 .host
@@ -818,14 +928,17 @@ impl Workspace {
             {
                 let enabled = self.settings.ssl_proxying_hosts.contains(&host);
                 tools = tools.child(
-                    button(
+                    icon_button(
                         "ssl-host",
+                        Glyph::Shield,
                         if enabled {
                             self.t("Remove SSL host", "移除 SSL 主机")
                         } else {
                             self.t("Add SSL host", "添加 SSL 主机")
                         },
                     )
+                    .selected(enabled)
+                    .size_7()
                     .on_click(cx.listener(move |s, _, w, cx| {
                         let b = s.backend.clone();
                         let host = host.clone();
@@ -863,7 +976,116 @@ impl Workspace {
                     })),
                 );
             }
-            pane = pane.child(tools);
+            let status = r.response.as_ref().map(|v| v.status_code);
+            let method = list::method_color(&r.request.method, cx);
+            let host = r.request.host.as_deref().unwrap_or_default();
+            let url = r.request.uri.clone();
+            let path = url
+                .split_once("://")
+                .map_or(url.as_str(), |(_, rest)| rest)
+                .strip_prefix(host)
+                .unwrap_or(&url);
+            let origin = if r.metadata.source == proxy::TrafficSource::Tunnel
+                || r.metadata.device_id.is_some()
+            {
+                self.t("Device tunnel", "设备隧道")
+            } else {
+                self.t("Local proxy", "本机代理")
+            };
+            let mut metadata = vec![r.metadata.http_version.clone()];
+            if r.metadata.tls_enabled {
+                metadata.push(
+                    r.metadata
+                        .tls_version
+                        .clone()
+                        .unwrap_or_else(|| "TLS".into()),
+                );
+            }
+            if let Some(bytes) = r.response.as_ref().and_then(|v| {
+                v.content_length
+                    .or_else(|| v.body.as_ref().map(|b| b.size as u64))
+            }) {
+                metadata.push(format!("↓ {bytes} B"));
+            }
+            if let Some(ms) = r.timing.total_duration_ms {
+                metadata.push(format!("{ms} ms"));
+            }
+            metadata.push(origin.into());
+            let heading = h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .rounded_sm()
+                        .px_2()
+                        .py_0p5()
+                        .bg(method.opacity(0.14))
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_size(unit(11.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(method)
+                        .child(r.request.method.clone()),
+                )
+                .child(
+                    h_flex()
+                        .id("request-url")
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .max_w(relative(0.55))
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(host.to_owned()),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(path.to_owned()),
+                        )
+                        .tooltip(move |w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(url.clone()).build(w, cx)
+                        }),
+                )
+                .child(tools);
+            pane = pane
+                .child(
+                    v_flex()
+                        .h(unit(76.))
+                        .justify_center()
+                        .gap_2()
+                        .px_4()
+                        .flex_shrink_0()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(heading)
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .text_size(unit(11.))
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(list::status_color(status, cx))
+                                        .child(
+                                            status.map_or_else(|| "—".into(), |n| n.to_string()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(metadata.join("  ·  ")),
+                                ),
+                        ),
+                )
+                .child(tabs);
             if let Some((enabled, result)) = &self.ins.ssl_feedback {
                 let message = match (result.running, *enabled, result.decrypting) {
                     (false, _, _) => self.t(
@@ -960,7 +1182,7 @@ impl Workspace {
                     .into_any_element();
             }
         }
-        self.body_view(pane, cx)
+        self.body_view(pane, wide, cx)
     }
 }
 

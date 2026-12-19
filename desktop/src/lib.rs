@@ -85,7 +85,7 @@ impl Workspace {
             pending: events::Pending::new(window, cx),
             restart_required: false,
             subscriptions: vec![],
-            find: cx.new(|cx| InputState::new(window, cx)),
+            find: cx.new(|cx| InputState::new(window, cx).placeholder("搜索正文…")),
             notes: cx.new(|cx| TextareaState::new(window, cx)),
             tags: cx.new(|cx| InputState::new(window, cx).placeholder("tag, tag")),
             route: Route::Proxy,
@@ -322,6 +322,9 @@ impl Workspace {
         } else {
             self.t("Filter host, path or status…", "筛选主机、路径或状态…")
         };
+        self.find.update(cx, |q, cx| {
+            q.set_placeholder(self.t("Search body…", "搜索正文…"), w, cx)
+        });
         self.query
             .update(cx, |q, cx| q.set_placeholder(hint, w, cx));
     }

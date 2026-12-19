@@ -11,6 +11,8 @@ const MAX_MATCHES: usize = 1_000;
 #[derive(Default)]
 pub struct Page {
     pub text: String,
+    pub headers: Vec<(gpui_kit::SharedString, gpui_kit::SharedString)>,
+    pub caption: Option<String>,
     pub nodes: Vec<(String, String)>,
     pub more: bool,
     pub image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
