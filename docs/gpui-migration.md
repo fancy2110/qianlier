@@ -25,7 +25,7 @@ them and approving a new deployment target are release decisions.
 | Backend and IPC | Registered Tauri commands, WebView events and generated TS bindings. | `backend/src/{commands,service,model}` and Rust workspace events. The retained TS snapshots cover the old API only. Registry retry and unsaved status belong to [native Devices](ipc-protocol.md#native-device-registry). |
 | Window and preferences | 480×320 minimum, window state plugin, browser-local language and theme. | Same minimum, compact navigation and list/detail toggle, separate placement and appearance files. No localStorage migration. Verify real displays, scale changes, IME and focus. |
 | Service status | WebView status bar and Capture report drops. | Live listener pair and cumulative losses across pages. Both system proxy slots still use HTTP/CONNECT. Live system proxy recovery needs dedicated OS validation. |
-| Session work | Device and app pickers, saved scopes, chips, favorites, tags, replay threads and body views. | [Structured filters and source metadata](#proxy-session-filters) use stored IDs. Named scopes last for the window. No import of browser-local marks. [Replay threads](ipc-protocol.md#native-replay) allow root and sibling navigation while filtered. Favorites, combined mark filters, GraphQL and body-view equivalence require separate review. |
+| Session work | Device and app pickers, saved scopes, chips, favorites, tags, replay threads and body views. | [Structured filters and source metadata](#proxy-session-filters) use stored IDs. Named scopes last for the window. No import of browser-local marks. [Replay threads](ipc-protocol.md#native-replay) allow root and sibling navigation while filtered. [Body inspection](#body-inspection) includes bounded previews and GraphQL. Favorites, combined mark filters and foreground equivalence need further review. |
 | Rules and transport | Proxy policy and breakpoint controls, script examples. | Kit edits and loopback restarts can be exercised together. Scripts are read-only. A successful WebSocket upgrade can still yield zero stored frames. See [WebSocket records](#websocket-records). |
 | Shortcuts and lifecycle | Foreground shortcuts, global shortcut plugin present, window plugin. | Only app-local shortcuts. No default instance lock or second-launch focus. [Shutdown](gpui-system.md) waits for restoration once and can delay exit. Global chords, arbitrating instances and real crash recovery remain open. |
 | Distribution and recovery | Separate WebView bundle, Tauri packaging scripts, mobile and extension tooling. | Unsigned validation app without NE. Signing, installation, real devices and CI artifacts need independent evidence. Follow the [release guide](release.md). Roll back only to a separately built and verified host after quitting and checking proxy state and backups. |
@@ -173,6 +173,22 @@ This view requires recorded frames. A loopback WebSocket exchange over CONNECT
 on both the legacy and native proxy paths yielded a tunnel summary with zero
 frames. The production relay does not feed the frame tracker. The Kit test
 injects tracker output and verifies display and navigation only.
+
+## Body inspection
+
+The Request and Response tabs distinguish empty, omitted and truncated
+data. Older captures may lack the original length. The GraphQL tab shows
+a readable GET or POST operation, variables, data and errors when available.
+Operation detection recognizes common declarations without parsing the
+full GraphQL language. It never executes the operation.
+
+Pretty can display a single raster frame from a complete PNG, JPEG, GIF or
+WebP with matching MIME and format. It reads only local captured bytes.
+Use Hex for unsupported images, failed decoding or binary data. JSON
+inspection supports escaped pointer paths and navigation between pages.
+Text matches count occurrences, tree matches count nodes. Results from
+a previous detail generation cannot replace the current view.
+See [preview limits](memory-budget.md#native-preview-limits).
 
 ## Proxy session filters
 

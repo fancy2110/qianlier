@@ -418,12 +418,19 @@ impl Workspace {
                 };
                 let mut rows = Vec::with_capacity(hot.len() + records.len());
                 rows.extend(hot.iter().filter_map(|record| hot_summary(record, capture)));
+                // Rows now own their summaries. Release packet and body Arcs
+                // before filtering and sorting, even if a clear raced this job.
+                drop(hot);
                 rows.append(&mut records);
                 let records = rows;
                 // Check membership before search, grouping or the 5,000-row cap.
                 let expired = (!selected.is_empty() && !records.iter().any(|r| r.id == selected))
                     .then_some(selected);
-                let threads = replay::Threads::from_rows(&records);
+                let threads = if capture {
+                    replay::Threads::default()
+                } else {
+                    replay::Threads::from_rows(&records)
+                };
                 Ok((
                     project(records, capture, query, tree, groups, &filters),
                     expired,

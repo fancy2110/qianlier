@@ -119,6 +119,18 @@ and streaming responses can only be forwarded unchanged or aborted. A stream
 over 16 MiB can resume before EOF, including after approval. The inspection
 copy then omits the response body.
 
+### Native preview limits
+
+JSON inspection checks the whole document before paging. The limits are
+2 MiB, 200,000 nodes and 128 levels. The parser can reject a document
+earlier at its recursion limit. Pages contain 100 entries and search
+retains at most 1,000 matches. Image input is capped at 2 MiB. The decoder
+is configured for at most 4096 pixels per side and a 32 MiB allocation
+budget. This does not bound all texture copies or process memory.
+The inspector releases its temporary hot snapshot before grouping and
+filtering. The selected packet has a separate detail lifetime. Clear
+invalidates both pending refresh and detail work.
+
 ## 4. Hot-path buffering rules
 
 - Request/response bodies captured for inspection are capped by

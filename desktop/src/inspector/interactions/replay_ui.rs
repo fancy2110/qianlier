@@ -163,6 +163,14 @@ fn edit_echo_replay_child_and_navigate_differences(cx: &mut TestAppContext) {
     }
     app.click(cx, "diff-timing");
     app.wait(cx, |s| s.ins.tab == 3);
+    app.click(cx, "diff-url");
+    app.wait(cx, |s| {
+        s.ins.tab == 0
+            && s.ins
+                .lines
+                .iter()
+                .any(|line| line.contains("PATCH") && line.contains("/edited"))
+    });
     app.click(cx, "diff-response-body");
     app.wait(cx, |s| {
         s.ins.tab == 2 && s.ins.lines.iter().any(|line| line == "edited")

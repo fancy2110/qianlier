@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Inspect bounded JSON, raster images and GraphQL data. Navigate matches across pages, discard stale results and release capture snapshots before filtering.
+
 - Simplify fixed-width Capture byte buttons while retaining Hex and ASCII selection, copy actions and accessible labels.
 
 - Block replay and cURL copies of incomplete uploads until a valid replacement is supplied for replay. Keep the clipboard intact and explain missing or truncated data.
