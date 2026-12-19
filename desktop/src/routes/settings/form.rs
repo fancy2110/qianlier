@@ -1,0 +1,551 @@
+use super::*;
+
+/// A field's reader and writer are paired at declaration. A stale form must
+/// never replace a newer rule, mode, host, hidden value or another field.
+#[derive(Clone, Copy)]
+struct Field {
+    id: &'static str,
+    en: &'static str,
+    zh: &'static str,
+    read: fn(&DaoSettings) -> u64,
+    write: fn(&mut DaoSettings, u64) -> Option<()>,
+    limit: Option<u64>,
+}
+
+macro_rules! number {
+    ($key:ident, $en:literal, $zh:literal, $max:expr $(, $default:literal)?) => {
+        Field {
+            id: stringify!($key),
+            en: $en,
+            zh: $zh,
+            limit: Some($max),
+            read: |s| s.$key$(.unwrap_or($default))? as u64,
+            write: |s, v| {
+                s.$key = number!(@value v $(, $default)?);
+                Some(())
+            },
+        }
+    };
+    (@value $v:ident) => { $v.try_into().ok()? };
+    (@value $v:ident,$default:literal) => { Some($v.try_into().ok()?) };
+}
+macro_rules! flag {
+    ($key:ident,$en:literal,$zh:literal) => {
+        Field {
+            id: stringify!($key),
+            en: $en,
+            zh: $zh,
+            limit: None,
+            read: |s| u64::from(s.$key),
+            write: |s, v| {
+                s.$key = v != 0;
+                Some(())
+            },
+        }
+    };
+}
+
+const CONNECTION: &[Field] = &[
+    number!(http_port, "HTTP port", "HTTP 端口", 65535, 8080),
+    number!(https_port, "HTTPS port", "HTTPS 端口", 65535, 8443),
+    number!(
+        max_clients,
+        "Client limit",
+        "最大客户端数",
+        usize::MAX as u64
+    ),
+    number!(
+        max_concurrent_streams,
+        "HTTP/2 streams",
+        "HTTP/2 并发流数",
+        u32::MAX as u64
+    ),
+    // The server adds one second to the keepalive timeout.
+    number!(
+        proxy_idle_timeout_secs,
+        "Proxy timeout (s)",
+        "代理超时（秒）",
+        u64::MAX - 1
+    ),
+    number!(
+        upstream_idle_timeout_secs,
+        "Upstream keepalive (s)",
+        "上游保活（秒）",
+        u64::MAX - 1
+    ),
+    flag!(keepalive, "Keep connections alive", "保持连接"),
+    flag!(
+        ssl_proxying_enabled,
+        "Decrypt HTTPS for all hosts",
+        "解密所有主机的 HTTPS"
+    ),
+];
+const STORAGE: &[Field] = &[
+    flag!(
+        capture_body,
+        "Capture request and response bodies",
+        "记录请求和响应正文"
+    ),
+    number!(
+        max_body_capture_size,
+        "Body limit (bytes)",
+        "正文上限（字节）",
+        usize::MAX as u64
+    ),
+    flag!(
+        full_persistence,
+        "Save full sessions to disk",
+        "将完整会话保存到磁盘"
+    ),
+    flag!(
+        body_spill_enabled,
+        "Cache evicted bodies on disk",
+        "在磁盘缓存移出内存的正文"
+    ),
+    flag!(
+        storage_enabled,
+        "Use the proxy database with full persistence",
+        "完整持久化时使用代理数据库"
+    ),
+    number!(
+        storage_retention_days,
+        "Database retention (days)",
+        "数据库保留天数",
+        u32::MAX as u64
+    ),
+];
+
+#[derive(Clone, Copy)]
+struct Change {
+    field: Field,
+    before: u64,
+    after: u64,
+}
+
+fn apply(settings: &mut DaoSettings, changes: &[Change], locale: Locale) -> Job<()> {
+    for change in changes {
+        let field = change.field;
+        let current = (field.read)(settings);
+        if current != change.before && current != change.after {
+            return Err(format!(
+                "{} · {}",
+                locale.text(field.en, field.zh),
+                locale.text(
+                    "Changed elsewhere. Reload and edit again.",
+                    "已在别处修改，请重新载入后再编辑。"
+                )
+            ));
+        }
+        (field.write)(settings, change.after)
+            .ok_or_else(|| locale.text(field.en, field.zh).to_string())?;
+    }
+    if settings.http_port.unwrap_or(8080) == settings.https_port.unwrap_or(8443) {
+        return Err(locale
+            .text(
+                "HTTP and HTTPS need different ports.",
+                "HTTP 和 HTTPS 端口必须不同。",
+            )
+            .into());
+    }
+    Ok(())
+}
+
+enum Control {
+    Input(Entity<InputState>),
+    Check(bool),
+}
+
+struct Row {
+    field: Field,
+    original: u64,
+    control: Control,
+}
+
+impl Row {
+    fn value(&self, cx: &App) -> Option<u64> {
+        match &self.control {
+            Control::Input(input) => input
+                .read(cx)
+                .value()
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0 && *n <= self.field.limit.unwrap_or_default()),
+            Control::Check(value) => Some(u64::from(*value)),
+        }
+    }
+
+    fn change(&self, locale: Locale, cx: &App) -> Job<Option<Change>> {
+        let after = self.value(cx).ok_or_else(|| {
+            format!(
+                "{} · {} 1–{}",
+                locale.text(self.field.en, self.field.zh),
+                locale.text("Enter an integer from", "请输入整数"),
+                self.field.limit.unwrap_or_default()
+            )
+        })?;
+        Ok((after != self.original).then_some(Change {
+            field: self.field,
+            before: self.original,
+            after,
+        }))
+    }
+}
+
+pub(super) struct Form {
+    rows: Vec<Row>,
+    pending: Vec<Change>,
+    error: Option<String>,
+}
+
+impl Form {
+    pub(super) fn new(settings: &DaoSettings, w: &mut Window, cx: &mut Cx) -> Self {
+        let rows = CONNECTION
+            .iter()
+            .chain(STORAGE)
+            .map(|&field| {
+                let original = (field.read)(settings);
+                let control = if field.limit.is_none() {
+                    Control::Check(original != 0)
+                } else {
+                    let input =
+                        cx.new(|cx| InputState::new(w, cx).default_value(original.to_string()));
+                    cx.subscribe(&input, |s, _, event, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            if let Some(form) = &mut s.pages.settings.form {
+                                form.error = None
+                            }
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                    Control::Input(input)
+                };
+                Row {
+                    field,
+                    original,
+                    control,
+                }
+            })
+            .collect();
+        Self {
+            rows,
+            pending: vec![],
+            error: None,
+        }
+    }
+
+    pub(super) fn sync(&mut self, settings: &DaoSettings, w: &mut Window, cx: &mut Cx) {
+        // SettingsSaved is shared with Rules. Only acknowledge the values
+        // actually published and keep every unrelated dirty editor intact.
+        if !self.pending.is_empty()
+            && self
+                .pending
+                .iter()
+                .all(|c| (c.field.read)(settings) == c.after)
+        {
+            self.pending.clear();
+            self.error = None;
+        }
+        for row in &mut self.rows {
+            let next = (row.field.read)(settings);
+            if row.original == next {
+                continue;
+            }
+            let value = row.value(cx);
+            if value == Some(row.original) {
+                match &mut row.control {
+                    Control::Input(input) => {
+                        input.update(cx, |i, cx| i.set_value(next.to_string(), w, cx))
+                    }
+                    Control::Check(checked) => *checked = next != 0,
+                }
+            } else if value != Some(next) {
+                continue;
+            }
+            row.original = next;
+        }
+    }
+
+    pub(super) fn notice(&mut self, message: &str) {
+        if !self.pending.is_empty() {
+            self.pending.clear();
+            self.error = Some(message.into());
+        }
+    }
+
+    fn changes(&self, s: &Workspace, cx: &App) -> Job<Vec<Change>> {
+        let changes = self
+            .rows
+            .iter()
+            .filter_map(|r| r.change(s.locale(), cx).transpose())
+            .collect::<Job<Vec<_>>>()?;
+        Ok(changes)
+    }
+
+    fn save(s: &mut Workspace, w: &mut Window, cx: &mut Cx) {
+        let Some(form) = s.pages.settings.form.as_ref() else {
+            return;
+        };
+        if !form.pending.is_empty() {
+            return;
+        }
+        let Ok(changes) = form.changes(s, cx) else {
+            return;
+        };
+        if changes.is_empty() {
+            return;
+        }
+        if let Some(form) = &mut s.pages.settings.form {
+            form.pending = changes.clone();
+            form.error = None;
+        }
+        let locale = s.locale();
+        s.patch_settings(w, cx, move |settings| apply(settings, &changes, locale));
+        cx.notify();
+    }
+
+    fn rows(&self, range: std::ops::Range<usize>, s: &Workspace, cx: &mut Cx) -> Div {
+        let mut list = v_flex().gap_3();
+        for row in &self.rows[range] {
+            let id = row.field.id;
+            let label = s.t(row.field.en, row.field.zh);
+            let busy = !self.pending.is_empty();
+            match &row.control {
+                Control::Input(input) => {
+                    list = list.child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().min_w_0().flex_1().child(label))
+                            .child(
+                                Input::new(input)
+                                    .small()
+                                    .aria_label(label)
+                                    .id(id)
+                                    .w_32()
+                                    .disabled(busy),
+                            ),
+                    );
+                }
+                Control::Check(checked) => {
+                    list = list.child(
+                        Checkbox::new(id)
+                            .label(label)
+                            .checked(*checked)
+                            .disabled(busy)
+                            .on_change(cx.listener(move |s, value: &bool, _, cx| {
+                                if let Some(form) = &mut s.pages.settings.form
+                                    && let Some(row) =
+                                        form.rows.iter_mut().find(|r| r.field.id == id)
+                                {
+                                    row.control = Control::Check(*value);
+                                    form.error = None;
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+            }
+        }
+        list
+    }
+
+    pub(super) fn connection(&self, s: &Workspace, cx: &mut Cx) -> Div {
+        let mut rules = h_flex().gap_2().flex_wrap();
+        for (route, id, label, count) in [
+            (
+                Route::Breakpoints,
+                "open-breakpoints",
+                s.t("Breakpoints", "断点"),
+                s.settings.breakpoint_rules.len(),
+            ),
+            (
+                Route::Rewrite,
+                "open-rewrite",
+                s.t("Rewrite, map & DNS", "改写、映射与 DNS"),
+                s.settings.rewrite_rules.len()
+                    + s.settings.map_rules.len()
+                    + s.settings.dns_spoof_rules.len(),
+            ),
+        ] {
+            rules = rules.child(
+                Button::new(id)
+                    .small()
+                    .label(format!("{label}  ·  {count}"))
+                    .on_click(cx.listener(move |s, _, w, cx| s.navigate(route, w, cx))),
+            );
+        }
+        let ssl = s.t(
+            "Trust the root before decrypting. Set SSL per host in session details. Restart after adding the first host if the proxy started without decryption.",
+            "解密前请先信任根证书。在会话详情中设置单个主机的 SSL。若启动时未启用任何解密，首次添加主机后请重启代理。",
+        );
+        let policy = s.t(
+            "The engine does not enforce SNI consistency.",
+            "引擎暂未执行 SNI 一致性检查。",
+        );
+        let hosts = s.t("SSL hosts", "SSL 主机");
+        v_flex()
+            .gap_3()
+            .child(heading(s.t("Next proxy start", "下次启动代理时生效")))
+            .child(self.rows(0..CONNECTION.len(), s, cx))
+            .child(hint(ssl, cx))
+            .child(hint(
+                format!(
+                    "{hosts} · {}   {policy}",
+                    s.settings.ssl_proxying_hosts.len()
+                ),
+                cx,
+            ))
+            .child(rules)
+    }
+
+    pub(super) fn storage(&self, s: &Workspace, cx: &mut Cx) -> Div {
+        let live = s.t(
+            "Session saving and disk caching change on save. Turning off the cache clears evicted records. Traffic may contain secrets.",
+            "保存后立即调整会话持久化与磁盘缓存。关闭缓存将清除已移出内存的记录。流量可能含敏感信息。",
+        );
+        let startup = s.t(
+            "Body capture and the proxy database use the next startup configuration. The database does not enforce a row limit.",
+            "正文采集和代理数据库配置在下次启动代理时生效。数据库暂不限制记录条数。",
+        );
+        v_flex()
+            .gap_3()
+            .child(heading(s.t("Bodies and session history", "正文与会话历史")))
+            .child(self.rows(CONNECTION.len()..self.rows.len(), s, cx))
+            .child(hint(live, cx))
+            .child(hint(startup, cx))
+    }
+
+    pub(super) fn footer(&self, s: &Workspace, cx: &mut Cx) -> Div {
+        let changes = self.changes(s, cx);
+        let busy = !self.pending.is_empty();
+        let unchanged = matches!(&changes,Ok(v) if v.is_empty());
+        let invalid = changes.as_ref().err().or(self.error.as_ref());
+        let status = if busy {
+            s.t("Saving…", "正在保存…")
+        } else if !unchanged {
+            s.t("Unsaved changes", "尚未保存")
+        } else {
+            ""
+        };
+        v_flex()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .p_3()
+            .gap_1()
+            .when_some(invalid, |v, e| {
+                v.child(div().text_color(cx.theme().danger).child(e.clone()))
+            })
+            .when(s.pages.settings.restart, |v| {
+                v.child(div().text_color(cx.theme().warning).child(s.t(
+                    "Restart the proxy to use the saved configuration.",
+                    "请重启代理以使用已保存的配置。",
+                )))
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(hint(status, cx))
+                    .child(div().flex_1())
+                    .child(
+                        button("settings-reload", s.t("Reload", "重新载入"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                // Do not let a delayed reload replace newer typing.
+                                let Ok(snapshot) = s.backend.state.settings.try_lock() else {
+                                    w.push_notification(
+                                        s.t(
+                                            "Settings are busy. Try again.",
+                                            "设置正在更新，请稍后重试。",
+                                        ),
+                                        cx,
+                                    );
+                                    return;
+                                };
+                                s.settings = snapshot.clone();
+                                drop(snapshot);
+                                s.pages.settings.form = Some(Self::new(&s.settings, w, cx));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("settings-save")
+                            .primary()
+                            .small()
+                            .label(s.t("Save all", "全部保存"))
+                            .disabled(busy || unchanged || changes.is_err())
+                            .on_click(cx.listener(|s, _, w, cx| Self::save(s, w, cx))),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CONNECTION, Change, STORAGE, apply};
+    use crate::Locale;
+    use qianlier::settings::DaoSettings;
+
+    #[test]
+    fn every_editor_changes_only_its_persisted_field() {
+        let initial = DaoSettings {
+            http_port: None,
+            https_port: None,
+            ssl_proxying_hosts: vec!["unit.test".into()],
+            upstream_servers: vec!["legacy.invalid".into()],
+            ..Default::default()
+        };
+        for &field in CONNECTION.iter().chain(STORAGE) {
+            let mut edited = initial.clone();
+            let before = (field.read)(&initial);
+            let after = if field.limit.is_some() {
+                before + 1
+            } else {
+                1 - before
+            };
+            apply(
+                &mut edited,
+                &[Change {
+                    field,
+                    before,
+                    after,
+                }],
+                Locale::En,
+            )
+            .unwrap();
+            let mut expected = serde_json::to_value(&initial).unwrap();
+            expected[field.id] = if field.limit.is_some() {
+                after.into()
+            } else {
+                (after != 0).into()
+            };
+            assert_eq!(
+                serde_json::to_value(&edited).unwrap(),
+                expected,
+                "{}",
+                field.id
+            );
+        }
+    }
+
+    #[test]
+    fn conflicting_port_edit_requires_reload() {
+        let mut settings = DaoSettings {
+            http_port: Some(8888),
+            ..Default::default()
+        };
+        let change = Change {
+            field: CONNECTION[0],
+            before: 8080,
+            after: 9080,
+        };
+        assert!(
+            apply(&mut settings, &[change], Locale::En)
+                .unwrap_err()
+                .contains("Reload")
+        );
+        assert_eq!(settings.http_port, Some(8888));
+    }
+}

@@ -5,25 +5,18 @@ Status: implemented and covered by proxy integration tests.
 ## Flow
 
 1. The client sends `CONNECT host:port` to the HTTP proxy listener.
-2. When SSL proxying is disabled (the default; `ssl_proxying_enabled=false`),
-   Qianlier opens a TCP tunnel and relays bytes without inspection, so clients
-   that do not trust the root CA keep working without certificate errors.
-3. When SSL proxying is enabled, `RootCa` signs or retrieves a cached host
-   certificate. The host application proactively verifies that the root CA is
-   trusted (`security verify-cert` on macOS) and surfaces an install-the-CA
-   notice before clients hit handshake failures; handshake-time
-   `ClientCertificateUntrusted` notices remain as a backstop.
-3a. First-use generation is serialised by an advisory `flock`
-    (`~/.qianlier/ca/.ca-init.lock`) and writes via temp-file + rename, so
-    concurrent callers can never produce two CAs or a half-written pair; a
-    partial pair is quarantined as `.partial-<ts>` instead of overwritten.
-    `get_ca_status` never generates the CA — only the install/export commands
-    do. `uninstall_ca_trust` drops user trust settings and deletes the keychain
-    item; `reset_root_ca` removes trust, rotates the on-disk pair, and refuses
-    while the proxy is running.
+2. Global decryption defaults to off. The live policy selects every host
+   when enabled and only listed hosts otherwise. Unselected CONNECTs use
+   passthrough.
+3. Native proxy startup loads or creates a root and provisions a signing
+   cache only when global decryption is enabled or the host list is nonempty.
+   A live host edit changes the policy for new CONNECTs. Without a cache the
+   handler continues passthrough until restart. A signing failure also falls
+   back to passthrough. Client trust failures produce
+   `ClientCertificateUntrusted` notices.
 4. Qianlier terminates the client TLS session, parses the decrypted HTTP request, and creates an upstream TLS connection using platform certificate verification.
 5. Request and response metadata are always recorded. Bodies are recorded only when `capture_body` is enabled and are bounded by `max_body_capture_size`.
-6. The completed `proxy::TrafficRecord` is emitted through the proxy runtime, Tauri service relay, and `traffic-record` event.
+6. The proxy runtime sends each completed `proxy::TrafficRecord` through the service relay to the application traffic store.
 7. The HTTP listener also answers requests addressed to itself: `GET /cert`
    returns the existing root CA as `application/x-x509-ca-cert` (iOS/Android
    then offer to install it), and any other self-addressed path returns a
@@ -49,15 +42,44 @@ Status: implemented and covered by proxy integration tests.
 | Client TLS termination and passthrough tunnel | `crates/proxy/src/tunnel.rs` |
 | Upstream HTTP/TLS forwarding | `crates/proxy/src/forwarder.rs` |
 | Response recording and body capture | `crates/proxy/src/record.rs` and handler flow |
-| Desktop runtime lifecycle | `src-tauri/src/service/proxy.rs` |
+| Native runtime lifecycle | `backend/src/service/proxy.rs` |
+| Status and login keychain changes | `backend/src/commands/ca.rs` |
+| User actions and public export | `desktop/src/routes/settings/certificate.rs` |
 
-The proxy crate must remain independent of Tauri. Desktop-specific certificate actions and IPC belong in `src-tauri`.
+## Native certificate panel
+
+Opening Certificates or checking trust uses the readonly public reader and
+`get_ca_status`. On macOS,
+an existing public certificate is checked with `security verify-cert`.
+A missing certificate leaves the directory untouched. Other platforms
+require manual verification. The proxy crate remains independent of the UI.
+
+Install, remove trust and replace root each require explicit confirmation.
+Installation can generate a missing root. It targets the current user's login
+keychain and verifies trust before reporting success. Removal checks that
+the certificate no longer verifies. Replacement requires a stopped service,
+removes old trust before deleting the local pair and leaves the new root
+untrusted. A failed operation displays its error and requires a fresh check.
+
+Settings export reads only an existing regular `root-ca.pem` at
+`RootCa::default_cert_path()`. The shared `read_public_cert` reader
+accepts a single X.509 PEM up to 64 KiB, rejects mixed content and refuses
+Unix symbolic links and files with multiple hard links. Recheck the displayed
+bytes before a trust action and again after the user chooses an export path.
+A changed or invalid source cannot be exported. Only the revalidated bytes
+go to the new user-selected file. Cancelling does no file work. This path never loads the private key, calls
+`load_or_create` or uses `copy_cert_to_downloads`, which can provision a root.
+X.509 parsing does not establish trust, validity dates or private-key ownership.
+
+First-use generation takes an advisory lock at
+`~/.qianlier/ca/.ca-init.lock`. Each file uses a temporary sibling and rename.
+A surviving half-pair is quarantined on the next load.
 
 ## Security Rules
 
 - Never disable upstream certificate verification in production code.
 - Generated leaf certificates must be scoped to the requested host and cached with a bounded capacity.
-- Body capture is opt-in, size-bounded, and must preserve truncation metadata.
+- Body capture follows the configured switch and size limit and must preserve truncation metadata.
 - Sensitive headers must pass through the redaction utilities before logging or export.
 - CONNECT and upstream failures must become explicit proxy responses and structured logs, not silent connection drops.
 - The private key is created with 0600 permissions; the keychain install stays user-scoped (login keychain), never the root-only System keychain.

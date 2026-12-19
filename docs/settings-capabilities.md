@@ -1,37 +1,85 @@
-# Settings Capability Matrix
+# Settings capability matrix
 
-This matrix governs which persisted `DaoSettings` fields may appear as editable controls. A field is not user-facing until its behavior has an active runtime or persistence owner and a verification path.
+The native Settings route edits a window-local draft. Connection and Body & storage
+share **Save all**. Reload discards both drafts and reads the current backend
+snapshot. Changing the page, language, theme or route keeps the draft.
 
-| State | Meaning |
-|---|---|
-| Active | Takes effect immediately through an explicit owner. |
-| Restart required | Persisted immediately and applied to the next proxy runtime snapshot. |
-| Planned | Retained for compatibility but hidden from Settings until implemented. |
+## Write and activation contract
 
-## Active
+`Workspace::patch_settings` runs on the host runtime. The editor passes only
+changed fields and checks their previous values against the latest locked
+snapshot. A different edit to the same field requires reload. Rules, mode,
+hosts, hidden fields and untouched optional ports survive other writes.
+`backend/src/commands/settings.rs` validates the merged launch configuration
+and replaces the settings file before publishing changes. A failed save
+keeps the input available for correction or retry. A successful
+`WorkspaceEvent::SettingsSaved` refreshes clean fields and reports whether
+the running proxy differs from the saved snapshot. Stop and start the proxy
+to pick up a different launch configuration.
 
-| Fields | Owner |
-|---|---|
-| `network_mode` | service mode selection; changes are rejected while active |
-| `ssl_proxying_hosts` | per-host MITM allow-list; the session context menu persists a host through `set_ssl_proxying_for_host`, which hot-updates `crates/proxy/src/mitm_policy.rs` for a running proxy and drives row lock indicators |
-| macOS system proxy service selection | `SystemProxyManager`; live HTTP/HTTPS endpoint readiness checks, PAC/SOCKS conflict detection, ordinary external HTTP/HTTPS snapshot/restore diagnostics, explicit enable, loopback bypass management, conflict-aware restore, and `external_conflict` / `recovery_stale` status. The switch is **independent** of proxy start/stop: enabling never starts the proxy (both local listener ports must already be reachable), and stopping the proxy never rewrites macOS settings. |
+| Control or owner | Persisted field | Effect and timing |
+| --- | --- | --- |
+| Workspace language and theme buttons | Outside `DaoSettings` | Immediate locale change in the current workspace and Kit theme change in the app. Persistence belongs to the host. |
+| Network mode | `network_mode` | Proxy or Capture via `set_network_mode`. Saves immediately and updates the stopped service. Active services reject a change. Starting a service is a separate action. |
+| HTTP port | `http_port` | Next listener start. Default 8080. Also the plaintext endpoint used by the system proxy. |
+| HTTPS port | `https_port` | Next listener start. Default 8443. Separate listener, unused by system proxy selection. Ports must differ and be in 1–65535. |
+| Keep connections alive | `keepalive` | Next start. HTTP/1 keep-alive and HTTP/2 keep-alive probes. |
+| Client limit | `max_clients` | Next start. Listener admission limit. |
+| HTTP/2 streams | `max_concurrent_streams` | Next start. Maximum concurrent streams per connection. |
+| Proxy timeout in seconds | `proxy_idle_timeout_secs` | Next start. Header timeout and HTTP/2 keep-alive timing. |
+| Upstream keepalive in seconds | `upstream_idle_timeout_secs` | Next start. TCP keepalive for outbound connections. |
+| Decrypt HTTPS for all hosts | `ssl_proxying_enabled` | Next start. Off by default. Global enablement includes hosts outside the explicit list. |
+| Session detail SSL action | `ssl_proxying_hosts` | Dedicated `set_ssl_proxying_for_host` persists each host and updates the running policy. New CONNECTs also require a certificate cache. A proxy started with decryption off and an empty list needs a restart for the first host. |
+| Capture bodies | `capture_body` | Next start. Controls request and response body recording. Metadata remains available. |
+| Body limit in bytes | `max_body_capture_size` | Next start. Truncates recorded bodies when capture is enabled. |
+| Save full sessions | `full_persistence` | Changes subsequent application store writes immediately. The proxy database reevaluates this gate on its next start. Disabling does not erase existing session files. |
+| Cache evicted bodies | `body_spill_enabled` | Immediately opens the cold tier or attempts to clear spilled records and drops the tier. Its own limits are independent. The current backend also compares this flag for restart notices and only logs spill I/O failures. |
+| Use the proxy database | `storage_enabled` | Next start. Requires `full_persistence` as well. |
+| Database retention in days | `storage_retention_days` | Next start. Used by database cleanup after listeners finish. |
+| Breakpoints | `breakpoints_enabled`, `breakpoint_rules` | Rules route. Next start combines the global and individual enabled states. |
+| Rewrite, Map and DNS | `rewrite_rules`, `map_rules`, `dns_spoof_rules` | Rules route. Next start builds the rewrite, mapping and outbound DNS policies. |
+| Throttle and cache controls | `throttle_enabled`, `throttle_profile`, `no_cache_enabled` | Rules route. Next start builds handler policy. An enabled profile must be recognized. |
 
-## Restart Required
+The numeric inputs accept positive integers of the persisted type. Timeout
+inputs reserve room for the keepalive increment. The rules buttons navigate
+to the dedicated editors. Settings never rewrites those lists.
 
-| Fields | Runtime owner |
-|---|---|
-| `http_port`, `https_port`, `keepalive`, `max_clients`, `max_concurrent_streams` | proxy connection and capacity config |
-| `proxy_idle_timeout_secs`, `upstream_idle_timeout_secs`, `sni_consistency` | proxy transport config |
-| `capture_body`, `max_body_capture_size` | handler capture config |
-| `storage_enabled`, `storage_retention_days`, `storage_max_records`, `full_persistence` | proxy traffic storage; `full_persistence` also updates the application store immediately |
-| `body_spill_enabled` | application `TrafficStore` cold tier: spill evicted full records to `body_spill.db` while keeping summaries in memory |
-| `ssl_proxying_enabled` | CONNECT/MITM startup mode |
-| `rewrite_rules`, `breakpoints_enabled`, `breakpoint_rules`, `map_rules` | `ProxyPolicyConfig` engines |
-| `throttle_enabled`, `throttle_profile`, `no_cache_enabled` | `ProxyPolicyConfig` handler behavior |
-| `dns_spoof_rules` | `ProxyPolicyConfig` DNS spoof engine; rewrites the outbound connect target for matching hosts |
+## macOS system proxy
 
-## Planned And Hidden
+Open System proxy to read the recovery service or the backend default. Choose
+a service explicitly to authorize enabling it. Each selection runs
+`get_system_proxy_status_for_service` off the UI thread. Only the latest
+response can authorize a write. Diagnostics for other services do not block
+this selection. Enable checks again before calling the manager.
 
-The following compatibility fields are not editable because no active proxy path consumes them: `proxy_protocol`, URL/host allowlists and blocklists, `reverse_proxy_enabled`, `upstream_servers`, `load_balance_strategy`, `sticky_cookie_name`, `routing_rules`, health-check fields, static-file-server fields, and `default_internet_proxy_enabled`. The Settings UI exposes only the fields above; an upstream-proxy text field that wrote `upstream_servers` without any consumer was removed.
+Both Web and Secure Web point at `127.0.0.1:http_port`. HTTPS clients send
+CONNECT to that plaintext listener. Only that endpoint must be reachable.
+Enabling does not start the proxy. Stopping the proxy never changes macOS
+preferences. The endpoint check measures reachability, not process identity.
 
-When one of these capabilities is implemented, move it to the appropriate table in the same commit that adds runtime behavior and tests.
+`SystemProxyManager` rejects enabled external proxies, authenticated proxies,
+PAC and SOCKS on the chosen service. It persists a private
+`system_proxy_recovery.json` before changing preferences, checks the original
+state again, preserves external bypass entries, adds loopback exclusions and
+verifies the applied state. It only rolls back known values. The panel shows
+`external_conflict`, competing modes, readiness and `recovery_stale`. An error
+requires a refresh before another write.
+
+Explicit restore, startup recovery and host shutdown use the same manager.
+Only the host owns shutdown. Restore verifies the service, both slots and
+the environment when recorded. Legacy snapshots lack that last comparison.
+A prepared or already restored snapshot needs no OS write. A third-party
+change blocks restore and retains the snapshot. The underlying macOS commands
+cannot atomically compare and change settings.
+
+## Preserved without editable controls
+
+`sni_consistency` and `storage_max_records` reach the launch snapshot but the
+engine does not enforce SNI consistency or a database row cap. The storage
+validator still requires a positive record limit when the database is enabled.
+Preserve both values. The separate spill cache has its own row and age caps.
+
+The following compatibility fields have no active consumer and remain hidden:
+`proxy_protocol`, URL and host allowlists and blocklists, `reverse_proxy_enabled`,
+`upstream_servers`, `load_balance_strategy`, `sticky_cookie_name`, `routing_rules`,
+health-check and static-file-server fields, and `default_internet_proxy_enabled`.
