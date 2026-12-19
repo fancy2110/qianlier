@@ -80,9 +80,14 @@ pub enum BreakpointDecision {
     Abort,
 }
 
+struct Pending {
+    sender: oneshot::Sender<BreakpointDecision>,
+    response_editable: Option<bool>,
+}
+
 pub struct BreakpointCoordinator {
     hit_tx: broadcast::Sender<BreakpointHit>,
-    pending: Mutex<HashMap<String, oneshot::Sender<BreakpointDecision>>>,
+    pending: Mutex<HashMap<String, Pending>>,
     timeout: Duration,
 }
 
@@ -104,7 +109,14 @@ impl BreakpointCoordinator {
         hit.id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         if let Ok(mut pending) = self.pending.lock() {
-            pending.insert(hit.id.clone(), tx);
+            pending.insert(
+                hit.id.clone(),
+                Pending {
+                    sender: tx,
+                    response_editable: (hit.phase == BreakpointPhase::Response)
+                        .then_some(hit.message.body.is_some()),
+                },
+            );
         } else {
             return BreakpointDecision::Abort;
         }
@@ -120,21 +132,48 @@ impl BreakpointCoordinator {
     }
 
     pub fn respond(&self, id: &str, decision: BreakpointDecision) -> anyhow::Result<()> {
-        let sender = self
+        let mut pending = self
             .pending
             .lock()
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        if let (BreakpointDecision::ReplaceAndForward { message }, Some(editable)) = (
+            &decision,
+            pending.get(id).and_then(|entry| entry.response_editable),
+        ) {
+            anyhow::ensure!(
+                editable,
+                "Response body is unavailable for editing. Forward or abort."
+            );
+            anyhow::ensure!(
+                message
+                    .body
+                    .as_ref()
+                    .is_some_and(|body| body.len() <= crate::MAX_BODY_CAPTURE_SIZE),
+                "Supply a complete response body up to 2 MiB."
+            );
+            if let Some(status) = message.status {
+                http::StatusCode::from_u16(status)?;
+            }
+            for (name, values) in &message.headers {
+                http::HeaderName::from_bytes(name.as_bytes())?;
+                for value in values {
+                    http::HeaderValue::from_str(value)?;
+                }
+            }
+        }
+        let entry = pending
             .remove(id)
             .ok_or_else(|| anyhow::anyhow!("Breakpoint hit is stale or already resolved: {id}"))?;
-        sender
+        entry
+            .sender
             .send(decision)
             .map_err(|_| anyhow::anyhow!("Breakpoint waiter is no longer active: {id}"))
     }
 
     pub fn cancel_all(&self) {
         if let Ok(mut pending) = self.pending.lock() {
-            for (_, sender) in pending.drain() {
-                let _ = sender.send(BreakpointDecision::Abort);
+            for (_, entry) in pending.drain() {
+                let _ = entry.sender.send(BreakpointDecision::Abort);
             }
         }
     }
@@ -287,8 +326,82 @@ mod tests {
             let coordinator = coordinator.clone();
             tokio::spawn(async move { coordinator.pause(hit()).await })
         };
-        hits.recv().await.expect("hit event");
+        let emitted = hits.recv().await.expect("hit event");
         coordinator.cancel_all();
+        assert!(
+            coordinator
+                .respond(&emitted.id, BreakpointDecision::Forward)
+                .is_err()
+        );
         assert_eq!(waiting.await.expect("waiter"), BreakpointDecision::Abort);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rejected_edits_keep_the_original_deadline_and_request_semantics() {
+        use std::sync::Arc;
+        let coordinator = Arc::new(BreakpointCoordinator::new(Duration::from_secs(60)));
+        let mut hits = coordinator.subscribe();
+        for phase in [BreakpointPhase::Request, BreakpointPhase::Response] {
+            let mut original = hit();
+            original.phase = phase;
+            let worker = coordinator.clone();
+            let waiting = tokio::spawn(async move { worker.pause(original).await });
+            let emitted = hits.recv().await.unwrap();
+            let edit = BreakpointDecision::ReplaceAndForward {
+                message: emitted.message,
+            };
+            tokio::time::advance(Duration::from_secs(55)).await;
+            let result = coordinator.respond(&emitted.id, edit.clone());
+            if phase == BreakpointPhase::Request {
+                result.unwrap();
+                assert_eq!(waiting.await.unwrap(), edit);
+            } else {
+                assert!(result.is_err());
+                tokio::time::advance(Duration::from_secs(6)).await;
+                tokio::task::yield_now().await;
+                assert!(waiting.is_finished());
+                assert_eq!(waiting.await.unwrap(), BreakpointDecision::Abort);
+                assert!(
+                    coordinator
+                        .respond(&emitted.id, BreakpointDecision::Forward)
+                        .is_err()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_one_decision_wins_after_rejected_edit() {
+        let coordinator = std::sync::Arc::new(BreakpointCoordinator::new(Duration::from_secs(2)));
+        let mut hits = coordinator.subscribe();
+        let mut original = hit();
+        original.phase = BreakpointPhase::Response;
+        let worker = coordinator.clone();
+        let waiting = tokio::spawn(async move { worker.pause(original).await });
+        let emitted = hits.recv().await.unwrap();
+        assert!(
+            coordinator
+                .respond(
+                    &emitted.id,
+                    BreakpointDecision::ReplaceAndForward {
+                        message: emitted.message
+                    }
+                )
+                .is_err()
+        );
+        let outcomes = std::thread::scope(|scope| {
+            let a = scope.spawn(|| coordinator.respond(&emitted.id, BreakpointDecision::Forward));
+            let b = scope.spawn(|| coordinator.respond(&emitted.id, BreakpointDecision::Abort));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_ne!(outcomes.0.is_ok(), outcomes.1.is_ok());
+        assert_eq!(
+            waiting.await.unwrap(),
+            if outcomes.0.is_ok() {
+                BreakpointDecision::Forward
+            } else {
+                BreakpointDecision::Abort
+            }
+        );
     }
 }

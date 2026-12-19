@@ -651,6 +651,7 @@ impl HttpMessageHandler {
             (None, RequestBody::incoming(req.into_body()))
         };
         if breakpoint_body.is_some() {
+            reset_framing(&mut headers);
             body_data = breakpoint_body;
         }
 
@@ -675,6 +676,10 @@ impl HttpMessageHandler {
                     "proxy.rewrite.request_applied"
                 );
             }
+            let replace = matched
+                .iter()
+                .flat_map(|rule| &rule.actions)
+                .any(|action| matches!(action, crate::RewriteAction::SetBody { .. }));
             engine.apply_request(
                 &method_str,
                 &uri_str,
@@ -682,6 +687,9 @@ impl HttpMessageHandler {
                 &mut target_uri,
                 &mut body_data,
             );
+            if replace {
+                reset_framing(&mut headers);
+            }
         }
 
         let request_body = if let Some(modified_body) = body_data {
@@ -762,45 +770,30 @@ impl HttpMessageHandler {
             tokio::time::sleep(download_delay).await;
         }
 
-        let mut response = response;
-
-        // === REWRITE RESPONSE ===
+        // Header/status actions operate on parts alone. SetBody is an explicit
+        // replacement, so it never needs to collect the upstream payload.
+        let (mut parts, mut body) = response.into_parts();
         {
-            let has_rewrite = {
-                let engine = self.rewrite_engine.lock().unwrap();
-                !engine.find_matching(&method_str, &uri_str).is_empty()
-            };
-            if has_rewrite {
-                info!(
-                    target: "qianlier_proxy",
-                    method = %method_str,
-                    uri = %uri_str,
-                    "proxy.rewrite.response_applied"
+            let engine = self.rewrite_engine.lock().unwrap();
+            let matched = engine.find_matching(&method_str, &uri_str);
+            if !matched.is_empty() {
+                let replace = matched
+                    .iter()
+                    .flat_map(|rule| &rule.actions)
+                    .any(|action| matches!(action, crate::RewriteAction::SetBody { .. }));
+                let mut replacement = Vec::new();
+                engine.apply_response(
+                    &method_str,
+                    &uri_str,
+                    &mut parts.status,
+                    &mut parts.headers,
+                    &mut replacement,
                 );
-                let (parts, body) = response.into_parts();
-                let mut resp_status = parts.status;
-                let mut resp_headers = parts.headers;
-
-                let mut body_bytes = Self::collect_response_body(body).await?;
-
-                {
-                    let engine = self.rewrite_engine.lock().unwrap();
-                    engine.apply_response(
-                        &method_str,
-                        &uri_str,
-                        &mut resp_status,
-                        &mut resp_headers,
-                        &mut body_bytes,
-                    );
+                if replace {
+                    reset_framing(&mut parts.headers);
+                    body = ResponseBody::from_bytes(Bytes::from(replacement));
                 }
-
-                let mut resp_builder = Response::builder().status(resp_status);
-                for (name, value) in resp_headers.iter() {
-                    resp_builder = resp_builder.header(name, value);
-                }
-                response = resp_builder
-                    .body(ResponseBody::from_bytes(Bytes::from(body_bytes)))
-                    .map_err(|e| ProxyError::FailedToGenerateUpstreamRequest(e.to_string()))?;
+                info!(target: "qianlier_proxy", method = %method_str, "proxy.rewrite.response_applied");
             }
         }
 
@@ -811,60 +804,92 @@ impl HttpMessageHandler {
                 .should_break(&method_str, &uri_str, BreakpointPhase::Response)
                 .map(|rule| rule.id.clone())
         };
-        if let Some(rule_id) = rule_id {
-            traffic_record.add_tag("breakpoint-response".to_string());
-            info!(
-                target: "qianlier_proxy",
-                rule_id = %rule_id,
-                method = %method_str,
-                uri = %uri_str,
-                "proxy.breakpoint.response_hit"
-            );
-            let (parts, body) = response.into_parts();
-            let body = Self::collect_response_body(body).await?;
-            let original = BreakpointMessage {
-                method: method_str.clone(),
-                url: uri_str.clone(),
-                status: Some(parts.status.as_u16()),
-                headers: header_map_to_values(&parts.headers),
-                body: Some(String::from_utf8_lossy(&body).into_owned()),
+        let mut response = if self.config.capture_body || rule_id.is_some() {
+            let mut payload = match body {
+                ResponseBody::Incoming(body) => Self::buffer_incoming(body).await?,
+                ResponseBody::Boxed(body) => Self::buffer_incoming(body).await?,
+                ResponseBody::Streamed(body) => ForwardBody::Streaming(body.boxed()),
+                ResponseBody::Empty => ForwardBody::Buffered(Vec::new()),
             };
-            let decision = self
-                .breakpoint_coordinator
-                .pause(BreakpointHit {
-                    id: String::new(),
-                    rule_id,
-                    phase: BreakpointPhase::Response,
-                    message: original,
-                })
-                .await;
-            response = match decision {
-                BreakpointDecision::Forward => {
-                    Response::from_parts(parts, ResponseBody::from_bytes(Bytes::from(body)))
-                }
-                BreakpointDecision::ReplaceAndForward { message } => {
-                    let status =
-                        StatusCode::from_u16(message.status.unwrap_or(StatusCode::OK.as_u16()))
+            if let Some(rule_id) = rule_id {
+                traffic_record.add_tag("breakpoint-response".to_string());
+                let text = parts
+                    .headers
+                    .get(http::header::CONTENT_TYPE)
+                    .is_none_or(|value| {
+                        value
+                            .to_str()
+                            .is_ok_and(crate::record::is_text_content_type)
+                    });
+                let preview = match &payload {
+                    ForwardBody::Buffered(bytes)
+                        if bytes.len() <= crate::MAX_BODY_CAPTURE_SIZE
+                            && (text || bytes.is_empty()) =>
+                    {
+                        std::str::from_utf8(bytes).ok().map(str::to_owned)
+                    }
+                    _ => None,
+                };
+                let decision = self
+                    .breakpoint_coordinator
+                    .pause(BreakpointHit {
+                        id: String::new(),
+                        rule_id,
+                        phase: BreakpointPhase::Response,
+                        message: BreakpointMessage {
+                            method: method_str,
+                            url: uri_str,
+                            status: Some(parts.status.as_u16()),
+                            headers: header_map_to_values(&parts.headers),
+                            body: preview,
+                        },
+                    })
+                    .await;
+                match decision {
+                    BreakpointDecision::Forward => {}
+                    BreakpointDecision::ReplaceAndForward { message } => {
+                        parts.status = StatusCode::from_u16(message.status.unwrap_or(200))
                             .map_err(|error| {
                                 ProxyError::FailedToGenerateUpstreamRequest(error.to_string())
                             })?;
-                    let mut edited =
-                        Response::new(ResponseBody::from_string(message.body.unwrap_or_default()));
-                    *edited.status_mut() = status;
-                    *edited.headers_mut() = values_to_header_map(&message.headers);
-                    edited
+                        parts.headers = values_to_header_map(&message.headers);
+                        reset_framing(&mut parts.headers);
+                        payload =
+                            ForwardBody::Buffered(message.body.unwrap_or_default().into_bytes());
+                    }
+                    BreakpointDecision::Abort => {
+                        parts.status = StatusCode::BAD_GATEWAY;
+                        parts.headers.clear();
+                        payload = ForwardBody::Buffered(b"Response aborted by breakpoint".to_vec());
+                    }
                 }
-                BreakpointDecision::Abort => {
-                    let mut aborted =
-                        Response::new(ResponseBody::from_static("Response aborted by breakpoint"));
-                    *aborted.status_mut() = StatusCode::BAD_GATEWAY;
-                    aborted
+            }
+            // Record the final response only. A resumed stream must never be
+            // collected a second time, including after breakpoint approval.
+            let mut record = ResponseRecord::from_parts(parts.status, &parts.headers);
+            let body = match payload {
+                ForwardBody::Buffered(data) => {
+                    if self.config.capture_body {
+                        record.content_length.get_or_insert(data.len() as u64);
+                        record.set_body(BodyRecord::from_bytes(
+                            &data,
+                            self.config.max_body_capture_size,
+                            record.content_type.as_deref(),
+                        ));
+                    }
+                    ResponseBody::from_bytes(Bytes::from(data))
+                }
+                ForwardBody::Streaming(stream) => {
+                    record.body_omitted = true;
+                    ResponseBody::boxed(stream)
                 }
             };
-        }
-
-        // Capture after rewrite and breakpoint edits so the inspector matches the client response.
-        let mut response = self.process_response(response, traffic_record).await?;
+            traffic_record.set_response(record);
+            Response::from_parts(parts, body)
+        } else {
+            traffic_record.set_response(ResponseRecord::from_parts(parts.status, &parts.headers));
+            Response::from_parts(parts, body)
+        };
 
         response.headers_mut().insert(
             http::header::SERVER,
@@ -872,26 +897,6 @@ impl HttpMessageHandler {
         );
 
         Ok(response)
-    }
-
-    async fn collect_response_body(body: ResponseBody) -> ProxyResult<Vec<u8>> {
-        match body {
-            ResponseBody::Incoming(incoming) => {
-                let collected = incoming
-                    .collect()
-                    .await
-                    .map_err(|e| ProxyError::HyperBodyManipulationError(e.to_string()))?;
-                Ok(collected.to_bytes().to_vec())
-            }
-            ResponseBody::Boxed(boxed) => {
-                let collected = boxed
-                    .collect()
-                    .await
-                    .map_err(|e| ProxyError::HyperBodyManipulationError(e.to_string()))?;
-                Ok(collected.to_bytes().to_vec())
-            }
-            ResponseBody::Streamed(_) | ResponseBody::Empty => Ok(Vec::new()),
-        }
     }
 
     fn build_target_uri(
@@ -950,7 +955,13 @@ impl HttpMessageHandler {
 
     /// Buffer only up to the forwarding limit. If an unknown-length body crosses
     /// it, replay the buffered bytes and resume the stream without draining it.
-    async fn buffer_incoming(mut body: Incoming) -> ProxyResult<ForwardBody> {
+    async fn buffer_incoming(
+        mut body: impl hyper::body::Body<Data = Bytes, Error = hyper::Error>
+        + Send
+        + Sync
+        + Unpin
+        + 'static,
+    ) -> ProxyResult<ForwardBody> {
         use futures::StreamExt;
         use http_body_util::{BodyStream, StreamBody};
         use hyper::body::Frame;
@@ -985,61 +996,6 @@ impl HttpMessageHandler {
             data.extend_from_slice(&chunk);
         }
         Ok(ForwardBody::Buffered(data))
-    }
-
-    async fn process_response(
-        &self,
-        response: Response<ResponseBody>,
-        traffic_record: &mut TrafficRecord,
-    ) -> ProxyResult<Response<ResponseBody>> {
-        let (parts, body) = response.into_parts();
-        let mut response_record = ResponseRecord::from_parts(parts.status, &parts.headers);
-
-        if !self.config.capture_body {
-            traffic_record.set_response(response_record);
-            return Ok(Response::from_parts(parts, body));
-        }
-
-        let body_bytes = match body {
-            ResponseBody::Incoming(incoming) => match Self::buffer_incoming(incoming).await? {
-                ForwardBody::Buffered(data) => data,
-                ForwardBody::Streaming(stream) => {
-                    warn!(target: "qianlier_proxy", max = crate::constants::MAX_BUFFERED_BODY_BYTES, "proxy.response.body.too_large.streaming_unbuffered");
-                    response_record.body_omitted = true;
-                    traffic_record.set_response(response_record);
-                    return Ok(Response::from_parts(parts, ResponseBody::Boxed(stream)));
-                }
-            },
-            ResponseBody::Boxed(boxed) => {
-                let collected = boxed
-                    .collect()
-                    .await
-                    .map_err(|e| ProxyError::HyperBodyManipulationError(e.to_string()))?;
-                collected.to_bytes().to_vec()
-            }
-            ResponseBody::Streamed(streamed) => {
-                traffic_record.set_response(response_record);
-                return Ok(Response::from_parts(
-                    parts,
-                    ResponseBody::Streamed(streamed),
-                ));
-            }
-            ResponseBody::Empty => Vec::new(),
-        };
-
-        let body_record = BodyRecord::from_bytes(
-            &body_bytes,
-            self.config.max_body_capture_size,
-            response_record.content_type.as_deref(),
-        );
-        if response_record.content_length.is_none() {
-            response_record.content_length = Some(body_bytes.len() as u64);
-        }
-        response_record.set_body(body_record);
-        traffic_record.set_response(response_record);
-
-        let new_body = ResponseBody::from_bytes(Bytes::from(body_bytes));
-        Ok(Response::from_parts(parts, new_body))
     }
 
     fn record_traffic(&self, record: TrafficRecord) {
@@ -1123,6 +1079,11 @@ fn is_hop_by_hop_header(name: &str) -> bool {
             | "transfer-encoding"
             | "upgrade"
     )
+}
+
+fn reset_framing(headers: &mut http::HeaderMap) {
+    headers.remove(http::header::CONTENT_LENGTH);
+    headers.remove(http::header::TRANSFER_ENCODING);
 }
 
 fn header_map_to_values(headers: &http::HeaderMap) -> HashMap<String, Vec<String>> {

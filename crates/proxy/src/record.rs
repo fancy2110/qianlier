@@ -904,7 +904,7 @@ fn header_bytes(headers: &std::collections::HashMap<String, Vec<String>>) -> usi
         .sum()
 }
 
-fn is_text_content_type(content_type: &str) -> bool {
+pub(crate) fn is_text_content_type(content_type: &str) -> bool {
     let ct = content_type.to_lowercase();
     ct.starts_with("text/")
         || ct.contains("json")

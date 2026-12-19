@@ -988,14 +988,60 @@ async fn response_breakpoint_forwards_binary_bytes() {
     for chunked in [true, false] {
         timeout(
             Duration::from_secs(10),
-            response_case(proxy::MAX_BODY_CAPTURE_SIZE + 4, chunked, true),
+            response_case(16, chunked, true, Policy::Forward),
+        )
+        .await
+        .unwrap();
+        timeout(
+            Duration::from_secs(10),
+            response_case(
+                proxy::MAX_BODY_CAPTURE_SIZE + 4,
+                chunked,
+                true,
+                Policy::Forward,
+            ),
         )
         .await
         .unwrap();
     }
 }
 
-async fn response_case(size: usize, chunked: bool, binary: bool) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Policy {
+    Forward,
+    Abort,
+    Edit,
+    Header,
+    Replace,
+}
+
+#[tokio::test]
+async fn response_limits_apply_to_rewrites_and_paused_streams() {
+    use proxy::{MAX_BODY_CAPTURE_SIZE as CAP, MAX_BUFFERED_BODY_BYTES as MAX};
+    for chunked in [false, true] {
+        for (size, action) in [
+            (0, Policy::Edit),
+            (CAP, Policy::Edit),
+            (CAP + 1, Policy::Forward),
+            (CAP + 1, Policy::Header),
+            (MAX, Policy::Forward),
+            (MAX + 1, Policy::Forward),
+            (MAX + 1, Policy::Abort),
+            (MAX + 1, Policy::Header),
+            (MAX + 1, Policy::Replace),
+        ] {
+            eprintln!("response size={size} chunked={chunked} action={action:?}");
+            timeout(
+                Duration::from_secs(15),
+                response_case(size, chunked, false, action),
+            )
+            .await
+            .unwrap();
+        }
+    }
+}
+
+async fn response_case(size: usize, chunked: bool, binary: bool, action: Policy) {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use http_body_util::{BodyExt, Empty};
     use hyper_util::rt::TokioIo;
@@ -1009,7 +1055,7 @@ async fn response_case(size: usize, chunked: bool, binary: bool) {
     let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = origin.local_addr().unwrap();
     let data = payload.clone();
-    tokio::spawn(async move {
+    let origin_task = tokio::spawn(async move {
         let (stream, _) = origin.accept().await.unwrap();
         let service = hyper::service::service_fn(move |_| {
             let body = wire_body(data.clone(), chunked);
@@ -1023,17 +1069,32 @@ async fn response_case(size: usize, chunked: bool, binary: bool) {
             }
         });
         hyper::server::conn::http1::Builder::new()
+            .keep_alive(false)
             .serve_connection(TokioIo::new(stream), service)
             .await
-            .unwrap();
     });
     let port = ephemeral_port().await;
     let mut policy = proxy::ProxyPolicyConfig::default();
-    policy.breakpoint_rules.push(BreakpointRule::new(
-        "pass".into(),
-        "/probe".into(),
-        BreakpointPhase::Response,
-    ));
+    let rewrite = matches!(action, Policy::Header | Policy::Replace);
+    if rewrite {
+        let mut rule = proxy::RewriteRule::new("header".into(), "/probe".into());
+        rule.actions.push(proxy::RewriteAction::SetHeader {
+            name: "x-probe".into(),
+            value: "yes".into(),
+        });
+        if action == Policy::Replace {
+            rule.actions.push(proxy::RewriteAction::SetBody {
+                body: "edited".into(),
+            });
+        }
+        policy.rewrite_rules.push(rule);
+    } else {
+        policy.breakpoint_rules.push(BreakpointRule::new(
+            "pass".into(),
+            "/probe".into(),
+            BreakpointPhase::Response,
+        ));
+    }
     let options = ProxyOptions::new(test_config(port))
         .with_storage(false)
         .with_policy(policy);
@@ -1050,18 +1111,63 @@ async fn response_case(size: usize, chunked: bool, binary: bool) {
         .body(Empty::<bytes::Bytes>::new())
         .unwrap();
     let pass = async {
+        if rewrite {
+            return;
+        }
         let hit = hits.recv().await.unwrap();
         assert_eq!(hit.phase, BreakpointPhase::Response);
-        runtime
-            .respond_breakpoint(&hit.id, BreakpointDecision::Forward)
-            .unwrap();
+        let editable = !binary && size <= proxy::MAX_BODY_CAPTURE_SIZE;
+        assert_eq!(hit.message.body.is_some(), editable);
+        if editable {
+            assert!(hit.message.body.as_ref().unwrap().as_bytes() == payload);
+        }
+        let mut message = hit.message;
+        message.body = Some("edited".into());
+        let edit = BreakpointDecision::ReplaceAndForward { message };
+        if !editable {
+            assert!(runtime.respond_breakpoint(&hit.id, edit.clone()).is_err());
+        }
+        let decision = match action {
+            Policy::Abort => BreakpointDecision::Abort,
+            Policy::Edit => edit,
+            _ => BreakpointDecision::Forward,
+        };
+        runtime.respond_breakpoint(&hit.id, decision).unwrap();
+        assert!(
+            runtime
+                .respond_breakpoint(&hit.id, BreakpointDecision::Forward)
+                .is_err()
+        );
     };
     let (response, ()) = tokio::join!(sender.send_request(req), pass);
     let response = response.unwrap();
+    assert_eq!(response.headers().contains_key("x-probe"), rewrite);
+    if matches!(action, Policy::Edit | Policy::Replace) {
+        assert_eq!(response.headers()["content-length"], "6");
+        assert!(!response.headers().contains_key("transfer-encoding"));
+    }
+    assert_eq!(
+        response.status().as_u16(),
+        if action == Policy::Abort { 502 } else { 200 }
+    );
     let received = response.into_body().collect().await.unwrap().to_bytes();
     let result = records.recv().await.unwrap().response.unwrap();
     runtime.shutdown();
+    // Immediate replacements and aborts can close the upstream socket early.
+    if let Err(error) = origin_task.await.unwrap() {
+        assert!(matches!(action, Policy::Replace | Policy::Abort), "{error}");
+    }
+    let payload = match action {
+        Policy::Edit | Policy::Replace => bytes::Bytes::from_static(b"edited"),
+        Policy::Abort => bytes::Bytes::from_static(b"Response aborted by breakpoint"),
+        _ => payload,
+    };
     assert!(received == payload);
+    let size = payload.len();
+    if size > proxy::MAX_BUFFERED_BODY_BYTES {
+        assert!(result.body_omitted && result.body.is_none());
+        return;
+    }
     let body = result.body.unwrap();
     let cap = proxy::MAX_BODY_CAPTURE_SIZE;
     assert_eq!((body.size, body.truncated), (size, size > cap));
