@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Open replay children without reading the original payload. Compare on demand and return to the same replay from its original request.
+
 - Keep captured size and search matches visible while freeing another line for the response on short displays.
 
 - Star Proxy sessions from the row, context menu or request header and filter to favorites. The standalone desktop keeps only their IDs in local preferences.

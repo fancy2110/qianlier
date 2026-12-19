@@ -100,6 +100,11 @@ serialized BreakpointMessage, forward or abort. Host notifications can listen
 for the ID without copying message bodies. The traffic watch coalesces bursts.
 UI clear uses `Backend::clear_traffic`, invalidates list and detail generations,
 clears selection and actively refreshes. Filtering does not evict a selection.
+Replay navigation uses the unfiltered summary index. Selecting a child reads
+only that child. Compare loads the original on demand and retains only the
+difference for that selection. Opening the original offers a return to the
+specific child. Selection generations guard both comparisons and replay results
+independently of tab and body formatting changes.
 
 The shared event subscriber uses `Service::subscribe_breakpoint_events`.
 Each envelope holds only a weak reference to its originating relay alongside

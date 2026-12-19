@@ -160,6 +160,10 @@ pub(super) struct Inspector {
     tunnel: bool,
     threads: replay::Threads,
     difference: Option<replay::Difference>,
+    comparing: bool,
+    show_difference: bool,
+    return_to: Option<String>,
+    selection_epoch: u64,
     sending: bool,
     rows: Vec<Row>,
     groups: HashSet<String>,
@@ -373,6 +377,15 @@ fn project(
     }
 }
 
+// Reuse the live snapshot. Only a cold selection needs a payload read.
+async fn load_record(backend: &Backend, id: &str) -> Option<Arc<TrafficRecord>> {
+    let store = backend.state.traffic_store.lock().await;
+    store.hot_records().iter()
+        .find(|record| qianlier::model::traffic::record_id(record) == Some(id))
+        .cloned()
+        .or_else(|| store.get_by_id(id).map(Arc::new))
+}
+
 impl Inspector {
     fn begin_detail(&mut self, id: String) -> u64 {
         if id.is_empty() {
@@ -385,6 +398,10 @@ impl Inspector {
         self.ssl_feedback = None;
         self.record = None;
         self.difference = None;
+        self.comparing = false;
+        self.show_difference = false;
+        self.return_to = None;
+        self.selection_epoch += 1;
         self.request += 1;
         self.lines.clear();
         self.formatted = body::Page::default();
@@ -607,6 +624,16 @@ impl Workspace {
         self.select_detail(row.id.clone(), w, cx);
     }
     fn select_detail(&mut self, id: String, w: &mut Window, cx: &mut Cx) {
+        if self.route == Route::Proxy {
+            if let Some(ix) = self.ins.rows.iter().position(|row| row.id == id) {
+                self.ins.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            }
+            // A repeated click must not discard drafts, search state or a pending read.
+            if !id.is_empty() && self.ins.selected == id {
+                cx.notify();
+                return;
+            }
+        }
         let request = self.ins.begin_detail(id.clone());
         cx.notify();
         let b = self.backend.clone();
@@ -614,24 +641,10 @@ impl Workspace {
             w,
             cx,
             async move {
-                let (record, root) = {
-                    let store = b.state.traffic_store.lock().await;
-                    let record = store.get_by_id(&id);
-                    let root = record
-                        .as_ref()
-                        .and_then(|r| r.as_proxy()?.metadata.replay_of.as_ref())
-                        .and_then(|id| store.get_by_id(id));
-                    (record, root)
-                };
-                let difference = root.as_ref().and_then(|root| {
-                    Some(replay::Difference::compare(
-                        root.as_proxy()?,
-                        record.as_ref()?.as_proxy()?,
-                    ))
-                });
-                Ok((id, record, difference))
+                let record = load_record(&b, &id).await;
+                Ok((id, record))
             },
-            move |s, (id, r, difference), w, cx| {
+            move |s, (id, r), w, cx| {
                 if !s.ins.accepts_detail(&id, request) {
                     return;
                 }
@@ -647,8 +660,7 @@ impl Workspace {
                     s.tags
                         .update(cx, |n, cx| n.set_value(r.metadata.tags.join(", "), w, cx));
                 }
-                s.ins.difference = difference;
-                s.ins.record = Some(Arc::new(r));
+                s.ins.record = Some(r);
                 if s.route == Route::Proxy {
                     s.format(w, cx);
                 }
@@ -905,6 +917,9 @@ impl Workspace {
                                 .when(self.ins.tab == ix, |b| b.font_weight(FontWeight::SEMIBOLD))
                                 .toggled(self.ins.tab == ix)
                                 .on_click(cx.listener(move |s, _, w, cx| {
+                                    if s.ins.tab == ix {
+                                        return;
+                                    }
                                     s.ins.tab = ix;
                                     s.ins.headers_open = false;
                                     s.ins.page = 0;

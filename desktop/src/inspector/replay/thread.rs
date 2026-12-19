@@ -2,7 +2,13 @@ use super::*;
 use std::collections::HashMap;
 
 #[derive(Default)]
-pub(in crate::inspector) struct Threads(HashMap<String, Vec<String>>);
+pub(in crate::inspector) struct Threads(HashMap<String, Thread>);
+
+#[derive(Default)]
+struct Thread {
+    children: Vec<String>,
+    has_root: bool,
+}
 
 impl Threads {
     pub(in crate::inspector) fn from_rows(rows: &[Row]) -> Self {
@@ -11,7 +17,14 @@ impl Threads {
             if let Some(root) = &r.replay_of
                 && root != &r.id
             {
-                groups.0.entry(root.clone()).or_default().push(r.id.clone());
+                groups.0.entry(root.clone()).or_default().children.push(r.id.clone());
+            }
+        }
+        if !groups.0.is_empty() {
+            for row in rows {
+                if let Some(thread) = groups.0.get_mut(&row.id) {
+                    thread.has_root = true;
+                }
             }
         }
         groups
@@ -69,6 +82,47 @@ impl Difference {
 }
 
 impl Workspace {
+    fn compare_original(&mut self, w: &Window, cx: &mut Cx) {
+        if self.ins.difference.is_some() {
+            self.ins.show_difference = !self.ins.show_difference;
+            cx.notify();
+            return;
+        }
+        if self.ins.comparing {
+            return;
+        }
+        let Some(child) = self.ins.record.clone() else { return };
+        let Some(root) = child.as_proxy().and_then(|r| r.metadata.replay_of.clone()) else {
+            return;
+        };
+        let epoch = self.ins.selection_epoch;
+        self.ins.comparing = true;
+        cx.notify();
+        let backend = self.backend.clone();
+        self.run(
+            w,
+            cx,
+            async move {
+                // Release the store lock before decoding either body.
+                let original = load_record(&backend, &root).await;
+                Ok(original.and_then(|r| Some(Difference::compare(r.as_proxy()?, child.as_proxy()?))))
+            },
+            move |s, diff, w, cx| {
+                // Body formatting has its own generation. A tab change should
+                // not cancel a comparison, but an A → B → A selection must.
+                if s.ins.selection_epoch != epoch {
+                    return;
+                }
+                s.ins.comparing = false;
+                if diff.is_none() {
+                    w.push_notification(s.t("Couldn’t load original", "无法加载原请求"), cx);
+                }
+                s.ins.show_difference = diff.is_some();
+                s.ins.difference = diff;
+            },
+        );
+    }
+
     fn show_difference(&mut self, tab: usize, w: &mut Window, cx: &mut Cx) {
         self.ins.tab = tab;
         self.ins.page = 0;
@@ -83,16 +137,22 @@ impl Workspace {
         cx: &mut Cx,
     ) -> Option<Div> {
         let root = r.metadata.replay_of.as_ref().unwrap_or(&r.id);
-        let children = self.ins.threads.0.get(root)?;
+        let thread = self.ins.threads.0.get(root)?;
+        let children = &thread.children;
         let ix = children.iter().position(|id| id == &r.id);
-        let mut bar = h_flex().gap_1().flex_wrap().text_xs();
+        let mut bar = h_flex().gap_1().px_1().flex_wrap().text_xs().flex_shrink_0();
         let jump = |id: &'static str, label: &'static str, target: Option<&String>| {
             let target = target.cloned();
             button(id, label)
+                .xsmall()
                 .disabled(target.is_none())
                 .on_click(cx.listener(move |s, _, w, cx| {
                     if let Some(id) = &target {
-                        s.select_detail(id.clone(), w, cx)
+                        let back = s.ins.record.as_ref().and_then(|r| r.as_proxy())
+                            .filter(|r| r.metadata.replay_of.as_ref() == Some(id))
+                            .map(|r| r.id.clone());
+                        s.select_detail(id.clone(), w, cx);
+                        s.ins.return_to = back;
                     }
                 }))
         };
@@ -101,7 +161,7 @@ impl Workspace {
                 jump(
                     "replay-root",
                     self.t("Original", "原请求"),
-                    self.ins.difference.as_ref().map(|_| root),
+                    (thread.has_root && &r.id != root).then_some(root),
                 )
                 .selected(&r.id == root),
             )
@@ -111,18 +171,35 @@ impl Workspace {
                 ix.and_then(|n| n.checked_sub(1))
                     .and_then(|n| children.get(n)),
             ))
-            .child(format!(
-                "{} {}/{}",
-                self.t("Replay", "重放"),
-                ix.map_or(0, |n| n + 1),
-                children.len()
-            ))
+            .child(match ix {
+                Some(n) => format!("{} {}/{}", self.t("Replay", "重放"), n + 1, children.len()),
+                None => format!("{} × {}", self.t("Replay", "重放"), children.len()),
+            })
             .child(jump(
                 "replay-next",
                 self.t("Next", "下一条"),
                 children.get(ix.map_or(0, |n| n + 1)),
             ));
-        if let Some(d) = &self.ins.difference {
+        if let Some(back) = self.ins.return_to.as_ref().filter(|id| children.contains(id)) {
+            bar = bar.child(jump("replay-return", self.t("Back to replay", "返回重放"), Some(back)));
+        }
+        if !thread.has_root {
+            bar = bar.child(self.t("Original expired", "原请求已过期"));
+        } else if &r.id != root {
+            let label = if self.ins.comparing {
+                self.t("Comparing…", "对照中…")
+            } else if self.ins.show_difference {
+                self.t("Hide diff", "收起对照")
+            } else {
+                self.t("Compare", "对照")
+            };
+            bar = bar.child(button("replay-compare", label)
+                .xsmall()
+                .outline()
+                .disabled(self.ins.comparing)
+                .on_click(cx.listener(|s, _, w, cx| s.compare_original(w, cx))));
+        }
+        if thread.has_root && self.ins.show_difference && let Some(d) = &self.ins.difference {
             let status = |s: Option<u16>| s.map(|n| n.to_string()).unwrap_or_else(|| "—".into());
             bar = bar.child(format!(
                 "{} {} → {} {}",
@@ -134,7 +211,7 @@ impl Workspace {
             if let Some(delta) = d.delta_ms {
                 bar = bar.child(
                     Button::new("diff-timing")
-                        .small()
+                        .xsmall()
                         .outline()
                         .label(format!("Δ {delta:+} ms"))
                         .on_click(cx.listener(|s, _, w, cx| s.show_difference(3, w, cx))),
@@ -165,7 +242,7 @@ impl Workspace {
                 if changed {
                     bar = bar.child(
                         Button::new(id)
-                            .small()
+                            .xsmall()
                             .outline()
                             .label(format!("Δ {label}"))
                             .on_click(cx.listener(move |s, _, w, cx| {
@@ -174,8 +251,6 @@ impl Workspace {
                     );
                 }
             }
-        } else if &r.id != root {
-            bar = bar.child(self.t("Original expired", "原请求已过期"));
         }
         Some(bar)
     }

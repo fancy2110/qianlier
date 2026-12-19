@@ -94,7 +94,7 @@ impl Workspace {
         cx.notify();
         let backend = self.backend.clone();
         let sensitive = input.include_sensitive_headers;
-        let selected = input.source_id.clone();
+        let epoch = self.ins.selection_epoch;
         // The shared native prompt drops the future on cancel. The receiver
         // therefore clears the pending state for cancel, failure and success.
         let (sent, done) = tokio::sync::oneshot::channel();
@@ -124,7 +124,7 @@ impl Workspace {
                 s.ins.sending = false;
                 if let Some(id) = id
                     && s.route == Route::Proxy
-                    && s.ins.selected == selected
+                    && s.ins.selection_epoch == epoch
                 {
                     s.select_detail(id, w, cx);
                 }
