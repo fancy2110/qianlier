@@ -586,6 +586,7 @@ mod tests {
         let (status, _) = broadcast::channel(4);
         let mut service = Service::new(NetworkMode::Proxy, tx, status);
         assert_eq!(service.running_http_port(), None);
+        use super::proxy::tests::assert_listeners;
         let port = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let (first, second, other) = (port(), port(), port());
         let (initial, next, https) = (
@@ -602,15 +603,19 @@ mod tests {
         };
         drop((first, other));
         service.connect(&draft).await.unwrap();
+        assert_listeners([initial, https], true);
         assert_eq!(service.running_http_port(), Some(initial));
         draft.http_port = Some(next);
         assert_eq!(service.running_http_port(), Some(initial));
         service.disconnect().await;
+        assert_listeners([initial, https], false);
         assert_eq!(service.running_http_port(), None);
         drop(second);
         service.connect(&draft).await.unwrap();
+        assert_listeners([next, https], true);
         assert_eq!(service.running_http_port(), Some(next));
         service.disconnect().await;
+        assert_listeners([next, https], false);
         assert_eq!(service.running_http_port(), None);
     }
 

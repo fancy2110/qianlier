@@ -101,6 +101,14 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
             .local_cert_page(proxy::LocalCertPage::new(
                 proxy::ca::RootCa::default_cert_path(),
             ));
+        // An unlisted port makes ProxyServer bind all interfaces. Restrict
+        // *both* listeners before any backend unit test can start the engine.
+        #[cfg(test)]
+        let engine_builder = engine_builder.listen_sockets(
+            [http_port, https_port]
+                .map(|port| ([127, 0, 0, 1], port).into())
+                .to_vec(),
+        );
         let engine = engine_builder.build();
 
         const THROTTLE_PROFILES: &[&str] =
@@ -612,8 +620,55 @@ pub(crate) fn factory_proxy(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    pub(crate) fn assert_listeners(ports: [u16; 2], running: bool) {
+        for port in ports {
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+            let pid = std::process::id();
+            if running {
+                // A loopback client could also reach a wildcard listener.
+                // Inspect the kernel endpoints of this test process on macOS.
+                #[cfg(target_os = "macos")]
+                {
+                    let output = std::process::Command::new("/usr/sbin/lsof")
+                        .args([
+                            "-nP",
+                            "-a",
+                            "-p",
+                            &pid.to_string(),
+                            &format!("-iTCP:{port}"),
+                            "-sTCP:LISTEN",
+                            "-Fn",
+                        ])
+                        .output()
+                        .unwrap();
+                    let names = String::from_utf8(output.stdout).unwrap();
+                    assert!(output.status.success(), "{names} {:?}", output.stderr);
+                    assert_eq!(
+                        names
+                            .lines()
+                            .filter_map(|line| line.strip_prefix('n'))
+                            .collect::<Vec<_>>(),
+                        [addr.to_string()]
+                    );
+                }
+                #[cfg(not(target_os = "macos"))]
+                assert_eq!(
+                    std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(1))
+                        .unwrap()
+                        .peer_addr()
+                        .unwrap(),
+                    addr
+                );
+            } else {
+                let rebound = std::net::TcpListener::bind(addr).unwrap();
+                assert_eq!(rebound.local_addr().unwrap(), addr);
+            }
+            eprintln!("pid={pid} {addr} running={running}");
+        }
+    }
 
     fn available_ports() -> (u16, u16) {
         let http = std::net::TcpListener::bind("127.0.0.1:0").expect("bind HTTP test port");
@@ -641,8 +696,10 @@ mod tests {
 
         service.start().expect("proxy should start");
         assert!(service.running);
+        assert_listeners([http_port, https_port], true);
 
         service.stop();
+        assert_listeners([http_port, https_port], false);
         assert!(!service.running);
     }
 
@@ -665,6 +722,10 @@ mod tests {
 
         let config = ProxyLaunchConfig::try_from(&settings).expect("valid launch config");
 
+        assert_eq!(
+            config.engine.listen_sockets,
+            [18080, 18443].map(|port| std::net::SocketAddr::from(([127, 0, 0, 1], port)))
+        );
         assert_eq!(config.engine.http_port, Some(18080));
         assert_eq!(config.engine.https_port, Some(18443));
         assert!(!config.engine.keepalive);
