@@ -5,6 +5,10 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Align Proxy sessions and seven Capture columns, restore quick status filters and add keyboard selection to both virtual lists. Open system proxy settings directly from the toolbar.
+
+- Give route panels the actual remaining window area so compact layouts can manage their own scrolling.
+
 - Embed workbench icons for offline and sandboxed windows and register the full Kit icon catalog in the desktop app.
 
 - Place packet decoding below the Capture list with a resizable split and a single service control beside interface and BPF settings.

@@ -59,6 +59,9 @@ pub(super) struct Filters {
 }
 
 impl Filters {
+    pub(super) fn active(&self) -> bool {
+        !self.selected.is_empty()
+    }
     pub(super) fn matches(&self, row: &Row) -> bool {
         self.selected
             .iter()
@@ -105,6 +108,44 @@ impl Filters {
 }
 
 impl Workspace {
+    pub(super) fn quick_filters(&self, cx: &Cx) -> Div {
+        let mut bar = h_flex().gap_1().flex_wrap().text_size(ui::unit(10.5));
+        for label in ["All", "2xx", "3xx", "4xx", "5xx", "HTTPS"] {
+            let field = if label == "HTTPS" {
+                Field::Protocol
+            } else {
+                Field::Status
+            };
+            let active = if label == "All" {
+                !self.ins.filters.active()
+            } else {
+                self.ins
+                    .filters
+                    .selected
+                    .get(&field)
+                    .is_some_and(|values| values.contains(label))
+            };
+            bar = bar.child(
+                button(label, label)
+                    .xsmall()
+                    .h(ui::unit(22.))
+                    .px_1()
+                    .text_size(ui::unit(10.5))
+                    .selected(active)
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if label == "All" {
+                            s.ins.filters.selected.clear()
+                        } else {
+                            s.ins.filters.toggle(field, label)
+                        }
+                        s.refresh(w, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        bar
+    }
+
     pub(super) fn filter_button(&self, cx: &mut Cx) -> Button {
         let filters = &self.ins.filters;
         let count = filters.selected.len();

@@ -118,9 +118,10 @@ pub(super) fn install(cx: &mut App) {
             c.danger = color("#be292d", "#f6635e");
             c.info = color("#0073af", "#38b0e5");
             c.chart_5 = color("#764eaf", "#b191ea");
-            c.list_active = color("#dcecf9", "#18283a");
+            // Kit clamps active row backgrounds to 20% alpha. Use the full tint.
+            c.list_active = c.primary.clone();
             c.list_hover = c.muted.clone();
-            c.accent = c.list_active.clone();
+            c.accent = color("#dcecf9", "#18283a");
             c.accent_foreground = c.foreground.clone();
             c.ring = c.primary.clone();
             c.drag_border = c.primary.clone();
@@ -128,7 +129,7 @@ pub(super) fn install(cx: &mut App) {
             c.button = c.sidebar.clone();
             c.button_foreground = c.foreground.clone();
             c.button_hover = c.muted.clone();
-            c.button_active = c.list_active.clone();
+            c.button_active = c.accent.clone();
             c.button_primary = c.primary.clone();
             c.button_primary_foreground = c.primary_foreground.clone();
         }
@@ -302,11 +303,35 @@ impl Workspace {
             .text_color(cx.theme().muted_foreground)
             .child(div().size(unit(7.)).flex_shrink_0().rounded_full().bg(tint))
             .child(div().min_w_0().truncate().text_color(tint).child(status))
+            .when(self.route == Route::Proxy, |bar| {
+                let (count, down, tunnel) = self.proxy_totals();
+                bar.child(div().w_px().h_3().bg(cx.theme().border))
+                    .child(format!("{count} {}", self.t("requests", "个请求")))
+                    .child(div().w_px().h_3().bg(cx.theme().border))
+                    .child(div().min_w_0().truncate().child(if tunnel {
+                        self.t("Device tunnel", "含设备隧道")
+                    } else {
+                        self.t("Local proxy", "本机代理")
+                    }))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(if down < 1024 {
+                                format!("↓ {down} B")
+                            } else {
+                                format!("↓ {:.1} KB", down as f64 / 1024.)
+                            }),
+                    )
+            })
             .when(self.route == Route::Capture, |bar| {
                 let (total, _) = self.capture_counts();
                 bar.child(format!("{} {}", total, self.t("packets", "个数据包")))
             })
-            .child(div().flex_1())
+            .when(self.route != Route::Proxy, |bar| bar.child(div().flex_1()))
+            .when_some(self.selected_packet_number(), |bar, n| {
+                bar.child(format!("{} #{n}", self.t("Selected", "已选")))
+            })
             .when(self.dropped > 0, |bar| {
                 bar.child(
                     div()

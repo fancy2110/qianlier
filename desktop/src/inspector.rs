@@ -1,3 +1,4 @@
+mod list;
 mod replay;
 use super::*;
 mod filters;
@@ -29,6 +30,7 @@ struct Row {
     duration_ms: Option<u64>,
     response_size: Option<u64>,
     replay_of: Option<String>,
+    graphql: bool,
     capture: Option<Endpoints>,
 }
 #[derive(Clone)]
@@ -65,6 +67,7 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
             duration_ms: None,
             response_size: Some(raw.size),
             replay_of: None,
+            graphql: false,
             capture: Some(Endpoints {
                 timestamp: raw.timestamp,
                 source: raw.source.clone(),
@@ -103,6 +106,11 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
                     .or_else(|| v.body.as_ref().map(|body| body.size as u64))
             }),
             replay_of: r.metadata.replay_of.clone(),
+            graphql: r.request.path.contains("graphql")
+                || r.request
+                    .content_type
+                    .as_deref()
+                    .is_some_and(|v| v.contains("graphql")),
             capture: None,
         }),
         _ => None,
@@ -136,6 +144,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
         duration_ms: r.duration_ms,
         response_size: r.response_size,
         replay_of: r.replay_of.clone(),
+        graphql: r.graphql_operation.is_some(),
         capture: None,
     }
 }
@@ -147,6 +156,8 @@ pub(super) struct Inspector {
     choices: Vec<(String, String)>,
     matched: usize,
     secure_packets: usize,
+    download: u64,
+    tunnel: bool,
     threads: replay::Threads,
     difference: Option<replay::Difference>,
     sending: bool,
@@ -155,6 +166,7 @@ pub(super) struct Inspector {
     tree: bool,
     show_details: bool,
     packet_expanded: bool,
+    scroll: UniformListScrollHandle,
     revision: u64,
     selected: String,
     pub(super) ssl_feedback: Option<(bool, commands::ssl_proxying::HostUpdate)>,
@@ -191,7 +203,13 @@ struct Projection {
     rows: Vec<Row>,
     matched: usize,
     secure_packets: usize,
+    download: u64,
+    tunnel: bool,
     choices: Vec<(String, String)>,
+}
+
+fn packet_number(id: &str) -> Option<&str> {
+    id.strip_prefix("raw_")?.split_once('_').map(|(_, seq)| seq)
 }
 
 impl Row {
@@ -268,6 +286,8 @@ fn project(
         filters.choices(&records)
     };
     let mut secure_packets = 0;
+    let mut download = 0u64;
+    let mut tunnel = false;
     records.retain(|r| {
         if r.capture.is_some() != capture
             || (!capture && !filters.matches(r))
@@ -275,6 +295,8 @@ fn project(
         {
             return false;
         }
+        download = download.saturating_add(r.response_size.unwrap_or_default());
+        tunnel |= r.tunnel;
         if capture
             && ["TLS", "TLSv13", "HTTPS", "QUIC"]
                 .iter()
@@ -309,19 +331,23 @@ fn project(
             grouped[ix] = Row {
                 id: format!("group-{key}"),
                 record_type: "Group".into(),
-                title: format!("{} {}  ·  {count}", if closed { "▸" } else { "▾" }, key),
+                title: format!("{key}  ·  {count}"),
                 host,
                 ..Default::default()
             };
         }
         return Projection {
             rows: grouped,
+            download,
+            tunnel,
             secure_packets,
             matched,
             choices,
         };
     }
     Projection {
+        download,
+        tunnel,
         secure_packets,
         rows: records,
         matched,
@@ -353,8 +379,11 @@ impl Inspector {
     pub(super) fn reset(&mut self) {
         self.revision += 1;
         self.rows.clear();
+        self.scroll = Default::default();
         self.matched = 0;
         self.secure_packets = 0;
+        self.download = 0;
+        self.tunnel = false;
         self.choices.clear();
         self.filters.open = None;
         self.show_details = false;
@@ -369,6 +398,8 @@ impl Inspector {
         self.rows = projection.rows;
         self.matched = projection.matched;
         self.secure_packets = projection.secure_packets;
+        self.download = projection.download;
+        self.tunnel = projection.tunnel;
         self.choices = projection.choices;
         if expired.as_ref() == Some(&self.selected) {
             self.begin_detail(String::new());
@@ -377,6 +408,16 @@ impl Inspector {
 }
 
 impl Workspace {
+    pub(super) fn proxy_totals(&self) -> (usize, u64, bool) {
+        (self.ins.matched, self.ins.download, self.ins.tunnel)
+    }
+    pub(super) fn selected_packet_number(&self) -> Option<&str> {
+        if self.route != Route::Capture {
+            return None;
+        }
+        packet_number(&self.ins.selected)
+    }
+
     /// Filtered packets and TLS/QUIC subset before display truncation.
     pub(crate) fn capture_counts(&self) -> (usize, usize) {
         if self.route == Route::Capture {
@@ -696,106 +737,6 @@ impl Workspace {
             cx.notify();
         }
     }
-    fn row(&self, ix: usize, cx: &mut Cx) -> impl IntoElement + use<> {
-        let r = &self.ins.rows[ix];
-        let group = r.record_type == "Group";
-        let url = r.url.clone().unwrap_or_else(|| r.title.clone());
-        let label = self.t("Copy URL", "复制 URL");
-        let id = r.id.clone();
-        let mut row = h_flex()
-            .id(SharedString::from(r.id.clone()))
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .h_8()
-            .when(r.capture.is_none(), |d| d.h_11())
-            .gap_2()
-            .px_2()
-            .text_xs()
-            .hover(|v| v.bg(cx.theme().muted))
-            .when(r.id == self.ins.selected, |v| v.bg(cx.theme().accent))
-            .on_click(cx.listener(move |s, _, w, cx| s.select(&id, w, cx)));
-        if group {
-            row = row.child(div().truncate().child(r.title.clone()))
-        } else {
-            let status = r.status_code.map(|n| n.to_string()).unwrap_or_default();
-            let title = if let Some(raw) = &r.capture {
-                format!("{} → {}", raw.source, raw.destination)
-            } else if self.ins.tree {
-                r.path.clone().unwrap_or_default()
-            } else {
-                url.clone()
-            };
-            if let Some(raw) = &r.capture {
-                let ms = raw.timestamp.rem_euclid(86_400_000);
-                row = row.child(div().w_24().flex_shrink_0().child(format!(
-                    "{:02}:{:02}:{:02}.{:03}",
-                    ms / 3_600_000,
-                    ms / 60_000 % 60,
-                    ms / 1000 % 60,
-                    ms % 1000
-                )));
-            }
-            let origin = if r.capture.is_none() {
-                r.origin(self.locale())
-            } else {
-                String::new()
-            };
-            row = row
-                .when(r.capture.is_none(), |d| {
-                    d.aria_label(format!(
-                        "{} {status} {title} · {origin}",
-                        r.method.as_deref().unwrap_or_default()
-                    ))
-                })
-                .child(
-                    div()
-                        .w_12()
-                        .flex_shrink_0()
-                        .child(r.method.clone().unwrap_or_else(|| r.protocol.clone())),
-                )
-                .when(r.capture.is_none(), |row| {
-                    row.child(
-                        div()
-                            .w_8()
-                            .flex_shrink_0()
-                            .when(r.status_code.is_some_and(|n| n >= 400), |d| {
-                                d.text_color(cx.theme().danger)
-                            })
-                            .child(status),
-                    )
-                })
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().child(title))
-                        .when(r.capture.is_none(), |d| {
-                            d.child(
-                                div()
-                                    .truncate()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(origin),
-                            )
-                        }),
-                )
-                .child(
-                    div().text_color(cx.theme().muted_foreground).child(
-                        r.duration_ms.map(|v| format!("{v} ms")).unwrap_or_else(|| {
-                            format!("{} B", r.response_size.unwrap_or_default())
-                        }),
-                    ),
-                );
-        }
-        #[cfg(test)]
-        let row = row.test_support();
-        row.context_menu(move |m, _, _| {
-            let url = url.clone();
-            m.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
-            }))
-        })
-    }
     pub(super) fn toggle_packet_detail(&mut self, cx: &mut Cx) {
         if self.route == Route::Capture && !self.ins.selected.is_empty() {
             self.ins.packet_expanded = !self.ins.packet_expanded;
@@ -803,221 +744,11 @@ impl Workspace {
         }
     }
 
-    pub(super) fn workbench(&self, w: &Window, cx: &mut Cx) -> AnyElement {
-        let cap = self.route == Route::Capture;
-        let compact = w.viewport_size().width < w.rem_size() * 52.;
-        let bar = ui::toolbar(cx)
-            .when(!cap, |bar| bar.child(self.run_button(cx)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.query).id("traffic-query").small()),
-            )
-            .when(!cap, |bar| {
-                bar.child(self.filter_button(cx))
-                    .child(
-                        button("tree", self.t("Hosts", "按主机"))
-                            .selected(self.ins.tree)
-                            .on_click(cx.listener(|s, _, w, cx| s.toggle_tree(w, cx))),
-                    )
-                    .when(!compact, |bar| {
-                        bar.child(
-                            button("import", self.t("Import HAR…", "导入 HAR…"))
-                                .on_click(cx.listener(|s, _, w, cx| s.har(true, w, cx))),
-                        )
-                        .child(
-                            button("export", self.t("Export HAR…", "导出 HAR…"))
-                                .on_click(cx.listener(|s, _, w, cx| s.har(false, w, cx))),
-                        )
-                    })
-            })
-            .child(
-                button("clear", self.t("Clear…", "清空…")).on_click(cx.listener(|s, _, w, cx| {
-                    s.clear_sessions(w, cx);
-                })),
-            );
-        let count = if self.ins.matched > DISPLAY_LIMIT {
-            format!("{DISPLAY_LIMIT} / {}", self.ins.matched)
-        } else {
-            self.ins.matched.to_string()
-        };
-        let count = div()
-            .id("record-count")
-            .role(Role::Status)
-            .aria_label(count.clone())
-            .flex_shrink_0()
-            .child(count);
-        #[cfg(test)]
-        let count = count.test_support();
-        let left = v_flex()
-            .size_full()
-            .child(
-                h_flex()
-                    .bg(cx.theme().muted)
-                    .h_7()
-                    .px_2()
-                    .text_xs()
-                    .child(div().flex_1().min_w_0().truncate().child(if cap {
-                        self.t(
-                            "UTC                 Protocol   Source → Destination   ·   Bytes",
-                            "UTC                协议       源 → 目标   ·   字节",
-                        )
-                    } else {
-                        self.t(
-                            "Method    Status    URL / Source",
-                            "方法         状态     URL / 来源",
-                        )
-                    }))
-                    .child(count),
-            )
-            .when(self.ins.rows.is_empty(), |d| {
-                d.child(
-                    div()
-                        .p_4()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(self.t("No matching traffic", "暂无匹配流量")),
-                )
-            })
-            .child(
-                uniform_list(
-                    "sessions",
-                    self.ins.rows.len(),
-                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|ix| s.row(ix, cx)).collect()
-                    }),
-                )
-                .w_full()
-                .min_w_0()
-                .flex_1()
-                .min_h_0(),
-            );
-        if compact
-            && !cap
-            && let Some(field) = self.ins.filters.open
-        {
-            return v_flex()
-                .size_full()
-                .child(bar)
-                .child(div().flex_1().min_h_0().child(self.filter_panel(field, cx)))
-                .child(div().px_2().text_xs().child(format!(
-                    "{} · {}",
-                    self.t("Matches", "匹配记录"),
-                    self.ins.matched
-                )))
-                .into_any_element();
-        }
-        if compact {
-            let details = self.ins.show_details && !self.ins.selected.is_empty();
-            let tools = h_flex()
-                .px_2()
-                .gap_1()
-                .flex_shrink_0()
-                .child(
-                    button(
-                        "toggle-details",
-                        if details {
-                            self.t("Sessions", "会话列表")
-                        } else {
-                            self.t("Details", "查看详情")
-                        },
-                    )
-                    .disabled(self.ins.selected.is_empty())
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.ins.show_details = !details;
-                        cx.notify()
-                    })),
-                )
-                .when(!cap, |tools| {
-                    tools
-                        .child(
-                            button("import", self.t("Import HAR…", "导入 HAR…"))
-                                .on_click(cx.listener(|s, _, w, cx| s.har(true, w, cx))),
-                        )
-                        .child(
-                            button("export", self.t("Export HAR…", "导出 HAR…"))
-                                .on_click(cx.listener(|s, _, w, cx| s.har(false, w, cx))),
-                        )
-                });
-            let panel = if cap && details {
-                self.details(cx)
-            } else if details {
-                div()
-                    .id("compact-detail")
-                    .size_full()
-                    .child(
-                        div()
-                            .w_full()
-                            .min_h(rems(26.))
-                            .h_full()
-                            .flex_shrink_0()
-                            .child(self.details(cx)),
-                    )
-                    .overflow_y_scrollbar()
-                    .into_any_element()
-            } else {
-                left.into_any_element()
-            };
-            return v_flex()
-                .size_full()
-                .child(bar)
-                .child(tools)
-                .child(div().flex_1().min_h_0().child(panel))
-                .into_any_element();
-        }
-        let rem = w.rem_size();
-        if cap {
-            // Keep the second panel mounted at the same keyed position. Its
-            // selection, byte highlight and the first panel's saved size survive.
-            let expanded = self.ins.packet_expanded;
-            let split = gpui_kit::component::v_resizable("capture-workbench")
-                .child(
-                    resizable_panel()
-                        .visible(!expanded)
-                        .size((w.viewport_size().height - rem * 10.7) * 0.58)
-                        .size_range(rem * 6.0..Pixels::MAX)
-                        .child(
-                            v_flex()
-                                .size_full()
-                                .child(bar)
-                                .child(div().flex_1().min_h_0().child(left)),
-                        ),
-                )
-                .child(
-                    resizable_panel().size_range(rem * 7.0..Pixels::MAX).child(
-                        v_flex()
-                            .size_full()
-                            .when(!expanded, |p| p.pt(ui::unit(5.)).bg(cx.theme().border))
-                            .child(
-                                div()
-                                    .size_full()
-                                    .min_h_0()
-                                    .bg(cx.theme().background)
-                                    .child(self.details(cx)),
-                            ),
-                    ),
-                );
-            return split.into_any_element();
-        }
-        let split = h_resizable("workbench")
-            .child(
-                resizable_panel()
-                    .size(rem * 29.)
-                    .size_range(rem * 16.0..rem * 64.)
-                    .child(left),
-            )
-            .child(resizable_panel().size_range(rem * 24.0..px(10000.)).child(
-                if let Some(field) = self.ins.filters.open {
-                    self.filter_panel(field, cx)
-                } else {
-                    self.details(cx)
-                },
-            ));
-        v_flex()
-            .size_full()
-            .child(bar)
-            .child(div().flex_1().min_h_0().child(split))
-            .into_any_element()
+    pub(super) fn reveal_search(&mut self, cx: &mut Cx) {
+        self.ins.packet_expanded = false;
+        self.ins.show_details = false;
+        self.ins.filters.open = None;
+        cx.notify();
     }
 
     fn details(&self, cx: &mut Cx) -> AnyElement {
@@ -1529,6 +1260,27 @@ mod interactions {
         });
         app.click(cx, "Capture");
         app.wait(cx, |s| s.route == Route::Capture && s.ins.rows.len() == 2);
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            for ix in 0..7usize {
+                let heading = w.find(("packet-heading", ix)).bounds();
+                let cell = w
+                    .within(SharedString::from(b.clone()))
+                    .find(("packet-cell", ix))
+                    .bounds();
+                assert_eq!(heading.left(), cell.left());
+                assert_eq!(heading.size.width, cell.size.width);
+            }
+            assert_eq!(w.find_all("run").len(), 1);
+        })
+        .unwrap();
+        app.click(cx, b.clone());
+        cx.update_window(app.window, |_, w, cx| w.press("down", cx))
+            .unwrap();
+        app.wait(cx, |s| s.ins.selected == a);
+        cx.update_window(app.window, |_, w, cx| w.press("home", cx))
+            .unwrap();
+        app.wait(cx, |s| s.ins.selected == b);
         for (id, byte) in [(&a, 11), (&b, 22), (&a, 11)] {
             app.click(cx, id.clone());
             app.wait(cx,|s|s.ins.selected==*id && matches!(s.ins.record.as_deref(),Some(TrafficRecord::Capture(raw)) if raw.raw_bytes==[byte]));

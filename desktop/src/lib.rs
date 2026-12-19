@@ -55,6 +55,7 @@ pub struct Workspace {
     pages: routes::Pages,
     chinese: bool,
     appearance_path: Option<std::path::PathBuf>,
+    list_focus: FocusHandle,
     query: Entity<InputState>,
     scope_name: Entity<InputState>,
 }
@@ -66,7 +67,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("URL / Host"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("筛选主机、路径或状态…"));
         cx.subscribe_in(&query, window, |s, _, e, w, cx| {
             if matches!(e, InputEvent::Change) {
                 s.refresh(w, cx)
@@ -91,6 +92,7 @@ impl Workspace {
             pages: Default::default(),
             chinese: true,
             appearance_path: None,
+            list_focus: cx.focus_handle().tab_stop(true),
             query,
             scope_name: cx.new(|cx| InputState::new(window, cx)),
         };
@@ -318,7 +320,7 @@ impl Workspace {
         let hint = if self.route == Route::Capture {
             self.t("Protocol / Source / Destination", "协议 / 源 / 目标")
         } else {
-            "URL / Host"
+            self.t("Filter host, path or status…", "筛选主机、路径或状态…")
         };
         self.query
             .update(cx, |q, cx| q.set_placeholder(hint, w, cx));

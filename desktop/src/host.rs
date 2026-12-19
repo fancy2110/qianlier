@@ -112,6 +112,7 @@ impl Workspace {
                 if !matches!(self.route, Route::Proxy | Route::Capture) {
                     self.navigate(Route::Proxy, w, cx)
                 }
+                self.reveal_search(cx);
                 w.focus(&self.query.focus_handle(cx), cx)
             }
             DesktopCommand::Refresh => {
