@@ -28,6 +28,7 @@ struct Row {
     protocol: String,
     duration_ms: Option<u64>,
     response_size: Option<u64>,
+    replay_of: Option<String>,
     capture: Option<Endpoints>,
 }
 #[derive(Clone)]
@@ -63,6 +64,7 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
             protocol: raw.protocol.clone(),
             duration_ms: None,
             response_size: Some(raw.size),
+            replay_of: None,
             capture: Some(Endpoints {
                 timestamp: raw.timestamp,
                 source: raw.source.clone(),
@@ -100,6 +102,7 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
                 v.content_length
                     .or_else(|| v.body.as_ref().map(|body| body.size as u64))
             }),
+            replay_of: r.metadata.replay_of.clone(),
             capture: None,
         }),
         _ => None,
@@ -132,6 +135,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
         protocol: r.protocol.clone(),
         duration_ms: r.duration_ms,
         response_size: r.response_size,
+        replay_of: r.replay_of.clone(),
         capture: None,
     }
 }
@@ -142,6 +146,9 @@ pub(super) struct Inspector {
     scopes: filters::Scopes,
     choices: Vec<(String, String)>,
     matched: usize,
+    threads: replay::Threads,
+    difference: Option<replay::Difference>,
+    sending: bool,
     rows: Vec<Row>,
     groups: HashSet<String>,
     tree: bool,
@@ -305,6 +312,7 @@ impl Inspector {
         self.selected = id;
         self.ssl_feedback = None;
         self.record = None;
+        self.difference = None;
         self.request += 1;
         self.lines.clear();
         self.formatted = body::Page::default();
@@ -322,6 +330,7 @@ impl Inspector {
         self.choices.clear();
         self.filters.open = None;
         self.show_details = false;
+        self.threads = Default::default();
         self.groups.clear();
         self.begin_detail(String::new());
     }
@@ -412,12 +421,19 @@ impl Workspace {
                 // Check membership before search, grouping or the 5,000-row cap.
                 let expired = (!selected.is_empty() && !records.iter().any(|r| r.id == selected))
                     .then_some(selected);
+                let threads = replay::Threads::from_rows(&records);
                 Ok((
                     project(records, capture, query, tree, groups, &filters),
                     expired,
+                    threads,
                 ))
             },
-            move |s, (rows, expired), _, _| s.ins.apply_rows(revision, rows, expired),
+            move |s, (rows, expired, threads), _, _| {
+                if revision == s.ins.revision {
+                    s.ins.threads = threads;
+                }
+                s.ins.apply_rows(revision, rows, expired)
+            },
         );
     }
     fn select(&mut self, id: &str, w: &mut Window, cx: &mut Cx) {
@@ -432,7 +448,9 @@ impl Workspace {
             self.refresh(w, cx);
             return;
         }
-        let id = row.id.clone();
+        self.select_detail(row.id.clone(), w, cx);
+    }
+    fn select_detail(&mut self, id: String, w: &mut Window, cx: &mut Cx) {
         let request = self.ins.begin_detail(id.clone());
         cx.notify();
         let b = self.backend.clone();
@@ -440,10 +458,24 @@ impl Workspace {
             w,
             cx,
             async move {
-                let record = b.state.traffic_store.lock().await.get_by_id(&id);
-                Ok((id, record))
+                let (record, root) = {
+                    let store = b.state.traffic_store.lock().await;
+                    let record = store.get_by_id(&id);
+                    let root = record
+                        .as_ref()
+                        .and_then(|r| r.as_proxy()?.metadata.replay_of.as_ref())
+                        .and_then(|id| store.get_by_id(id));
+                    (record, root)
+                };
+                let difference = root.as_ref().and_then(|root| {
+                    Some(replay::Difference::compare(
+                        root.as_proxy()?,
+                        record.as_ref()?.as_proxy()?,
+                    ))
+                });
+                Ok((id, record, difference))
             },
-            move |s, (id, r), w, cx| {
+            move |s, (id, r, difference), w, cx| {
                 if !s.ins.accepts_detail(&id, request) {
                     return;
                 }
@@ -459,6 +491,7 @@ impl Workspace {
                     s.tags
                         .update(cx, |n, cx| n.set_value(r.metadata.tags.join(", "), w, cx));
                 }
+                s.ins.difference = difference;
                 s.ins.record = Some(Arc::new(r));
                 if s.route == Route::Proxy {
                     s.format(w, cx);
@@ -639,43 +672,6 @@ impl Workspace {
                 },
             );
         }
-    }
-    pub(super) fn replay_selected(&self, w: &mut Window, cx: &mut Cx) {
-        if self
-            .ins
-            .record
-            .as_ref()
-            .and_then(|r| r.as_proxy())
-            .is_none()
-        {
-            w.push_notification(
-                self.t("Select a proxy session first.", "请先选择代理会话。"),
-                cx,
-            );
-            return;
-        }
-        let source_id = self.ins.selected.clone();
-        let b = self.backend.clone();
-        self.confirm(
-            self.t("Send this request again?", "重新发送该请求？"),
-            w,
-            cx,
-            async move {
-                commands::proxy::replay_request(
-                    &b.state,
-                    commands::proxy::ReplayRequestInput {
-                        source_id,
-                        method: None,
-                        url: None,
-                        headers: None,
-                        body: None,
-                        include_sensitive_headers: false,
-                    },
-                )
-                .await
-                .map(|_| b.notify_traffic_changed())
-            },
-        );
     }
     pub(super) fn toggle_tree(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.route == Route::Proxy {
@@ -1011,7 +1007,7 @@ impl Workspace {
                         })),
                 );
             }
-            pane = pane.child(tabs);
+            pane = pane.children(self.replay_thread(r, cx)).child(tabs);
             let mut tools = h_flex()
                 .gap_1()
                 .flex_wrap()
@@ -1020,11 +1016,18 @@ impl Workspace {
                         .on_click(cx.listener(|s, _, w, cx| s.copy_curl(w, cx))),
                 )
                 .child(
-                    button("replay", self.t("Replay…", "重放…")).on_click(cx.listener(
-                        |s, _, w, cx| {
-                            s.dispatch(DesktopCommand::ReplaySelected, w, cx);
+                    button(
+                        "replay",
+                        if self.ins.sending {
+                            self.t("Sending…", "发送中…")
+                        } else {
+                            self.t("Replay…", "重放…")
                         },
-                    )),
+                    )
+                    .disabled(self.ins.sending)
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.dispatch(DesktopCommand::ReplaySelected, w, cx);
+                    })),
                 );
             tools = tools.child(
                 button("export-selected", self.t("Export selected…", "导出所选…")).on_click(
@@ -1512,6 +1515,8 @@ mod interactions {
         time::{Duration, Instant},
     };
 
+    include!("inspector/replay/interactions.rs");
+
     struct Harness {
         owner: Arc<Backend>,
         window: AnyWindowHandle,
@@ -1888,8 +1893,7 @@ mod interactions {
         app.click(cx, id);
         app.wait(cx, |s| s.ins.record.is_some());
         app.dispatch(cx, DesktopCommand::ReplaySelected);
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("取消");
+        app.click(cx, "replay-cancel");
         cx.run_until_parked();
         assert!(!cx.has_pending_prompt());
         assert_eq!(store.blocking_lock().len(), 1);

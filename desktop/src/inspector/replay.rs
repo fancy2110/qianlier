@@ -18,11 +18,17 @@ impl Workspace {
             );
             return;
         };
-        let answer = w.prompt(PromptLevel::Warning,
+        let warning = self.t(
+            "The URL, headers and captured text body may contain secrets. Known credential fields and binary bodies are omitted.",
+            "网址、请求头和已捕获的文本正文可能含有敏感信息。将省略已知凭据字段和二进制正文。",
+        );
+        let answer = w.prompt(
+            PromptLevel::Warning,
             self.t("Copy request as cURL?", "将请求复制为 cURL？"),
-            Some(self.t("The URL, headers and captured text body may contain secrets. Known credential fields and binary bodies are omitted.",
-                "网址、请求头和已捕获的文本正文可能含有敏感信息。将省略已知凭据字段和二进制正文。")),
-            &[self.t("Cancel","取消"),self.t("Copy","复制")],cx);
+            Some(warning),
+            &[self.t("Cancel", "取消"), self.t("Copy", "复制")],
+            cx,
+        );
         cx.spawn_in(w, async move |this, cx| {
             if answer.await == Ok(1)
                 && let Err(error) = this.update_in(cx, |s, w, cx| {
@@ -34,5 +40,77 @@ impl Workspace {
             }
         })
         .detach();
+    }
+}
+
+mod editor;
+mod thread;
+pub(super) use thread::{Difference, Threads};
+
+impl Workspace {
+    pub(crate) fn replay_selected(&self, w: &mut Window, cx: &mut Cx) {
+        if self.ins.sending || w.has_active_dialog(cx) {
+            return;
+        }
+        let Some(record) = self.ins.record.as_ref().and_then(|r| r.as_proxy()) else {
+            w.push_notification(
+                self.t("Select a proxy session first.", "请先选择代理会话。"),
+                cx,
+            );
+            return;
+        };
+        editor::open(record, self.locale(), w, cx);
+    }
+
+    fn send_replay(
+        &mut self,
+        input: commands::proxy::ReplayRequestInput,
+        address: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.ins.sending || self.ins.selected != input.source_id {
+            return;
+        }
+        self.ins.sending = true;
+        cx.notify();
+        let backend = self.backend.clone();
+        let sensitive = input.include_sensitive_headers;
+        let selected = input.source_id.clone();
+        // The shared native prompt drops the future on cancel. The receiver
+        // therefore clears the pending state for cancel, failure and success.
+        let (sent, done) = tokio::sync::oneshot::channel();
+        let send = async move {
+            let result = commands::proxy::replay_request(&backend.state, input).await?;
+            let id = result.as_proxy().ok_or("Missing replay record")?.id.clone();
+            backend.notify_traffic_changed();
+            if sent.send(id).is_err() {
+                return Err("Replay view closed".into());
+            }
+            Ok(())
+        };
+        if sensitive {
+            let question = match self.locale() {
+                Locale::En => format!("Send credentials to {address}?"),
+                Locale::ZhCn => format!("将凭据发送至 {address}？"),
+            };
+            self.confirm(&question, w, cx, send);
+        } else {
+            self.command(w, cx, send);
+        }
+        self.run(
+            w,
+            cx,
+            async move { Ok(done.await.ok()) },
+            move |s, id, w, cx| {
+                s.ins.sending = false;
+                if let Some(id) = id
+                    && s.route == Route::Proxy
+                    && s.ins.selected == selected
+                {
+                    s.select_detail(id, w, cx);
+                }
+            },
+        );
     }
 }
