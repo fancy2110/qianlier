@@ -126,3 +126,33 @@ async fn invalid_request_never_reaches_listener() {
     assert_eq!(owner.state.traffic_store.lock().await.len(), 1);
     assert_eq!(owner.gateway.state().as_str(), "idle");
 }
+
+#[test]
+fn incomplete_upload_never_exports_a_partial_curl() {
+    let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+    let r = &mut record.request;
+    r.method = "POST".into();
+    r.uri = "http://127.0.0.1/echo".into();
+    r.headers.clear();
+    r.content_length = None;
+    r.body = None;
+    r.headers
+        .insert("cOnTeNt-LeNgTh".into(), vec!["16777220".into()]);
+    assert!(body::curl(&record).is_err());
+    record.request.headers.clear();
+    record
+        .request
+        .headers
+        .insert("Transfer-Encoding".into(), vec!["chunked".into()]);
+    assert!(body::curl(&record).is_err());
+    record.request.body = Some(proxy::BodyRecord::empty());
+    assert!(body::curl(&record).is_ok());
+    record.request.headers.clear();
+    record.request.body = Some(proxy::BodyRecord {
+        truncated: true,
+        ..proxy::BodyRecord::empty()
+    });
+    assert!(body::curl(&record).is_err());
+    record.request.body = Some(proxy::BodyRecord::new_text("prefix".into(), true));
+    assert!(body::curl(&record).is_err());
+}

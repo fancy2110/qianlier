@@ -229,3 +229,126 @@ fn edit_echo_replay_child_and_navigate_differences(cx: &mut TestAppContext) {
     assert_eq!(app.owner.gateway.state().as_str(), "idle");
     echo.abort();
 }
+
+#[gpui_kit::test]
+fn incomplete_upload_requires_replacement_but_empty_chunked_is_valid(cx: &mut TestAppContext) {
+    let app = Harness::new(cx);
+    let listener = app
+        .runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let echo = app.runtime.spawn(echo(listener, received.clone()));
+    let store = &app.owner.state.traffic_store;
+    for (ix, case) in [
+        "legacy-length",
+        "legacy-chunked",
+        "omitted",
+        "prefix",
+        "binary-prefix",
+        "empty",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut source = proxy::mock::create_mock_traffic_records().remove(0);
+        let id = source.id.clone();
+        let r = &mut source.request;
+        r.uri = format!("http://{addr}/echo");
+        r.method = "POST".into();
+        r.content_type = Some("text/plain".into());
+        r.content_length = None;
+        r.headers = std::collections::HashMap::from([
+            ("Content-Type".into(), vec!["text/plain".into()]),
+            ("Authorization".into(), vec!["Bearer invalid-marker".into()]),
+        ]);
+        r.body = match case {
+            "legacy-length" => {
+                r.content_length = Some(16 * 1024 * 1024 + 4);
+                None
+            }
+            "legacy-chunked" | "empty" => {
+                r.headers
+                    .insert("tRaNsFeR-EnCoDiNg".into(), vec!["chunked".into()]);
+                (case == "empty").then(proxy::BodyRecord::empty)
+            }
+            "omitted" => Some(proxy::BodyRecord {
+                truncated: true,
+                ..proxy::BodyRecord::empty()
+            }),
+            "prefix" => Some(proxy::BodyRecord::new_text("prefix".into(), true)),
+            "binary-prefix" => Some(proxy::BodyRecord::new_base64(&[0xff, 0x00], true)),
+            _ => unreachable!(),
+        };
+        store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(source)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| s.ins.selected == id && s.ins.record.is_some());
+        if case != "empty" {
+            app.click(cx, "curl");
+            assert!(!cx.has_pending_prompt());
+            assert!(cx.read_from_clipboard().is_none());
+        }
+        app.click(cx, "replay");
+        let (replacement, expected): (&str, &[u8]) = match case {
+            "binary-prefix" => ("AFhZ/w==", &[0, b'X', b'Y', 0xff]),
+            "empty" => ("", b""),
+            _ => ("Mix-完整", "Mix-完整".as_bytes()),
+        };
+        if case == "empty" {
+            app.click(cx, "replay-original");
+        } else {
+            app.click(cx, "replay-edited");
+            app.wait(cx, |s| !s.ins.sending);
+            assert_eq!(
+                received.lock().unwrap().len(),
+                ix,
+                "unchanged request sent for {case}"
+            );
+            cx.update_window(app.window, |_, w, cx| {
+                w.render_frame(cx);
+                assert_eq!(w.find("replay-original").disabled(), Some(true));
+                let warning = w.find("replay-body-warning");
+                assert!(warning.visible());
+                let expected = match case {
+                    "omitted" => "未保存",
+                    "prefix" | "binary-prefix" => "已截断",
+                    _ => "无法确认",
+                };
+                assert!(warning.label().is_some_and(|text| text.contains(expected)));
+            })
+            .unwrap();
+            if case == "prefix" {
+                replace(&app, cx, "replay-body", "prefix");
+                app.click(cx, "replay-edited");
+                app.wait(cx, |s| !s.ins.sending);
+                assert_eq!(received.lock().unwrap().len(), ix);
+            }
+            replace(&app, cx, "replay-body", replacement);
+            app.click(cx, "replay-edited");
+        }
+        app.wait(cx, |s| {
+            !s.ins.sending && s.ins.selected != id && s.ins.record.is_some()
+        });
+        let data = received.lock().unwrap();
+        assert_eq!(data.len(), ix + 1);
+        let wire = &data[ix];
+        assert!(!wire.contains("invalid-marker") && !wire.contains("transfer-encoding"));
+        if !expected.is_empty() {
+            assert!(wire.contains(&format!("content-length: {}\r\n", expected.len())));
+        }
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            let child = view.ins.record.as_ref().unwrap().as_proxy().unwrap();
+            let body = child.response.as_ref().unwrap().body.as_ref().unwrap();
+            assert!(crate::body::bytes(body).unwrap() == expected);
+        });
+        eprintln!("case={case} requests=1 echoed_bytes={}", expected.len());
+    }
+    echo.abort();
+    assert_eq!(app.owner.gateway.state().as_str(), "idle");
+}

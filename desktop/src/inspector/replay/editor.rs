@@ -1,7 +1,8 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use commands::proxy::{
-    ReplayBodyInput, ReplayHeaderValue, ReplayRequestInput, replay_preview, replay_url,
+    ReplayBodyInput, ReplayHeaderValue, ReplayRequestInput, replay_body_incomplete, replay_preview,
+    replay_url,
 };
 use gpui_kit::component::checkbox::Checkbox;
 use std::collections::BTreeMap;
@@ -16,7 +17,7 @@ struct Editor {
     json: bool,
     body: Entity<TextareaState>,
     binary: bool,
-    truncated: bool,
+    body_warning: Option<&'static str>,
     sensitive: bool,
     error: Option<&'static str>,
 }
@@ -82,7 +83,37 @@ pub(super) fn open(record: &proxy::TrafficRecord, locale: Locale, w: &mut Window
     } else {
         &r.method
     };
-    let (body, binary) = body_text(record);
+    let body_warning = replay_body_incomplete(r).then(|| {
+        if r.body.is_none() {
+            locale.text(
+                "This record cannot confirm the full body. Enter a replacement to replay.",
+                "旧记录无法确认正文是否完整。请输入替换正文后重放。",
+            )
+        } else if r.body_omitted() {
+            locale.text(
+                "The body was not saved. Enter a replacement to replay.",
+                "正文未保存。请输入替换正文后重放。",
+            )
+        } else {
+            locale.text(
+                "The body was truncated. Enter a complete replacement to replay.",
+                "正文已截断。请输入完整的替换正文后重放。",
+            )
+        }
+    });
+    // Do not prefill a captured prefix. Typing in the field must not
+    // accidentally append a replacement to a fragment of the original.
+    let (body, binary) = if body_warning.is_some() {
+        (
+            String::new(),
+            matches!(
+                r.body.as_ref().map(|b| &b.content),
+                Some(proxy::BodyContent::Binary(_) | proxy::BodyContent::Base64(_))
+            ),
+        )
+    } else {
+        body_text(record)
+    };
     let fields: Headers = r.headers.clone().into_iter().collect();
     let owner = cx.weak_entity();
     // JSON escaping keeps untrusted captured line breaks from creating fields.
@@ -96,7 +127,7 @@ pub(super) fn open(record: &proxy::TrafficRecord, locale: Locale, w: &mut Window
         json: true,
         body: cx.new(|cx| TextareaState::new(w, cx).default_value(body)),
         binary,
-        truncated: r.body.as_ref().is_some_and(|body| body.truncated),
+        body_warning,
         sensitive: false,
         error: None,
     });
@@ -140,13 +171,13 @@ impl Editor {
             else {
                 return Err(self.locale.text("Session expired.", "记录已过期。"));
             };
-            if self.truncated
-                && (!edited || self.body.read(cx).value().as_ref() == body_text(record).0.as_str())
-            {
-                return Err(self.locale.text(
-                    "Replace the truncated body before sending.",
-                    "捕获的正文不完整，请替换后再发送。",
-                ));
+            if self.body_warning.is_some() {
+                let draft = self.body.read(cx).value();
+                if !edited || draft.is_empty() || draft.as_ref() == body_text(record).0.as_str() {
+                    return Err(self
+                        .locale
+                        .text("Enter a new, nonempty body.", "请填写新的非空正文。"));
+                }
             }
             let mut input = ReplayRequestInput {
                 source_id: record.id.clone(),
@@ -257,6 +288,7 @@ impl Render for Editor {
             )
             .child(
                 Button::new("replay-original")
+                    .disabled(self.body_warning.is_some())
                     .label(l.text("Send original", "发送原请求"))
                     .on_click(cx.listener(|s, _, w, cx| s.submit(false, w, cx))),
             )
@@ -276,11 +308,16 @@ impl Render for Editor {
             .child(h_flex().gap_2().child(headers).child(switch_mode))
             .child(area("replay-headers", headers, &self.headers, 8.))
             .child(body)
-            .when(self.truncated, |v| {
-                v.child(div().text_color(cx.theme().warning).child(l.text(
-                    "Captured body incomplete. Replace before sending.",
-                    "捕获的正文不完整，请替换后再发送。",
-                )))
+            .when_some(self.body_warning, |v, message| {
+                let warning = div()
+                    .id("replay-body-warning")
+                    .role(Role::Status)
+                    .aria_label(message)
+                    .text_color(cx.theme().warning)
+                    .child(message);
+                #[cfg(test)]
+                let warning = warning.test_support();
+                v.child(warning)
             })
             .child(area("replay-body", body, &self.body, 6.))
             .child(credentials)

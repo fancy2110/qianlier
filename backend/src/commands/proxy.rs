@@ -154,6 +154,45 @@ pub fn replay_preview(
         .map_err(|_| "Invalid replay request")
 }
 
+/// Check the captured request, never the edited transport headers. Legacy
+/// sessions can only tell us that a complete body cannot be established.
+pub fn replay_body_incomplete(request: &proxy::RequestRecord) -> bool {
+    request.body_omitted() || request.body.as_ref().is_some_and(|body| body.truncated)
+}
+
+fn recorded_bytes(request: &proxy::RequestRecord) -> anyhow::Result<std::borrow::Cow<'_, [u8]>> {
+    use std::borrow::Cow;
+    Ok(match request.body.as_ref().map(|body| &body.content) {
+        Some(proxy::BodyContent::Text(text)) => Cow::Borrowed(text.as_bytes()),
+        Some(proxy::BodyContent::Binary(bytes)) => Cow::Borrowed(bytes),
+        Some(proxy::BodyContent::Base64(data)) => {
+            Cow::Owned(base64::engine::general_purpose::STANDARD.decode(data)?)
+        }
+        Some(proxy::BodyContent::Empty) | None => Cow::Borrowed(&[]),
+    })
+}
+
+fn replay_body(
+    request: &proxy::RequestRecord,
+    replacement: Option<ReplayBodyInput>,
+) -> anyhow::Result<Vec<u8>> {
+    let incomplete = replay_body_incomplete(request);
+    let bytes = match replacement {
+        Some(ReplayBodyInput::Text { data }) => data.into_bytes(),
+        Some(ReplayBodyInput::Base64 { data }) => {
+            base64::engine::general_purpose::STANDARD.decode(data)?
+        }
+        None if incomplete => anyhow::bail!("Incomplete captured request body"),
+        None => return Ok(recorded_bytes(request)?.into_owned()),
+    };
+    // An editor can submit an untouched empty field or re-encode a captured
+    // prefix. Neither is a replacement, even if the method or headers changed.
+    if incomplete && (bytes.is_empty() || bytes.as_slice() == recorded_bytes(request)?.as_ref()) {
+        anyhow::bail!("Replace the incomplete request body");
+    }
+    Ok(bytes)
+}
+
 fn prepare_replay(
     source: &proxy::TrafficRecord,
     input: ReplayRequestInput,
@@ -214,23 +253,7 @@ fn prepare_replay(
             }
         }
     }
-    let body = match input.body {
-        None if original.body.as_ref().is_some_and(|body| body.truncated) => {
-            anyhow::bail!("Incomplete captured request body")
-        }
-        Some(ReplayBodyInput::Text { data }) => data.into_bytes(),
-        Some(ReplayBodyInput::Base64 { data }) => {
-            base64::engine::general_purpose::STANDARD.decode(data)?
-        }
-        None => match original.body.as_ref().map(|body| &body.content) {
-            Some(proxy::BodyContent::Text(value)) => value.as_bytes().to_vec(),
-            Some(proxy::BodyContent::Binary(value)) => value.clone(),
-            Some(proxy::BodyContent::Base64(value)) => {
-                base64::engine::general_purpose::STANDARD.decode(value)?
-            }
-            _ => Vec::new(),
-        },
-    };
+    let body = replay_body(original, input.body)?;
     if body.len() > max_body_size {
         anyhow::bail!(
             "Replay body exceeds the configured {} byte limit",
@@ -576,7 +599,7 @@ mod tests {
         record
             .request
             .headers
-            .insert("content-length".to_string(), vec!["999".to_string()]);
+            .insert("content-length".to_string(), vec!["0".to_string()]);
         record
     }
 
@@ -847,7 +870,13 @@ mod tests {
         server.await.unwrap();
         input.method = Some("bad method".into());
         errors.push(replay_request(&owner.state, input).await.unwrap_err());
+        // Drive all rejected command cases under this one tracing subscriber.
+        let rejected = assert_incomplete_uploads_rejected(&owner.state).await;
         let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            text.matches("ipc.replay.prepare_failed").count(),
+            1 + rejected
+        );
         for event in ["upstream_failed", "read_body_failed", "prepare_failed"] {
             assert!(text.contains(event), "missing {event}");
         }
@@ -856,6 +885,147 @@ mod tests {
         assert!(
             errors.iter().all(|error| !error.contains("invalid-marker")),
             "request data in returned error"
+        );
+    }
+
+    fn missing_upload(chunked: bool, marked: bool) -> proxy::TrafficRecord {
+        let mut record = source_record();
+        let r = &mut record.request;
+        r.uri = "http://127.0.0.1/echo".into();
+        r.method = "POST".into();
+        r.body = marked.then(|| proxy::BodyRecord {
+            truncated: true,
+            ..proxy::BodyRecord::empty()
+        });
+        r.headers.clear();
+        r.content_length = (!chunked).then_some(16 * 1024 * 1024 + 4);
+        if let Some(len) = r.content_length {
+            r.headers
+                .insert("Content-Length".into(), vec![len.to_string()]);
+        } else {
+            r.headers
+                .insert("Transfer-Encoding".into(), vec!["chunked".into()]);
+        }
+        record
+    }
+
+    async fn assert_incomplete_uploads_rejected(state: &AppState) -> usize {
+        use tokio::time::{Duration, timeout};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut rejected = 0;
+        let mut prefix = missing_upload(false, false);
+        prefix.request.body = Some(proxy::BodyRecord::new_text(
+            "invalid-marker-prefix".into(),
+            true,
+        ));
+        for (case, mut record) in [
+            ("legacy-length", missing_upload(false, false)),
+            ("legacy-chunked", missing_upload(true, false)),
+            ("marked-length", missing_upload(false, true)),
+            ("marked-chunked", missing_upload(true, true)),
+            ("prefix", prefix),
+        ] {
+            record.request.uri = format!("http://{addr}/echo?q=invalid-marker");
+            state.traffic_store.lock().await.add_traffic_record(
+                crate::model::traffic::TrafficRecord::Proxy(Box::new(record.clone())),
+            );
+            let mut overrides = vec![
+                None,
+                Some(ReplayBodyInput::Text {
+                    data: String::new(),
+                }),
+            ];
+            if case == "prefix" {
+                overrides.push(Some(ReplayBodyInput::Text {
+                    data: "invalid-marker-prefix".into(),
+                }));
+            }
+            for body in overrides {
+                let input = ReplayRequestInput {
+                    source_id: record.id.clone(),
+                    body,
+                    ..Default::default()
+                };
+                assert!(replay_preview(&record, input.clone(), 2 * 1024 * 1024).is_err());
+                let result = timeout(Duration::from_secs(1), replay_request(state, input))
+                    .await
+                    .unwrap();
+                assert!(result.is_err_and(|error| !error.contains("invalid-marker")));
+                rejected += 1;
+            }
+            eprintln!("case={case} preview=blocked command=blocked");
+        }
+        assert!(
+            timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+        eprintln!("rejected={rejected} upstream_connections=0");
+        rejected
+    }
+
+    #[test]
+    fn missing_upload_requires_new_bytes_even_with_edited_headers() {
+        for mut record in [
+            missing_upload(false, false),
+            missing_upload(true, false),
+            missing_upload(false, true),
+            missing_upload(true, true),
+        ] {
+            let edit = |body| ReplayRequestInput {
+                headers: Some(Default::default()),
+                method: Some("PUT".into()),
+                body: Some(body),
+                ..Default::default()
+            };
+            for empty in [
+                ReplayBodyInput::Text {
+                    data: String::new(),
+                },
+                ReplayBodyInput::Base64 {
+                    data: String::new(),
+                },
+            ] {
+                assert!(replay_preview(&record, edit(empty), 1024).is_err());
+            }
+            let full = edit(ReplayBodyInput::Text {
+                data: "new bytes".into(),
+            });
+            assert_eq!(
+                prepare_replay(&record, full.clone(), 1024).unwrap().body,
+                b"new bytes"
+            );
+            record.request.body = Some(proxy::BodyRecord::new_text("prefix".into(), true));
+            let same = edit(ReplayBodyInput::Base64 {
+                data: base64::engine::general_purpose::STANDARD.encode("prefix"),
+            });
+            assert!(replay_preview(&record, same, 1024).is_err());
+            assert!(replay_preview(&record, full, 1024).is_ok());
+        }
+    }
+
+    #[test]
+    fn known_empty_uploads_can_replay() {
+        let mut record = missing_upload(false, false);
+        record.request.content_length = Some(0);
+        record
+            .request
+            .headers
+            .insert("Content-Length".into(), vec!["0".into()]);
+        assert!(
+            prepare_replay(&record, ReplayRequestInput::default(), 1024)
+                .unwrap()
+                .body
+                .is_empty()
+        );
+        let mut record = missing_upload(true, false);
+        record.request.body = Some(proxy::BodyRecord::empty());
+        assert!(
+            prepare_replay(&record, ReplayRequestInput::default(), 1024)
+                .unwrap()
+                .body
+                .is_empty()
         );
     }
 }

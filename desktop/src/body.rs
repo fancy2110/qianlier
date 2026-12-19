@@ -183,7 +183,12 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 pub fn curl(record: &proxy::TrafficRecord) -> Result<String, &'static str> {
-    use qianlier::commands::proxy::{ReplayBodyInput, ReplayRequestInput, replay_preview};
+    use qianlier::commands::proxy::{
+        ReplayBodyInput, ReplayRequestInput, replay_body_incomplete, replay_preview,
+    };
+    if replay_body_incomplete(&record.request) {
+        return Err("Cannot copy cURL without a complete request body");
+    }
     // Project just the target and headers. Binary data is never copied.
     let r = replay_preview(
         record,
