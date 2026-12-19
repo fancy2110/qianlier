@@ -1,0 +1,436 @@
+use super::*;
+
+pub(super) struct Editor {
+    original: Rule,
+    new: bool,
+    pub(super) name: Entity<InputState>,
+    pattern: Entity<InputState>,
+    method: Entity<InputState>,
+    target: Entity<InputState>,
+    enabled: bool,
+    phase: BreakpointPhase,
+    actions: Vec<ActionFields>,
+    deleting: bool,
+}
+
+fn input(value: &str, w: &mut Window, cx: &mut Cx) -> Entity<InputState> {
+    cx.new(|cx| InputState::new(w, cx).default_value(value.to_owned()))
+}
+
+fn field(id: &'static str, label: &'static str, input: &Entity<InputState>, busy: bool) -> Div {
+    v_flex().flex_1().min_w_32().gap_1().child(label).child(
+        Input::new(input)
+            .small()
+            .id(id)
+            .aria_label(label)
+            .disabled(busy),
+    )
+}
+
+impl Editor {
+    pub(super) fn new(original: Rule, new: bool, w: &mut Window, cx: &mut Cx) -> Self {
+        let row = original.row();
+        Self {
+            new,
+            name: input(row.name(), w, cx),
+            pattern: input(row.pattern(), w, cx),
+            method: input(row.method().unwrap_or_default(), w, cx),
+            target: input(row.target(), w, cx),
+            enabled: row.enabled(),
+            phase: match row {
+                Row::Breakpoint(r) => r.phase,
+                _ => BreakpointPhase::Request,
+            },
+            actions: match row {
+                Row::Rewrite(r) => r
+                    .actions
+                    .iter()
+                    .map(|a| ActionFields::new(a, w, cx))
+                    .collect(),
+                _ => vec![],
+            },
+            original,
+            deleting: false,
+        }
+    }
+
+    pub(super) fn change(&self, delete: bool, l: Locale, cx: &App) -> Job<Change> {
+        let before = (!self.new).then(|| self.original.clone());
+        if delete {
+            return Ok(Change {
+                before,
+                after: None,
+            });
+        }
+        let mut rule = self.original.clone();
+        rule.set_enabled(self.enabled);
+        let name = self.name.read(cx).value().trim().to_owned();
+        let pattern = self.pattern.read(cx).value().trim().to_owned();
+        let method = self.method.read(cx).value().trim().to_ascii_uppercase();
+        let method = (!method.is_empty() && method != "*").then_some(method);
+        let target = self.target.read(cx).value().trim().to_owned();
+        match &mut rule {
+            Rule::Breakpoint(r) => {
+                r.name = name;
+                r.url_pattern = pattern;
+                r.method = method;
+                r.phase = self.phase;
+            }
+            Rule::Rewrite(r) => {
+                r.name = name;
+                r.url_pattern = pattern;
+                r.method = method;
+                r.actions = self
+                    .actions
+                    .iter()
+                    .map(|action| action.read(l, cx))
+                    .collect::<Job<_>>()?;
+            }
+            Rule::Map(r) => {
+                r.name = name;
+                r.url_pattern = pattern;
+                r.target = target;
+            }
+            Rule::Dns(r) => {
+                r.name = name;
+                r.host_pattern = pattern;
+                r.target_ip = target;
+            }
+        }
+        Ok(Change {
+            before,
+            after: Some(rule),
+        })
+    }
+
+    pub(super) fn render(&self, s: &Workspace, busy: bool, cx: &mut Cx) -> AnyElement {
+        let row = self.original.row();
+        let kind = row.kind();
+        let l = s.locale();
+        let bp = kind == Kind::Breakpoint;
+        let mut bar = h_flex().gap_2().flex_wrap().child(kind.label(l));
+        if self.deleting {
+            return bar
+                .child(div().flex_1().truncate().child(format!(
+                    "{} “{}”?",
+                    s.t("Delete", "删除"),
+                    row.name()
+                )))
+                .child(
+                    button("keep-rule", s.t("Cancel", "取消"))
+                        .disabled(busy)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            modify(s, bp, cx, |e| e.deleting = false)
+                        })),
+                )
+                .child(
+                    Button::new("confirm-delete")
+                        .small()
+                        .danger()
+                        .disabled(busy)
+                        .label(s.t("Delete rule", "删除规则"))
+                        .on_click(cx.listener(|s, _, w, cx| save(s, true, w, cx))),
+                )
+                .into_any_element();
+        }
+        bar = bar
+            .child(
+                Checkbox::new("rule-enabled")
+                    .checked(self.enabled)
+                    .disabled(busy)
+                    .label(s.t("Enabled", "启用"))
+                    .on_change(
+                        cx.listener(move |s, v: &bool, _, cx| {
+                            modify(s, bp, cx, |e| e.enabled = *v)
+                        }),
+                    ),
+            )
+            .child(div().flex_1());
+        if !self.new {
+            bar = bar.child(
+                button("delete-rule", s.t("Delete…", "删除…"))
+                    .disabled(busy)
+                    .on_click(
+                        cx.listener(move |s, _, _, cx| modify(s, bp, cx, |e| e.deleting = true)),
+                    ),
+            );
+        }
+        bar = bar
+            .child(
+                button("cancel-rule", s.t("Cancel", "取消"))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let page = s.pages.rules.page_mut(bp);
+                        page.editor = None;
+                        page.error = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("save-rule")
+                    .small()
+                    .primary()
+                    .disabled(busy)
+                    .label(if busy {
+                        s.t("Saving…", "正在保存…")
+                    } else {
+                        s.t("Save", "保存")
+                    })
+                    .on_click(cx.listener(|s, _, w, cx| save(s, false, w, cx))),
+            );
+        let mut fields = v_flex()
+            .gap_3()
+            .p_1()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(field("rule-name", s.t("Name", "名称"), &self.name, busy))
+                    .when(bp || kind == Kind::Rewrite, |div| {
+                        div.child(field(
+                            "rule-method",
+                            s.t("HTTP method · blank for all", "HTTP 方法 · 留空匹配全部"),
+                            &self.method,
+                            busy,
+                        ))
+                    }),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(field(
+                        "rule-pattern",
+                        if kind == Kind::Dns {
+                            s.t("Host pattern", "主机模式")
+                        } else {
+                            s.t("URL pattern", "网址模式")
+                        },
+                        &self.pattern,
+                        busy,
+                    ))
+                    .child(div().text_color(cx.theme().muted_foreground).child(s.t(
+                        "Substring, prefix*, *suffix or ^regular expression$",
+                        "可用子串、前缀*、*后缀或 ^正则表达式$",
+                    ))),
+            );
+        match kind {
+            Kind::Breakpoint => {
+                let mut phases = h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(s.t("Pause on", "暂停阶段"));
+                for phase in [
+                    BreakpointPhase::Request,
+                    BreakpointPhase::Response,
+                    BreakpointPhase::Both,
+                ] {
+                    phases = phases.child(
+                        Button::new(format!("phase-{phase:?}"))
+                            .small()
+                            .selected(self.phase == phase)
+                            .disabled(busy)
+                            .label(phase_label(phase, l))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                modify(s, true, cx, |e| e.phase = phase)
+                            })),
+                    );
+                }
+                fields=fields.child(phases).child(div().text_color(cx.theme().muted_foreground).child(s.t(
+                    "Enable breakpoints to pause matching traffic. Unanswered hits abort after 60 seconds.",
+                    "开启全局断点后，匹配流量将暂停。60 秒内未处理的命中将中止。")));
+            }
+            Kind::Rewrite => {
+                let mut controls = h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(s.t("Add action", "添加动作"));
+                for action in Action::ALL {
+                    controls = controls.child(
+                        Button::new(format!("add-{action:?}"))
+                            .small()
+                            .disabled(busy)
+                            .label(action.label(l))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                let fields = ActionFields::blank(action, w, cx);
+                                modify(s, false, cx, |e| e.actions.push(fields));
+                            })),
+                    );
+                }
+                fields=fields.child(controls).child(div().text_color(cx.theme().muted_foreground).child(s.t(
+                    "URL and query affect requests. Status affects responses. Headers and body affect both.",
+                    "网址与查询参数作用于请求，状态码作用于响应，标头与正文作用于两个阶段。")));
+                for action in &self.actions {
+                    fields = fields.child(action.render(l, busy, cx));
+                }
+            }
+            _ => {
+                let label = match kind {
+                    Kind::Local => s.t("Local file path", "本地文件路径"),
+                    Kind::Remote => s.t("Target URL", "目标网址"),
+                    _ => s.t("Target IP address", "目标 IP 地址"),
+                };
+                fields = fields.child(field("rule-target", label, &self.target, busy));
+            }
+        }
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(bar)
+            .child(
+                div()
+                    .id(format!("form-{}", row.id()))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(fields),
+            )
+            .into_any_element()
+    }
+}
+fn modify(s: &mut Workspace, bp: bool, cx: &mut Cx, f: impl FnOnce(&mut Editor)) {
+    let page = s.pages.rules.page_mut(bp);
+    if !page.saving
+        && let Some(e) = page.editor.as_mut()
+    {
+        f(e);
+        page.error = None;
+        cx.notify();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action {
+    SetHeader,
+    RemoveHeader,
+    SetUrl,
+    SetBody,
+    SetStatus,
+    SetQuery,
+    RemoveQuery,
+}
+impl Action {
+    const ALL: [Self; 7] = [
+        Self::SetHeader,
+        Self::RemoveHeader,
+        Self::SetUrl,
+        Self::SetBody,
+        Self::SetStatus,
+        Self::SetQuery,
+        Self::RemoveQuery,
+    ];
+    fn label(self, l: Locale) -> &'static str {
+        match self {
+            Self::SetHeader => l.text("Set header", "设置标头"),
+            Self::RemoveHeader => l.text("Remove header", "移除标头"),
+            Self::SetUrl => l.text("Set URL", "设置网址"),
+            Self::SetBody => l.text("Set body", "设置正文"),
+            Self::SetStatus => l.text("Set status", "设置状态码"),
+            Self::SetQuery => l.text("Set query", "设置参数"),
+            Self::RemoveQuery => l.text("Remove query", "移除参数"),
+        }
+    }
+}
+
+struct ActionFields {
+    kind: Action,
+    key: Entity<InputState>,
+    value: Entity<InputState>,
+    body: Option<Entity<TextareaState>>,
+}
+
+impl ActionFields {
+    fn new(action: &RewriteAction, w: &mut Window, cx: &mut Cx) -> Self {
+        use RewriteAction::*;
+        let (kind, key, value) = match action {
+            SetHeader { name, value } => (Action::SetHeader, name.as_str(), value.as_str()),
+            RemoveHeader { name } => (Action::RemoveHeader, name.as_str(), ""),
+            SetUrl { url } => (Action::SetUrl, "", url.as_str()),
+            SetBody { body } => (Action::SetBody, "", body.as_str()),
+            SetStatus { code } => {
+                return Self::fields(Action::SetStatus, "", &code.to_string(), w, cx);
+            }
+            SetQuery { key, value } => (Action::SetQuery, key.as_str(), value.as_str()),
+            RemoveQuery { key } => (Action::RemoveQuery, key.as_str(), ""),
+        };
+        Self::fields(kind, key, value, w, cx)
+    }
+    fn blank(kind: Action, w: &mut Window, cx: &mut Cx) -> Self {
+        Self::fields(kind, "", "", w, cx)
+    }
+    fn fields(kind: Action, key: &str, value: &str, w: &mut Window, cx: &mut Cx) -> Self {
+        let body = (kind == Action::SetBody)
+            .then(|| cx.new(|cx| TextareaState::new(w, cx).default_value(value.to_owned())));
+        Self {
+            kind,
+            key: input(key, w, cx),
+            value: input(if body.is_some() { "" } else { value }, w, cx),
+            body,
+        }
+    }
+    fn read(&self, l: Locale, cx: &App) -> Job<RewriteAction> {
+        let key = self.key.read(cx).value().trim().to_owned();
+        let value = self.value.read(cx).value().to_string();
+        Ok(match self.kind {
+            Action::SetHeader => RewriteAction::SetHeader { name: key, value },
+            Action::RemoveHeader => RewriteAction::RemoveHeader { name: key },
+            Action::SetUrl => RewriteAction::SetUrl {
+                url: value.trim().into(),
+            },
+            Action::SetBody => RewriteAction::SetBody {
+                body: self
+                    .body
+                    .as_ref()
+                    .ok_or("Missing body field")?
+                    .read(cx)
+                    .value()
+                    .to_string(),
+            },
+            Action::SetStatus => RewriteAction::SetStatus {
+                code: value.trim().parse().map_err(|_| {
+                    l.text("Use a status from 100 to 599.", "状态码范围为 100 至 599。")
+                })?,
+            },
+            Action::SetQuery => RewriteAction::SetQuery { key, value },
+            Action::RemoveQuery => RewriteAction::RemoveQuery { key },
+        })
+    }
+    fn render(&self, l: Locale, busy: bool, cx: &mut Cx) -> impl IntoElement {
+        let id = self.key.entity_id();
+        let mut row = h_flex()
+            .id(("rewrite-action", id))
+            .gap_2()
+            .child(div().w_32().child(self.kind.label(l)));
+        if matches!(
+            self.kind,
+            Action::SetHeader | Action::RemoveHeader | Action::SetQuery | Action::RemoveQuery
+        ) {
+            row = row.child(field("action-key", l.text("Name", "名称"), &self.key, busy));
+        }
+        if let Some(body) = &self.body {
+            row = row.child(
+                div().flex_1().min_w_0().child(
+                    Textarea::new(body)
+                        .disabled(busy)
+                        .aria_label(self.kind.label(l))
+                        .h(rems(6.)),
+                ),
+            );
+        } else if !matches!(self.kind, Action::RemoveHeader | Action::RemoveQuery) {
+            row = row.child(field(
+                "action-value",
+                l.text("Value", "值"),
+                &self.value,
+                busy,
+            ));
+        }
+        row.child(
+            button("remove-action", l.text("Remove action", "删除动作"))
+                .disabled(busy)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    modify(s, false, cx, |e| {
+                        e.actions.retain(|a| a.key.entity_id() != id)
+                    })
+                })),
+        )
+    }
+}
