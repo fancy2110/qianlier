@@ -5,7 +5,7 @@ use filters::Filters;
 #[cfg(test)]
 use gpui_kit::test::TestSupportExt;
 use std::collections::HashSet;
-use std::sync::LazyLock;
+mod body_view;
 
 // The compatibility DTO includes full packets and WS payloads. Project one
 // record at a time, retaining only the server-issued ID and summary fields.
@@ -164,6 +164,7 @@ pub(super) struct Inspector {
     path: String,
     page: usize,
     formatted: body::Page,
+    navigation: body_view::Navigation,
     request: u64,
     lines: Vec<SharedString>,
 }
@@ -316,6 +317,7 @@ impl Inspector {
         self.request += 1;
         self.lines.clear();
         self.formatted = body::Page::default();
+        self.navigation = Default::default();
         self.page = 0;
         self.path.clear();
         self.request
@@ -500,6 +502,11 @@ impl Workspace {
         );
     }
     fn format(&mut self, w: &Window, cx: &Cx) {
+        self.format_at(w, cx, self.ins.page.saturating_mul(body::PAGE));
+    }
+
+    fn format_at(&mut self, w: &Window, cx: &Cx, target: usize) {
+        let locale = self.locale();
         let Some(record) = self.ins.record.clone() else {
             return;
         };
@@ -535,42 +542,11 @@ impl Workspace {
                             )
                         }
                         1 | 2 => {
-                            let (headers, body) = if tab == 1 {
-                                (pretty(&req.headers), req.body.as_ref())
-                            } else if let Some(res) = &r.response {
-                                (pretty(&res.headers), res.body.as_ref())
-                            } else {
-                                ("—".into(), None)
-                            };
-                            if let Some(b) = body {
-                                view = body::format_body(b, mode, &path, &query, page)
-                                    .unwrap_or_else(|e| body::Page {
-                                        error: Some(e),
-                                        ..Default::default()
-                                    });
-                                view.text = format!(
-                                    "{headers}\n{} B  {}\n\n{}",
-                                    b.size,
-                                    if b.truncated { "[truncated]" } else { "" },
-                                    view.text
-                                );
-                            } else {
-                                view.text = headers
-                            }
+                            view =
+                                body_view::preview(r, tab == 1, mode, &path, &query, page, locale)
                         }
                         3 => view.text = pretty(&r.timing),
-                        4 => {
-                            view.text = req
-                                .body
-                                .as_ref()
-                                .and_then(|b| body::bytes(b).ok())
-                                .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
-                                .filter(|v| {
-                                    v.get("query").is_some() || v.get("operationName").is_some()
-                                })
-                                .map(pretty)
-                                .unwrap_or_else(|| req.query.clone().unwrap_or_else(|| "—".into()))
-                        }
+                        4 => view.text = body_view::graphql::render(r, locale),
                         5 => view = body::ws_page(r, page),
                         8 => {
                             view.text = format!(
@@ -597,10 +573,7 @@ impl Workspace {
                 Ok((view, lines))
             },
             move |s, (view, lines), _, _| {
-                if request == s.ins.request {
-                    s.ins.formatted = view;
-                    s.ins.lines = lines
-                }
+                s.ins.install_body(request, view, lines, target);
             },
         );
     }
@@ -1185,200 +1158,8 @@ impl Workspace {
                     )))
                     .into_any_element();
             }
-            if matches!(self.ins.tab, 1 | 2) {
-                let body = if self.ins.tab == 1 {
-                    r.request.body.as_ref()
-                } else {
-                    r.response.as_ref().and_then(|r| r.body.as_ref())
-                };
-                let mut modes = h_flex().gap_1().flex_wrap();
-                for (ix, name) in ["Pretty", "Raw", "Hex", "JSON"].into_iter().enumerate() {
-                    modes = modes.child(
-                        button(name, name)
-                            .selected(ix == self.ins.mode)
-                            .disabled(
-                                ix == 3 && body.is_none_or(|b| b.truncated || b.size > body::LIMIT),
-                            )
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                s.ins.mode = ix;
-                                s.ins.path.clear();
-                                s.ins.page = 0;
-                                s.format(w, cx);
-                                cx.notify()
-                            })),
-                    );
-                }
-                for (kind, en, zh) in [
-                    (0, "Copy headers", "复制头部"),
-                    (1, "Copy body", "复制正文"),
-                    (2, "Copy hex", "复制十六进制"),
-                ] {
-                    modes = modes.child(
-                        button(en, self.t(en, zh))
-                            .disabled(kind != 0 && body.is_none())
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                let Some(record) = s.ins.record.clone() else {
-                                    return;
-                                };
-                                let request = s.ins.tab == 1;
-                                s.run(
-                                    w,
-                                    cx,
-                                    async move {
-                                        let r = record.as_proxy().ok_or("Session expired")?;
-                                        let (headers, body) = if request {
-                                            (&r.request.headers, r.request.body.as_ref())
-                                        } else {
-                                            let res = r.response.as_ref().ok_or("No response")?;
-                                            (&res.headers, res.body.as_ref())
-                                        };
-                                        if kind == 0 {
-                                            return Ok(headers
-                                                .iter()
-                                                .flat_map(|(k, vs)| {
-                                                    vs.iter().map(move |v| format!("{k}: {v}"))
-                                                })
-                                                .collect::<Vec<_>>()
-                                                .join("\r\n"));
-                                        }
-                                        let bytes = body::bytes(body.ok_or("No body")?)?;
-                                        if kind == 2 {
-                                            return Ok(body::hex(&bytes));
-                                        }
-                                        String::from_utf8(bytes)
-                                            .map_err(|_| "Binary data. Use Copy hex.".to_string())
-                                    },
-                                    |s, text, w, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                        w.push_notification(s.t("Copied", "已复制"), cx)
-                                    },
-                                );
-                            })),
-                    );
-                }
-                pane = pane.child(modes).child(
-                    h_flex()
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(Input::new(&self.find).id("body-query").small()),
-                        )
-                        .child(
-                            button("find", self.t("Search", "搜索")).on_click(cx.listener(
-                                |s, _, w, cx| {
-                                    s.ins.path.clear();
-                                    s.ins.page = 0;
-                                    s.format(w, cx)
-                                },
-                            )),
-                        ),
-                );
-            }
-            let tree = matches!(self.ins.tab, 1 | 2) && self.ins.mode == 3;
-            if tree || self.ins.tab == 5 {
-                let mut nav = h_flex();
-                if tree {
-                    nav = nav.child(
-                        button("up", "↑")
-                            .disabled(self.ins.path.is_empty())
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                if let Some(ix) = s.ins.path.rfind('/') {
-                                    s.ins.path.truncate(ix)
-                                }
-                                s.ins.page = 0;
-                                s.format(w, cx)
-                            })),
-                    );
-                }
-                nav =
-                    nav.child(button("prev", "‹").disabled(self.ins.page == 0).on_click(
-                        cx.listener(|s, _, w, cx| {
-                            s.ins.page = s.ins.page.saturating_sub(1);
-                            s.format(w, cx)
-                        }),
-                    ))
-                    .child((self.ins.page + 1).to_string())
-                    .child(
-                        button("next", "›")
-                            .disabled(!self.ins.formatted.more)
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                s.ins.page += 1;
-                                s.format(w, cx)
-                            })),
-                    );
-                if tree {
-                    nav = nav.child(div().flex_1().truncate().child(self.ins.path.clone()));
-                } else if r.ws_frames.is_empty() && r.ws_frame.is_none() {
-                    nav = nav.child(self.t("No stored frames", "没有已记录的帧"));
-                }
-                pane = pane.child(nav);
-            }
         }
-        if let Some(e) = &self.ins.formatted.error {
-            pane = pane.child(div().text_color(cx.theme().danger).child(e.clone()))
-        }
-        let count = self.ins.lines.len() + self.ins.formatted.nodes.len();
-        pane.child(
-            uniform_list(
-                "body",
-                count,
-                cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .map(|ix| {
-                            if let Some(line) = s.ins.lines.get(ix) {
-                                static SYNTAX: LazyLock<Result<regex::Regex, regex::Error>> =
-                                    LazyLock::new(|| {
-                                        regex::Regex::new(
-                                            r#""(?:[^"\\]|\\.)*"|\b(?:true|false|null|[0-9]+)\b"#,
-                                        )
-                                    });
-                                let mut text = StyledText::new(line.clone());
-                                if let Ok(re) = &*SYNTAX {
-                                    text =
-                                        text.with_highlights(re.find_iter(line.as_ref()).map(|m| {
-                                            (
-                                                m.range(),
-                                                HighlightStyle {
-                                                    color: Some(if m.as_str().starts_with('"') {
-                                                        cx.theme().success
-                                                    } else {
-                                                        cx.theme().info
-                                                    }),
-                                                    ..Default::default()
-                                                },
-                                            )
-                                        }))
-                                }
-                                div()
-                                    .h_6()
-                                    .px_2()
-                                    .text_xs()
-                                    .whitespace_nowrap()
-                                    .child(text)
-                                    .into_any_element()
-                            } else {
-                                let (path, label) =
-                                    s.ins.formatted.nodes[ix - s.ins.lines.len()].clone();
-                                Button::new(SharedString::from(format!("node-{path}")))
-                                    .small()
-                                    .ghost()
-                                    .label(label)
-                                    .on_click(cx.listener(move |s, _, w, cx| {
-                                        s.ins.path = path.clone();
-                                        s.ins.page = 0;
-                                        s.format(w, cx)
-                                    }))
-                                    .into_any_element()
-                            }
-                        })
-                        .collect()
-                }),
-            )
-            .flex_1()
-            .min_h_0()
-            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained),
-        )
-        .into_any_element()
+        self.body_view(pane, cx)
     }
 }
 
@@ -2281,6 +2062,52 @@ mod interactions {
             s.ins.formatted.nodes.len() == 1
                 && s.ins.formatted.nodes[0].0 == "/a~1b~0/100"
                 && s.ins.selected == id
+        });
+    }
+
+    #[gpui_kit::test]
+    fn body_matches_move_across_pages_and_open_the_escaped_node(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        let id = record.id.clone();
+        let json = serde_json::json!({"a/b~":vec!["findme";101]});
+        record.request.body = Some(proxy::BodyRecord::new_text(json.to_string(), false));
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        app.click(cx, id);
+        app.wait(cx, |s| s.ins.record.is_some());
+        app.click(cx, "Request");
+        app.click(cx, "Raw");
+        app.click(cx, "body-query");
+        cx.update_window(app.window, |_, w, cx| w.input("findme", cx))
+            .unwrap();
+        app.click(cx, "find");
+        app.wait(cx, |s| {
+            s.ins.formatted.highlights.len() == 100 && s.ins.formatted.hits == 101
+        });
+        app.click(cx, "match-next");
+        app.wait(cx, |s| s.ins.navigation.current == 1);
+        app.click(cx, "match-prev");
+        app.wait(cx, |s| s.ins.navigation.current == 0);
+        app.click(cx, "JSON");
+        app.wait(cx, |s| s.ins.formatted.nodes.len() == 100);
+        app.click(cx, "match-prev");
+        app.wait(cx, |s| {
+            s.ins.page == 1 && s.ins.navigation.current == 100 && s.ins.formatted.nodes.len() == 1
+        });
+        app.click(cx, "match-next");
+        app.wait(cx, |s| {
+            s.ins.page == 0 && s.ins.navigation.current == 0 && s.ins.formatted.nodes.len() == 100
+        });
+        app.click(cx, "node-/a~1b~0/0");
+        app.wait(cx, |s| {
+            s.ins.path == "/a~1b~0/0"
+                && s.ins.lines.iter().any(|line| line.as_ref() == "\"findme\"")
         });
     }
 

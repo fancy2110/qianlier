@@ -4,13 +4,20 @@ use serde_json::Value;
 use std::fmt::Write;
 
 pub const LIMIT: usize = 2 * 1024 * 1024;
-const PAGE: usize = 100;
+pub(crate) const PAGE: usize = 100;
+const MAX_NODES: usize = 200_000;
+const MAX_MATCHES: usize = 1_000;
 
 #[derive(Default)]
 pub struct Page {
     pub text: String,
     pub nodes: Vec<(String, String)>,
     pub more: bool,
+    pub image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    pub highlights: Vec<std::ops::Range<usize>>,
+    pub searching: bool,
+    pub hits: usize,
+    pub limited: bool,
     pub error: Option<String>,
 }
 
@@ -85,24 +92,82 @@ pub fn ws_page(record: &proxy::TrafficRecord, number: usize) -> Page {
     page
 }
 
-fn visit(value: &Value, path: &str, query: &str, skip: &mut usize, page: &mut Page, depth: usize) {
-    if depth > 64 {
-        page.error = Some("JSON depth > 64".into());
-        return;
+/// Bound construction before allocating a Value tree. Only value starts
+/// count (object keys do not). Serde still validates the complete syntax.
+pub(crate) fn parse_json(bytes: &[u8]) -> Result<Value, String> {
+    if bytes.len() > LIMIT {
+        return Err("JSON > 2 MiB".into());
     }
+    let mut stack = Vec::new();
+    let (mut string, mut escaped, mut value) = (false, false, true);
+    let mut nodes = 0;
+    for &byte in bytes {
+        if string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                string = false;
+            }
+            continue;
+        }
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if value && !matches!(byte, b']' | b'}') {
+            nodes += 1;
+            if nodes > MAX_NODES {
+                return Err("JSON > 200000 nodes".into());
+            }
+            value = false;
+        }
+        match byte {
+            b'"' => string = true,
+            b'[' | b'{' => {
+                stack.push(byte);
+                if stack.len() > 128 {
+                    return Err("JSON depth > 128".into());
+                }
+                value = byte == b'[';
+            }
+            b']' | b'}' => {
+                stack.pop();
+                value = false;
+            }
+            b':' => value = true,
+            b',' => value = stack.last() == Some(&b'['),
+            _ => {}
+        }
+    }
+    serde_json::from_slice(bytes).map_err(|e| e.to_string())
+}
+
+fn visit(
+    value: &Value,
+    path: &mut String,
+    query: &str,
+    start: usize,
+    page: &mut Page,
+) -> Result<(), String> {
     let children: Box<dyn Iterator<Item = (String, &Value)> + '_> = match value {
         Value::Object(m) => Box::new(m.iter().map(|(k, v)| (k.clone(), v))),
         Value::Array(a) => Box::new(a.iter().enumerate().map(|(i, v)| (i.to_string(), v))),
         _ => {
             page.text = value.to_string();
-            return;
+            return Ok(());
         }
     };
     for (key, child) in children {
-        if page.more {
-            return;
+        if page.limited || (query.is_empty() && page.more) {
+            break;
         }
-        let pointer = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+        let saved = path.len();
+        path.push('/');
+        path.push_str(&key.replace('~', "~0").replace('/', "~1"));
+        if path.len() > 8192 {
+            return Err("JSON Pointer > 8192 B · Raw".into());
+        }
         let (summary, branch) = match child {
             Value::Array(a) => (format!("[{}]", a.len()), true),
             Value::Object(o) => (format!("{{{}}}", o.len()), true),
@@ -110,30 +175,74 @@ fn visit(value: &Value, path: &str, query: &str, skip: &mut usize, page: &mut Pa
         };
         if query.is_empty()
             || key.to_lowercase().contains(query)
-            || summary.to_lowercase().contains(query)
+            || child
+                .as_str()
+                .unwrap_or(&summary)
+                .to_lowercase()
+                .contains(query)
         {
-            if *skip > 0 {
-                *skip -= 1
-            } else if page.nodes.len() == PAGE {
-                page.more = true;
-                return;
-            } else {
-                let prefix = if branch { "▸" } else { "·" };
-                page.nodes.push((
-                    pointer.clone(),
-                    format!(
-                        "{prefix} {pointer}   {}",
-                        summary.chars().take(300).collect::<String>()
-                    ),
-                ));
+            if !query.is_empty() && page.hits == MAX_MATCHES {
+                page.limited = true;
+                break;
             }
+            if page.hits >= start {
+                if page.nodes.len() == PAGE {
+                    page.more = true;
+                } else {
+                    let prefix = if branch { "▸" } else { "·" };
+                    page.nodes.push((
+                        path.clone(),
+                        format!(
+                            "{prefix} {path}   {}",
+                            summary.chars().take(300).collect::<String>()
+                        ),
+                    ));
+                }
+            }
+            page.hits += 1;
         }
         if branch && !query.is_empty() {
-            visit(child, &pointer, query, skip, page, depth + 1)
+            visit(child, path, query, start, page)?;
         }
+        path.truncate(saved);
     }
+    Ok(())
 }
 
+fn search_text(page: &mut Page, query: &str, start: usize) -> Result<(), String> {
+    let pattern = regex::RegexBuilder::new(&regex::escape(query))
+        .case_insensitive(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let text = std::mem::take(&mut page.text);
+    for (line_ix, line) in text.lines().enumerate() {
+        for hit in pattern.find_iter(line) {
+            if page.hits == MAX_MATCHES {
+                page.limited = true;
+                return Ok(());
+            }
+            if page.hits >= start {
+                if page.highlights.len() == PAGE {
+                    page.more = true;
+                } else {
+                    // One contextual row per occurrence, even on a long line.
+                    let left = line.ceil_char_boundary(hit.start().saturating_sub(48));
+                    let right = line.floor_char_boundary((hit.end() + 96).min(line.len()));
+                    let prefix = format!("{}  ", line_ix + 1);
+                    let offset = prefix.len() + hit.start() - left;
+                    page.highlights.push(offset..offset + hit.len());
+                    page.text.push_str(&prefix);
+                    page.text.push_str(&line[left..right]);
+                    page.text.push('\n');
+                }
+            }
+            page.hits += 1;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub fn format_body(
     body: &BodyRecord,
     mode: usize,
@@ -141,42 +250,82 @@ pub fn format_body(
     query: &str,
     number: usize,
 ) -> Result<Page, String> {
-    let mut page = Page::default();
-    let bytes = bytes(body)?;
-    let raw = String::from_utf8_lossy(&bytes);
-    let allowed = !body.truncated && body.size <= LIMIT && bytes.len() <= LIMIT;
+    format_bytes(body, &bytes(body)?, mode, path, query, number)
+}
+
+pub(crate) fn format_bytes(
+    body: &BodyRecord,
+    bytes: &[u8],
+    mode: usize,
+    path: &str,
+    query: &str,
+    number: usize,
+) -> Result<Page, String> {
+    let mut page = Page {
+        searching: !query.is_empty(),
+        ..Default::default()
+    };
+    if query.len() > 1024 {
+        return Err("Search > 1024 B".into());
+    }
+    let start = number.saturating_mul(PAGE);
+    let allowed = !body.truncated && body.size == bytes.len() && bytes.len() <= LIMIT;
+    let raw = || String::from_utf8_lossy(bytes).into_owned();
     match mode {
         3 if !allowed => return Err("JSON unavailable · truncated or > 2 MiB".into()),
         3 => {
-            let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let value = parse_json(bytes)?;
             let root = value.pointer(path).ok_or("Invalid JSON pointer")?;
             visit(
                 root,
-                path,
+                &mut path.to_owned(),
                 &query.to_lowercase(),
-                &mut (number * PAGE),
+                start,
                 &mut page,
-                0,
-            );
+            )?;
         }
-        2 => page.text = hex(&bytes),
+        2 => page.text = hex(bytes),
         0 if allowed => {
-            page.text = serde_json::from_slice::<Value>(&bytes)
-                .and_then(|v| serde_json::to_string_pretty(&v))
-                .unwrap_or_else(|_| raw.into_owned())
+            page.text = match parse_json(bytes) {
+                Ok(value) => pretty_json(&value).unwrap_or_else(|_| raw()),
+                Err(e) => {
+                    if bytes
+                        .iter()
+                        .find(|b| !b.is_ascii_whitespace())
+                        .is_some_and(|b| matches!(b, b'[' | b'{'))
+                    {
+                        page.error = Some(format!("{e} · Raw"));
+                    }
+                    raw()
+                }
+            }
         }
-        _ => page.text = raw.into_owned(),
+        _ => page.text = raw(),
     }
-    if mode != 3 && !query.is_empty() {
-        let q = query.to_lowercase();
-        page.text = page
-            .text
-            .lines()
-            .filter(|l| l.to_lowercase().contains(&q))
-            .collect::<Vec<_>>()
-            .join("\n");
+    if mode != 3 && page.searching {
+        search_text(&mut page, query, start)?;
     }
     Ok(page)
+}
+
+/// Deep indentation can expand even a small JSON payload many times.
+pub(crate) fn pretty_json(value: &Value) -> Result<String, String> {
+    struct Output(Vec<u8>);
+    impl std::io::Write for Output {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            if self.0.len() + data.len() > 4 * LIMIT {
+                return Err(std::io::Error::other("Pretty > 8 MiB"));
+            }
+            self.0.extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut out = Output(Vec::new());
+    serde_json::to_writer_pretty(&mut out, value).map_err(|e| e.to_string())?;
+    String::from_utf8(out.0).map_err(|e| e.to_string())
 }
 
 fn quote(s: &str) -> String {
@@ -252,6 +401,64 @@ mod tests {
         assert!(format_body(&b, 3, "", "", 0).is_err());
         assert!(format_body(&b, 1, "", "", 0).is_ok());
     }
+    #[test]
+    fn real_limits_cover_entire_document_before_paging() {
+        let b = BodyRecord::new_text(format!("[{}0]", "0,".repeat(199_999)), false);
+        assert!(format_body(&b, 3, "", "", 0).is_err());
+        let deep = BodyRecord::new_text(format!("{}0{}", "[".repeat(129), "]".repeat(129)), false);
+        assert!(format_body(&deep, 3, "", "", 0).is_err());
+        assert!(format_body(&b, 0, "", "", 0).unwrap().error.is_some());
+        let large = BodyRecord::new_text(format!("\"{}\"", "x".repeat(LIMIT - 1)), false);
+        assert!(format_body(&large, 3, "", "", 0).is_err());
+        assert_eq!(
+            format_body(&large, 1, "", "", 0).unwrap().text.len(),
+            LIMIT + 1
+        );
+    }
+    #[test]
+    fn search_preserves_unicode_byte_offsets_paging_and_pointer_escaping() {
+        let raw = BodyRecord::new_text(format!("{}文Aa文aA", "z".repeat(4095)), false);
+        let results = format_body(&raw, 1, "", "aa", 0).unwrap();
+        assert_eq!(results.hits, 2);
+        let found = results
+            .text
+            .lines()
+            .zip(results.highlights)
+            .map(|(line, range)| &line[range])
+            .collect::<Vec<_>>();
+        assert_eq!(found, ["Aa", "aA"]);
+        let json = BodyRecord::new_text(
+            serde_json::json!({"a/b~1":vec!["文";101]}).to_string(),
+            false,
+        );
+        let first = format_body(&json, 3, "", "文", 0).unwrap();
+        assert_eq!((first.hits, first.nodes.len()), (101, 100));
+        assert_eq!(
+            format_body(&json, 3, "", "文", 1).unwrap().nodes[0].0,
+            "/a~1b~01/100"
+        );
+        assert_eq!(
+            format_body(&json, 3, "", "b~1", 0).unwrap().nodes[0].0,
+            "/a~1b~01"
+        );
+        let near = BodyRecord::new_text(format!("[{}0]", "0,".repeat(199_998)), false);
+        assert_eq!(format_body(&near, 3, "", "", 0).unwrap().nodes.len(), 100);
+        let deep = BodyRecord::new_text(
+            format!(
+                "{}{}{}",
+                "[".repeat(100),
+                r#"{"deep":"hit"}"#,
+                "]".repeat(100)
+            ),
+            false,
+        );
+        assert!(
+            format_body(&deep, 3, "", "hit", 0).unwrap().nodes[0]
+                .0
+                .ends_with("/deep")
+        );
+    }
+
     #[test]
     fn legacy_single_ws_preview_respects_utf8_boundaries() {
         let mut record = proxy::mock::create_mock_traffic_records().remove(0);
