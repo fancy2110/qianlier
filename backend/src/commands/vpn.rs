@@ -1,6 +1,5 @@
 use crate::state::AppState;
 use serde::Serialize;
-use std::process::Command;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VpnMetrics {
@@ -56,73 +55,142 @@ pub async fn stop_vpn(_state: &AppState) -> Result<(), String> {
 }
 
 pub async fn get_vpn_status(_state: &AppState) -> Result<VpnStatus, String> {
+    if !cfg!(target_os = "macos") {
+        return Err("System tunnel diagnostics require macOS".into());
+    }
+    scan(execute).await
+}
+
+const IFCONFIG: &str = "/sbin/ifconfig";
+const SCUTIL: &str = "/usr/sbin/scutil";
+
+async fn execute(path: &str, args: &[&str]) -> Result<String, String> {
+    let command = tokio::process::Command::new(path)
+        .args(args)
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(std::time::Duration::from_secs(4), command)
+        .await
+        .map_err(|_| format!("{path} timed out"))?
+        .map_err(|e| format!("{path}: {e}"))?;
+    // Avoid surfacing arbitrary command output, including account or endpoint details.
+    if !output.status.success() {
+        return Err(format!("{path}: {}", output.status));
+    }
+    String::from_utf8(output.stdout).map_err(|_| format!("{path}: invalid text"))
+}
+
+async fn scan(
+    run: impl AsyncFn(&str, &[&str]) -> Result<String, String>,
+) -> Result<VpnStatus, String> {
     let mut interfaces = Vec::new();
-    let connections = Vec::new();
-    let dns = Vec::new();
-
-    // Detect WireGuard / utun interfaces on macOS
-    if let Ok(output) = Command::new("ifconfig").arg("-l").output() {
-        let list = String::from_utf8_lossy(&output.stdout);
-        for iface in list.split_whitespace() {
-            if iface.starts_with("utun") {
-                // Try to get interface details
-                if let Ok(detail) = Command::new("ifconfig").arg(iface).output() {
-                    let detail_str = String::from_utf8_lossy(&detail.stdout);
-                    let has_inet = detail_str.contains("inet ");
-                    if has_inet {
-                        interfaces.push(VpnInterface {
-                            name: iface.to_string(),
-                            protocol: "System Tunnel".into(),
-                            status: "Active".into(),
-                            endpoint: "local interface".into(),
-                            encryption: "Managed by macOS".into(),
-                            handshake: "Detected".into(),
-                            transfer: "—".into(),
-                            warning: None,
-                        });
-                    }
-                }
-            }
+    let list = run(IFCONFIG, &["-l"]).await?;
+    for iface in list.split_whitespace().filter(|name| {
+        name.strip_prefix("utun")
+            .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+    }) {
+        let detail = run(IFCONFIG, &[iface]).await?;
+        if detail
+            .lines()
+            .any(|line| matches!(line.split_whitespace().next(), Some("inet" | "inet6")))
+        {
+            interfaces.push(interface(iface, false));
         }
     }
-
-    // Check macOS VPN services via scutil
-    if let Ok(output) = Command::new("scutil").args(["--nc", "list"]).output() {
-        let list = String::from_utf8_lossy(&output.stdout);
-        for line in list.lines() {
-            if line.contains("(Connected)") {
-                let name = line
-                    .trim_start_matches('*')
-                    .trim()
-                    .split('(')
-                    .next()
-                    .unwrap_or("VPN")
-                    .trim();
-                if !interfaces.iter().any(|i| i.name == name) {
-                    interfaces.push(VpnInterface {
-                        name: name.to_string(),
-                        protocol: "System VPN".into(),
-                        status: "Active".into(),
-                        endpoint: "system".into(),
-                        encryption: "Managed by macOS".into(),
-                        handshake: "Connected".into(),
-                        transfer: "—".into(),
-                        warning: None,
-                    });
-                }
-            }
-        }
+    let services = run(SCUTIL, &["--nc", "list"]).await?;
+    for line in services.lines() {
+        let Some(rest) = line
+            .trim_start()
+            .trim_start_matches('*')
+            .trim_start()
+            .strip_prefix("(Connected)")
+        else {
+            continue;
+        };
+        let name = rest
+            .split('"')
+            .nth(1)
+            .filter(|name| !name.is_empty())
+            .or_else(|| rest.split_whitespace().next())
+            .unwrap_or("VPN");
+        interfaces.push(interface(name, true));
     }
-
     Ok(VpnStatus {
         interfaces,
-        connections,
-        dns,
+        connections: vec![],
+        dns: vec![],
         metrics: VpnMetrics {
-            upload_speed: 0.0,
-            download_speed: 0.0,
+            upload_speed: 0.,
+            download_speed: 0.,
             active_connections: 0,
-            total_data: 0.0,
+            total_data: 0.,
         },
     })
+}
+
+fn interface(name: &str, service: bool) -> VpnInterface {
+    VpnInterface {
+        name: name.into(),
+        protocol: if service {
+            "System VPN"
+        } else {
+            "System Tunnel"
+        }
+        .into(),
+        status: if service { "Connected" } else { "Detected" }.into(),
+        endpoint: if service { "system" } else { "local interface" }.into(),
+        encryption: "Managed by macOS".into(),
+        handshake: "—".into(),
+        transfer: "—".into(),
+        warning: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn empty_is_distinct_from_scan_failure() {
+        let ok = scan(async |_, _| Ok(String::new())).await.unwrap();
+        assert!(ok.interfaces.is_empty());
+        for failure in ["-l", "utun0", "--nc"] {
+            let result = scan(async |_, args| {
+                if args[0] == failure {
+                    return Err("permission denied".into());
+                }
+                Ok("lo0 utun0".into())
+            })
+            .await;
+            assert_eq!(result.unwrap_err(), "permission denied");
+        }
+    }
+
+    #[tokio::test]
+    async fn read_only_scan_reports_detected_interfaces_and_connected_services() {
+        let status = scan(async |path, args| {
+            Ok(match (path, args) {
+                (IFCONFIG, ["-l"]) => "lo0 utun0 utun1 utun2",
+                (IFCONFIG, ["utun0"]) => "  inet 192.0.2.5",
+                (IFCONFIG, ["utun1"]) => "  inet6 fe80::1",
+                (IFCONFIG, ["utun2"]) => "  flags",
+                (SCUTIL, ["--nc", "list"]) => {
+                    "* (Connected) ID VPN \"Lab VPN\"\n* (Disconnected) Other"
+                }
+                _ => panic!("unexpected system command"),
+            }
+            .into())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            status
+                .interfaces
+                .iter()
+                .map(|i| i.name.as_str())
+                .collect::<Vec<_>>(),
+            ["utun0", "utun1", "Lab VPN"]
+        );
+        assert!(status.connections.is_empty() && status.dns.is_empty());
+    }
 }

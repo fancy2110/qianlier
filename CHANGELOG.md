@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- VPN diagnostics distinguish an empty tunnel list from an unavailable or failed macOS command.
+
 - Isolate tunnel streams by connection, report live device totals and wait for gateway shutdown. Revocation closes the device’s tunnels while ordinary disconnects preserve authorization. Canceling a pending code leaves other pairings intact.
 
 - Avoid copying full captured packets, protocol trees and WebSocket frames while refreshing Inspector rows.
