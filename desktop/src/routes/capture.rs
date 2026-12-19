@@ -184,7 +184,7 @@ impl State {
             .when(narrow, |b| b.px_2().gap_1())
             .child(
                 div()
-                    .w(unit(if narrow { 112. } else { 218. }))
+                    .w(unit(if narrow { 130. } else { 218. }))
                     .flex_shrink_0()
                     .child(
                         Select::new(&c.device)
@@ -276,7 +276,7 @@ impl State {
                                             .child("BPF"),
                                     )
                                     .small()
-                                    .h(unit(28.))
+                                    .h_7()
                                     .bg(cx.theme().sidebar)
                                     .disabled(locked),
                             )
@@ -354,7 +354,16 @@ impl Panel for State {
                         div()
                             .px_2()
                             .text_xs()
+                            .id("capture-start-error")
                             .text_color(cx.theme().danger)
+                            .truncate()
+                            .tooltip({
+                                let error = error.clone();
+                                move |w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(error.clone())
+                                        .build(w, cx)
+                                }
+                            })
                             .child(error.clone()),
                     )
                 },
@@ -468,7 +477,11 @@ fn metrics(s: &Workspace, w: &Window, cx: &App) -> impl IntoElement {
         .id("capture-metrics")
         .items_stretch()
         .flex_shrink_0()
-        .h(unit(61.))
+        .h(unit(if w.viewport_size().height < w.rem_size() * 25. {
+            44.
+        } else {
+            61.
+        }))
         .bg(cx.theme().background)
         .border_b_1()
         .border_color(cx.theme().border)
@@ -480,7 +493,7 @@ fn metrics(s: &Workspace, w: &Window, cx: &App) -> impl IntoElement {
             .id(("capture-metric", ix))
             .role(Role::Status)
             .aria_label(format!("{title} {value}"))
-            .flex_1()
+            .w(relative(0.2))
             .min_w_0()
             .justify_center()
             .gap(unit(2.))
