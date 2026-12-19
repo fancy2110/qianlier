@@ -33,7 +33,12 @@ Status: implemented and covered by proxy integration tests.
    against the connection's concrete local address (`stream.local_addr()`),
    never the `0.0.0.0` bind address, and is excluded from the captured session
    list. No CA is generated for this route — a missing file yields a setup
-   hint instead.
+   hint instead. `proxy::ca::read_public_cert` opens the file once and accepts
+   one X.509 PEM up to 64 KiB. The reader rejects mixed content, malformed DER,
+   symlinks at the file name and non-regular files. On Unix it also checks
+   that the opened file has exactly one hard link. Invalid or unreadable
+   files yield a generic 403. Only the verified bytes are returned, with
+   caching disabled. Format checks do not establish trust or key ownership.
 
 ## Ownership
 

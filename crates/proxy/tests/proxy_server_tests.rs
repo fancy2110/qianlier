@@ -613,11 +613,14 @@ async fn send_and_read(
 #[tokio::test]
 async fn test_root_ca_is_downloadable_from_the_proxy_port() {
     ensure_crypto_provider();
-    const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIBcached\n-----END CERTIFICATE-----\n";
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let pem = params.self_signed(&key).unwrap().pem();
 
     let ca_dir = tempfile::tempdir().expect("temp CA dir");
     let ca_path = ca_dir.path().join("root-ca.pem");
-    std::fs::write(&ca_path, PEM).expect("write test CA");
+    std::fs::write(&ca_path, &pem).expect("write test CA");
 
     let proxy_port = ephemeral_port().await;
     let config = ProxyConfig::builder()
@@ -648,7 +651,38 @@ async fn test_root_ca_is_downloadable_from_the_proxy_port() {
             .and_then(|value| value.to_str().ok()),
         Some("application/x-x509-ca-cert"),
     );
-    assert_eq!(body, PEM);
+    assert!(body == pem);
+    assert_eq!(headers[http::header::CACHE_CONTROL], "no-store");
+
+    // Replace a previously displayed public certificate. No prior validation
+    // grants read access to replacement bytes, even for the same URL.
+    let replacement = ca_dir.path().join("replacement");
+    for content in [
+        key.serialize_pem(),
+        format!("{pem}{}", key.serialize_pem()),
+        format!("{pem}{pem}"),
+        "SECRET-MARKER".to_string(),
+        "x".repeat(65537),
+    ] {
+        std::fs::write(&replacement, &content).unwrap();
+        std::fs::rename(&replacement, &ca_path).unwrap();
+        assert_cert_denied(proxy_addr, &url).await;
+        assert!(std::fs::read(&ca_path).unwrap() == content.as_bytes());
+    }
+    std::fs::remove_file(&ca_path).unwrap();
+    #[cfg(unix)]
+    {
+        std::fs::write(&replacement, &pem).unwrap();
+        std::os::unix::fs::symlink(&replacement, &ca_path).unwrap();
+        assert_cert_denied(proxy_addr, &url).await;
+        std::fs::remove_file(&ca_path).unwrap();
+    }
+    std::fs::create_dir(&ca_path).unwrap();
+    assert_cert_denied(proxy_addr, &url).await;
+    std::fs::remove_dir(&ca_path).unwrap();
+    std::fs::write(&ca_path, &pem).unwrap();
+    let (status, _, body) = send_and_read(proxy_addr, &url).await.unwrap();
+    assert!(status == http::StatusCode::OK && body == pem);
 
     // Local endpoints are not proxied traffic, so nothing is recorded.
     assert!(
@@ -657,6 +691,21 @@ async fn test_root_ca_is_downloadable_from_the_proxy_port() {
     );
 
     runtime.shutdown();
+}
+
+async fn assert_cert_denied(addr: SocketAddr, url: &str) {
+    let (status, headers, body) = timeout(Duration::from_secs(5), send_and_read(addr, url))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, http::StatusCode::FORBIDDEN);
+    assert_eq!(
+        headers[http::header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert!(!headers.contains_key(http::header::CONTENT_DISPOSITION));
+    assert!(body.contains("public certificate is unavailable"));
+    assert!(!body.contains("-----") && !body.contains("SECRET-MARKER"));
 }
 
 #[tokio::test]
@@ -692,8 +741,9 @@ async fn test_cert_page_explains_missing_ca() {
     );
     assert!(
         body.contains("root CA has not been generated"),
-        "unexpected body: {body}"
+        "missing setup guidance"
     );
+    assert!(!missing.exists());
 
     runtime.shutdown();
 }
