@@ -50,12 +50,8 @@ pub(super) enum Request {
 }
 
 async fn read(b: &Backend, service: Option<String>) -> Job<Snapshot> {
-    let port = b.state.settings.lock().await.http_port.unwrap_or(8080);
-    let status = match service {
-        Some(name) => api::get_system_proxy_status_for_service(name, &b.state).await?,
-        None => api::get_system_proxy_status(&b.state).await?,
-    };
-    Ok(Snapshot::from_status(status, port))
+    let (status, port) = api::system_proxy_snapshot(service, &b.state).await?;
+    Ok(Snapshot::from_status(status, port.unwrap_or_default()))
 }
 
 async fn execute(b: Arc<Backend>, request: Request, locale: Locale) -> Job<Snapshot> {
@@ -71,7 +67,7 @@ async fn execute(b: Arc<Backend>, request: Request, locale: Locale) -> Job<Snaps
                     )
                     .into());
             }
-            let status = api::enable_system_proxy(service.clone(), &b.state).await?;
+            let status = api::enable_for_listener(service.clone(), Some(port), &b.state).await?;
             let after = Snapshot::from_status(status, port);
             if after.managed.as_ref() != Some(&service) || after.stale {
                 return Err(locale
@@ -196,8 +192,8 @@ impl System {
         let Some(snapshot) = &self.snapshot else {
             return content;
         };
-        let stale_port =
-            snapshot.managed.is_none() && snapshot.port != s.settings.http_port.unwrap_or(8080);
+        let running = s.status == "Running"
+            && s.settings.network_mode == qianlier::settings::NetworkMode::Proxy;
         let mut services = h_flex().gap_3().flex_wrap();
         for service in &snapshot.services {
             let name = service.clone();
@@ -224,15 +220,17 @@ impl System {
                 cx,
             ));
         }
-        content = content.child(format!(
-            "127.0.0.1:{}  ·  {}",
-            snapshot.port,
-            if snapshot.ready {
-                s.t("Listening", "正在监听")
-            } else {
-                s.t("Not ready", "尚未就绪")
-            }
-        ));
+        if snapshot.port != 0 {
+            content = content.child(format!(
+                "127.0.0.1:{}  ·  {}",
+                snapshot.port,
+                if running && snapshot.ready {
+                    s.t("Listening", "正在监听")
+                } else {
+                    s.t("Not ready", "尚未就绪")
+                }
+            ));
+        }
         if let Some(service) = snapshot
             .managed
             .as_ref()
@@ -250,12 +248,12 @@ impl System {
                 "没有已启用的网络服务。",
             ),
             (
-                stale_port,
-                "Port changed. Refresh to check the new listener.",
-                "端口已变化，请刷新检查新监听。",
+                running && snapshot.ready && snapshot.port != s.settings.http_port.unwrap_or(8080),
+                "Using the running HTTP port. Saved changes apply on restart.",
+                "当前使用运行中的 HTTP 端口，已保存的端口重启后生效。",
             ),
             (
-                !snapshot.ready,
+                !running || !snapshot.ready,
                 "Start the proxy, then refresh.",
                 "请启动代理后刷新。",
             ),
@@ -282,7 +280,7 @@ impl System {
         let enable = self
             .selection
             .as_ref()
-            .filter(|name| snapshot.allows(name, snapshot.port) && !stale_port)
+            .filter(|name| running && snapshot.allows(name, snapshot.port))
             .map(|name| Request::Enable(name.clone(), snapshot.port));
         let help = s.t(
             "Both web proxies use the HTTP port via CONNECT. Enabling does not start the proxy. Stopping it leaves system preferences unchanged.",

@@ -194,7 +194,7 @@ impl Row {
 
 pub(super) struct Form {
     rows: Vec<Row>,
-    pending: Vec<Change>,
+    pub(super) saving: bool,
     error: Option<String>,
 }
 
@@ -230,7 +230,7 @@ impl Form {
             .collect();
         Self {
             rows,
-            pending: vec![],
+            saving: false,
             error: None,
         }
     }
@@ -238,15 +238,6 @@ impl Form {
     pub(super) fn sync(&mut self, settings: &DaoSettings, w: &mut Window, cx: &mut Cx) {
         // SettingsSaved is shared with Rules. Only acknowledge the values
         // actually published and keep every unrelated dirty editor intact.
-        if !self.pending.is_empty()
-            && self
-                .pending
-                .iter()
-                .all(|c| (c.field.read)(settings) == c.after)
-        {
-            self.pending.clear();
-            self.error = None;
-        }
         for row in &mut self.rows {
             let next = (row.field.read)(settings);
             if row.original == next {
@@ -267,13 +258,6 @@ impl Form {
         }
     }
 
-    pub(super) fn notice(&mut self, message: &str) {
-        if !self.pending.is_empty() {
-            self.pending.clear();
-            self.error = Some(message.into());
-        }
-    }
-
     fn changes(&self, s: &Workspace, cx: &App) -> Job<Vec<Change>> {
         let changes = self
             .rows
@@ -287,7 +271,7 @@ impl Form {
         let Some(form) = s.pages.settings.form.as_ref() else {
             return;
         };
-        if !form.pending.is_empty() {
+        if form.saving {
             return;
         }
         let Ok(changes) = form.changes(s, cx) else {
@@ -297,11 +281,21 @@ impl Form {
             return;
         }
         if let Some(form) = &mut s.pages.settings.form {
-            form.pending = changes.clone();
+            form.saving = true;
             form.error = None;
         }
         let locale = s.locale();
-        s.patch_settings(w, cx, move |settings| apply(settings, &changes, locale));
+        s.patch_settings_with(
+            w,
+            cx,
+            move |settings| apply(settings, &changes, locale),
+            |s, error| {
+                if let Some(form) = &mut s.pages.settings.form {
+                    form.saving = false;
+                    form.error = error;
+                }
+            },
+        );
         cx.notify();
     }
 
@@ -310,7 +304,7 @@ impl Form {
         for row in &self.rows[range] {
             let id = row.field.id;
             let label = s.t(row.field.en, row.field.zh);
-            let busy = !self.pending.is_empty();
+            let busy = self.saving;
             match &row.control {
                 Control::Input(input) => {
                     list = list.child(
@@ -418,7 +412,7 @@ impl Form {
 
     pub(super) fn footer(&self, s: &Workspace, cx: &mut Cx) -> Div {
         let changes = self.changes(s, cx);
-        let busy = !self.pending.is_empty();
+        let busy = self.saving;
         let unchanged = matches!(&changes,Ok(v) if v.is_empty());
         let invalid = changes.as_ref().err().or(self.error.as_ref());
         let status = if busy {

@@ -228,7 +228,26 @@ fn saves_merge_with_rules_and_survive_io_failure(cx: &mut TestAppContext) {
     let block = folder.join("dao_settings.json.tmp");
     std::fs::create_dir(&block).unwrap();
     app.click(cx, "settings-save");
-    app.wait(cx, |_| notices() == 2);
+    // The current-thread runtime has not polled the write yet.
+    cx.update(|cx| {
+        app.view.update(cx, |_, cx| {
+            cx.emit(WorkspaceEvent::Notice("unrelated".into()))
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(
+            app.view
+                .read(cx)
+                .pages
+                .settings
+                .form
+                .as_ref()
+                .unwrap()
+                .saving
+        )
+    });
+    app.wait(cx, |_| notices() == 3);
     assert_eq!(saves(), 1);
     assert_eq!(DaoSettings::load_from_file().http_port, Some(8080));
     app.click(cx, "settings-proxy");
@@ -324,6 +343,26 @@ fn selected_service_conflicts_and_recovery_failure(cx: &mut TestAppContext) {
             .as_ref()
             .is_some_and(|v| v.allows("Ethernet", 8080))
     });
+    app.inspect(cx, |w, _| {
+        assert_eq!(w.find("system-enable").disabled(), Some(true))
+    });
+    cx.update(|cx| {
+        app.view.update(cx, |s, cx| {
+            s.status = "Running".into();
+            s.settings.network_mode = qianlier::settings::NetworkMode::Capture;
+            cx.notify();
+        })
+    });
+    app.inspect(cx, |w, _| {
+        assert_eq!(w.find("system-enable").disabled(), Some(true))
+    });
+    cx.update(|cx| {
+        app.view.update(cx, |s, cx| {
+            s.settings.network_mode = qianlier::settings::NetworkMode::Proxy;
+            s.settings.http_port = Some(19090);
+            cx.notify();
+        })
+    });
     app.click(cx, "system-enable");
     app.wait(cx, |s| {
         s.pages
@@ -334,6 +373,12 @@ fn selected_service_conflicts_and_recovery_failure(cx: &mut TestAppContext) {
             .unwrap()
             .managed
             .is_some()
+    });
+    cx.update(|cx| {
+        app.view.update(cx, |s, cx| {
+            s.status = "Idle".into();
+            cx.notify();
+        })
     });
     app.click(cx, "system-restore");
     app.wait(cx, |s| s.pages.settings.system.error.is_some());

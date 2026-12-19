@@ -46,8 +46,8 @@ unambiguous.
   and readonly Scripts. Editors retain drafts across pages. The shared event
   layer owns the sole breakpoint queue, including during rule edits.
 - `desktop/src/routes/devices.rs`, `settings.rs` and `vpn.rs` own their respective
-  routes. VPN is an auxiliary destination. These modules currently
-  use the explicit unavailable state.
+  routes. Settings uses dedicated CA and system proxy commands. Devices and
+  the auxiliary VPN destination currently use the explicit unavailable state.
 - Each module implements `routes::Panel` on a default `State` retained at
   `s.pages.<module>`. Allocate inputs and load data in `enter`, read in
   `render`, mutate from listeners. `Workspace::run` delivers Tokio results to
@@ -110,3 +110,12 @@ any change and the service is read again before writing. Read-back verifies
 both slots and bypass domains. Partial writes roll back only known values.
 A failed rollback or an intervening third-party change keeps the snapshot
 for diagnosis. macOS networksetup does not provide an atomic compare-and-set.
+
+
+## System proxy ownership (X2)
+
+Web and Secure Web both target the running HTTP listener. Secure Web sends
+plaintext CONNECT to that listener. The dedicated HTTPS port does not
+participate in system proxy readiness. Changing a saved port cannot redirect
+the active system proxy. The host restores through the same manager before
+disconnecting the service on exit.

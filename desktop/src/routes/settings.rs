@@ -41,11 +41,6 @@ impl Panel for State {
                             form.sync(&s.settings, w, cx);
                         }
                     }
-                    WorkspaceEvent::Notice(message) => {
-                        if let Some(form) = &mut state.form {
-                            form.notice(message);
-                        }
-                    }
                     WorkspaceEvent::ServiceChanged(status) => {
                         if status == "Idle" || status.starts_with("Failed") {
                             state.restart = false;

@@ -128,18 +128,40 @@ impl Workspace {
         cx: &Context<Self>,
         edit: impl FnOnce(&mut DaoSettings) -> Result<(), String> + Send + 'static,
     ) {
+        self.patch_settings_with(w, cx, edit, |_, _| {});
+    }
+
+    // Completion belongs to the initiating form. Other notifications may
+    // arrive between dispatch and the result of this particular write.
+    pub(super) fn patch_settings_with(
+        &self,
+        w: &Window,
+        cx: &Context<Self>,
+        edit: impl FnOnce(&mut DaoSettings) -> Job<()> + Send + 'static,
+        complete: impl FnOnce(&mut Self, Option<String>) + 'static,
+    ) {
         let b = self.backend.clone();
+        let patch = async move {
+            let result = commands::settings::patch_settings(&b.state, edit).await?;
+            Ok::<_, String>((
+                commands::settings::get_settings(&b.state).await?,
+                result.restart_required,
+            ))
+        };
         self.run(
             w,
             cx,
-            async move {
-                let result = commands::settings::patch_settings(&b.state, edit).await?;
-                Ok((
-                    commands::settings::get_settings(&b.state).await?,
-                    result.restart_required,
-                ))
-            },
-            |s, (settings, restart_required), w, cx| {
+            async move { Ok(patch.await) },
+            move |s, outcome, w, cx| {
+                complete(s, outcome.as_ref().err().cloned());
+                let (settings, restart_required) = match outcome {
+                    Ok(value) => value,
+                    Err(error) => {
+                        cx.emit(WorkspaceEvent::Notice(error.clone()));
+                        w.push_notification(error, cx);
+                        return;
+                    }
+                };
                 s.settings = settings;
                 cx.emit(WorkspaceEvent::SettingsSaved { restart_required });
                 w.push_notification(

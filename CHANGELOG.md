@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Integrate native settings, certificate and service controls. Both system proxy slots require this instance’s running HTTP listener. An unrelated notification no longer ends an in-flight save.
+
 - Report when adding the first SSL host requires a proxy restart. The Inspector distinguishes saved rules, active inspection for new connections and global policy overrides.
 
 - Disable caching of /cert setup and failure responses as well as downloads. Exercise path replacement, redaction and an ordered session-stream check.

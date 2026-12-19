@@ -48,14 +48,17 @@ to the dedicated editors. Settings never rewrites those lists.
 
 Open System proxy to read the recovery service or the backend default. Choose
 a service explicitly to authorize enabling it. Each selection runs
-`get_system_proxy_status_for_service` off the UI thread. Only the latest
+`system_proxy_snapshot` off the UI thread. Only the latest
 response can authorize a write. Diagnostics for other services do not block
 this selection. Enable checks again before calling the manager.
 
 Both Web and Secure Web point at `127.0.0.1:http_port`. HTTPS clients send
 CONNECT to that plaintext listener. Only that endpoint must be reachable.
 Enabling does not start the proxy. Stopping the proxy never changes macOS
-preferences. The endpoint check measures reachability, not process identity.
+preferences. The command holds the service lock through the native write and requires
+the running proxy’s own HTTP port to match the selected snapshot. A saved
+port change takes effect on restart. A reachable unrelated port, a stopped
+service or Capture mode cannot authorize enabling. Restore remains available.
 
 `SystemProxyManager` rejects enabled external proxies, authenticated proxies,
 PAC and SOCKS on the chosen service. It persists a private

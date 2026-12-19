@@ -763,6 +763,76 @@ mod tests {
         }
         assert_eq!(std::fs::read(bad).unwrap(), b"broken");
     }
+    #[tokio::test]
+    async fn system_proxy_commands_require_our_running_listener_and_restore_once() {
+        use crate::commands::system_proxy as api;
+        use crate::{
+            service::Service,
+            settings::{DaoSettings, NetworkMode},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("journal");
+        let (manager, log) = scenario(journal.clone(), Fault::None);
+        let (http, https) = crate::service::proxy::tests::available_ports();
+        let settings = DaoSettings {
+            http_port: Some(http),
+            https_port: Some(https),
+            storage_enabled: false,
+            body_spill_enabled: false,
+            ..Default::default()
+        };
+        let backend = crate::Backend::start(settings.clone(), false);
+        let state = &backend.state;
+        *state.system_proxy.lock().unwrap() = manager;
+        // Deliberately detach the production gateway before starting anything.
+        let (tx, _keep) = tokio::sync::broadcast::channel(4);
+        let (status, _) = tokio::sync::broadcast::channel(4);
+        *state.service.lock().await = Service::new(NetworkMode::Proxy, tx, status);
+        let name = "Wi-Fi";
+        assert!(api::enable_system_proxy(name.into(), state).await.is_err());
+        state.service.lock().await.connect(&settings).await.unwrap();
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let draft = other.local_addr().unwrap().port();
+        state.settings.lock().await.http_port = Some(draft);
+        let (status, port) = api::system_proxy_snapshot(Some(name.into()), state)
+            .await
+            .unwrap();
+        assert!(status.diagnostics.endpoint_ready && port == Some(http));
+        assert!(
+            api::enable_for_listener(name.into(), Some(draft), state)
+                .await
+                .is_err()
+        );
+        assert!(
+            api::enable_system_proxy("Ethernet".into(), state)
+                .await
+                .is_err()
+        );
+        assert_eq!(log.lock().unwrap().writes, 0);
+        let active = api::enable_for_listener(name.into(), port, state)
+            .await
+            .unwrap()
+            .managed
+            .unwrap();
+        assert_eq!((active.web.port, active.secure_web.port), (http, http));
+        state.service.lock().await.disconnect().await;
+        assert!(api::enable_system_proxy(name.into(), state).await.is_err());
+        state
+            .service
+            .lock()
+            .await
+            .set_mode(NetworkMode::Capture)
+            .unwrap();
+        assert!(api::enable_system_proxy(name.into(), state).await.is_err());
+        assert_eq!(log.lock().unwrap().writes, 1);
+        backend.shutdown().await.unwrap();
+        assert_eq!(log.lock().unwrap().writes, 2);
+        assert_eq!(log.lock().unwrap().state, original_state());
+        assert!(!journal.exists());
+        api::disable_system_proxy(state).await.unwrap();
+        assert_eq!(log.lock().unwrap().writes, 2);
+    }
+
     #[test]
     fn selected_service_diagnostics_and_connect_share_one_port() {
         let dir = tempfile::tempdir().unwrap();

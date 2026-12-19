@@ -106,8 +106,12 @@ impl Backend {
     }
     pub async fn shutdown(&self) -> Result<(), String> {
         tracing::info!("backend.shutdown.start");
+        // Keep the same service -> manager lock order as enable_for_listener.
+        // No enable may slip between restoration and listener shutdown.
+        let mut service = self.state.service.lock().await;
         let restored = commands::system_proxy::disable_system_proxy(&self.state).await;
-        self.state.service.lock().await.disconnect().await;
+        service.disconnect().await;
+        drop(service);
         self.gateway.stop().await;
         tracing::info!(restored = restored.is_ok(), "backend.shutdown.complete");
         restored
