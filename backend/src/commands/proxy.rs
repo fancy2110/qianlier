@@ -3,7 +3,7 @@ use tracing::{debug, info, warn};
 use crate::state::AppState;
 use base64::Engine;
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct ReplayRequestInput {
     pub source_id: String,
     pub method: Option<String>,
@@ -48,34 +48,114 @@ struct PreparedReplay {
     request: proxy::RequestRecord,
 }
 
+/// Keep origin-form targets (including their query) intact in the editor.
+pub fn replay_url(source: &proxy::TrafficRecord) -> String {
+    let r = &source.request;
+    if !r.uri.starts_with('/') {
+        return r.uri.clone();
+    }
+    let scheme = r
+        .scheme
+        .as_deref()
+        .unwrap_or(if source.metadata.tls_enabled {
+            "https"
+        } else {
+            "http"
+        });
+    let host = r.host.as_deref().unwrap_or_default();
+    let mut url = format!("{scheme}://{host}{}", r.uri);
+    if !r.uri.contains('?')
+        && let Some(query) = &r.query
+    {
+        url.push('?');
+        url.push_str(query);
+    }
+    url
+}
+
+fn credential(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().replace('_', "-").as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "set-cookie"
+            | "api-key"
+            | "apikey"
+            | "x-api-key"
+            | "x-auth-token"
+            | "x-access-token"
+            | "x-csrf-token"
+            | "x-xsrf-token"
+            | "token"
+            | "access-token"
+            | "refresh-token"
+            | "id-token"
+            | "password"
+            | "client-secret"
+            | "signature"
+            | "x-amz-signature"
+            | "x-amz-security-token"
+    )
+}
+
+fn target(raw: &str, sensitive: bool) -> anyhow::Result<reqwest::Url> {
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        anyhow::bail!("Expected an absolute URL");
+    };
+    if rest.starts_with(['/', '?', '#'])
+        || raw.contains(['\\', '#'])
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        anyhow::bail!("Invalid replay URL");
+    }
+    let mut url = reqwest::Url::parse(raw)?;
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port() == Some(0)
+    {
+        anyhow::bail!("Expected HTTP(S) URL without user information");
+    }
+    if !sensitive && url.query_pairs().any(|(key, _)| credential(&key)) {
+        // Identify encoded names using the URL parser, retain the original
+        // encoding and order of unrelated query pairs.
+        let kept = url
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .filter(|part| !part.is_empty())
+            .zip(url.query_pairs())
+            .filter_map(|(raw, (key, _))| (!credential(&key)).then_some(raw))
+            .collect::<Vec<_>>()
+            .join("&");
+        url.set_query((!kept.is_empty()).then_some(&kept));
+    }
+    Ok(url)
+}
+
+/// Validate a replay without opening a socket. The cURL action uses this
+/// projection too, so it cannot silently drift from the default exclusions.
+pub fn replay_preview(
+    source: &proxy::TrafficRecord,
+    input: ReplayRequestInput,
+    max_body_size: usize,
+) -> Result<proxy::RequestRecord, &'static str> {
+    prepare_replay(source, input, max_body_size)
+        .map(|prepared| prepared.request)
+        .map_err(|_| "Invalid replay request")
+}
+
 fn prepare_replay(
     source: &proxy::TrafficRecord,
     input: ReplayRequestInput,
     max_body_size: usize,
 ) -> anyhow::Result<PreparedReplay> {
     let original = &source.request;
-    let default_url = if original.uri.starts_with("http://") || original.uri.starts_with("https://")
-    {
-        original.uri.clone()
-    } else {
-        let scheme = original
-            .scheme
-            .as_deref()
-            .unwrap_or(if source.metadata.tls_enabled {
-                "https"
-            } else {
-                "http"
-            });
-        format!(
-            "{scheme}://{}{}",
-            original.host.as_deref().unwrap_or("localhost"),
-            original.path
-        )
-    };
-    let url = reqwest::Url::parse(input.url.as_deref().unwrap_or(&default_url))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        anyhow::bail!("Replay URL must use http or https");
-    }
+    let url = target(
+        &input.url.unwrap_or_else(|| replay_url(source)),
+        input.include_sensitive_headers,
+    )?;
     let raw_method = input.method.as_deref().unwrap_or(&original.method);
     // A captured WebSocket upgrade uses the pseudo-method "WS"; replay it as
     // GET (the dialog defaults to GET) since HTTP replay cannot open a socket.
@@ -84,39 +164,37 @@ fn prepare_replay(
     } else {
         raw_method.parse::<reqwest::Method>()?
     };
-    // Normalize overrides (string-or-array) and the original record
-    // (`HashMap<String, Vec<String>>`) into one `(name, values)` shape.
-    let source_headers: Vec<(String, Vec<String>)> = match input.headers.as_ref() {
+    let source_headers = match input.headers {
         Some(overrides) => overrides
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone().into_values()))
+            .into_iter()
+            .map(|(k, v)| (k, v.into_values()))
             .collect(),
-        None => original
-            .headers
-            .iter()
-            .map(|(name, values)| (name.clone(), values.clone()))
-            .collect(),
+        None => original.headers.clone(),
     };
     let mut headers = reqwest::header::HeaderMap::new();
-    for (name, values) in &source_headers {
-        let normalized = name.to_ascii_lowercase();
-        if matches!(
-            normalized.as_str(),
-            "content-length" | "transfer-encoding" | "host"
-        ) {
-            continue;
-        }
-        if !input.include_sensitive_headers
-            && matches!(
-                normalized.as_str(),
-                "authorization" | "proxy-authorization" | "cookie" | "set-cookie"
-            )
-        {
-            continue;
-        }
+    for (name, values) in source_headers {
         let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())?;
+        let skip = matches!(
+            name.as_str(),
+            "content-length"
+                | "transfer-encoding"
+                | "host"
+                | "connection"
+                | "proxy-connection"
+                | "keep-alive"
+                | "upgrade"
+                | "te"
+                | "trailer"
+                | "sec-websocket-key"
+                | "sec-websocket-version"
+                | "sec-websocket-extensions"
+                | "sec-websocket-protocol"
+        ) || (!input.include_sensitive_headers && credential(name.as_str()));
         for value in values {
-            headers.append(name.clone(), reqwest::header::HeaderValue::from_str(value)?);
+            let value = reqwest::header::HeaderValue::from_str(&value)?;
+            if !skip {
+                headers.try_append(name.clone(), value)?;
+            }
         }
     }
     let body = match input.body {
@@ -337,11 +415,10 @@ pub async fn replay_request(
 
     // Keep replay diagnostics independent of request data. Even a transport
     // error can include the full URL, and imported record IDs are untrusted.
-    let builder = reqwest::Client::builder();
+    // Do not forward custom credentials or request bodies to a redirect target.
+    let builder = reqwest::Client::builder().redirect_policy(reqwest::redirect::Policy::none());
     #[cfg(any(test, feature = "test-support"))]
-    let builder = builder
-        .no_proxy()
-        .redirect_policy(reqwest::redirect::Policy::none());
+    let builder = builder.no_proxy();
     let client = builder
         .build()
         .map_err(|_| "Could not initialize replay client")?;

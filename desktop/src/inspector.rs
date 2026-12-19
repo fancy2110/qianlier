@@ -1,3 +1,4 @@
+mod replay;
 use super::*;
 mod filters;
 use filters::Filters;
@@ -1015,20 +1016,8 @@ impl Workspace {
                 .gap_1()
                 .flex_wrap()
                 .child(
-                    button("curl", self.t("Copy cURL", "复制 cURL")).on_click(cx.listener(
-                        |s, _, w, cx| {
-                            if let Some(r) = s.ins.record.as_ref().and_then(|r| r.as_proxy()) {
-                                cx.write_to_clipboard(ClipboardItem::new_string(body::curl(r)));
-                                w.push_notification(
-                                    s.t(
-                                        "Copied without credentials or binary bodies",
-                                        "已复制，省略认证头及二进制正文",
-                                    ),
-                                    cx,
-                                )
-                            }
-                        },
-                    )),
+                    button("curl", self.t("Copy cURL…", "复制 cURL…"))
+                        .on_click(cx.listener(|s, _, w, cx| s.copy_curl(w, cx))),
                 )
                 .child(
                     button("replay", self.t("Replay…", "重放…")).on_click(cx.listener(

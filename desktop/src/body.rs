@@ -182,48 +182,45 @@ pub fn format_body(
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
-pub fn curl(record: &proxy::TrafficRecord) -> String {
-    let r = &record.request;
-    let url = if r.uri.starts_with("http://") || r.uri.starts_with("https://") {
-        r.uri.clone()
-    } else {
-        format!(
-            "{}://{}{}",
-            if record.metadata.tls_enabled {
-                "https"
-            } else {
-                "http"
-            },
-            r.host.as_deref().unwrap_or_default(),
-            r.uri
-        )
-    };
-    let mut parts = vec!["curl".to_string(), "-X".into(), quote(&r.method)];
-    for (key, vals) in &r.headers {
-        if matches!(
-            key.to_ascii_lowercase().as_str(),
-            "cookie"
-                | "authorization"
-                | "proxy-authorization"
-                | "host"
-                | "content-length"
-                | "transfer-encoding"
-        ) {
-            continue;
-        }
+pub fn curl(record: &proxy::TrafficRecord) -> Result<String, &'static str> {
+    use qianlier::commands::proxy::{ReplayBodyInput, ReplayRequestInput, replay_preview};
+    // Project just the target and headers. Binary data is never copied.
+    let r = replay_preview(
+        record,
+        ReplayRequestInput {
+            body: Some(ReplayBodyInput::Text {
+                data: String::new(),
+            }),
+            ..Default::default()
+        },
+        0,
+    )?;
+    let mut parts = vec!["curl --disable --globoff -X".into(), quote(&r.method)];
+    let mut headers = r.headers.into_iter().collect::<Vec<_>>();
+    headers.sort_by(|a, b| a.0.cmp(&b.0));
+    for (key, vals) in headers {
         for val in vals {
-            parts.push(format!("-H {}", quote(&format!("{key}: {val}"))))
+            let field = if val.is_empty() {
+                format!("{key};")
+            } else {
+                format!("{key}: {val}")
+            };
+            parts.push(format!("-H {}", quote(&field)))
         }
     }
     if let Some(BodyRecord {
         content: BodyContent::Text(t),
         ..
-    }) = &r.body
+    }) = &record.request.body
     {
-        parts.push(format!("--data-binary {}", quote(t)))
+        if t.contains('\0') {
+            return Err("Invalid shell argument");
+        }
+        // --data-binary treats a leading @ as a local file reference.
+        parts.push(format!("--data-raw {}", quote(t)))
     }
-    parts.push(format!("--url {}", quote(&url)));
-    parts.join(" ")
+    parts.push(format!("--url {}", quote(&r.uri)));
+    Ok(parts.join(" "))
 }
 
 #[cfg(test)]
