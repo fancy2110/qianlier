@@ -250,13 +250,21 @@ impl Service {
         Ok(())
     }
 
+    // The handler needs both an allow-list match and the certificate cache
+    // provisioned at startup. A policy edit cannot create that cache.
+    fn has_tls_cache(&self) -> bool {
+        self.active_proxy_settings.as_ref().is_some_and(|active| {
+            active.ssl_proxying_enabled || !active.ssl_proxying_hosts.is_empty()
+        })
+    }
+
     pub(crate) fn proxy_restart_required(&self, settings: &crate::settings::DaoSettings) -> bool {
         self.is_active
             && self.current_mode == NetworkMode::Proxy
-            && self
-                .active_proxy_settings
-                .as_ref()
-                .is_some_and(|active| active.proxy_runtime_fields_changed(settings))
+            && self.active_proxy_settings.as_ref().is_some_and(|active| {
+                active.proxy_runtime_fields_changed(settings)
+                    || (!self.has_tls_cache() && !settings.ssl_proxying_hosts.is_empty())
+            })
     }
 
     /// Resume the currently paused breakpoint.
@@ -280,7 +288,8 @@ impl Service {
         enabled: bool,
     ) -> anyhow::Result<bool> {
         if let Some(ref mut agent) = self.agent {
-            agent.set_host_decryption(host, enabled)
+            let selected = agent.set_host_decryption(host, enabled)?;
+            Ok(selected && self.has_tls_cache())
         } else {
             anyhow::bail!("Start the proxy before enabling HTTPS for a host")
         }
@@ -619,6 +628,44 @@ mod tests {
         assert_eq!(service.running_http_port(), None);
     }
 
+    #[tokio::test]
+    async fn first_ssl_host_without_a_provisioned_cache_is_pending() {
+        let (tx, _keep) = broadcast::channel(4);
+        let (status, _) = broadcast::channel(4);
+        let mut service = Service::new(NetworkMode::Proxy, tx, status);
+        let (http, https) = super::proxy::tests::available_ports();
+        let mut settings = crate::settings::DaoSettings {
+            http_port: Some(http),
+            https_port: Some(https),
+            ssl_proxying_enabled: false,
+            ssl_proxying_hosts: vec![],
+            storage_enabled: false,
+            ..Default::default()
+        };
+        service.connect(&settings).await.unwrap();
+        let host = "example.test";
+        settings.ssl_proxying_hosts.push(host.into());
+        let enabled = service.set_host_decryption(host, true).unwrap();
+        let pending = service.proxy_restart_required(&settings);
+        settings.ssl_proxying_hosts.clear();
+        let removed = service.set_host_decryption(host, false).unwrap();
+        let reverted = service.proxy_restart_required(&settings);
+        service.disconnect().await;
+        assert_eq!(
+            (enabled, pending, removed, reverted),
+            (false, true, false, false)
+        );
+
+        // A proxy already started with a host list has a certificate cache.
+        settings.ssl_proxying_hosts.push("other.test".into());
+        service.active_proxy_settings = Some(settings.clone());
+        service.is_active = true;
+        settings.ssl_proxying_hosts.push(host.into());
+        assert!(!service.proxy_restart_required(&settings));
+        settings.ssl_proxying_hosts.clear();
+        assert!(!service.proxy_restart_required(&settings));
+    }
+
     #[test]
     fn dns_only_edits_require_restart_until_reverted() {
         let (tx, _) = broadcast::channel(4);
@@ -662,3 +709,6 @@ mod tests {
         assert_eq!(receiver.try_recv().expect("reset update").count, 0);
     }
 }
+
+#[cfg(all(unix, test))]
+mod ssl_test;

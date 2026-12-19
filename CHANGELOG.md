@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Report when adding the first SSL host requires a proxy restart. The Inspector distinguishes saved rules, active inspection for new connections and global policy overrides.
+
 - Disable caching of /cert setup and failure responses as well as downloads. Exercise path replacement, redaction and an ordered session-stream check.
 
 - Integrate breakpoint and rewrite editors and the read-only Scripts page. A single decision queue stays active across navigation, including during rule edits.

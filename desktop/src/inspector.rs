@@ -783,21 +783,53 @@ impl Workspace {
                     button(
                         "ssl-host",
                         if enabled {
-                            self.t("Disable SSL", "关闭 SSL")
+                            self.t("Remove SSL host", "移除 SSL 主机")
                         } else {
-                            self.t("Enable SSL", "开启 SSL")
+                            self.t("Add SSL host", "添加 SSL 主机")
                         },
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         let b = s.backend.clone();
                         let host = host.clone();
-                        s.command(w, cx, async move {
-                            commands::ssl_proxying::set_ssl_proxying_for_host(
-                                host, !enabled, &b.state,
-                            )
-                            .await
-                            .map(|_| ())
-                        });
+                        s.run(
+                            w,
+                            cx,
+                            async move {
+                                let result =
+                                    commands::ssl_proxying::update_host(host, !enabled, &b.state)
+                                        .await?;
+                                Ok((result, commands::settings::get_settings(&b.state).await?))
+                            },
+                            move |s, (result, settings), w, cx| {
+                                s.settings = settings;
+                                cx.emit(WorkspaceEvent::SettingsSaved {
+                                    restart_required: result.restart_required,
+                                });
+                                let notice = match (result.running, enabled, result.decrypting) {
+                                    (false, _, _) => s.t(
+                                        "Saved for the next proxy start.",
+                                        "已保存，下次启动代理时应用。",
+                                    ),
+                                    (true, false, false) => s.t(
+                                        "Saved. Restart the proxy to inspect this host.",
+                                        "已保存，重启代理后才能解密此主机。",
+                                    ),
+                                    (true, true, true) => s.t(
+                                        "Host removed. Global HTTPS inspection still applies.",
+                                        "已移除主机，全局 HTTPS 解密仍生效。",
+                                    ),
+                                    (true, _, true) => s.t(
+                                        "Saved. New connections will use HTTPS inspection.",
+                                        "已保存，新连接将启用 HTTPS 解密。",
+                                    ),
+                                    (true, _, false) => s.t(
+                                        "Host removed. New connections will pass through.",
+                                        "已移除主机，新连接将直接转发。",
+                                    ),
+                                };
+                                w.push_notification(notice, cx);
+                            },
+                        );
                     })),
                 );
             }

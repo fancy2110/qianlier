@@ -63,6 +63,12 @@ state. Errors surface in the window. Success emits `SettingsSaved` with
 `restart_required`. For custom result handling use
 `commands::settings::patch_settings(&backend.state, edit)` and reload settings.
 Use the dedicated mode and SSL host paths instead of patching those fields.
+`commands::ssl_proxying::update_host` returns whether the proxy is running,
+whether its live policy and signing cache can inspect the host, and whether
+a restart is pending. The first host added to a proxy started without a cache
+requires an explicit restart. Removal cancels that pending change. A saved
+list while stopped applies at next startup. Trust and individual handshake
+success are separate from policy eligibility.
 
 The shared event layer observes service state, notices, dropped records and
 breakpoint broadcasts. Respond by hit ID. The global editor accepts a

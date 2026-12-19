@@ -670,7 +670,7 @@ pub(super) mod tests {
         }
     }
 
-    fn available_ports() -> (u16, u16) {
+    pub(crate) fn available_ports() -> (u16, u16) {
         let http = std::net::TcpListener::bind("127.0.0.1:0").expect("bind HTTP test port");
         let https = std::net::TcpListener::bind("127.0.0.1:0").expect("bind HTTPS test port");
         let ports = (
