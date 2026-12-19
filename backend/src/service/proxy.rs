@@ -102,8 +102,9 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
                 proxy::ca::RootCa::default_cert_path(),
             ));
         // An unlisted port makes ProxyServer bind all interfaces. Restrict
-        // *both* listeners before any backend unit test can start the engine.
-        #[cfg(test)]
+        // *both* listeners, including when desktop tests use the backend
+        // as a dependency (cfg(test) does not propagate to dependencies).
+        #[cfg(any(test, feature = "test-support"))]
         let engine_builder = engine_builder.listen_sockets(
             [http_port, https_port]
                 .map(|port| ([127, 0, 0, 1], port).into())
