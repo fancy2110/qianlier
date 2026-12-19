@@ -77,7 +77,9 @@ async fn connect_record_is_emitted_even_when_tls_fails() {
     let ca = RootCa::load_or_create(CaAlgorithm::EcdsaP256).unwrap();
 
     let proxy_port = free_port().await;
+    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
     let config = ProxyConfig::builder()
+        .listen_sockets(vec![proxy_addr])
         .http_port(proxy_port)
         .disable_https_port()
         .capture_body(true)
@@ -92,7 +94,6 @@ async fn connect_record_is_emitted_even_when_tls_fails() {
     let runtime = ProxyRuntime::new(options, Some(cert_cache)).await.unwrap();
     let (mut records, _notices) = runtime.run().await.unwrap();
 
-    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
     for _ in 0..50 {
         if tokio::net::TcpStream::connect(proxy_addr).await.is_ok() {
             break;

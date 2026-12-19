@@ -79,7 +79,9 @@ pub async fn run(filter: Option<&str>) -> Result<RunReport> {
     let echo_addr = spawn_echo_origin().await.context("start echo origin")?;
 
     let proxy_port = ephemeral_port().await?;
+    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
     let config = ProxyConfig::builder()
+        .listen_sockets(vec![proxy_addr])
         .http_port(proxy_port)
         .disable_https_port()
         .capture_body(true)
@@ -94,7 +96,6 @@ pub async fn run(filter: Option<&str>) -> Result<RunReport> {
         .await
         .map_err(|error| anyhow!("start proxy runtime: {error}"))?;
 
-    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
     wait_for_listener(proxy_addr)
         .await
         .context("proxy never started listening")?;

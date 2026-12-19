@@ -135,7 +135,9 @@ async fn mitm_negotiates_and_serves_http2() {
     let origin_addr = spawn_origin("h2-body").await;
 
     let proxy_port = free_port().await;
+    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
     let config = ProxyConfig::builder()
+        .listen_sockets(vec![proxy_addr])
         .http_port(proxy_port)
         .disable_https_port()
         .capture_body(true)
@@ -163,7 +165,6 @@ async fn mitm_negotiates_and_serves_http2() {
         methods
     });
 
-    let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
     for _ in 0..50 {
         if tokio::net::TcpStream::connect(proxy_addr).await.is_ok() {
             break;

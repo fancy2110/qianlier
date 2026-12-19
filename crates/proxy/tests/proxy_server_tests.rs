@@ -30,6 +30,7 @@ async fn ephemeral_port() -> u16 {
 /// the HTTPS listener (avoids TLS cert issues in tests).
 fn test_config(http_port: u16) -> ProxyConfig {
     ProxyConfig::builder()
+        .listen_sockets(vec![([127, 0, 0, 1], http_port).into()])
         .http_port(http_port)
         .disable_https_port()
         .capture_body(true)
@@ -48,6 +49,12 @@ async fn start_test_proxy(
 async fn start_test_proxy_with_config(
     config: ProxyConfig,
 ) -> (ProxyRuntime, mpsc::UnboundedReceiver<TrafficRecord>) {
+    let port = config.http_port.expect("HTTP listener");
+    assert_eq!(
+        config.listen_sockets,
+        [SocketAddr::from(([127, 0, 0, 1], port))]
+    );
+    assert_eq!(config.https_port, None);
     let options = ProxyOptions::new(config).with_storage(false);
     let runtime = ProxyRuntime::new(options, None)
         .await
@@ -117,6 +124,42 @@ async fn test_proxy_start_and_stop() {
     // After shutdown the port should no longer be accepting.
     let stream = tokio::net::TcpStream::connect(addr).await;
     assert!(stream.is_err(), "proxy should have stopped listening");
+}
+
+#[tokio::test]
+async fn test_loopback_only_listener_collision_release_and_restart() {
+    ensure_crypto_provider();
+    let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = reserved.local_addr().unwrap();
+    let config = test_config(addr.port());
+    assert_eq!(config.listen_sockets, [addr]);
+    assert_eq!(config.https_port, None);
+    let runtime = ProxyRuntime::new(ProxyOptions::new(config).with_storage(false), None)
+        .await
+        .unwrap();
+    assert!(
+        runtime.run().await.is_err(),
+        "must not fall back to another address"
+    );
+    runtime.shutdown();
+    drop(reserved);
+    for round in 1..=2 {
+        let (runtime, _records) = start_test_proxy(addr.port()).await;
+        assert!(tokio::net::TcpListener::bind(addr).await.is_err());
+        runtime.shutdown();
+        let rebound = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(listener) = tokio::net::TcpListener::bind(addr).await {
+                    break listener;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("test listener released");
+        assert_eq!(rebound.local_addr().unwrap(), addr);
+        eprintln!("pid={} round={round} released {addr}", std::process::id());
+    }
 }
 
 #[tokio::test]
@@ -412,6 +455,7 @@ async fn test_response_metadata_is_recorded_when_body_capture_is_disabled() {
     let origin_addr = spawn_origin_server("metadata-only-body").await;
     let proxy_port = ephemeral_port().await;
     let config = ProxyConfig::builder()
+        .listen_sockets(vec![([127, 0, 0, 1], proxy_port).into()])
         .http_port(proxy_port)
         .disable_https_port()
         .capture_body(false)
@@ -577,6 +621,7 @@ async fn test_root_ca_is_downloadable_from_the_proxy_port() {
 
     let proxy_port = ephemeral_port().await;
     let config = ProxyConfig::builder()
+        .listen_sockets(vec![([127, 0, 0, 1], proxy_port).into()])
         .http_port(proxy_port)
         .disable_https_port()
         .capture_body(true)
@@ -621,6 +666,7 @@ async fn test_cert_page_explains_missing_ca() {
     let missing = ca_dir.path().join("not-generated-yet.pem");
     let proxy_port = ephemeral_port().await;
     let config = ProxyConfig::builder()
+        .listen_sockets(vec![([127, 0, 0, 1], proxy_port).into()])
         .http_port(proxy_port)
         .disable_https_port()
         .capture_body(true)
