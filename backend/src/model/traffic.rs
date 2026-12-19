@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -408,6 +408,12 @@ const MAX_TRAFFIC_MEMORY_BYTES: usize = 256 * 1024 * 1024;
 /// cold summary list while the full records live on disk.
 const MAX_COLD_RECORDS: usize = 50_000;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecordOrigin {
+    Session,
+    Live,
+}
+
 pub struct TrafficStore {
     /// Hot tier: full records, newest first, byte+count bounded.
     hot: Vec<Arc<TrafficRecord>>,
@@ -416,6 +422,8 @@ pub struct TrafficStore {
     /// Cold tier: body-less summaries, newest first, for records whose full
     /// payload (including bodies) has been spilled to disk.
     cold: Vec<TrafficListRecord>,
+    /// Avoid scanning up to 50k summaries on every new proxy arrival.
+    cold_ids: HashSet<String>,
     /// Disk store for full cold records; `None` when body spill is disabled.
     spill: Option<super::spill::BodySpillStore>,
     /// Never reset on clear: stale selections must not resolve to new packets.
@@ -456,12 +464,16 @@ impl TrafficStore {
             hot,
             hot_bytes,
             cold: Vec::new(),
+            cold_ids: HashSet::new(),
             spill: None,
             capture_sequence: 0,
             config_dir: dir.to_owned(),
             full_persistence,
         };
         store.set_body_spill(body_spill);
+        // Restore in file order, without rewriting the source session. The
+        // spill store must be available before trimming a legacy window.
+        store.enforce_retention_limits(RecordOrigin::Session);
 
         info!(
             "TrafficStore initialized with {} hot records (~{} bytes retained), body_spill={}",
@@ -502,6 +514,7 @@ impl TrafficStore {
             }
             self.spill = None;
             self.cold.clear();
+            self.cold_ids.clear();
         }
     }
 
@@ -509,9 +522,13 @@ impl TrafficStore {
         match std::fs::read_to_string(path) {
             Ok(json) => match serde_json::from_str::<Vec<PersistedRecord>>(&json) {
                 Ok(items) => {
+                    // A session is newest first. An older duplicate must
+                    // neither consume budget nor overwrite the newer detail.
+                    let mut seen = HashSet::new();
                     let records: Vec<_> = items
                         .into_iter()
                         .filter_map(|persisted| persisted.detail)
+                        .filter(|detail| seen.insert(detail.id.clone()))
                         .map(|detail| Arc::new(TrafficRecord::Proxy(Box::new(detail))))
                         .collect();
                     info!(
@@ -589,26 +606,22 @@ impl TrafficStore {
                 .iter()
                 .position(|item| item.as_proxy().is_some_and(|proxy| proxy.id == incoming.id))
         });
-        if let Some(existing) = existing {
-            let old_bytes = record_memory_estimate(self.hot[existing].as_ref());
-            let new_bytes = record_memory_estimate(&record);
-            self.hot[existing] = std::sync::Arc::new(record);
+        let record_bytes = record_memory_estimate(&record);
+        if let Some(index) = existing {
+            // A relay update keeps its arrival position. If it grew, it may
+            // itself be the oldest record that must leave the window.
+            let previous = std::mem::replace(&mut self.hot[index], Arc::new(record));
             self.hot_bytes = self
                 .hot_bytes
-                .saturating_sub(old_bytes)
-                .saturating_add(new_bytes);
-            if self.full_persistence {
-                self.persist();
+                .saturating_sub(record_memory_estimate(&previous));
+        } else {
+            if let Some(proxy) = record.as_proxy() {
+                self.remove_cold_copy(&proxy.id);
             }
-            return;
+            self.hot.insert(0, Arc::new(record));
         }
-        // Estimate before moving the record into the `Arc`, otherwise the
-        // moved value reads as the empty/default enum and counts as zero.
-        let record_bytes = record_memory_estimate(&record);
         self.hot_bytes = self.hot_bytes.saturating_add(record_bytes);
-        self.hot.insert(0, Arc::new(record));
-
-        self.enforce_retention_limits();
+        self.enforce_retention_limits(RecordOrigin::Live);
 
         if self.full_persistence {
             self.persist();
@@ -624,11 +637,24 @@ impl TrafficStore {
         }
     }
 
+    // A late replay may arrive after its first copy spilled. Only retire a
+    // row belonging to the current session, never arbitrary disk history.
+    fn remove_cold_copy(&mut self, id: &str) {
+        if self.cold_ids.remove(id) {
+            self.cold.retain(|row| row.id != id);
+            if let Some(spill) = &self.spill {
+                if let Err(error) = spill.delete(id) {
+                    warn!("Failed to remove superseded spill row {id}: {error}");
+                }
+            }
+        }
+    }
+
     /// Bound the hot window on both count and retained bytes. Records leaving
     /// the tail move to the cold tier: a body-less summary stays resident and
     /// the full payload is spilled to disk when available. Proxy records spill;
     /// Capture/VPN raw packets stay hot-only and are dropped on eviction.
-    fn enforce_retention_limits(&mut self) {
+    fn enforce_retention_limits(&mut self, origin: RecordOrigin) {
         while self.hot.len() > MAX_RECORDS || self.hot_bytes > MAX_TRAFFIC_MEMORY_BYTES {
             // Keep at least the single newest record in the hot window.
             if self.hot.len() <= 1 {
@@ -641,26 +667,34 @@ impl TrafficStore {
                 .hot_bytes
                 .saturating_sub(record_memory_estimate(evicted.as_ref()));
 
-            if let Some(summary) = super::spill::cold_summary(evicted.as_ref()) {
-                if let Some(spill) = &self.spill {
-                    if let TrafficRecord::Proxy(proxy) = evicted.as_ref() {
-                        if let Err(error) = spill.put(proxy) {
-                            warn!("Failed to spill record {}: {error}", proxy.id);
-                            // The body did not reach disk, so keep no cold
-                            // summary promising a detail we cannot page back.
-                            continue;
-                        }
-                    }
-                    // Spill persisted (or record kind needs no disk row); keep
-                    // the resident summary. Insert newest-first and cap it.
+            let (Some(spill), Some(proxy)) = (&self.spill, evicted.as_proxy()) else {
+                continue;
+            };
+            match Self::spill_proxy(spill, proxy, origin) {
+                Ok(summary) => {
+                    self.cold_ids.insert(summary.id.clone());
                     self.cold.insert(0, summary);
                     self.enforce_cold_limit();
                 }
-                // Without a spill store the evicted record is dropped
-                // outright (hot-only mode); never keep a body-less cold
-                // summary that cannot be paged back.
+                Err(error) => warn!("Failed to spill record {}: {error}", proxy.id),
             }
         }
+    }
+
+    fn spill_proxy(
+        spill: &super::spill::BodySpillStore,
+        proxy: &proxy::TrafficRecord,
+        origin: RecordOrigin,
+    ) -> std::io::Result<TrafficListRecord> {
+        // Reopening an oversized session can evict the same ID again.
+        // Its SQLite copy may contain newer notes or tags than the JSON.
+        if origin == RecordOrigin::Session {
+            if let Some(saved) = spill.get(&proxy.id)? {
+                return Ok(TrafficListRecord::from_record(&saved));
+            }
+        }
+        spill.put(proxy)?;
+        Ok(TrafficListRecord::from_proxy(proxy))
     }
 
     /// Bound the resident cold summary list. Dropping a cold summary also
@@ -670,6 +704,7 @@ impl TrafficStore {
             let Some(oldest) = self.cold.pop() else {
                 break;
             };
+            self.cold_ids.remove(&oldest.id);
             if let Some(spill) = &self.spill {
                 if let Err(error) = spill.delete(&oldest.id) {
                     warn!("Failed to prune spilled record {}: {error}", oldest.id);
@@ -795,6 +830,7 @@ impl TrafficStore {
         self.hot.clear();
         self.hot_bytes = 0;
         self.cold.clear();
+        self.cold_ids.clear();
         if let Some(spill) = &self.spill {
             if let Err(error) = spill.clear() {
                 warn!("Failed to clear body spill store: {error}");
@@ -1162,20 +1198,16 @@ mod tests {
     fn store_evicts_oldest_when_byte_budget_exceeded() {
         // Hot-only store: eviction drops records outright.
         let mut store = TrafficStore::new(false, false);
-        // Each record carries ~64 MiB; two of them exceed the 256 MiB budget
-        // only after the fourth, so the window must shrink well before the
-        // 5000-record count cap matters.
+        // Four 64 MiB bodies plus record overhead exceed the byte budget.
         let chunk = 64 * 1024 * 1024;
         for index in 0..8 {
             store.add_traffic_record(owned_proxy_record(&format!("r{index}"), chunk));
         }
-        // 4 * 64 MiB = 256 MiB is the boundary; newest record is always kept.
-        assert!(store.len() <= 4, "len={}", store.len());
-        assert!(store.len() >= 2);
+        assert_eq!(store.hot_len(), 3);
         // Newest record survives; oldest was evicted.
         assert!(store.get_by_id("r7").is_some());
         assert!(store.get_by_id("r0").is_none());
-        assert!(store.retained_bytes() <= MAX_TRAFFIC_MEMORY_BYTES + chunk);
+        assert!(store.retained_bytes() <= MAX_TRAFFIC_MEMORY_BYTES);
     }
 
     #[test]
