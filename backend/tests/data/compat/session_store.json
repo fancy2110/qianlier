@@ -1,0 +1,70 @@
+[
+  {
+    "id": "summary-only",
+    "method": "GET",
+    "host": "old.test",
+    "path": "/",
+    "status_code": 200,
+    "tls_enabled": false,
+    "start_time": 1700000000000
+  },
+  {
+    "id": "legacy",
+    "method": "POST",
+    "host": "old.test",
+    "path": "/upload",
+    "status_code": 201,
+    "tls_enabled": true,
+    "start_time": 1700000000100,
+    "detail": {
+      "id": "legacy",
+      "request": {
+        "method": "POST",
+        "uri": "https://old.test/upload?n=1",
+        "scheme": "https",
+        "host": "old.test",
+        "path": "/upload",
+        "query": "n=1",
+        "headers": {"x-part": ["a", "b"]},
+        "body": {"size": 3, "content": {"type": "Binary", "data": [0, 128, 255]}, "truncated": false, "encoding": null},
+        "content_type": "application/octet-stream",
+        "content_length": 3
+      },
+      "response": {
+        "status_code": 201,
+        "status_text": "Created",
+        "headers": {"content-type": ["text/plain"]},
+        "body": {"size": 6, "content": {"type": "Text", "data": "成功"}, "truncated": false, "encoding": "utf-8"},
+        "content_type": "text/plain",
+        "content_length": 6
+      },
+      "timing": {
+        "start_time": 1700000000100,
+        "dns_end": 1700000000102,
+        "connect_end": 1700000000105,
+        "tls_end": 1700000000110,
+        "request_time": 1700000000115,
+        "ttfb": 1700000000120,
+        "response_time": 1700000000125,
+        "end_time": 1700000000130,
+        "total_duration_ms": 30
+      },
+      "metadata": {
+        "source": "tunnel",
+        "client_addr": "127.0.0.1:5000",
+        "server_addr": "192.0.2.1:443",
+        "tls_enabled": true,
+        "tls_version": "TLSv1.3",
+        "cipher_suite": "TLS_AES_128_GCM_SHA256",
+        "http_version": "HTTP/2.0",
+        "tags": ["starred", "upload"],
+        "notes": "保留备注",
+        "device_id": "phone",
+        "device_name": "测试机",
+        "connection_id": "conn-1",
+        "tunnel_type": "lan_direct"
+      },
+      "ws_frame": null
+    }
+  }
+]
