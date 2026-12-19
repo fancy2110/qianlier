@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Add a mountable inspector with virtual sessions, body views, JSON navigation, HAR, replay, notes, tags and breakpoint decisions.
+
 - Merge settings edits into the latest snapshot and propagate validation, save and restart results.
 
 - Support editing tags alongside notes for resident and spilled proxy sessions.

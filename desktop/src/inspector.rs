@@ -1,0 +1,893 @@
+use super::*;
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+#[derive(Default)]
+pub(super) struct Inspector {
+    rows: Vec<TrafficListRecord>,
+    groups: HashSet<String>,
+    tree: bool,
+    revision: u64,
+    selected: String,
+    record: Option<Arc<TrafficRecord>>,
+    tab: usize,
+    mode: usize,
+    path: String,
+    page: usize,
+    formatted: body::Page,
+    request: u64,
+    lines: Vec<SharedString>,
+}
+const TABS: [(&str, &str); 9] = [
+    ("Overview", "概览"),
+    ("Request", "请求"),
+    ("Response", "响应"),
+    ("Timing", "耗时"),
+    ("GraphQL", "GraphQL"),
+    ("WS", "WS"),
+    ("Tags", "标签"),
+    ("Notes", "备注"),
+    ("SSL", "SSL"),
+];
+fn pretty(value: impl serde::Serialize) -> String {
+    serde_json::to_string_pretty(&value).unwrap_or_else(|e| e.to_string())
+}
+
+fn project(
+    records: Vec<TrafficListRecord>,
+    capture: bool,
+    query: String,
+    tree: bool,
+    collapsed: HashSet<String>,
+) -> Vec<TrafficListRecord> {
+    let mut rows = records
+        .into_iter()
+        .filter(|r| r.record_type == if capture { "Capture" } else { "Proxy" })
+        .filter(|r| {
+            query.is_empty()
+                || format!(
+                    "{} {} {} {} {} {}",
+                    r.method.as_deref().unwrap_or(&r.protocol),
+                    r.title,
+                    r.url.as_deref().unwrap_or_default(),
+                    r.status_code.unwrap_or_default(),
+                    r.app_label.as_deref().unwrap_or_default(),
+                    r.raw.as_ref().map_or("", |v| v.source.as_str())
+                )
+                .to_lowercase()
+                .contains(&query)
+        })
+        .take(5000)
+        .collect::<Vec<_>>();
+    if tree && !capture {
+        rows.sort_by(|a, b| a.host.cmp(&b.host));
+        let mut grouped = vec![];
+        for chunk in rows.chunk_by(|a, b| a.host == b.host) {
+            let mut group = chunk[0].clone();
+            let key = group.host.clone().unwrap_or_default();
+            group.id = format!("group-{key}");
+            group.record_type = "Group".into();
+            group.title = format!(
+                "{} {}  ·  {}",
+                if collapsed.contains(&key) {
+                    "▸"
+                } else {
+                    "▾"
+                },
+                key,
+                chunk.len()
+            );
+            grouped.push(group);
+            if !collapsed.contains(&key) {
+                grouped.extend_from_slice(chunk)
+            }
+        }
+        grouped
+    } else {
+        rows
+    }
+}
+
+impl Inspector {
+    fn begin_detail(&mut self, id: String) -> u64 {
+        self.selected = id;
+        self.record = None;
+        self.request += 1;
+        self.lines.clear();
+        self.formatted = body::Page::default();
+        self.page = 0;
+        self.path.clear();
+        self.request
+    }
+    fn accepts_detail(&self, id: &str, request: u64) -> bool {
+        self.request == request && self.selected == id
+    }
+    pub(super) fn reset(&mut self) {
+        self.revision += 1;
+        self.rows.clear();
+        self.groups.clear();
+        self.begin_detail(String::new());
+    }
+    fn apply_rows(&mut self, revision: u64, rows: Vec<TrafficListRecord>, expired: Option<String>) {
+        if revision != self.revision {
+            return;
+        }
+        self.rows = rows;
+        if expired.as_ref() == Some(&self.selected) {
+            self.begin_detail(String::new());
+        }
+    }
+}
+
+impl Workspace {
+    pub(super) fn clear_sessions(&self, w: &mut Window, cx: &mut Cx) {
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            self.t("Delete all sessions and packets?", "清空所有会话和数据包？"),
+            None,
+            &[self.t("Cancel", "取消"), self.t("Delete", "删除")],
+            cx,
+        );
+        cx.spawn_in(w, async move |this, cx| {
+            if answer.await != Ok(1) {
+                return;
+            }
+            if let Err(e) = this.update_in(cx, |s, w, cx| {
+                s.ins.reset();
+                cx.notify();
+                let b = s.backend.clone();
+                s.run(
+                    w,
+                    cx,
+                    async move { Ok(b.clear_traffic().await) },
+                    |s, result, w, cx| {
+                        s.ins.reset();
+                        s.notes.update(cx, |n, cx| n.set_value("", w, cx));
+                        s.tags.update(cx, |n, cx| n.set_value("", w, cx));
+                        s.refresh(w, cx);
+                        if let Err(error) = result {
+                            w.push_notification(error, cx)
+                        } else {
+                            cx.emit(WorkspaceEvent::Cleared)
+                        }
+                    },
+                )
+            }) {
+                eprintln!("{e}")
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn refresh(&mut self, w: &Window, cx: &Cx) {
+        if !matches!(self.route, Route::Proxy | Route::Capture) {
+            return;
+        }
+        let query = self.query.read(cx).value().to_lowercase();
+        let b = self.backend.clone();
+        let capture = self.route == Route::Capture;
+        let tree = self.ins.tree;
+        let groups = self.ins.groups.clone();
+        self.ins.revision += 1;
+        let revision = self.ins.revision;
+        let selected = self.ins.selected.clone();
+        self.run(
+            w,
+            cx,
+            async move {
+                let records = b.state.traffic_store.lock().await.list_records();
+                // Check membership before search, grouping or the 5,000-row cap.
+                let expired = (!selected.is_empty() && !records.iter().any(|r| r.id == selected))
+                    .then_some(selected);
+                Ok((project(records, capture, query, tree, groups), expired))
+            },
+            move |s, (rows, expired), _, _| s.ins.apply_rows(revision, rows, expired),
+        );
+    }
+    fn select(&mut self, id: &str, w: &mut Window, cx: &mut Cx) {
+        let Some(row) = self.ins.rows.iter().find(|r| r.id == id) else {
+            return;
+        };
+        if row.record_type == "Group" {
+            let key = row.host.clone().unwrap_or_default();
+            if !self.ins.groups.remove(&key) {
+                self.ins.groups.insert(key);
+            }
+            self.refresh(w, cx);
+            return;
+        }
+        let id = row.id.clone();
+        let request = self.ins.begin_detail(id.clone());
+        cx.notify();
+        let b = self.backend.clone();
+        self.run(
+            w,
+            cx,
+            async move {
+                let record = b.state.traffic_store.lock().await.get_by_id(&id);
+                Ok((id, record))
+            },
+            move |s, (id, r), w, cx| {
+                if !s.ins.accepts_detail(&id, request) {
+                    return;
+                }
+                let Some(r) = r else {
+                    s.ins.selected.clear();
+                    w.push_notification(s.t("Session expired", "记录已过期"), cx);
+                    return;
+                };
+                if let Some(r) = r.as_proxy() {
+                    s.notes.update(cx, |n, cx| {
+                        n.set_value(r.metadata.notes.clone().unwrap_or_default(), w, cx)
+                    });
+                    s.tags
+                        .update(cx, |n, cx| n.set_value(r.metadata.tags.join(", "), w, cx));
+                }
+                s.ins.record = Some(Arc::new(r));
+                s.format(w, cx);
+            },
+        );
+    }
+    fn format(&mut self, w: &Window, cx: &Cx) {
+        let Some(record) = self.ins.record.clone() else {
+            return;
+        };
+        let (tab, mode, path, page) = (
+            self.ins.tab,
+            self.ins.mode,
+            self.ins.path.clone(),
+            self.ins.page,
+        );
+        let query = self.find.read(cx).value().to_string();
+        self.ins.request += 1;
+        let request = self.ins.request;
+        self.ins.lines.clear();
+        self.ins.formatted = body::Page::default();
+        self.run(
+            w,
+            cx,
+            async move {
+                let mut view = body::Page::default();
+                if let Some(r) = record.as_proxy() {
+                    let req = &r.request;
+                    match tab {
+                        0 => {
+                            view.text = format!(
+                                "{}  {}\n{}\n\n{}",
+                                req.method,
+                                req.uri,
+                                r.response
+                                    .as_ref()
+                                    .map(|v| v.status_code.to_string())
+                                    .unwrap_or_default(),
+                                pretty(&r.metadata)
+                            )
+                        }
+                        1 | 2 => {
+                            let (headers, body) = if tab == 1 {
+                                (pretty(&req.headers), req.body.as_ref())
+                            } else if let Some(res) = &r.response {
+                                (pretty(&res.headers), res.body.as_ref())
+                            } else {
+                                ("—".into(), None)
+                            };
+                            if let Some(b) = body {
+                                view = body::format_body(b, mode, &path, &query, page)
+                                    .unwrap_or_else(|e| body::Page {
+                                        error: Some(e),
+                                        ..Default::default()
+                                    });
+                                view.text = format!(
+                                    "{headers}\n{} B  {}\n\n{}",
+                                    b.size,
+                                    if b.truncated { "[truncated]" } else { "" },
+                                    view.text
+                                );
+                            } else {
+                                view.text = headers
+                            }
+                        }
+                        3 => view.text = pretty(&r.timing),
+                        4 => {
+                            view.text = req
+                                .body
+                                .as_ref()
+                                .and_then(|b| body::bytes(b).ok())
+                                .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
+                                .filter(|v| {
+                                    v.get("query").is_some() || v.get("operationName").is_some()
+                                })
+                                .map(pretty)
+                                .unwrap_or_else(|| req.query.clone().unwrap_or_else(|| "—".into()))
+                        }
+                        5 => {
+                            view.text = if r.ws_frames.is_empty() {
+                                pretty(&r.ws_frame)
+                            } else {
+                                pretty(&r.ws_frames)
+                            }
+                        }
+                        8 => {
+                            view.text = format!(
+                                "TLS  ·  {}\n{}",
+                                r.metadata.tls_enabled,
+                                pretty(&r.metadata)
+                            )
+                        }
+                        _ => {}
+                    }
+                } else if let TrafficRecord::Capture(raw) = record.as_ref() {
+                    view.text = routes::capture::packet(raw);
+                }
+                let mut lines = vec![];
+                for line in view.text.lines() {
+                    let mut part = line;
+                    while part.len() > 2048 {
+                        let cut = part.floor_char_boundary(2048);
+                        lines.push(SharedString::from(part[..cut].to_string()));
+                        part = &part[cut..];
+                    }
+                    lines.push(SharedString::from(part.to_string()));
+                }
+                view.text.clear();
+                view.text.shrink_to_fit();
+                Ok((view, lines))
+            },
+            move |s, (view, lines), _, _| {
+                if request == s.ins.request {
+                    s.ins.formatted = view;
+                    s.ins.lines = lines
+                }
+            },
+        );
+    }
+    pub(super) fn har(&self, import: bool, w: &Window, cx: &Cx) {
+        let b = self.backend.clone();
+        if import {
+            let reply = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: None,
+            });
+            self.run(
+                w,
+                cx,
+                async move {
+                    let Some(file) = reply
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())?
+                        .and_then(|mut v| v.pop())
+                    else {
+                        return Ok(None);
+                    };
+                    let content = tokio::fs::read_to_string(file)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    commands::traffic::import_traffic_har(&b.state, content)
+                        .await
+                        .map(Some)
+                },
+                |s, n, w, cx| {
+                    if let Some(n) = n {
+                        s.refresh(w, cx);
+                        w.push_notification(format!("HAR · {n}"), cx)
+                    }
+                },
+            );
+        } else {
+            let reply = cx.prompt_for_new_path(
+                &dirs::download_dir().unwrap_or_default(),
+                Some("Qianlier.har"),
+            );
+            self.run(
+                w,
+                cx,
+                async move {
+                    let Some(file) = reply
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())?
+                    else {
+                        return Ok(false);
+                    };
+                    let text = commands::traffic::export_traffic_har(&b.state, None).await?;
+                    tokio::fs::write(file, text)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    Ok(true)
+                },
+                |s, saved, w, cx| {
+                    if saved {
+                        w.push_notification(s.t("HAR saved", "已导出 HAR"), cx)
+                    }
+                },
+            );
+        }
+    }
+    fn row(&self, ix: usize, cx: &mut Cx) -> impl IntoElement + use<> {
+        let r = &self.ins.rows[ix];
+        let group = r.record_type == "Group";
+        let url = r.url.clone().unwrap_or_else(|| r.title.clone());
+        let label = self.t("Copy URL", "复制 URL");
+        let id = r.id.clone();
+        let mut row = h_flex()
+            .id(SharedString::from(r.id.clone()))
+            .h_8()
+            .gap_2()
+            .px_2()
+            .text_xs()
+            .hover(|v| v.bg(cx.theme().muted))
+            .when(r.id == self.ins.selected, |v| v.bg(cx.theme().accent))
+            .on_click(cx.listener(move |s, _, w, cx| s.select(&id, w, cx)));
+        if group {
+            row = row.child(r.title.clone())
+        } else {
+            let status = r.status_code.map(|n| n.to_string()).unwrap_or_default();
+            let title = if let Some(raw) = &r.raw {
+                format!("{} → {}", raw.source, raw.destination)
+            } else if self.ins.tree {
+                r.path.clone().unwrap_or_default()
+            } else {
+                url.clone()
+            };
+            row = row
+                .child(
+                    div()
+                        .w_12()
+                        .flex_shrink_0()
+                        .child(r.method.clone().unwrap_or_else(|| r.protocol.clone())),
+                )
+                .child(
+                    div()
+                        .w_8()
+                        .flex_shrink_0()
+                        .when(r.status_code.is_some_and(|n| n >= 400), |d| {
+                            d.text_color(cx.theme().danger)
+                        })
+                        .child(status),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(
+                    div().text_color(cx.theme().muted_foreground).child(
+                        r.duration_ms.map(|v| format!("{v} ms")).unwrap_or_else(|| {
+                            format!("{} B", r.response_size.unwrap_or_default())
+                        }),
+                    ),
+                );
+        }
+        row.context_menu(move |m, _, _| {
+            let url = url.clone();
+            m.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
+            }))
+        })
+    }
+    pub(super) fn workbench(&self, w: &Window, cx: &mut Cx) -> AnyElement {
+        let cap = self.route == Route::Capture;
+        let bar = h_flex()
+            .p_2()
+            .gap_1()
+            .child(
+                button(
+                    "run",
+                    if self.status == "Running" {
+                        self.t("Stop", "停止")
+                    } else {
+                        self.t("Start", "启动")
+                    },
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.toggle(w, cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.query).id("traffic-query").small()),
+            )
+            .when(!cap, |bar| {
+                bar.child(
+                    button("tree", self.t("Hosts", "按主机"))
+                        .selected(self.ins.tree)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.ins.tree = !s.ins.tree;
+                            s.refresh(w, cx)
+                        })),
+                )
+                .child(
+                    button("import", self.t("Import HAR…", "导入 HAR…"))
+                        .on_click(cx.listener(|s, _, w, cx| s.har(true, w, cx))),
+                )
+                .child(
+                    button("export", self.t("Export HAR…", "导出 HAR…"))
+                        .on_click(cx.listener(|s, _, w, cx| s.har(false, w, cx))),
+                )
+            })
+            .child(
+                button("clear", self.t("Clear…", "清空…")).on_click(cx.listener(|s, _, w, cx| {
+                    s.clear_sessions(w, cx);
+                })),
+            );
+        let left = v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .bg(cx.theme().muted)
+                    .h_7()
+                    .px_2()
+                    .text_xs()
+                    .child(if cap {
+                        "Protocol       Source → Destination"
+                    } else {
+                        "Method    HTTP     URL"
+                    })
+                    .child(div().flex_1())
+                    .child(format!("{}", self.ins.rows.len())),
+            )
+            .when(self.ins.rows.is_empty(), |d| {
+                d.child(
+                    div()
+                        .p_4()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(self.t("No matching traffic", "暂无匹配流量")),
+                )
+            })
+            .child(
+                uniform_list(
+                    "sessions",
+                    self.ins.rows.len(),
+                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                        range.map(|ix| s.row(ix, cx)).collect()
+                    }),
+                )
+                .flex_1()
+                .min_h_0(),
+            );
+        let rem = w.rem_size();
+        let split = h_resizable("workbench")
+            .child(
+                resizable_panel()
+                    .size(rem * 29.)
+                    .size_range(rem * 16.0..rem * 64.)
+                    .child(left),
+            )
+            .child(
+                resizable_panel()
+                    .size_range(rem * 24.0..px(10000.))
+                    .child(self.details(cx)),
+            );
+        v_flex()
+            .size_full()
+            .child(bar)
+            .child(div().flex_1().min_h_0().child(split))
+            .into_any_element()
+    }
+
+    fn details(&self, cx: &mut Cx) -> AnyElement {
+        let Some(record) = &self.ins.record else {
+            return div()
+                .p_4()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.t("Select a row to inspect traffic", "选择一条记录查看详情"))
+                .into_any_element();
+        };
+        let mut pane = v_flex().size_full().min_w_0().gap_1();
+        if let Some(r) = record.as_proxy() {
+            let mut tabs = h_flex().gap_1().flex_wrap();
+            for (ix, &(en, zh)) in TABS.iter().enumerate() {
+                tabs = tabs.child(
+                    button(en, self.t(en, zh))
+                        .selected(self.ins.tab == ix)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.ins.tab = ix;
+                            s.ins.page = 0;
+                            s.ins.path.clear();
+                            s.format(w, cx);
+                            cx.notify();
+                        })),
+                );
+            }
+            pane = pane.child(tabs);
+            let mut tools = h_flex()
+                .gap_1()
+                .flex_wrap()
+                .child(
+                    button("curl", self.t("Copy cURL", "复制 cURL")).on_click(cx.listener(
+                        |s, _, w, cx| {
+                            if let Some(r) = s.ins.record.as_ref().and_then(|r| r.as_proxy()) {
+                                cx.write_to_clipboard(ClipboardItem::new_string(body::curl(r)));
+                                w.push_notification(
+                                    s.t(
+                                        "Copied without credentials or binary bodies",
+                                        "已复制，省略认证头及二进制正文",
+                                    ),
+                                    cx,
+                                )
+                            }
+                        },
+                    )),
+                )
+                .child(
+                    button("replay", self.t("Replay…", "重放…")).on_click(cx.listener(
+                        |s, _, w, cx| {
+                            let source_id = s.ins.selected.clone();
+                            let b = s.backend.clone();
+                            s.confirm(
+                                s.t("Send this request again?", "重新发送该请求？"),
+                                w,
+                                cx,
+                                async move {
+                                    commands::proxy::replay_request(
+                                        &b.state,
+                                        commands::proxy::ReplayRequestInput {
+                                            source_id,
+                                            method: None,
+                                            url: None,
+                                            headers: None,
+                                            body: None,
+                                            include_sensitive_headers: false,
+                                        },
+                                    )
+                                    .await
+                                    .map(|_| ())
+                                },
+                            );
+                        },
+                    )),
+                );
+            if let Some(host) = r.request.host.clone() {
+                let enabled = self.settings.ssl_proxying_hosts.contains(&host);
+                tools = tools.child(
+                    button(
+                        "ssl-host",
+                        if enabled {
+                            self.t("Disable SSL", "关闭 SSL")
+                        } else {
+                            self.t("Enable SSL", "开启 SSL")
+                        },
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        let b = s.backend.clone();
+                        let host = host.clone();
+                        s.command(w, cx, async move {
+                            commands::ssl_proxying::set_ssl_proxying_for_host(
+                                host, !enabled, &b.state,
+                            )
+                            .await
+                            .map(|_| ())
+                        });
+                    })),
+                );
+            }
+            pane = pane.child(tools);
+            if self.ins.tab == 6 || self.ins.tab == 7 {
+                let tags = self.ins.tab == 6;
+                let editor = if tags {
+                    Input::new(&self.tags).into_any_element()
+                } else {
+                    Textarea::new(&self.notes).h(rems(9.)).into_any_element()
+                };
+                return pane
+                    .child(editor)
+                    .child(button("save", self.t("Save", "保存")).on_click(cx.listener(
+                        move |s, _, w, cx| {
+                            let b = s.backend.clone();
+                            let id = s.ins.selected.clone();
+                            let text = s.notes.read(cx).value().to_string();
+                            let values = s
+                                .tags
+                                .read(cx)
+                                .value()
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|v| !v.is_empty())
+                                .map(str::to_owned)
+                                .collect();
+                            s.command(w, cx, async move {
+                                if tags {
+                                    b.state
+                                        .traffic_store
+                                        .lock()
+                                        .await
+                                        .update_tags(&id, values)
+                                        .map_err(|e| e.to_string())
+                                } else {
+                                    commands::traffic::update_traffic_notes(&b.state, id, text)
+                                        .await
+                                }
+                            });
+                        },
+                    )))
+                    .into_any_element();
+            }
+            if matches!(self.ins.tab, 1 | 2) {
+                let body = if self.ins.tab == 1 {
+                    r.request.body.as_ref()
+                } else {
+                    r.response.as_ref().and_then(|r| r.body.as_ref())
+                };
+                let mut modes = h_flex().gap_1().flex_wrap();
+                for (ix, name) in ["Pretty", "Raw", "Hex", "JSON"].into_iter().enumerate() {
+                    modes = modes.child(
+                        button(name, name)
+                            .selected(ix == self.ins.mode)
+                            .disabled(
+                                ix == 3 && body.is_none_or(|b| b.truncated || b.size > body::LIMIT),
+                            )
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.ins.mode = ix;
+                                s.ins.path.clear();
+                                s.ins.page = 0;
+                                s.format(w, cx);
+                                cx.notify()
+                            })),
+                    );
+                }
+                pane = pane.child(modes).child(
+                    h_flex()
+                        .child(div().flex_1().child(Input::new(&self.find).small()))
+                        .child(
+                            button("find", self.t("Search", "搜索")).on_click(cx.listener(
+                                |s, _, w, cx| {
+                                    s.ins.path.clear();
+                                    s.ins.page = 0;
+                                    s.format(w, cx)
+                                },
+                            )),
+                        ),
+                );
+                if self.ins.mode == 3 {
+                    pane = pane.child(
+                        h_flex()
+                            .child(
+                                button("up", "↑")
+                                    .disabled(self.ins.path.is_empty())
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        if let Some(ix) = s.ins.path.rfind('/') {
+                                            s.ins.path.truncate(ix)
+                                        }
+                                        s.ins.page = 0;
+                                        s.format(w, cx)
+                                    })),
+                            )
+                            .child(button("prev", "‹").disabled(self.ins.page == 0).on_click(
+                                cx.listener(|s, _, w, cx| {
+                                    s.ins.page = s.ins.page.saturating_sub(1);
+                                    s.format(w, cx)
+                                }),
+                            ))
+                            .child((self.ins.page + 1).to_string())
+                            .child(
+                                button("next", "›")
+                                    .disabled(!self.ins.formatted.more)
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        s.ins.page += 1;
+                                        s.format(w, cx)
+                                    })),
+                            )
+                            .child(div().flex_1().truncate().child(self.ins.path.clone())),
+                    );
+                }
+            }
+        }
+        if let Some(e) = &self.ins.formatted.error {
+            pane = pane.child(div().text_color(cx.theme().danger).child(e.clone()))
+        }
+        let count = self.ins.lines.len() + self.ins.formatted.nodes.len();
+        pane.child(
+            uniform_list(
+                "body",
+                count,
+                cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .map(|ix| {
+                            if let Some(line) = s.ins.lines.get(ix) {
+                                static SYNTAX: LazyLock<Result<regex::Regex, regex::Error>> =
+                                    LazyLock::new(|| {
+                                        regex::Regex::new(
+                                            r#""(?:[^"\\]|\\.)*"|\b(?:true|false|null|[0-9]+)\b"#,
+                                        )
+                                    });
+                                let mut text = StyledText::new(line.clone());
+                                if let Ok(re) = &*SYNTAX {
+                                    text =
+                                        text.with_highlights(re.find_iter(line.as_ref()).map(|m| {
+                                            (
+                                                m.range(),
+                                                HighlightStyle {
+                                                    color: Some(if m.as_str().starts_with('"') {
+                                                        cx.theme().success
+                                                    } else {
+                                                        cx.theme().info
+                                                    }),
+                                                    ..Default::default()
+                                                },
+                                            )
+                                        }))
+                                }
+                                div()
+                                    .h_6()
+                                    .px_2()
+                                    .text_xs()
+                                    .whitespace_nowrap()
+                                    .child(text)
+                                    .into_any_element()
+                            } else {
+                                let (path, label) =
+                                    s.ins.formatted.nodes[ix - s.ins.lines.len()].clone();
+                                Button::new(SharedString::from(format!("node-{path}")))
+                                    .small()
+                                    .ghost()
+                                    .label(label)
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.ins.path = path.clone();
+                                        s.ins.page = 0;
+                                        s.format(w, cx)
+                                    }))
+                                    .into_any_element()
+                            }
+                        })
+                        .collect()
+                }),
+            )
+            .flex_1()
+            .min_h_0()
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained),
+        )
+        .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Inspector, TrafficListRecord, TrafficRecord, project};
+    fn records() -> Vec<TrafficListRecord> {
+        proxy::mock::create_mock_traffic_records()
+            .into_iter()
+            .map(|r| TrafficListRecord::from_record(&TrafficRecord::Proxy(Box::new(r))))
+            .collect()
+    }
+    #[test]
+    fn a_b_a_uses_generation_even_when_id_matches() {
+        let mut state = Inspector::default();
+        let first = state.begin_detail("a".into());
+        let middle = state.begin_detail("b".into());
+        let last = state.begin_detail("a".into());
+        assert!(!state.accepts_detail("a", first));
+        assert!(!state.accepts_detail("b", middle));
+        assert!(state.accepts_detail("a", last));
+    }
+    #[test]
+    fn clear_rejects_pending_rows_detail_and_body() {
+        let mut state = Inspector::default();
+        let before = state.revision;
+        let request = state.begin_detail("a".into());
+        state.lines.push("sensitive".into());
+        state.reset();
+        state.apply_rows(before, records(), None);
+        assert!(state.rows.is_empty() && state.selected.is_empty() && state.lines.is_empty());
+        assert!(!state.accepts_detail("a", request));
+        assert_ne!(state.request, request);
+    }
+    #[test]
+    fn search_hides_but_eviction_invalidates() {
+        let rows = records();
+        let id = rows[0].id.clone();
+        let mut state = Inspector::default();
+        let pending = state.begin_detail(id.clone());
+        let hidden = project(
+            rows,
+            false,
+            "nonexistent-query-123456789".into(),
+            false,
+            Default::default(),
+        );
+        assert!(hidden.is_empty());
+        state.apply_rows(state.revision, hidden, None);
+        assert!(state.accepts_detail(&id, pending));
+        state.apply_rows(state.revision, vec![], Some(id.clone()));
+        assert!(!state.accepts_detail(&id, pending));
+        assert!(state.selected.is_empty());
+    }
+}

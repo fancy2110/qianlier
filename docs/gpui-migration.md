@@ -11,3 +11,55 @@
 | Rules, settings and scripts | capability-filtered editors and readonly preview |
 | Tray, menus, dialogs and window state | native desktop adapters |
 | Mobile shell | outside this desktop branch |
+
+## Mount contract
+
+The host initializes GPUI Kit once, creates a multi-thread Tokio runtime,
+constructs one `Arc<qianlier::Backend>` inside the runtime and reads the initial
+`DaoSettings`. Call `qianlier_desktop::mount(backend, handle, settings, window, cx)`
+inside a Kit Root (or the builder of `gpui_kit::open_window`). It returns
+`Entity<Workspace>`. The library never starts an application loop or terminates
+a host on unmount. Preview windows must reuse that backend. Only the application
+owner calls `Backend::shutdown` on global exit. The standalone host uses one
+shared Once across AppKit termination and the return-from-run fallback.
+
+Host adapters call `Workspace::dispatch(DesktopCommand, window, cx)` and subscribe
+to `WorkspaceEvent` on that entity. Commands, events, route and locale types
+live in `desktop/src/host.rs`. The host owns native menus, tray, single instance,
+notifications, hotkeys and window state. These adapters remain pending.
+
+## Module ownership
+
+- `desktop/src/lib.rs`, `host.rs`, `events.rs`, `inspector.rs`, `body.rs` and
+  `routes/mod.rs` own shared UI, events, traffic selection and integration.
+- `desktop/src/routes/capture.rs` owns Capture entry, device/filter controls,
+  start and packet formatting. Compose `s.workbench(w,cx)` below the controls.
+  Use `TrafficListRecord.id` and `TrafficStore::get_by_id` unchanged. The selector
+  and start wiring are pending. Shared Inspector already owns stop and clear.
+- `desktop/src/routes/rules.rs` and its submodules own Breakpoints, Rewrite
+  and readonly Scripts. Pending decisions remain in the shared event layer.
+- `desktop/src/routes/devices.rs`, `settings.rs` and `vpn.rs` own their respective
+  routes. VPN is an auxiliary destination. These modules and Rules currently
+  use the explicit unavailable state.
+- Each module implements `routes::Panel` on a default `State` retained at
+  `s.pages.<module>`. Allocate inputs and load data in `enter`, read in
+  `render`, mutate from listeners. `Workspace::run` delivers Tokio results to
+  the live view and shows errors. `s.t(en, zh)` and `Locale::text` localize copy.
+  Keep shared file changes and dependency updates with the integrator.
+
+## Mutation and event contracts
+
+Use `Workspace::patch_settings(w,cx,move |settings| { ...; Ok(()) })` to edit
+only owned fields. The backend serializes edits to the latest snapshot, validates
+the runtime mapping, writes a temporary file and renames it before replacing
+state. Errors surface in the window. Success emits `SettingsSaved` with
+`restart_required`. For custom result handling use
+`commands::settings::patch_settings(&backend.state, edit)` and reload settings.
+Use the dedicated mode and SSL host paths instead of patching those fields.
+
+The shared event layer observes service state, notices, dropped records and
+breakpoint broadcasts. Respond by hit ID. The global editor accepts a
+serialized BreakpointMessage, forward or abort. Host notifications can listen
+for the ID without copying message bodies. The traffic watch coalesces bursts.
+UI clear uses `Backend::clear_traffic`, invalidates list and detail generations,
+clears selection and actively refreshes. Filtering does not evict a selection.

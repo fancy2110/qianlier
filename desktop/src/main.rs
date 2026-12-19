@@ -1,130 +1,32 @@
-use gpui_kit::{
-    component::{
-        ActiveTheme, Selectable, Sizable, Theme, ThemeMode,
-        button::*,
-        h_flex,
-        input::{Input, InputState},
-        v_flex,
-    },
-    *,
-};
-
-const ROUTES: [(&str, &str); 7] = [
-    ("Proxy", "代理"),
-    ("Capture", "抓包"),
-    ("Breakpoints", "断点"),
-    ("Rewrite", "重写"),
-    ("Scripts", "脚本"),
-    ("Devices", "设备"),
-    ("Settings", "设置"),
-];
-
-struct Workspace {
-    route: usize,
-    chinese: bool,
-    query: Entity<InputState>,
-}
-impl Workspace {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("URL / Host"));
-        Self {
-            route: 0,
-            chinese: true,
-            query,
-        }
+use gpui_kit::*;
+use qianlier::Backend;
+use std::sync::Arc;
+fn main() -> std::io::Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let _guard = runtime.enter();
+    if let Err(e) = qianlier::logging::init() {
+        eprintln!("{e}")
     }
-    fn t(&self, en: &'static str, zh: &'static str) -> &'static str {
-        if self.chinese { zh } else { en }
-    }
-}
-impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut nav = v_flex()
-            .bg(cx.theme().sidebar)
-            .w_32()
-            .flex_shrink_0()
-            .p_2()
-            .gap_1();
-        for (ix, &(en, zh)) in ROUTES.iter().enumerate() {
-            nav = nav.child(
-                Button::new(en)
-                    .ghost()
-                    .small()
-                    .selected(self.route == ix)
-                    .label(self.t(en, zh))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.route = ix;
-                        cx.notify()
-                    })),
-            );
-        }
-        let bar = h_flex()
-            .gap_2()
-            .p_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child("Qianlier")
-            .child(div().flex_1())
-            .child(
-                Button::new("locale")
-                    .small()
-                    .ghost()
-                    .label(self.t("中文", "English"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.chinese = !this.chinese;
-                        cx.notify()
-                    })),
-            )
-            .child(
-                Button::new("theme")
-                    .small()
-                    .ghost()
-                    .label(self.t("Theme", "主题"))
-                    .on_click(|_, window, cx| {
-                        Theme::change(
-                            if cx.theme().is_dark() {
-                                ThemeMode::Light
-                            } else {
-                                ThemeMode::Dark
-                            },
-                            Some(window),
-                            cx,
-                        )
-                    }),
-            );
-        v_flex()
-            .size_full()
-            .text_sm()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(bar)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_stretch()
-                    .child(nav)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .p_2()
-                            .child(Input::new(&self.query)),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .px_3()
-                    .h_7()
-                    .child(self.t("Idle", "空闲")),
-            )
-    }
-}
-fn main() {
-    gpui_kit::application().run(|cx| {
+    let core = Arc::new(Backend::open());
+    let backend = core.clone();
+    let shutdown = Arc::new(std::sync::Once::new());
+    let on_quit = shutdown.clone();
+    let settings = runtime.block_on(async { core.state.settings.lock().await.clone() });
+    let handle = runtime.handle().clone();
+    gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        let owner = backend.clone();
+        let executor = handle.clone();
+        // AppKit terminate does not return. Restore before GPUI's bounded async shutdown.
+        cx.on_app_quit(move |_| {
+            on_quit.call_once(|| {
+                if let Err(e) = executor.block_on(owner.shutdown()) {
+                    eprintln!("Exit recovery failed: {e}")
+                }
+            });
+            std::future::ready(())
+        })
+        .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -143,10 +45,16 @@ fn main() {
         if let Err(error) = gpui_kit::open_window(options, cx, |window, cx| {
             window.set_window_title("Qianlier — Traffic Inspector");
             cx.activate(true);
-            cx.new(|cx| Workspace::new(window, cx))
+            qianlier_desktop::mount(backend, handle, settings, window, cx)
         }) {
             eprintln!("Window failed: {error}");
             cx.quit();
         }
     });
+    shutdown.call_once(|| {
+        if let Err(e) = runtime.block_on(core.shutdown()) {
+            eprintln!("Exit recovery failed: {e}")
+        }
+    });
+    Ok(())
 }
