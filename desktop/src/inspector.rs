@@ -939,7 +939,9 @@ impl Workspace {
                                 .on_click(cx.listener(|s, _, w, cx| s.har(false, w, cx))),
                         )
                 });
-            let panel = if details {
+            let panel = if cap && details {
+                self.details(cx)
+            } else if details {
                 div()
                     .id("compact-detail")
                     .size_full()
