@@ -294,6 +294,14 @@ mod tests {
                 assert_eq!(s.pending.queue.len(), 3);
             });
             w.render_frame(cx);
+            for page in ["Breakpoints", "Rewrite", "Scripts"] {
+                w.click(page, cx);
+                w.render_frame(cx);
+                let pending = &view.read(cx).pending;
+                assert_eq!(pending.queue.len(), 3);
+                assert_eq!(pending.queue.front().unwrap().hit.id, "a");
+                assert!(w.find("Forward").visible());
+            }
             w.click("Forward", cx);
             view.update(cx, |s, cx| {
                 let p = &mut s.pending;

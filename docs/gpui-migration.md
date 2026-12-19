@@ -43,9 +43,10 @@ unambiguous.
   disappears. The packet view takes the selected Arc and request generation
   directly, skipping the Proxy body formatter.
 - `desktop/src/routes/rules.rs` and its submodules own Breakpoints, Rewrite
-  and readonly Scripts. Pending decisions remain in the shared event layer.
+  and readonly Scripts. Editors retain drafts across pages. The shared event
+  layer owns the sole breakpoint queue, including during rule edits.
 - `desktop/src/routes/devices.rs`, `settings.rs` and `vpn.rs` own their respective
-  routes. VPN is an auxiliary destination. These modules and Rules currently
+  routes. VPN is an auxiliary destination. These modules currently
   use the explicit unavailable state.
 - Each module implements `routes::Panel` on a default `State` retained at
   `s.pages.<module>`. Allocate inputs and load data in `enter`, read in
@@ -76,7 +77,8 @@ the hit and its issue time. The original `subscribe_breakpoints` stream remains
 available for plain hit consumers. The decision editor binds the rendered hit
 ID, rechecks the front of the queue on click and rejects stale, expired and
 duplicate hits. Overflow aborts the incoming request without advancing the
-visible queue. Rules panels consume `WorkspaceEvent::Breakpoint` by ID.
+visible queue. Rules panels observe settings and service changes. Hosts may consume
+`WorkspaceEvent::Breakpoint` by ID.
 
 ## Standalone menu integration
 

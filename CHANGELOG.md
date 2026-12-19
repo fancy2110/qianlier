@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Integrate breakpoint and rewrite editors and the read-only Scripts page. A single decision queue stays active across navigation, including during rule edits.
+
 - Protect /cert downloads with bounded single-certificate validation. Missing CAs still show setup instructions, and unsafe or malformed files return a generic error.
 
 - Wire Capture device and filter controls to the Inspector, with request-scoped packet highlights and a shared toolbar and menu startup check. Stop stays available after interface loss.
