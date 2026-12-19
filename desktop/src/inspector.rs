@@ -146,6 +146,7 @@ pub(super) struct Inspector {
     scopes: filters::Scopes,
     choices: Vec<(String, String)>,
     matched: usize,
+    secure_packets: usize,
     threads: replay::Threads,
     difference: Option<replay::Difference>,
     sending: bool,
@@ -188,6 +189,7 @@ const DISPLAY_LIMIT: usize = 5000;
 struct Projection {
     rows: Vec<Row>,
     matched: usize,
+    secure_packets: usize,
     choices: Vec<(String, String)>,
 }
 
@@ -264,7 +266,23 @@ fn project(
     } else {
         filters.choices(&records)
     };
-    records.retain(|r| (capture || filters.matches(r)) && r.contains(&query));
+    let mut secure_packets = 0;
+    records.retain(|r| {
+        if r.capture.is_some() != capture
+            || (!capture && !filters.matches(r))
+            || !r.contains(&query)
+        {
+            return false;
+        }
+        if capture
+            && ["TLS", "TLSv13", "HTTPS", "QUIC"]
+                .iter()
+                .any(|protocol| r.protocol.eq_ignore_ascii_case(protocol))
+        {
+            secure_packets += 1;
+        }
+        true
+    });
     let matched = records.len();
     records.truncate(DISPLAY_LIMIT);
     if records.capacity() > DISPLAY_LIMIT {
@@ -297,11 +315,13 @@ fn project(
         }
         return Projection {
             rows: grouped,
+            secure_packets,
             matched,
             choices,
         };
     }
     Projection {
+        secure_packets,
         rows: records,
         matched,
         choices,
@@ -329,6 +349,7 @@ impl Inspector {
         self.revision += 1;
         self.rows.clear();
         self.matched = 0;
+        self.secure_packets = 0;
         self.choices.clear();
         self.filters.open = None;
         self.show_details = false;
@@ -342,6 +363,7 @@ impl Inspector {
         }
         self.rows = projection.rows;
         self.matched = projection.matched;
+        self.secure_packets = projection.secure_packets;
         self.choices = projection.choices;
         if expired.as_ref() == Some(&self.selected) {
             self.begin_detail(String::new());
@@ -350,6 +372,15 @@ impl Inspector {
 }
 
 impl Workspace {
+    /// Filtered packets and TLS/QUIC subset before display truncation.
+    pub(crate) fn capture_counts(&self) -> (usize, usize) {
+        if self.route == Route::Capture {
+            (self.ins.matched, self.ins.secure_packets)
+        } else {
+            (0, 0)
+        }
+    }
+
     pub(super) fn clear_sessions(&self, w: &mut Window, cx: &mut Cx) {
         let answer = w.prompt(
             PromptLevel::Warning,
@@ -1163,6 +1194,45 @@ mod tests {
             .into_iter()
             .map(|r| hot_summary(&TrafficRecord::Proxy(Box::new(r)), false).unwrap())
             .collect()
+    }
+    #[test]
+    fn packet_counts_ignore_proxy_and_apply_query_before_display_limit() {
+        let mut rows = records();
+        rows.extend((0..5006).map(|ix| {
+            Row {
+                title: if ix == 0 { "hidden" } else { "visible" }.into(),
+                protocol: match ix {
+                    0 | 1 => "TLS",
+                    2 => "TLSv13",
+                    3 => "HTTPS",
+                    5005 => "QUIC",
+                    _ => "UDP",
+                }
+                .into(),
+                capture: Some(super::Endpoints {
+                    timestamp: 0,
+                    source: String::new(),
+                    destination: String::new(),
+                }),
+                ..Default::default()
+            }
+        }));
+        let result = project(
+            rows,
+            true,
+            "visible".into(),
+            false,
+            Default::default(),
+            &Default::default(),
+        );
+        assert_eq!(
+            (result.matched, result.secure_packets, result.rows.len()),
+            (5005, 4, 5000)
+        );
+        let mut state = Inspector::default();
+        state.apply_rows(0, result, None);
+        state.reset();
+        assert_eq!((state.matched, state.secure_packets), (0, 0));
     }
     #[test]
     fn protocol_is_searchable_independently_of_method_and_url() {

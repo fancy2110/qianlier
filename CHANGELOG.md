@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Count filtered Capture packets and the TLS/QUIC subset before viewport and display limits.
+
 - Restore the desktop title bar, icon navigation, service indicators and compact light and dark workbench themes.
 
 - Inspect bounded JSON, raster images and GraphQL data. Navigate matches across pages, discard stale results and release capture snapshots before filtering.

@@ -248,6 +248,10 @@ impl Workspace {
             .text_color(cx.theme().muted_foreground)
             .child(div().size(unit(7.)).flex_shrink_0().rounded_full().bg(tint))
             .child(div().min_w_0().truncate().text_color(tint).child(status))
+            .when(self.route == Route::Capture, |bar| {
+                let (total, _) = self.capture_counts();
+                bar.child(format!("{} {}", total, self.t("packets", "个数据包")))
+            })
             .child(div().flex_1())
             .when(self.dropped > 0, |bar| {
                 bar.child(
