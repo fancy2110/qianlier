@@ -218,7 +218,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn matches_bar(&self, cx: &mut Cx) -> impl IntoElement {
+    fn matches_bar(&self, short: bool, cx: &mut Cx) -> Div {
         let page = &self.ins.formatted;
         let position = if page.hits == 0 {
             0
@@ -229,9 +229,17 @@ impl Workspace {
             .gap_1()
             .flex_wrap()
             .child(
-                button("match-prev", self.t("Previous match", "上一处"))
-                    .disabled(page.hits < 2)
-                    .on_click(cx.listener(|s, _, w, cx| s.change_match(false, w, cx))),
+                if short {
+                    icon_button(
+                        "match-prev",
+                        Glyph::ChevronUp,
+                        self.t("Previous match", "上一处"),
+                    )
+                } else {
+                    button("match-prev", self.t("Previous match", "上一处"))
+                }
+                .disabled(page.hits < 2)
+                .on_click(cx.listener(|s, _, w, cx| s.change_match(false, w, cx))),
             )
             .child(format!(
                 "{position} / {}{}",
@@ -239,9 +247,17 @@ impl Workspace {
                 if page.limited { "+" } else { "" }
             ))
             .child(
-                button("match-next", self.t("Next match", "下一处"))
-                    .disabled(page.hits < 2)
-                    .on_click(cx.listener(|s, _, w, cx| s.change_match(true, w, cx))),
+                if short {
+                    icon_button(
+                        "match-next",
+                        Glyph::ChevronDown,
+                        self.t("Next match", "下一处"),
+                    )
+                } else {
+                    button("match-next", self.t("Next match", "下一处"))
+                }
+                .disabled(page.hits < 2)
+                .on_click(cx.listener(|s, _, w, cx| s.change_match(true, w, cx))),
             )
     }
 
@@ -311,21 +327,34 @@ impl Workspace {
                     self.t("Response headers", "响应头")
                 });
                 if fold {
-                    head = head.child(
-                        icon_button(
-                            "toggle-headers",
-                            if self.ins.headers_open {
-                                Glyph::ChevronDown
-                            } else {
-                                Glyph::ChevronRight
-                            },
-                            self.t("Toggle headers", "展开或收起头部字段"),
-                        )
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.ins.headers_open = !s.ins.headers_open;
-                            cx.notify();
-                        })),
-                    );
+                    head = head
+                        .when_some(self.ins.formatted.caption.clone(), |v, caption| {
+                            v.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(unit(10.5))
+                                    .child(caption),
+                            )
+                        })
+                        .child(
+                            icon_button(
+                                "toggle-headers",
+                                if self.ins.headers_open {
+                                    Glyph::ChevronDown
+                                } else {
+                                    Glyph::ChevronRight
+                                },
+                                self.t("Toggle headers", "展开或收起头部字段"),
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.ins.headers_open = !s.ins.headers_open;
+                                if s.ins.headers_open {
+                                    s.ins.show_find = false;
+                                }
+                                cx.notify();
+                            })),
+                        );
                 }
                 let mut modes = heading(if request {
                     self.t("Request body", "请求体")
@@ -534,12 +563,15 @@ impl Workspace {
                                         s.format(w, cx)
                                     },
                                 )),
-                            ),
+                            )
+                            .when(short && self.ins.formatted.searching, |bar| {
+                                bar.child(self.matches_bar(true, cx).text_xs())
+                            }),
                     )
                 });
             }
-            if self.ins.formatted.searching {
-                pane = pane.child(self.matches_bar(cx));
+            if self.ins.formatted.searching && (!short || !self.ins.show_find) {
+                pane = pane.child(self.matches_bar(short, cx));
             }
             let tree = matches!(self.ins.tab, 1 | 2) && self.ins.mode == 3;
             if (tree && !self.ins.formatted.searching) || self.ins.tab == 5 {
@@ -593,102 +625,118 @@ impl Workspace {
             );
         }
         let count = self.ins.lines.len() + self.ins.formatted.nodes.len();
-        let content=pane.child(
-            uniform_list(
-                "body",
-                count,
-                cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .map(|ix| {
-                            if let Some(line) = s.ins.lines.get(ix) {
-                                static SYNTAX: LazyLock<Result<regex::Regex, regex::Error>> =
-                                    LazyLock::new(|| {
-                                        regex::Regex::new(
-                                            r#""(?:[^"\\]|\\.)*"|\b(?:true|false|null|[0-9]+)\b"#,
-                                        )
-                                    });
-                                let mut text = StyledText::new(line.clone());
-                                let hits = &s.ins.formatted.highlights;
-                                let hit =
-                                    ix.checked_sub(s.ins.lines.len().saturating_sub(hits.len()));
-                                if let Some((hit, range)) =
-                                    hit.and_then(|n| hits.get(n).map(|range| (n, range)))
-                                {
-                                    let active = hit == s.ins.navigation.current % body::PAGE;
-                                    text = text.with_highlights([(
-                                        range.clone(),
+        let rows = uniform_list(
+            "body",
+            count,
+            cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|ix| {
+                        if let Some(line) = s.ins.lines.get(ix) {
+                            static SYNTAX: LazyLock<Result<regex::Regex, regex::Error>> =
+                                LazyLock::new(|| {
+                                    regex::Regex::new(
+                                        r#""(?:[^"\\]|\\.)*"|\b(?:true|false|null|[0-9]+)\b"#,
+                                    )
+                                });
+                            let mut text = StyledText::new(line.clone());
+                            let hits = &s.ins.formatted.highlights;
+                            let hit = ix.checked_sub(s.ins.lines.len().saturating_sub(hits.len()));
+                            if let Some((hit, range)) =
+                                hit.and_then(|n| hits.get(n).map(|range| (n, range)))
+                            {
+                                let active = hit == s.ins.navigation.current % body::PAGE;
+                                text = text.with_highlights([(
+                                    range.clone(),
+                                    HighlightStyle {
+                                        color: Some(if active {
+                                            cx.theme().primary_foreground
+                                        } else {
+                                            cx.theme().foreground
+                                        }),
+                                        background_color: Some(if active {
+                                            cx.theme().primary
+                                        } else {
+                                            cx.theme().muted
+                                        }),
+                                        ..Default::default()
+                                    },
+                                )]);
+                            } else if let Ok(re) = &*SYNTAX {
+                                text = text.with_highlights(re.find_iter(line.as_ref()).map(|m| {
+                                    (
+                                        m.range(),
                                         HighlightStyle {
-                                            color: Some(if active {
-                                                cx.theme().primary_foreground
+                                            color: Some(if line[m.end()..].starts_with(':') {
+                                                cx.theme().chart_5
+                                            } else if m.as_str().starts_with('"') {
+                                                cx.theme().success
                                             } else {
-                                                cx.theme().foreground
-                                            }),
-                                            background_color: Some(if active {
-                                                cx.theme().primary
-                                            } else {
-                                                cx.theme().muted
+                                                cx.theme().info
                                             }),
                                             ..Default::default()
                                         },
-                                    )]);
-                                } else if let Ok(re) = &*SYNTAX {
-                                    text =
-                                        text.with_highlights(re.find_iter(line.as_ref()).map(|m| {
-                                            (
-                                                m.range(),
-                                                HighlightStyle {
-                                                    color: Some(if line[m.end()..].starts_with(':') {
-                                                        cx.theme().chart_5
-                                                    } else if m.as_str().starts_with('"') {
-                                                        cx.theme().success
-                                                    } else {
-                                                        cx.theme().info
-                                                    }),
-                                                    ..Default::default()
-                                                },
-                                            )
-                                        }))
-                                }
-                                div()
-                                    .h(unit(19.)).line_height(unit(19.))
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .px_3()
-                                    .text_xs()
-                                    .whitespace_nowrap()
-                                    .child(text)
-                                    .into_any_element()
-                            } else {
-                                let (path, label) =
-                                    s.ins.formatted.nodes[ix - s.ins.lines.len()].clone();
-                                Button::new(SharedString::from(format!("node-{path}")))
-                                    .small()
-                                    .ghost()
-                                    .selected(
-                                        s.ins.formatted.searching
-                                            && ix - s.ins.lines.len()
-                                                == s.ins.navigation.current % body::PAGE,
                                     )
-                                    .label(label)
-                                    .on_click(cx.listener(move |s, _, w, cx| {
-                                        if s.ins.formatted.searching {
-                                            s.find.update(cx, |q, cx| q.set_value("", w, cx));
-                                        }
-                                        s.ins.path = path.clone();
-                                        s.ins.page = 0;
-                                        s.format(w, cx)
-                                    }))
-                                    .into_any_element()
+                                }))
                             }
-                        })
-                        .collect()
-                }),
+                            div()
+                                .h(unit(19.))
+                                .line_height(unit(19.))
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .px_3()
+                                .text_xs()
+                                .whitespace_nowrap()
+                                .child(text)
+                                .into_any_element()
+                        } else {
+                            let (path, label) =
+                                s.ins.formatted.nodes[ix - s.ins.lines.len()].clone();
+                            Button::new(SharedString::from(format!("node-{path}")))
+                                .small()
+                                .ghost()
+                                .selected(
+                                    s.ins.formatted.searching
+                                        && ix - s.ins.lines.len()
+                                            == s.ins.navigation.current % body::PAGE,
+                                )
+                                .label(label)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    if s.ins.formatted.searching {
+                                        s.find.update(cx, |q, cx| q.set_value("", w, cx));
+                                    }
+                                    s.ins.path = path.clone();
+                                    s.ins.page = 0;
+                                    s.format(w, cx)
+                                }))
+                                .into_any_element()
+                        }
+                    })
+                    .collect()
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+        .track_scroll(&self.ins.navigation.scroll)
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained);
+        let caption = self
+            .ins
+            .formatted
+            .caption
+            .clone()
+            .filter(|_| !fold || header_pane.is_none());
+        let content = pane.child(rows).when_some(caption, |v, label| {
+            v.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(unit(10.5))
+                    .text_color(cx.theme().muted_foreground)
+                    .px_3()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .truncate()
+                    .child(label),
             )
-            .flex_1()
-            .min_h_0()
-            .track_scroll(&self.ins.navigation.scroll)
-            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained),
-        ).when_some(self.ins.formatted.caption.clone().filter(|_| !short || !self.ins.headers_open), |v,label|v.child(div().flex_shrink_0().text_size(unit(10.5)).text_color(cx.theme().muted_foreground)
-                .px_3().py_1().border_t_1().border_color(cx.theme().border).truncate().child(label)));
+        });
         let panels = div()
             .flex()
             .items_stretch()

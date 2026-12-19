@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Keep captured size and search matches visible while freeing another line for the response on short displays.
+
 - Star Proxy sessions from the row, context menu or request header and filter to favorites. The standalone desktop keeps only their IDs in local preferences.
 
 - Show the current device and source filters in Proxy. Keep the return arrow, host, response modes and body visible in short windows with collapsible HTTP headers.
