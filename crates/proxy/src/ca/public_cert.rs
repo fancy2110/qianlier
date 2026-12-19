@@ -28,7 +28,10 @@ pub fn read_public_cert(path: &Path) -> io::Result<Vec<u8>> {
         use std::os::windows::fs::OpenOptionsExt;
         options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
     }
-    let file = options.open(path)?;
+    read_opened(options.open(path)?)
+}
+
+fn read_opened(file: std::fs::File) -> io::Result<Vec<u8>> {
     let metadata = file.metadata()?;
     if !metadata.is_file() || !(1..=LIMIT).contains(&metadata.len()) {
         return Err(invalid());
@@ -127,6 +130,23 @@ mod tests {
         }
         assert_eq!(snapshot, pem.as_bytes());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn opened_certificate_cannot_be_redirected_by_a_path_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("certificate");
+        let key = rcgen::KeyPair::generate().unwrap();
+        let pem = rcgen::CertificateParams::default()
+            .self_signed(&key)
+            .unwrap()
+            .pem();
+        fs::write(&path, &pem).unwrap();
+        let opened = fs::File::open(&path).unwrap();
+        fs::rename(&path, dir.path().join("original")).unwrap();
+        fs::write(&path, key.serialize_pem()).unwrap();
+        assert!(read_opened(opened).unwrap() == pem.as_bytes());
+        assert!(read_public_cert(&path).is_err());
     }
 
     #[cfg(unix)]

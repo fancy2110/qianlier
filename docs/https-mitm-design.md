@@ -37,8 +37,8 @@ Status: implemented and covered by proxy integration tests.
    one X.509 PEM up to 64 KiB. The reader rejects mixed content, malformed DER,
    symlinks at the file name and non-regular files. On Unix it also checks
    that the opened file has exactly one hard link. Invalid or unreadable
-   files yield a generic 403. Only the verified bytes are returned, with
-   caching disabled. Format checks do not establish trust or key ownership.
+   files yield a generic 403. Only the verified bytes are returned. All certificate
+   responses set `Cache-Control: no-store`, including setup and error pages. Format checks do not establish trust or key ownership.
 
 ## Ownership
 

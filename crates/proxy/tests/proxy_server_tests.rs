@@ -610,8 +610,108 @@ async fn send_and_read(
     Ok((status, headers, String::from_utf8_lossy(&body).to_string()))
 }
 
+// These current-thread tests capture tracing from the proxy tasks on their
+// own executor. Never print the buffer, even on assertion failure.
+#[derive(Clone, Default)]
+struct TraceBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for TraceBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl TraceBuffer {
+    fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        let writer = self.clone();
+        tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .with_max_level(tracing::Level::TRACE)
+                .with_ansi(false)
+                .finish(),
+        )
+    }
+
+    fn assert_redacted(&self, path: &std::path::Path, extra: &[&str]) {
+        let bytes = self.0.lock().unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("proxy.request.received") && text.contains("/cert"));
+        for needle in [
+            "SECRET-MARKER",
+            "-----BEGIN",
+            "PRIVATE KEY",
+            path.to_str().unwrap(),
+            path.file_name().unwrap().to_str().unwrap(),
+        ]
+        .iter()
+        .chain(extra)
+        {
+            assert!(!text.contains(needle));
+        }
+    }
+}
+
+async fn verify_traffic_stream(
+    addr: SocketAddr,
+    mut records: mpsc::UnboundedReceiver<TrafficRecord>,
+    runtime: ProxyRuntime,
+) {
+    // A normal GET through the same runtime must traverse the relay. After
+    // shutdown, drain to EOF so a delayed local record cannot go unnoticed.
+    let origin = spawn_origin_server("control").await;
+    timeout(Duration::from_secs(5), async {
+        let url = format!("http://{origin}/control");
+        let (status, body) = send_via_proxy(addr, &url).await.unwrap();
+        assert!(status == http::StatusCode::OK && body == "control");
+        let record = records.recv().await.expect("live control stream");
+        assert!(record.request.path == "/control");
+        assert!(matches!(
+            records.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        runtime.shutdown();
+        drop(runtime);
+        assert!(records.recv().await.is_none());
+    })
+    .await
+    .expect("proxy relay did not complete");
+}
+
+fn assert_public_headers(headers: &http::HeaderMap) {
+    assert!(headers[http::header::CONTENT_TYPE] == "application/x-x509-ca-cert");
+    assert!(headers[http::header::CACHE_CONTROL] == "no-store");
+    assert!(
+        headers[http::header::CONTENT_DISPOSITION] == r#"inline; filename="qianlier-root-ca.pem""#
+    );
+}
+
+fn assert_guidance(headers: &http::HeaderMap, body: &str, message: &str) {
+    let expected = format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>Qianlier root CA</title></head><body style="font-family:-apple-system,sans-serif;padding:2em;line-height:1.5"><h1>Qianlier root CA</h1><p>{message}</p></body></html>"#
+    );
+    assert!(body == expected);
+    assert!(headers[http::header::CACHE_CONTROL] == "no-store");
+    assert!(headers[http::header::CONTENT_TYPE] == "text/html; charset=utf-8");
+    for (name, value) in headers {
+        let value = value.to_str().unwrap();
+        match name.as_str() {
+            "cache-control" => assert!(value == "no-store"),
+            "content-type" => assert!(value == "text/html; charset=utf-8"),
+            "content-length" => assert!(value == body.len().to_string()),
+            "date" => assert!(chrono::DateTime::parse_from_rfc2822(value).is_ok()),
+            _ => panic!("unexpected certificate response header"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn test_root_ca_is_downloadable_from_the_proxy_port() {
+    let traces = TraceBuffer::default();
+    let _guard = traces.capture();
     ensure_crypto_provider();
     let key = rcgen::KeyPair::generate().unwrap();
     let mut params = rcgen::CertificateParams::default();
@@ -631,7 +731,7 @@ async fn test_root_ca_is_downloadable_from_the_proxy_port() {
         .max_clients(32)
         .local_cert_page(proxy::LocalCertPage::new(&ca_path))
         .build();
-    let (runtime, mut receiver) = start_test_proxy_with_config(config).await;
+    let (runtime, receiver) = start_test_proxy_with_config(config).await;
 
     let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
     wait_for_listener(proxy_addr).await;
@@ -652,7 +752,7 @@ async fn test_root_ca_is_downloadable_from_the_proxy_port() {
         Some("application/x-x509-ca-cert"),
     );
     assert!(body == pem);
-    assert_eq!(headers[http::header::CACHE_CONTROL], "no-store");
+    assert_public_headers(&headers);
 
     // Replace a previously displayed public certificate. No prior validation
     // grants read access to replacement bytes, even for the same URL.
@@ -681,16 +781,18 @@ async fn test_root_ca_is_downloadable_from_the_proxy_port() {
     assert_cert_denied(proxy_addr, &url).await;
     std::fs::remove_dir(&ca_path).unwrap();
     std::fs::write(&ca_path, &pem).unwrap();
-    let (status, _, body) = send_and_read(proxy_addr, &url).await.unwrap();
+    let (status, headers, body) = send_and_read(proxy_addr, &url).await.unwrap();
+    assert_public_headers(&headers);
     assert!(status == http::StatusCode::OK && body == pem);
 
-    // Local endpoints are not proxied traffic, so nothing is recorded.
-    assert!(
-        receiver.try_recv().is_err(),
-        "the CA download must not appear in the session list",
+    verify_traffic_stream(proxy_addr, receiver, runtime).await;
+    traces.assert_redacted(
+        &ca_path,
+        &[
+            pem.lines().nth(1).unwrap(),
+            key.serialize_pem().lines().nth(1).unwrap(),
+        ],
     );
-
-    runtime.shutdown();
 }
 
 async fn assert_cert_denied(addr: SocketAddr, url: &str) {
@@ -699,17 +801,17 @@ async fn assert_cert_denied(addr: SocketAddr, url: &str) {
         .unwrap()
         .unwrap();
     assert_eq!(status, http::StatusCode::FORBIDDEN);
-    assert_eq!(
-        headers[http::header::CONTENT_TYPE],
-        "text/html; charset=utf-8"
+    assert_guidance(
+        &headers,
+        &body,
+        "The public certificate is unavailable. Check the CA in Qianlier Settings.",
     );
-    assert!(!headers.contains_key(http::header::CONTENT_DISPOSITION));
-    assert!(body.contains("public certificate is unavailable"));
-    assert!(!body.contains("-----") && !body.contains("SECRET-MARKER"));
 }
 
 #[tokio::test]
 async fn test_cert_page_explains_missing_ca() {
+    let traces = TraceBuffer::default();
+    let _guard = traces.capture();
     ensure_crypto_provider();
     let ca_dir = tempfile::tempdir().expect("temp CA dir");
     let missing = ca_dir.path().join("not-generated-yet.pem");
@@ -722,7 +824,7 @@ async fn test_cert_page_explains_missing_ca() {
         .max_clients(32)
         .local_cert_page(proxy::LocalCertPage::new(&missing))
         .build();
-    let (runtime, _receiver) = start_test_proxy_with_config(config).await;
+    let (runtime, receiver) = start_test_proxy_with_config(config).await;
     let proxy_addr: SocketAddr = ([127, 0, 0, 1], proxy_port).into();
     wait_for_listener(proxy_addr).await;
 
@@ -733,17 +835,12 @@ async fn test_cert_page_explains_missing_ca() {
         .expect("request should succeed");
 
     assert_eq!(status, http::StatusCode::OK);
-    assert_eq!(
-        headers
-            .get(http::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok()),
-        Some("text/html; charset=utf-8"),
-    );
-    assert!(
-        body.contains("root CA has not been generated"),
-        "missing setup guidance"
+    assert_guidance(
+        &headers,
+        &body,
+        "The root CA has not been generated yet. Open Qianlier → Settings → HTTPS/CA and choose “Install & trust” or enable HTTPS inspection, then reload this page.",
     );
     assert!(!missing.exists());
-
-    runtime.shutdown();
+    verify_traffic_stream(proxy_addr, receiver, runtime).await;
+    traces.assert_redacted(&missing, &[]);
 }

@@ -885,13 +885,17 @@ impl HttpMessageHandler {
         }
 
         Some(match target.path() {
-            "/cert" => match &self.config.local_cert_page {
-                Some(page) => cert_download_response(page),
-                None => html_response(
-                    "Qianlier root CA",
-                    "The root CA has not been generated yet. Open Qianlier → Settings → HTTPS/CA and choose “Install & trust” or enable HTTPS inspection, then reload this page.",
-                ),
-            },
+            "/cert" => {
+                let mut response = match &self.config.local_cert_page {
+                    Some(page) => cert_download_response(page),
+                    None => missing_cert_response(),
+                };
+                response.headers_mut().insert(
+                    http::header::CACHE_CONTROL,
+                    http::HeaderValue::from_static("no-store"),
+                );
+                response
+            }
             _ => html_response(
                 "Qianlier Proxy",
                 "Qianlier's local proxy is running. To install the root CA on this device, open /cert.",
@@ -1332,14 +1336,18 @@ fn html_response(title: &str, message: &str) -> Response<ResponseBody> {
     response
 }
 
+fn missing_cert_response() -> Response<ResponseBody> {
+    html_response(
+        "Qianlier root CA",
+        "The root CA has not been generated yet. Open Qianlier → Settings → HTTPS/CA and choose “Install & trust” or enable HTTPS inspection, then reload this page.",
+    )
+}
+
 fn cert_download_response(page: &crate::config::LocalCertPage) -> Response<ResponseBody> {
     let pem = match crate::ca::read_public_cert(&page.ca_path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return html_response(
-                "Qianlier root CA",
-                "The root CA has not been generated yet. Open Qianlier → Settings → HTTPS/CA and choose “Install & trust” or enable HTTPS inspection, then reload this page.",
-            );
+            return missing_cert_response();
         }
         Err(_) => {
             let mut response = html_response(
@@ -1354,10 +1362,6 @@ fn cert_download_response(page: &crate::config::LocalCertPage) -> Response<Respo
     response.headers_mut().insert(
         http::header::CONTENT_TYPE,
         http::HeaderValue::from_static("application/x-x509-ca-cert"),
-    );
-    response.headers_mut().insert(
-        http::header::CACHE_CONTROL,
-        http::HeaderValue::from_static("no-store"),
     );
     // iOS Safari and Android both offer to install this MIME type. The inline
     // disposition keeps the filename usable when the browser saves it instead.

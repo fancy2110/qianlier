@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Disable caching of /cert setup and failure responses as well as downloads. Exercise path replacement, redaction and an ordered session-stream check.
+
 - Integrate breakpoint and rewrite editors and the read-only Scripts page. A single decision queue stays active across navigation, including during rule edits.
 
 - Protect /cert downloads with bounded single-certificate validation. Missing CAs still show setup instructions, and unsafe or malformed files return a generic error.
