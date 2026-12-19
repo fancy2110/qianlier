@@ -22,7 +22,7 @@ fn size_label(body: &proxy::BodyRecord, captured: usize, locale: Locale) -> Stri
 }
 
 fn image_preview(bytes: &[u8], mime: &str) -> Option<Arc<RenderImage>> {
-    use image::{ImageFormat, ImageReader, Limits};
+    use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
     if bytes.len() > body::LIMIT {
         return None;
     }
@@ -39,8 +39,17 @@ fn image_preview(bytes: &[u8], mime: &str) -> Option<Arc<RenderImage>> {
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(32 * 1024 * 1024);
-    reader.limits(limits);
-    let mut pixels = reader.decode().ok()?.into_rgba8();
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    // ImageReader::decode budgets the source buffer only. Conversion to
+    // RGBA can keep that buffer live alongside a larger destination.
+    limits.reserve(decoder.total_bytes()).ok()?;
+    if decoder.color_type() != ColorType::Rgba8 {
+        limits.reserve_buffer(width, height, ColorType::Rgba8).ok()?;
+    }
+    decoder.set_limits(limits).ok()?;
+    let mut pixels = DynamicImage::from_decoder(decoder).ok()?.into_rgba8();
     // GPUI textures use BGRA. Only the first raster frame reaches the renderer.
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
@@ -109,7 +118,15 @@ pub(super) fn preview(
         return view;
     };
     let mime = mime
-        .or_else(|| headers.get("content-type")?.first().map(String::as_str))
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("content-type"))?
+                .1
+                .first()
+                .map(String::as_str)
+        })
         .unwrap_or_default()
         .split(';')
         .next()
@@ -123,7 +140,7 @@ pub(super) fn preview(
             return view;
         }
     };
-    let label = size_label(data, bytes.len(), locale);
+    let mut label = size_label(data, bytes.len(), locale);
     if bytes.is_empty() {
         if !data.truncated && data.size == 0 {
             view.text = locale.text("Empty body", "正文为空").into();
@@ -132,7 +149,10 @@ pub(super) fn preview(
         if !data.truncated && data.size == bytes.len() {
             view.image = image_preview(&bytes, &mime);
         }
-        if view.image.is_none() {
+        if let Some(image) = &view.image {
+            let size = image.size(0);
+            label = format!("{mime} · {} × {} · {label}", size.width.0, size.height.0);
+        } else {
             view.error = Some(
                 locale
                     .text("Image unavailable. Use Hex.", "无法预览图片，请查看 Hex。")
