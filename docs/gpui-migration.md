@@ -26,7 +26,11 @@ shared Once across AppKit termination and the return-from-run fallback.
 Host adapters call `Workspace::dispatch(DesktopCommand, window, cx)` and subscribe
 to `WorkspaceEvent` on that entity. Commands, events, route and locale types
 live in `desktop/src/host.rs`. The host owns native menus, tray, single instance,
-notifications, hotkeys and window state. These adapters remain pending.
+notifications and window state. The standalone binary installs
+[desktop/src/system](gpui-system.md) once. Its keyboard bindings are local to
+the application. Advisory single-instance locking is opt-in. Closing an inactive
+window falls back to the sole remaining window only when its identity is
+unambiguous.
 
 ## Module ownership
 

@@ -11,8 +11,8 @@ The optional `system::acquire()?` returns an advisory file lock held by an
 `Instance` or `None` on contention. If enabled by the host, obtain it before
 opening the backend and hold it through shutdown. The empty `desktop.lock`
 file stays in the configuration directory. The OS releases the lock on process
-exit. This does not activate the first process. Enabling the gate is a separate
-product decision. No global hotkey is registered.
+exit. This does not activate the first process. The standalone binary only enables the experiment with
+`QIANLIER_EXPERIMENTAL_SINGLE_INSTANCE=1`. No global hotkey is registered.
 
 ## Commands
 

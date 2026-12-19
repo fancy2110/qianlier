@@ -1,8 +1,20 @@
+mod system;
 use gpui_kit::*;
 use qianlier::Backend;
 use std::sync::Arc;
 actions!(qianlier, [CloseInspector, QuitInspector]);
 fn main() -> std::io::Result<()> {
+    // Experimental advisory lock, disabled unless the host explicitly opts in.
+    let _instance = if std::env::var_os("QIANLIER_EXPERIMENTAL_SINGLE_INSTANCE").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        let Some(instance) = system::acquire()? else {
+            return Ok(());
+        };
+        Some(instance)
+    } else {
+        None
+    };
     let runtime = tokio::runtime::Runtime::new()?;
     let _guard = runtime.enter();
     if let Err(e) = qianlier::logging::init() {
@@ -63,13 +75,17 @@ fn main() -> std::io::Result<()> {
             window_min_size: Some(size(px(880.), px(540.))),
             ..Default::default()
         };
-        if let Err(error) = gpui_kit::open_window(options, cx, |window, cx| {
+        let options = system::window_options(options, cx);
+        match gpui_kit::open_window(options, cx, |window, cx| {
             window.set_window_title("Qianlier — Traffic Inspector");
             cx.activate(true);
-            qianlier_desktop::mount(backend, handle, settings, window, cx)
+            qianlier_desktop::mount(backend.clone(), handle.clone(), settings, window, cx)
         }) {
-            eprintln!("Window failed: {error}");
-            cx.quit();
+            Ok((window, view)) => system::install(window, view, backend, handle, cx),
+            Err(error) => {
+                eprintln!("Window failed: {error}");
+                cx.quit();
+            }
         }
     });
     shutdown.call_once(|| {
