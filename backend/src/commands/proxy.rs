@@ -285,7 +285,6 @@ pub async fn replay_request(
     info!(
         target: "qianlier_ipc",
         command = "replay_request",
-        source_id = %input.source_id,
         has_method_override = input.method.is_some(),
         has_url_override = input.url.is_some(),
         has_body_override = input.body.is_some(),
@@ -299,10 +298,9 @@ pub async fn replay_request(
             warn!(
                 target: "qianlier_ipc",
                 command = "replay_request",
-                source_id = %input.source_id,
                 "ipc.replay.record_not_found"
             );
-            format!("Record not found: {}", input.source_id)
+            "Replay source not found".to_string()
         })?
         .clone();
 
@@ -312,7 +310,6 @@ pub async fn replay_request(
             warn!(
                 target: "qianlier_ipc",
                 command = "replay_request",
-                source_id = %input.source_id,
                 "ipc.replay.not_a_proxy_record"
             );
             "Record is not a proxy record".to_string()
@@ -329,34 +326,38 @@ pub async fn replay_request(
         _ => input,
     };
     let max_body_size = state.settings.lock().await.max_body_capture_size;
-    let prepared = prepare_replay(&proxy_record, input, max_body_size).map_err(|error| {
+    let prepared = prepare_replay(&proxy_record, input, max_body_size).map_err(|_| {
         warn!(
             target: "qianlier_ipc",
             command = "replay_request",
-            source_id = %proxy_record.id,
-            %error,
             "ipc.replay.prepare_failed"
         );
-        error.to_string()
+        "Invalid replay method, URL, headers or body. Check the capture limit.".to_string()
     })?;
 
-    let client = reqwest::Client::new();
+    // Keep replay diagnostics independent of request data. Even a transport
+    // error can include the full URL, and imported record IDs are untrusted.
+    let builder = reqwest::Client::builder();
+    #[cfg(any(test, feature = "test-support"))]
+    let builder = builder
+        .no_proxy()
+        .redirect_policy(reqwest::redirect::Policy::none());
+    let client = builder
+        .build()
+        .map_err(|_| "Could not initialize replay client")?;
     let request_builder = client
         .request(prepared.method.clone(), prepared.url.clone())
         .headers(prepared.headers.clone())
         .body(prepared.body.clone());
 
     let start = std::time::Instant::now();
-    let response = request_builder.send().await.map_err(|e| {
+    let response = request_builder.send().await.map_err(|_| {
         warn!(
             target: "qianlier_ipc",
             command = "replay_request",
-            source_id = %prepared.source_id,
-            url = %prepared.url,
-            error = %e,
             "ipc.replay.upstream_failed"
         );
-        e.to_string()
+        "Could not send replay request".to_string()
     })?;
     let duration_ms = start.elapsed().as_millis() as u64;
 
@@ -381,15 +382,13 @@ pub async fn replay_request(
         })
         .collect();
 
-    let response_body = response.bytes().await.map_err(|e| {
+    let response_body = response.bytes().await.map_err(|_| {
         warn!(
             target: "qianlier_ipc",
             command = "replay_request",
-            source_id = %prepared.source_id,
-            error = %e,
             "ipc.replay.read_body_failed"
         );
-        e.to_string()
+        "Could not read replay response".to_string()
     })?;
     let content_length = response_body.len() as u64;
     let now_ms = chrono::Utc::now().timestamp_millis() as u64;
@@ -451,17 +450,13 @@ pub async fn replay_request(
     let mut store = state.traffic_store.lock().await;
     store.add_traffic_record(traffic_record.clone());
 
-    if let Err(err) = state.traffic_tx.send(traffic_record.clone()) {
-        debug!(
-            "No traffic subscribers available for replay record: {}",
-            err
-        );
+    if state.traffic_tx.send(traffic_record.clone()).is_err() {
+        debug!("No traffic subscribers available for replay record");
     }
 
     info!(
         target: "qianlier_ipc",
         command = "replay_request",
-        source_id = %prepared.source_id,
         status = status,
         response_bytes = content_length,
         duration_ms = duration_ms,
@@ -656,7 +651,11 @@ mod tests {
         )
         .expect("prepare");
 
-        let response = reqwest::Client::new()
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .redirect_policy(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
             .request(prepared.method, prepared.url)
             .headers(prepared.headers)
             .body(prepared.body)
@@ -669,5 +668,97 @@ mod tests {
         assert!(received.starts_with("PATCH /edited HTTP/1.1"));
         assert!(received.to_ascii_lowercase().contains("x-replay: yes"));
         assert!(received.ends_with("changed"));
+    }
+    #[tokio::test]
+    async fn replay_failures_keep_request_data_out_of_logs_and_errors() {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Logs(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Logs {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let owner = crate::Backend::start(
+            crate::settings::DaoSettings {
+                body_spill_enabled: false,
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(owner.gateway.state().as_str(), "idle");
+        let mut source = source_record();
+        source.id = "invalid-marker-source".into();
+        owner.state.traffic_store.lock().await.add_traffic_record(
+            crate::model::traffic::TrafficRecord::Proxy(Box::new(source.clone())),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            for truncated in [false, true] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 4096];
+                let mut read = 0;
+                while !buf[..read].ends_with(b"invalid-marker-body") {
+                    let n = stream.read(&mut buf[read..]).await.unwrap();
+                    assert!(n > 0);
+                    read += n;
+                }
+                if truncated {
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nx")
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        let mut input = ReplayRequestInput {
+            source_id: source.id,
+            url: Some(format!(
+                "http://{address}/invalid-marker-path?token=invalid-marker-query"
+            )),
+            method: Some("POST".into()),
+            headers: Some(std::collections::HashMap::from([(
+                "Authorization".into(),
+                ReplayHeaderValue::Single("Bearer invalid-marker-header".into()),
+            )])),
+            body: Some(ReplayBodyInput::Text {
+                data: "invalid-marker-body".into(),
+            }),
+            include_sensitive_headers: true,
+        };
+        let mut errors = Vec::new();
+        for _ in 0..2 {
+            errors.push(
+                replay_request(&owner.state, input.clone())
+                    .await
+                    .unwrap_err(),
+            );
+        }
+        server.await.unwrap();
+        input.method = Some("bad method".into());
+        errors.push(replay_request(&owner.state, input).await.unwrap_err());
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        for event in ["upstream_failed", "read_body_failed", "prepare_failed"] {
+            assert!(text.contains(event), "missing {event}");
+        }
+        assert!(!text.contains("invalid-marker-query"), "query in log");
+        assert!(!text.contains("invalid-marker"), "request data in log");
+        assert!(
+            errors.iter().all(|error| !error.contains("invalid-marker")),
+            "request data in returned error"
+        );
     }
 }
