@@ -282,15 +282,13 @@ impl Row {
                 return value == literal;
             }
             if let Some(rest) = query.strip_prefix('*') {
-                return rest.strip_suffix('*').map_or_else(
-                    || value.ends_with(rest),
-                    |needle| value.contains(needle),
-                );
+                return rest
+                    .strip_suffix('*')
+                    .map_or_else(|| value.ends_with(rest), |needle| value.contains(needle));
             }
-            query.strip_suffix('*').map_or_else(
-                || value.contains(query),
-                |prefix| value.starts_with(prefix),
-            )
+            query
+                .strip_suffix('*')
+                .map_or_else(|| value.contains(query), |prefix| value.starts_with(prefix))
         };
         query.is_empty()
             || [
@@ -310,9 +308,7 @@ impl Row {
             .into_iter()
             .flatten()
             .any(matches)
-            || self
-                .status_code
-                .is_some_and(|n| matches(&n.to_string()))
+            || self.status_code.is_some_and(|n| matches(&n.to_string()))
     }
 }
 
@@ -369,8 +365,13 @@ fn project(
     }
     if tree && !capture {
         for row in &mut records {
-            row.host = Some(row.host.as_deref().filter(|h| !h.is_empty())
-                .unwrap_or(&row.title).to_lowercase());
+            row.host = Some(
+                row.host
+                    .as_deref()
+                    .filter(|h| !h.is_empty())
+                    .unwrap_or(&row.title)
+                    .to_lowercase(),
+            );
         }
         if pinned {
             // Group in first-seen order so hosts with favorites stay on top.
@@ -427,7 +428,9 @@ fn project(
 // Reuse the live snapshot. Only a cold selection needs a payload read.
 async fn load_record(backend: &Backend, id: &str) -> Option<Arc<TrafficRecord>> {
     let store = backend.state.traffic_store.lock().await;
-    store.hot_records().iter()
+    store
+        .hot_records()
+        .iter()
         .find(|record| qianlier::model::traffic::record_id(record) == Some(id))
         .cloned()
         .or_else(|| store.get_by_id(id).map(Arc::new))
@@ -484,8 +487,8 @@ impl Inspector {
             return;
         }
         self.rows = projection.rows;
-        self.selected_visible = !self.selected.is_empty()
-            && self.rows.iter().any(|row| row.id == self.selected);
+        self.selected_visible =
+            !self.selected.is_empty() && self.rows.iter().any(|row| row.id == self.selected);
         self.matched = projection.matched;
         self.secure_packets = projection.secure_packets;
         self.download = projection.download;
@@ -936,9 +939,7 @@ impl Workspace {
                     }
                     return Ok((result, settings.clone()));
                 }
-                let result =
-                    commands::ssl_proxying::update_host(host, !enabled, &b.state)
-                        .await?;
+                let result = commands::ssl_proxying::update_host(host, !enabled, &b.state).await?;
                 Ok((result, commands::settings::get_settings(&b.state).await?))
             },
             move |s, (result, settings), _, cx| {
@@ -1041,8 +1042,14 @@ impl Workspace {
             }
             if !self.ins.selected_visible {
                 pane = pane.child(
-                    div().px_2().text_xs().text_color(cx.theme().muted_foreground)
-                        .child(self.t("Selected session outside the visible list", "所选会话不在当前列表中")),
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(self.t(
+                            "Selected session outside the visible list",
+                            "所选会话不在当前列表中",
+                        )),
                 );
             }
             pane = pane.children(self.replay_thread(r, cx));

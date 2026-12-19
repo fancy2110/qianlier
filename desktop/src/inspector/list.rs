@@ -116,7 +116,11 @@ impl Workspace {
             RowAction::Replay => self.replay_selected(w, cx),
             RowAction::Tags | RowAction::Notes => {
                 self.ins.show_details = true;
-                self.ins.tab = if matches!(action, RowAction::Tags) { 6 } else { 7 };
+                self.ins.tab = if matches!(action, RowAction::Tags) {
+                    6
+                } else {
+                    7
+                };
                 self.format(w, cx);
                 cx.notify();
             }
@@ -135,9 +139,12 @@ impl Workspace {
             .overflow_hidden()
             .aria_selected(selected)
             .when(r.record_type == "Proxy", |v| {
-                v.on_mouse_down(MouseButton::Right, cx.listener(move |s, _, w, cx| {
-                    s.select(&menu_id, w, cx);
-                }))
+                v.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, _, w, cx| {
+                        s.select(&menu_id, w, cx);
+                    }),
+                )
             })
             .when(selected, |d| d.bg(cx.theme().list_active))
             .when(!selected, |d| d.hover(|v| v.bg(cx.theme().list_hover)))
@@ -299,18 +306,20 @@ impl Workspace {
                                 .icon(icon(Glyph::Star).size_3()),
                         ),
                 );
-                let identity = identity.when(r.replay_of.is_some(), |v| {
-                    v.child(icon(Glyph::RotateCw).size_3())
-                }).when(secure, |v| {
-                    v.child(
-                        icon(if r.inspection == Some(proxy::InspectionMode::HttpsMitm) {
-                            Glyph::LockOpen
-                        } else {
-                            Glyph::Lock
-                        })
-                        .size_3(),
-                    )
-                });
+                let identity = identity
+                    .when(r.replay_of.is_some(), |v| {
+                        v.child(icon(Glyph::RotateCw).size_3())
+                    })
+                    .when(secure, |v| {
+                        v.child(
+                            icon(if r.inspection == Some(proxy::InspectionMode::HttpsMitm) {
+                                Glyph::LockOpen
+                            } else {
+                                Glyph::Lock
+                            })
+                            .size_3(),
+                        )
+                    });
                 if self.ins.tree {
                     row = row.gap_1().child(identity).child(
                         div()
@@ -387,7 +396,9 @@ impl Workspace {
             (r.id.clone(), title)
         });
         let host = r.host.clone().filter(|h| !h.is_empty());
-        let ssl = host.as_deref().filter(|_| r.protocol_label() == "HTTPS")
+        let ssl = host
+            .as_deref()
+            .filter(|_| r.protocol_label() == "HTTPS")
             .map(commands::ssl_proxying::normalize_host)
             .map(|host| {
                 let enabled = self.settings.ssl_proxying_hosts.contains(&host);
@@ -413,11 +424,20 @@ impl Workspace {
             };
             let mut m = m
                 .item(command(label, RowAction::CopyUrl))
-                .item(command(locale.text("Copy cURL…", "复制 cURL…"), RowAction::Curl))
+                .item(command(
+                    locale.text("Copy cURL…", "复制 cURL…"),
+                    RowAction::Curl,
+                ))
                 .item(command(locale.text("Replay…", "重放…"), RowAction::Replay).disabled(sending))
                 .separator()
-                .item(command(locale.text("Edit tags", "编辑标签"), RowAction::Tags))
-                .item(command(locale.text("Edit notes", "编辑备注"), RowAction::Notes));
+                .item(command(
+                    locale.text("Edit tags", "编辑标签"),
+                    RowAction::Tags,
+                ))
+                .item(command(
+                    locale.text("Edit notes", "编辑备注"),
+                    RowAction::Notes,
+                ));
             let mark_owner = owner.clone();
             let mark_key = key.clone();
             m = m.item(PopupMenuItem::new(title).on_click(move |_, w, cx| {
@@ -427,16 +447,19 @@ impl Workspace {
             }));
             if let Some(host) = host.clone() {
                 let owner = owner.clone();
-                m = m.item(PopupMenuItem::new(locale.text("Filter by host", "按主机筛选"))
-                    .on_click(move |_, w, cx| {
-                        if let Some(owner) = owner.upgrade() {
-                            owner.update(cx, |s, cx| {
-                                s.reveal_search(cx);
-                                s.query.update(cx, |q, cx| q.set_value(host.clone(), w, cx));
-                                s.refresh(w, cx);
-                            });
-                        }
-                    }));
+                m = m.item(
+                    PopupMenuItem::new(locale.text("Filter by host", "按主机筛选")).on_click(
+                        move |_, w, cx| {
+                            if let Some(owner) = owner.upgrade() {
+                                owner.update(cx, |s, cx| {
+                                    s.reveal_search(cx);
+                                    s.query.update(cx, |q, cx| q.set_value(host.clone(), w, cx));
+                                    s.refresh(w, cx);
+                                });
+                            }
+                        },
+                    ),
+                );
             }
             if let Some((host, enabled)) = ssl.clone() {
                 let owner = owner.clone();
@@ -458,12 +481,17 @@ impl Workspace {
                 }));
             }
             let owner = owner.clone();
-            m.separator().item(PopupMenuItem::new(locale.text("Export HAR…", "导出 HAR…"))
-                .on_click(move |_, w, cx| {
-                    if let Some(owner) = owner.upgrade() {
-                        owner.update(cx, |s, cx| s.har_selection(false, Some(vec![key.clone()]), w, cx))
-                    }
-                }))
+            m.separator().item(
+                PopupMenuItem::new(locale.text("Export HAR…", "导出 HAR…")).on_click(
+                    move |_, w, cx| {
+                        if let Some(owner) = owner.upgrade() {
+                            owner.update(cx, |s, cx| {
+                                s.har_selection(false, Some(vec![key.clone()]), w, cx)
+                            })
+                        }
+                    },
+                ),
+            )
         })
     }
 
@@ -480,8 +508,14 @@ impl Workspace {
             "home" => (0, false),
             "end" => (last, true),
             "left" | "right" if self.route == Route::Proxy && self.ins.tree => {
-                let Some(host) = self.ins.record.as_ref().and_then(|r| r.as_proxy())
-                    .and_then(|r| r.request.host.as_ref()).map(|h| h.to_lowercase()) else {
+                let Some(host) = self
+                    .ins
+                    .record
+                    .as_ref()
+                    .and_then(|r| r.as_proxy())
+                    .and_then(|r| r.request.host.as_ref())
+                    .map(|h| h.to_lowercase())
+                else {
                     return;
                 };
                 if event.keystroke.key == "right" {

@@ -17,7 +17,12 @@ impl Threads {
             if let Some(root) = &r.replay_of
                 && root != &r.id
             {
-                groups.0.entry(root.clone()).or_default().children.push(r.id.clone());
+                groups
+                    .0
+                    .entry(root.clone())
+                    .or_default()
+                    .children
+                    .push(r.id.clone());
             }
         }
         if !groups.0.is_empty() {
@@ -91,7 +96,9 @@ impl Workspace {
         if self.ins.comparing {
             return;
         }
-        let Some(child) = self.ins.record.clone() else { return };
+        let Some(child) = self.ins.record.clone() else {
+            return;
+        };
         let Some(root) = child.as_proxy().and_then(|r| r.metadata.replay_of.clone()) else {
             return;
         };
@@ -105,7 +112,8 @@ impl Workspace {
             async move {
                 // Release the store lock before decoding either body.
                 let original = load_record(&backend, &root).await;
-                Ok(original.and_then(|r| Some(Difference::compare(r.as_proxy()?, child.as_proxy()?))))
+                Ok(original
+                    .and_then(|r| Some(Difference::compare(r.as_proxy()?, child.as_proxy()?))))
             },
             move |s, diff, w, cx| {
                 // Body formatting has its own generation. A tab change should
@@ -140,7 +148,12 @@ impl Workspace {
         let thread = self.ins.threads.0.get(root)?;
         let children = &thread.children;
         let ix = children.iter().position(|id| id == &r.id);
-        let mut bar = h_flex().gap_1().px_1().flex_wrap().text_xs().flex_shrink_0();
+        let mut bar = h_flex()
+            .gap_1()
+            .px_1()
+            .flex_wrap()
+            .text_xs()
+            .flex_shrink_0();
         let jump = |id: &'static str, label: &'static str, target: Option<&String>| {
             let target = target.cloned();
             button(id, label)
@@ -148,7 +161,11 @@ impl Workspace {
                 .disabled(target.is_none())
                 .on_click(cx.listener(move |s, _, w, cx| {
                     if let Some(id) = &target {
-                        let back = s.ins.record.as_ref().and_then(|r| r.as_proxy())
+                        let back = s
+                            .ins
+                            .record
+                            .as_ref()
+                            .and_then(|r| r.as_proxy())
                             .filter(|r| r.metadata.replay_of.as_ref() == Some(id))
                             .map(|r| r.id.clone());
                         s.select_detail(id.clone(), w, cx);
@@ -180,8 +197,17 @@ impl Workspace {
                 self.t("Next", "下一条"),
                 children.get(ix.map_or(0, |n| n + 1)),
             ));
-        if let Some(back) = self.ins.return_to.as_ref().filter(|id| children.contains(id)) {
-            bar = bar.child(jump("replay-return", self.t("Back to replay", "返回重放"), Some(back)));
+        if let Some(back) = self
+            .ins
+            .return_to
+            .as_ref()
+            .filter(|id| children.contains(id))
+        {
+            bar = bar.child(jump(
+                "replay-return",
+                self.t("Back to replay", "返回重放"),
+                Some(back),
+            ));
         }
         if !thread.has_root {
             bar = bar.child(self.t("Original expired", "原请求已过期"));
@@ -193,13 +219,18 @@ impl Workspace {
             } else {
                 self.t("Compare", "对照")
             };
-            bar = bar.child(button("replay-compare", label)
-                .xsmall()
-                .outline()
-                .disabled(self.ins.comparing)
-                .on_click(cx.listener(|s, _, w, cx| s.compare_original(w, cx))));
+            bar = bar.child(
+                button("replay-compare", label)
+                    .xsmall()
+                    .outline()
+                    .disabled(self.ins.comparing)
+                    .on_click(cx.listener(|s, _, w, cx| s.compare_original(w, cx))),
+            );
         }
-        if thread.has_root && self.ins.show_difference && let Some(d) = &self.ins.difference {
+        if thread.has_root
+            && self.ins.show_difference
+            && let Some(d) = &self.ins.difference
+        {
             let status = |s: Option<u16>| s.map(|n| n.to_string()).unwrap_or_else(|| "—".into());
             bar = bar.child(format!(
                 "{} {} → {} {}",
