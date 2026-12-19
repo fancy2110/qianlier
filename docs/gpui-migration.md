@@ -110,7 +110,10 @@ expired and duplicate hits. A new head gets a fresh editor and undo history.
 When a response hit has no editable body (`message.body = None`), the UI
 shows the reason, keeps the message read-only and permits only unchanged
 forwarding or abort. This restriction does not apply to a request with no
-body or a response containing an empty string. Overflow aborts the incoming request without advancing the
+body or a response containing an empty string. A response edit waits for
+backend validation before the queue advances. Rejection retains the draft,
+original hit ID and deadline. See [response limits](memory-budget.md) for
+the distinction between a rewrite and a breakpoint replacement. Overflow aborts the incoming request without advancing the
 visible queue. Rules panels observe settings and service changes. Hosts may consume
 `WorkspaceEvent::Breakpoint` by ID.
 

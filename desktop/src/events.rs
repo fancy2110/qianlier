@@ -42,12 +42,14 @@ pub struct Pending {
     queue: VecDeque<BreakpointEvent>,
     recent: VecDeque<(Instant, String)>,
     message: Entity<TextareaState>,
+    validating: bool,
 }
 
 impl Pending {
     pub fn new(w: &mut Window, cx: &mut Cx) -> Self {
         Self {
             queue: VecDeque::new(),
+            validating: false,
             recent: VecDeque::new(),
             message: cx.new(|cx| TextareaState::new(w, cx)),
         }
@@ -61,6 +63,7 @@ impl Pending {
                 serde_json::to_string_pretty(&event.hit.message).unwrap_or_else(|e| e.to_string())
             })
             .unwrap_or_default();
+        self.validating = false;
         // A new head must never inherit another hit's draft or undo history.
         self.message = cx.new(|cx| TextareaState::new(w, cx).default_value(text));
         cx.notify()
@@ -87,7 +90,8 @@ impl Pending {
     ) -> Option<BreakpointDecision> {
         self.prune(w, cx);
         let hit = &self.queue.front()?.hit;
-        if (hit.id.as_str(), hit.phase) != expected
+        if self.validating
+            || (hit.id.as_str(), hit.phase) != expected
             || (matches!(action, Action::Replace) && read_only_response(hit))
         {
             return None;
@@ -103,9 +107,33 @@ impl Pending {
                 }
             },
         };
-        self.queue.pop_front();
-        self.sync(w, cx);
+        if hit.phase == BreakpointPhase::Response && matches!(action, Action::Replace) {
+            // Validation can reject a response edit while the original waiter stays live.
+            self.validating = true;
+            cx.notify();
+        } else {
+            self.queue.pop_front();
+            self.sync(w, cx);
+        }
         Some(decision)
+    }
+
+    fn validated(&mut self, id: &str, accepted: bool, w: &mut Window, cx: &mut Cx) {
+        self.prune(w, cx);
+        if self.validating
+            && self
+                .queue
+                .front()
+                .is_some_and(|e| e.hit.id == id && e.hit.phase == BreakpointPhase::Response)
+        {
+            self.validating = false;
+            if accepted {
+                self.queue.pop_front();
+                self.sync(w, cx);
+            } else {
+                cx.notify();
+            }
+        }
     }
 }
 
@@ -249,8 +277,18 @@ impl Workspace {
         self.run(
             w,
             cx,
-            async move { commands::proxy::breakpoint_respond(&b.state, id, decision).await },
-            |_, (), _, _| {},
+            async move {
+                let result =
+                    commands::proxy::breakpoint_respond(&b.state, id.clone(), decision).await;
+                Ok((id, result))
+            },
+            |s, (id, result), w, cx| {
+                s.pending.validated(&id, result.is_ok(), w, cx);
+                if let Err(error) = result {
+                    cx.emit(WorkspaceEvent::Notice(error.clone()));
+                    w.push_notification(error, cx);
+                }
+            },
         );
     }
 
@@ -274,7 +312,9 @@ impl Workspace {
             let expected = hit.id.clone();
             buttons = buttons.child(
                 button(en, self.t(en, zh))
-                    .disabled(readonly && matches!(action, Action::Replace))
+                    .disabled(
+                        self.pending.validating || (readonly && matches!(action, Action::Replace)),
+                    )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if let Some(decision) = s.pending.take((&expected, phase), action, w, cx) {
                             s.respond(expected.clone(), decision, w, cx);
@@ -304,7 +344,7 @@ impl Workspace {
                 })
                 .child(
                     Textarea::new(&self.pending.message)
-                        .readonly(readonly)
+                        .readonly(readonly || self.pending.validating)
                         .h(rems(8.)),
                 )
                 .into_any_element(),
@@ -430,6 +470,23 @@ mod tests {
                         panic!("missing replacement")
                     };
                     assert_eq!(message.body.as_deref(), Some(expected));
+                    let before = s.pending.queue.front().unwrap().published;
+                    assert_eq!(s.pending.queue.front().unwrap().hit.id, id);
+                    assert!(
+                        s.pending
+                            .take((id, Response), Action::Forward, w, cx)
+                            .is_none()
+                    );
+                    s.pending.validated("stale", true, w, cx);
+                    assert!(s.pending.validating);
+                    s.pending.validated(id, false, w, cx);
+                    assert_eq!(s.pending.queue.front().unwrap().published, before);
+                    assert!(
+                        s.pending
+                            .take((id, Response), Action::Replace, w, cx)
+                            .is_some()
+                    );
+                    s.pending.validated(id, true, w, cx);
                 }
                 assert!(s.pending.message.read(cx).value().is_empty());
             });

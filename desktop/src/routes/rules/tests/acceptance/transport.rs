@@ -182,7 +182,28 @@ pub(super) fn binary_breakpoints(app: &Harness, cx: &mut TestAppContext) {
         let peer = client.local_addr().unwrap().to_string();
         let hit = app.run(hits.recv()).unwrap();
         assert_eq!(hit.phase, BreakpointPhase::Response);
+        assert!(hit.message.body.is_none());
         app.wait(cx, |_| app.ids.borrow().last() == Some(&hit.id));
+        app.ui(cx, |w, _| {
+            assert_eq!(w.find("Replace and forward").disabled(), Some(true));
+            assert!(w.find("response-readonly").visible());
+            for button in ["Forward", "Abort"] {
+                assert_ne!(w.find(button).disabled(), Some(true));
+            }
+        });
+        let mut message = hit.message.clone();
+        message.body = Some("invalid edit".into());
+        let rejection = app
+            .run(super::breakpoint_respond(
+                &app.owner.state,
+                hit.id.clone(),
+                super::BreakpointDecision::ReplaceAndForward { message },
+            ))
+            .unwrap_err();
+        assert!(rejection.contains("unavailable for editing"));
+        assert!(
+            matches!(client.try_read(&mut [0; 1]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+        );
         app.decide(cx, &hit, "Breakpoints", action);
         let (headers, bytes) = app.run(async {
             let headers = head(&mut client).await;

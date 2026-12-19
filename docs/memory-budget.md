@@ -107,8 +107,17 @@ copy. The response records `body_omitted`. The request uses
 complete empty captures. The serialized marker is an empty body with the
 truncated flag. Size zero on that marker means unknown. Legacy missing
 bodies with a positive declared length or transfer encoding also fail the
-completeness check. This boundary does not establish
-the behavior of body edits or breakpoint substitutions.
+completeness check. Legacy missing bodies without those clues cannot be
+distinguished from empty uploads.
+
+A header or status rewrite leaves response bytes intact. An explicit
+`SetBody` rule substitutes the configured bytes before the response
+breakpoint. The editor receives the complete UTF-8 text only when buffered,
+at most 2 MiB and text-compatible (a missing content type is permitted).
+A complete empty response is editable. Binary, invalid UTF-8, oversized
+and streaming responses can only be forwarded unchanged or aborted. A stream
+over 16 MiB can resume before EOF, including after approval. The inspection
+copy then omits the response body.
 
 ## 4. Hot-path buffering rules
 
