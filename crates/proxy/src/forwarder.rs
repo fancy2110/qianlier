@@ -7,7 +7,7 @@ use http::{Request, Response, Version};
 use hyper::body::{Body, Incoming};
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::warn;
 
 #[async_trait]
 pub trait ForwardRequest<B1, B2> {
@@ -99,7 +99,7 @@ where
     <B1 as Body>::Error: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
 {
     pub async fn try_new(config: &Arc<ProxyConfig>) -> ProxyResult<Self> {
-        info!(target: "qianlier_proxy", "Rustls backend: Platform verifier used for backend connections");
+        tracing::info!(target: "qianlier_proxy", "Rustls backend: Platform verifier used for backend connections");
 
         let executor = LocalExecutor::current();
 
@@ -138,7 +138,7 @@ where
     <B1 as Body>::Error: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
 {
     pub async fn try_new(config: &Arc<ProxyConfig>) -> ProxyResult<Self> {
-        info!(target: "qianlier_proxy", "Native TLS support enabled for backend connections (native-tls)");
+        tracing::info!(target: "qianlier_proxy", "Native TLS support enabled for backend connections (native-tls)");
 
         let executor = LocalExecutor::current();
 
