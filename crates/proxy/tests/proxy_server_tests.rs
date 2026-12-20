@@ -610,6 +610,26 @@ async fn send_and_read(
     Ok((status, headers, String::from_utf8_lossy(&body).to_string()))
 }
 
+// Tracing caches callsite interest process-wide. A parallel request without a
+// subscriber can disable the /cert debug event before this test observes it.
+// Run only the capturing test in a fresh process, leaving the suite parallel.
+fn trace_test_child(name: &str) -> Option<std::path::PathBuf> {
+    const DONE: &str = "QIANLIER_CERT_TRACE_DONE";
+    if let Some(path) = std::env::var_os(DONE) {
+        return Some(path.into());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("passed");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env(DONE, &marker)
+        .status()
+        .unwrap();
+    // An exact filter matching zero tests also exits successfully.
+    assert!(status.success() && marker.is_file());
+    None
+}
+
 // These current-thread tests capture tracing from the proxy tasks on their
 // own executor. Never print the buffer, even on assertion failure.
 #[derive(Clone, Default)]
@@ -713,6 +733,9 @@ fn assert_guidance(headers: &http::HeaderMap, body: &str, message: &str) {
 
 #[tokio::test]
 async fn test_root_ca_is_downloadable_from_the_proxy_port() {
+    let Some(done) = trace_test_child("test_root_ca_is_downloadable_from_the_proxy_port") else {
+        return;
+    };
     let traces = TraceBuffer::default();
     let _guard = traces.capture();
     ensure_crypto_provider();
@@ -796,6 +819,7 @@ async fn test_root_ca_is_downloadable_from_the_proxy_port() {
             key.serialize_pem().lines().nth(1).unwrap(),
         ],
     );
+    std::fs::File::create_new(done).unwrap();
 }
 
 async fn assert_cert_denied(addr: SocketAddr, url: &str) {
@@ -813,6 +837,9 @@ async fn assert_cert_denied(addr: SocketAddr, url: &str) {
 
 #[tokio::test]
 async fn test_cert_page_explains_missing_ca() {
+    let Some(done) = trace_test_child("test_cert_page_explains_missing_ca") else {
+        return;
+    };
     let traces = TraceBuffer::default();
     let _guard = traces.capture();
     ensure_crypto_provider();
@@ -846,6 +873,7 @@ async fn test_cert_page_explains_missing_ca() {
     assert!(!missing.exists());
     verify_traffic_stream(proxy_addr, receiver, runtime).await;
     traces.assert_redacted(&missing, &[]);
+    std::fs::File::create_new(done).unwrap();
 }
 
 #[tokio::test]
