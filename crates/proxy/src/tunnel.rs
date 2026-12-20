@@ -10,6 +10,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use hyper_util::server::conn::auto::Builder as AutoConnectionBuilder;
 use rustls::ServerConfig;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -146,15 +147,11 @@ pub async fn handle_connect_passthrough(
 }
 
 fn build_tls_config(cert: &GeneratedCert) -> Result<ServerConfig, rustls::Error> {
-    let cert_chain = vec![
-        rustls_pemfile::certs(&mut cert.cert_pem.as_bytes())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| rustls::Error::General("bad cert".to_string()))?,
-    ];
-
-    let key = rustls_pemfile::private_key(&mut cert.key_pem.as_bytes())
-        .map_err(|_| rustls::Error::General("bad key".to_string()))?
-        .ok_or(rustls::Error::General("no key found".to_string()))?;
+    let cert_chain = CertificateDer::pem_slice_iter(cert.cert_pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| rustls::Error::General("bad cert".to_string()))?;
+    let key = PrivateKeyDer::from_pem_slice(cert.key_pem.as_bytes())
+        .map_err(|_| rustls::Error::General("bad key".to_string()))?;
 
     let provider = rustls::crypto::CryptoProvider::get_default()
         .ok_or(rustls::Error::General("no crypto provider".to_string()))?;
@@ -163,7 +160,7 @@ fn build_tls_config(cert: &GeneratedCert) -> Result<ServerConfig, rustls::Error>
         .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
         .map_err(|_| rustls::Error::General("bad protocol versions".to_string()))?
         .with_no_client_auth()
-        .with_single_cert(cert_chain.into_iter().flatten().collect(), key)?;
+        .with_single_cert(cert_chain, key)?;
 
     // Advertise both HTTP/2 and HTTP/1.1. Browsers quietly fall back when h2
     // is absent, but strict h2 clients (gRPC, Go's http2 transport, some native

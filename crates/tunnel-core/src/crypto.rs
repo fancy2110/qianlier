@@ -39,7 +39,7 @@ impl std::fmt::Debug for Keypair {
 }
 
 pub fn generate_keypair() -> Result<Keypair, CryptoError> {
-    let params: NoiseParams = PROTOCOL_NAME.parse().unwrap();
+    let params: NoiseParams = PROTOCOL_NAME.parse()?;
     let kp: SnowKeypair = Builder::new(params).generate_keypair()?;
     Ok(Keypair {
         public: kp.public.to_vec(),
@@ -56,18 +56,18 @@ impl NoiseHandshake {
         static_keypair: &Keypair,
         remote_static: &[u8],
     ) -> Result<Self, CryptoError> {
-        let params: NoiseParams = PROTOCOL_NAME.parse().unwrap();
+        let params: NoiseParams = PROTOCOL_NAME.parse()?;
         let h = Builder::new(params)
-            .local_private_key(static_keypair.private())
-            .remote_public_key(remote_static)
+            .local_private_key(static_keypair.private())?
+            .remote_public_key(remote_static)?
             .build_initiator()?;
         Ok(Self { inner: h })
     }
 
     pub fn new_responder(static_keypair: &Keypair) -> Result<Self, CryptoError> {
-        let params: NoiseParams = PROTOCOL_NAME.parse().unwrap();
+        let params: NoiseParams = PROTOCOL_NAME.parse()?;
         let h = Builder::new(params)
-            .local_private_key(static_keypair.private())
+            .local_private_key(static_keypair.private())?
             .build_responder()?;
         Ok(Self { inner: h })
     }

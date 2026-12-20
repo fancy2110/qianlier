@@ -11,6 +11,7 @@ use crate::{
     settings::{DaoSettings, NetworkMode},
     state::AppState,
 };
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -79,12 +80,7 @@ async fn ssl_host_restart_and_hot_edits_use_only_the_temporary_ca() {
     let pem = proxy::ca::read_public_cert(&path).unwrap();
     let mut roots = rustls::RootCertStore::empty();
     roots
-        .add(
-            rustls_pemfile::certs(&mut &pem[..])
-                .next()
-                .unwrap()
-                .unwrap(),
-        )
+        .add(CertificateDer::from_pem_slice(&pem).unwrap())
         .unwrap();
     let tls = tokio_rustls::TlsConnector::from(Arc::new(
         rustls::ClientConfig::builder()

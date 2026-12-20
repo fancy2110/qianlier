@@ -22,6 +22,7 @@ use proxy::{
     MapRemoteRule, ProxyConfig, ProxyOptions, ProxyPolicyConfig, ProxyRuntime,
     ensure_crypto_provider,
 };
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -83,9 +84,7 @@ async fn h2_via_connect(
     }
     assert!(header.starts_with("HTTP/1.1 200"), "CONNECT: {header}");
 
-    let ca_cert = rustls_pemfile::certs(&mut ca.cert_pem.as_bytes())
-        .next()
-        .unwrap()?;
+    let ca_cert = CertificateDer::from_pem_slice(ca.cert_pem.as_bytes())?;
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca_cert)?;
     let provider = rustls::crypto::CryptoProvider::get_default()

@@ -16,7 +16,7 @@ tracing-appender.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 chrono.workspace = true
 pcap = "2.3.0"
-rusqlite = { version = "0.33", features = ["bundled"] }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
 dirs = "5.0"
 base64.workspace = true
 reqwest.workspace = true
@@ -32,7 +32,6 @@ tunnel-gateway = { path = "../crates/tunnel-gateway" }
 tunnel-core = { path = "../crates/tunnel-core" }
 tokio-rustls = "0.26"
 rustls = "0.23"
-rustls-pemfile = "2"
 rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
 tokio-util = "0.7"
 

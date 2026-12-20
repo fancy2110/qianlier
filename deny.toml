@@ -7,52 +7,8 @@ all-features = false
 no-default-features = false
 
 [advisories]
-# RUSTSEC advisories and yanked crates are hard failures, except for the
-# documented upstream-only items below. Every entry is reviewed with the crate
-# path; none are reachable from our shipped macOS desktop build:
 version = 2
 yanked = "deny"
-ignore = [
-    # Transitive of Tauri's Linux tray support (`tray-icon` -> `libappindicator` ->
-    # `gtk` 0.18); not compiled on macOS/Windows.
-    "RUSTSEC-2024-0411",
-    "RUSTSEC-2024-0412",
-    "RUSTSEC-2024-0413",
-    "RUSTSEC-2024-0414",
-    "RUSTSEC-2024-0415",
-    "RUSTSEC-2024-0416",
-    "RUSTSEC-2024-0417",
-    "RUSTSEC-2024-0418",
-    "RUSTSEC-2024-0419",
-    "RUSTSEC-2024-0420",
-    # Transitive of `gpui` inside crates/util's dev `test-support` feature
-    # (marked text test harness); not shipped in the app.
-    "RUSTSEC-2024-0370", # proc-macro-error
-    "RUSTSEC-2024-0384", # instant
-    "RUSTSEC-2025-0075", # unic-char-range
-    "RUSTSEC-2025-0080", # unic-common
-    "RUSTSEC-2025-0081", # unic-char-property
-    "RUSTSEC-2025-0098", # unic-ucd-version
-    "RUSTSEC-2025-0100", # unic-ucd-ident
-    # rustls-pemfile is unmaintained but used by Tauri's rustls stack; its
-    # functionality was folded into `rustls-pki-types` and migration is
-    # driven upstream in Tauri.
-    "RUSTSEC-2025-0134",
-    # `git2` unsound APIs are only reachable from crates/util's dev-only
-    # `test-support` feature (marked-text harness), never the app.
-    "RUSTSEC-2026-0183",
-    "RUSTSEC-2026-0184",
-    # `lru` panic-safety in `LruCache::pop()` requires a panicking `Drop` impl
-    # to exploit; 0.16.4 is the latest published version (used by the proxy
-    # engine's cache), no upstream fix available yet.
-    "RUSTSEC-2026-0253",
-    # Tauri's Linux tray stack (`tray-icon` -> `ksni` -> `zbus`); the zbus
-    # family is marked unmaintained upstream, but the version ksni pins has no
-    # replacement and none of it is compiled on macOS/Windows.
-    "RUSTSEC-2026-0370", # zvariant
-    "RUSTSEC-2026-0371", # zbus_names
-    "RUSTSEC-2026-0372", # zvariant_derive
-]
 
 [licenses]
 # Qianlier is MIT. Allow the standard permissive Rust ecosystem licenses;

@@ -23,7 +23,6 @@ http = "1"
 http-body-util = "0.1"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 tokio-rustls = "0.26"
-rustls-pemfile = "2"
 rcgen.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 hex = "0.4"

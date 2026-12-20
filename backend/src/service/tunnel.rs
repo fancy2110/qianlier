@@ -1,10 +1,10 @@
 //! Tunnel gateway service — bridges mobile device tunnel connections
 //! into the Qianlier proxy engine.
 
-use std::io::BufReader;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, RwLock};
 
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio_rustls::TlsAcceptor;
@@ -334,11 +334,8 @@ fn build_tls_config(config: &TunnelConfig) -> anyhow::Result<rustls::ServerConfi
                 key_path = %key_path,
                 "tunnel.gateway.tls_config.load_files"
             );
-            let mut cert_reader = BufReader::new(std::fs::File::open(cert_path)?);
-            let certs = rustls_pemfile::certs(&mut cert_reader).collect::<Result<Vec<_>, _>>()?;
-            let mut key_reader = BufReader::new(std::fs::File::open(key_path)?);
-            let key = rustls_pemfile::private_key(&mut key_reader)?
-                .ok_or_else(|| anyhow::anyhow!("no private key found"))?;
+            let certs = CertificateDer::pem_file_iter(cert_path)?.collect::<Result<Vec<_>, _>>()?;
+            let key = PrivateKeyDer::from_pem_file(key_path)?;
             let mut cfg = rustls::ServerConfig::builder()
                 .with_no_client_auth()
                 .with_single_cert(certs, key)?;
@@ -354,11 +351,9 @@ fn build_tls_config(config: &TunnelConfig) -> anyhow::Result<rustls::ServerConfi
             let cert_pem_str = cert_key.cert.pem();
             let key_pem_str = cert_key.key_pair.serialize_pem();
 
-            let mut cert_reader = BufReader::new(cert_pem_str.as_bytes());
-            let certs = rustls_pemfile::certs(&mut cert_reader).collect::<Result<Vec<_>, _>>()?;
-            let mut key_reader = BufReader::new(key_pem_str.as_bytes());
-            let key = rustls_pemfile::private_key(&mut key_reader)?
-                .ok_or_else(|| anyhow::anyhow!("no private key"))?;
+            let certs = CertificateDer::pem_slice_iter(cert_pem_str.as_bytes())
+                .collect::<Result<Vec<_>, _>>()?;
+            let key = PrivateKeyDer::from_pem_slice(key_pem_str.as_bytes())?;
             let mut cfg = rustls::ServerConfig::builder()
                 .with_no_client_auth()
                 .with_single_cert(certs, key)?;
