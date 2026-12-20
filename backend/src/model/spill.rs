@@ -140,7 +140,7 @@ impl BodySpillStore {
     pub fn prune(&self) {
         let conn = self.connection.lock().expect("spill connection poisoned");
         if self.retention_days > 0 {
-            let cutoff_ms = chrono::Utc::now().timestamp_millis()
+            let cutoff_ms = time::Timestamp::now().as_milliseconds()
                 - (self.retention_days as i64) * 24 * 60 * 60 * 1000;
             if let Err(error) = conn.execute(
                 "DELETE FROM spilled_records WHERE started_at < ?1",

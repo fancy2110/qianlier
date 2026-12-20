@@ -355,7 +355,7 @@ fn startup_prunes_spill_to_fifty_thousand_without_restoring_sessions() -> Result
             "WITH RECURSIVE seq(n) AS (
             VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 50001
         ) INSERT INTO spilled_records SELECT 'row-' || n, ?1 - n, '{}' FROM seq",
-            [chrono::Utc::now().timestamp_millis()],
+            [time::Timestamp::now().as_milliseconds()],
         )?;
         let store = TrafficStore::new(false, true);
         assert!(store.is_empty());

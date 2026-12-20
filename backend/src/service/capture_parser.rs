@@ -65,7 +65,7 @@ pub(crate) fn parse_ip_packet(data: &[u8], original_length: u64) -> RawTraffic {
 
 fn new_raw_traffic(bytes: &[u8], original_length: u64) -> RawTraffic {
     RawTraffic {
-        timestamp: chrono::Utc::now().timestamp_millis(),
+        timestamp: time::Timestamp::now().as_milliseconds(),
         source: String::new(),
         destination: String::new(),
         protocol: "RAW".to_string(),

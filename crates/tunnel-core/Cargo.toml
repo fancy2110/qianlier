@@ -12,10 +12,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4", "v7"] }
 bitflags = { version = "2", features = ["serde"] }
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 hex = "0.4"
 sha2 = { version = "0.10", default-features = false }
-snow = "0.9"
+snow = "0.10.3"
 
 [lib]
 path = "src/lib.rs"

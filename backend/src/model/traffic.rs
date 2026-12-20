@@ -1286,7 +1286,7 @@ pub(crate) mod tests_support {
     /// Build an owned proxy record with a fixed id and a binary response body
     /// of the requested size. Test-only helper shared with the spill tests.
     pub fn proxy_record_with_body(id: &str, response_body_len: usize) -> TrafficRecord {
-        let now = chrono::Utc::now().timestamp_millis() as u64;
+        let now = time::Timestamp::now().as_milliseconds() as u64;
         let record = proxy::TrafficRecord {
             id: id.to_string(),
             request: proxy::RequestRecord {

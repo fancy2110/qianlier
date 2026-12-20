@@ -702,7 +702,10 @@ fn assert_guidance(headers: &http::HeaderMap, body: &str, message: &str) {
             "cache-control" => assert!(value == "no-store"),
             "content-type" => assert!(value == "text/html; charset=utf-8"),
             "content-length" => assert!(value == body.len().to_string()),
-            "date" => assert!(chrono::DateTime::parse_from_rfc2822(value).is_ok()),
+            "date" => assert!(
+                time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc2822)
+                    .is_ok()
+            ),
             _ => panic!("unexpected certificate response header"),
         }
     }

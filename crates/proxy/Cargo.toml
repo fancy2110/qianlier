@@ -47,7 +47,6 @@ hyper-tls = {workspace = true, optional = true}
 # tls and cert management for server
 rcgen.workspace = true
 x509-parser = "0.16"
-rustls-pemfile = "2"
 rustls-platform-verifier.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
@@ -64,11 +63,10 @@ serde = {workspace = true, features = ["derive"]}
 serde_json.workspace = true
 
 # Storage
-rusqlite = {version = "0.33", features = ["bundled"]}
+rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }
 
 # Utils
 base64.workspace = true
-chrono.workspace = true
 regex.workspace = true
 util.workspace = true
 uuid = {workspace = true, features = ["v4"]}

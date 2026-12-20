@@ -5,6 +5,10 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Replace direct Chrono use with the existing time crate while preserving UTC timestamps, saved device records and pairing confirmations.
+
+- Update SQLite, tunnel, URL, JSON and other audited dependencies. Use Rustls for PEM loading, inherit the workspace license in the desktop crate and remove advisory exceptions.
+
 - Use separate standard and Retina artwork to keep the macOS menu bar icon sharp across displays.
 
 - Group desktop settings by when they apply. Keep rule actions reachable on narrow windows, show the breakpoint countdown and confirm aborts. Review readonly scripts, pairing and VPN status in focused views. Capture separates display search from BPF and shows captured bytes beside wire length.
