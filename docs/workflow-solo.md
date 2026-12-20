@@ -84,7 +84,7 @@ No issue tracker is required for one person. Sources of truth, in order:
 
 A task is done when:
 
-- [ ] Code + tests + mirror types (`ts-rs` generation) land together
+- [ ] Code and tests land together. Follow the [bindings gate](verification-workflow.md#native-and-compatibility-gates) for frozen native snapshots or live IPC generation.
 - [ ] Owning normative doc updated (`docs/README.md` index)
 - [ ] `CHANGELOG.md` Unreleased section updated
 - [ ] Gates pass locally (`pre-push`) and the change is committed on `main`
