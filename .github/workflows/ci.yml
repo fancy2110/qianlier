@@ -184,5 +184,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: ./scripts/verify_all.sh
-      - run: python3 -B scripts/verify_macos.py target/Qianlier.app
+      - name: Build a fresh validation bundle
+        run: |
+          bundle_dir=$(mktemp -d "$RUNNER_TEMP/qianlier.XXXXXX")
+          python3 -B scripts/verify_macos.py "$bundle_dir/Qianlier.app"
       - run: git diff --exit-code -- Cargo.lock pnpm-lock.yaml src/lib/types/generated src/lib/fixtures
