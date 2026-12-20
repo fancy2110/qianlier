@@ -1,6 +1,9 @@
 //! AppKit objects stay on the GPUI thread. The process-wide callbacks only send intents.
 use super::{Intent, menu::State};
 use gpui_kit::{App, Task};
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSBitmapImageRep;
+use objc2_foundation::NSData;
 use qianlier_desktop::{DesktopCommand, Route};
 use tokio::sync::mpsc;
 use tray_icon::{
@@ -37,9 +40,26 @@ fn action(id: &str) -> Option<Event> {
     }
 }
 
+// tray-icon installs a single 18 pt template. Give AppKit the designer's
+// native 2x bitmap too, so it can switch scales without resampling.
+fn add_retina_representation(icon: &TrayIcon) -> Result<(), Box<dyn std::error::Error>> {
+    let main = MainThreadMarker::new().ok_or("Tray requires the main thread")?;
+    let button = icon
+        .ns_status_item()
+        .and_then(|item| item.button(main))
+        .ok_or("Missing status bar button")?;
+    let image = button.image().ok_or("Missing tray template")?;
+    let data = NSData::with_bytes(include_bytes!("tray-template@2x.png"));
+    let rep = NSBitmapImageRep::imageRepWithData(&data).ok_or("Invalid 2x tray template")?;
+    rep.setSize(image.size());
+    image.addRepresentation(&rep);
+    button.setImage(Some(&image));
+    Ok(())
+}
+
 impl Tray {
     pub(super) fn new(cx: &mut App) -> Result<Self, Box<dyn std::error::Error>> {
-        let image = image::load_from_memory(include_bytes!("tray-template@2x.png"))?.into_rgba8();
+        let image = image::load_from_memory(include_bytes!("tray-template.png"))?.into_rgba8();
         let (width, height) = image.dimensions();
         let icon = Icon::from_rgba(image.into_raw(), width, height)?;
         let item = |id| MenuItem::with_id(id, "", true, None);
@@ -64,6 +84,7 @@ impl Tray {
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .build()?;
+        add_retina_representation(&icon)?;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let clicks = tx.clone();
         let tray_id = icon.id().clone();

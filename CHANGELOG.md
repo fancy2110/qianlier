@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Use separate standard and Retina artwork to keep the macOS menu bar icon sharp across displays.
+
 - Group desktop settings by when they apply. Keep rule actions reachable on narrow windows, show the breakpoint countdown and confirm aborts. Review readonly scripts, pairing and VPN status in focused views. Capture separates display search from BPF and shows captured bytes beside wire length.
 
 - Keep the selected Proxy session in view while scrolling, grouping or filtering. Open Response first, expand full headers on demand and use Shift–Command–F to find text in the body. Session and request menus keep less frequent commands within keyboard reach. Filter by status or method beside the list, open Advanced for saved scopes, and distinguish same-name devices by ID.

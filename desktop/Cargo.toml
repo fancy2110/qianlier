@@ -22,8 +22,11 @@ tray-icon = "0.25"
 global-hotkey = "0.8"
 block2 = "0.6"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSBitmapImageRep", "NSImage", "NSImageRep", "NSStatusItem", "NSStatusBarButton",
+] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
-    "std", "NSBundle", "NSString", "NSError",
+    "std", "NSBundle", "NSData", "NSString", "NSError",
 ] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = [
     "std", "block2", "UNNotificationContent", "UNNotificationRequest",
