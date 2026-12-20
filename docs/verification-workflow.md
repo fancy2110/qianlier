@@ -9,7 +9,8 @@ Record SHA, status, OS, architecture, tool versions and command exit codes.
 
 Run the CI dependency audit separately with `cargo deny --all-features --locked check`.
 Record the cargo-deny version and RustSec database revision. The offline tiers
-and pre-push hook omit this online check.
+and pre-push hook omit this online check. The macOS CI job also rejects staged,
+unstaged and untracked changes in the two lockfiles, frozen DTOs and fixtures.
 
 ## Offline tiers
 
