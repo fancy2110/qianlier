@@ -819,7 +819,7 @@ async fn test_root_ca_is_downloadable_from_the_proxy_port() {
             key.serialize_pem().lines().nth(1).unwrap(),
         ],
     );
-    std::fs::write(done, []).unwrap();
+    std::fs::File::create_new(done).unwrap();
 }
 
 async fn assert_cert_denied(addr: SocketAddr, url: &str) {
@@ -873,7 +873,7 @@ async fn test_cert_page_explains_missing_ca() {
     assert!(!missing.exists());
     verify_traffic_stream(proxy_addr, receiver, runtime).await;
     traces.assert_redacted(&missing, &[]);
-    std::fs::write(done, []).unwrap();
+    std::fs::File::create_new(done).unwrap();
 }
 
 #[tokio::test]
