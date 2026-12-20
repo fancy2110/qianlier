@@ -189,4 +189,10 @@ jobs:
         run: |
           bundle_dir=$(mktemp -d "$RUNNER_TEMP/qianlier.XXXXXX")
           python3 -B scripts/verify_macos.py "$bundle_dir/Qianlier.app"
-      - run: git diff --exit-code -- Cargo.lock pnpm-lock.yaml src/lib/types/generated src/lib/fixtures
+      - name: Check lockfiles, frozen DTOs and fixtures for drift
+        run: |
+          drift=$(git status --porcelain --untracked-files=all -- Cargo.lock pnpm-lock.yaml src/lib/types/generated src/lib/fixtures)
+          if [ -n "$drift" ]; then
+            printf '%s\n' "$drift"
+            exit 1
+          fi
