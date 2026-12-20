@@ -515,7 +515,7 @@ pub async fn replay_request(
         "Could not read replay response".to_string()
     })?;
     let content_length = response_body.len() as u64;
-    let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+    let now_ms = time::Timestamp::now().as_milliseconds() as u64;
 
     let new_record = proxy::TrafficRecord {
         id: uuid::Uuid::new_v4().to_string(),

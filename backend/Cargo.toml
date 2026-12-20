@@ -14,7 +14,7 @@ anyhow.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-chrono.workspace = true
+time.workspace = true
 pcap = "2.3.0"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 dirs = "5.0"

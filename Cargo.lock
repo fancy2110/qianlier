@@ -1120,7 +1120,6 @@ dependencies = [
  "iana-time-zone",
  "js-sys",
  "num-traits",
- "pure-rust-locales",
  "serde",
  "wasm-bindgen",
  "windows-link 0.2.1",
@@ -6957,7 +6956,6 @@ dependencies = [
  "async-trait",
  "base64",
  "bytes",
- "chrono",
  "derive_builder",
  "dirs 4.0.0",
  "futures",
@@ -7018,12 +7016,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d8f70e07b9c3962945a74e59ca1c511bba65b6419468acc217c457d93f3c740"
 
 [[package]]
-name = "pure-rust-locales"
-version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "869675ad2d7541aea90c6d88c81f46a7f4ea9af8cd0395d38f11a95126998a0d"
-
-[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7036,7 +7028,6 @@ dependencies = [
  "anyhow",
  "base64",
  "block2 0.6.2",
- "chrono",
  "core-foundation 0.9.4",
  "core-foundation-sys",
  "dirs 5.0.1",
@@ -7054,6 +7045,7 @@ dependencies = [
  "system-configuration 0.7.0",
  "system-configuration-sys",
  "tempfile",
+ "time",
  "tokio",
  "tokio-rustls",
  "tokio-util",
@@ -9367,7 +9359,6 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.1",
  "bytes",
- "chrono",
  "hex",
  "serde",
  "serde_json",
@@ -9382,7 +9373,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "chrono",
  "futures",
  "hex",
  "http",
@@ -9396,6 +9386,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.20",
+ "time",
  "tokio",
  "tokio-rustls",
  "tokio-util",

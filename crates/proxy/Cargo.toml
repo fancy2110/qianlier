@@ -67,7 +67,6 @@ rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }
 
 # Utils
 base64.workspace = true
-chrono.workspace = true
 regex.workspace = true
 util.workspace = true
 uuid = {workspace = true, features = ["v4"]}

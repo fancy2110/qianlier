@@ -137,7 +137,7 @@ pub fn bound_gateway_status(
                         )
                     });
             TunnelDeviceDto {
-                paired_at: device.paired_at.to_rfc3339(),
+                paired_at: device.paired_at_rfc3339(),
                 session_count: sessions.len(),
                 device_id: device.device_id.0,
                 device_name: device.device_name,
@@ -270,7 +270,7 @@ pub async fn confirm_tunnel_pairing(
         })?;
 
     Ok(TunnelDeviceDto {
-        paired_at: info.paired_at.to_rfc3339(),
+        paired_at: info.paired_at_rfc3339(),
         session_count: 0,
         device_id: info.device_id.0,
         device_name: info.device_name,

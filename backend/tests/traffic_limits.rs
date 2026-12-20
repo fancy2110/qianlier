@@ -20,7 +20,7 @@ fn row(id: &str, size: usize) -> Value {
     let mut row = legacy();
     row["id"] = id.into();
     row["detail"]["id"] = id.into();
-    row["detail"]["timing"]["start_time"] = chrono::Utc::now().timestamp_millis().into();
+    row["detail"]["timing"]["start_time"] = time::Timestamp::now().as_milliseconds().into();
     row["detail"]["response"]["body"]["size"] = size.into();
     row
 }
@@ -68,7 +68,7 @@ fn restore_count_spills_oldest_without_rewriting_legacy_session() -> Result<()> 
     let dir = tempfile::tempdir()?;
     let path = dir.path().join(SESSION);
     let mut item = legacy();
-    item["detail"]["timing"]["start_time"] = chrono::Utc::now().timestamp_millis().into();
+    item["detail"]["timing"]["start_time"] = time::Timestamp::now().as_milliseconds().into();
     let mut rows = Vec::with_capacity(5001);
     for n in (0..=5000).rev() {
         item["id"] = n.to_string().into();

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock, atomic::Ordering};
 use std::time::{Duration, Instant};
+use time::{SignedDuration, UtcDateTime};
 use tokio_util::sync::CancellationToken;
 
 /// How many failed pairing confirmations are tolerated within
@@ -35,8 +36,58 @@ pub struct DeviceInfo {
     pub device_name: String,
     /// Hex-encoded X25519 public key for Noise authentication.
     pub public_key_hex: Option<String>,
-    pub paired_at: chrono::DateTime<chrono::Utc>,
-    pub last_seen: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "device_time")]
+    pub paired_at: UtcDateTime,
+    #[serde(with = "device_time")]
+    pub last_seen: UtcDateTime,
+}
+
+impl DeviceInfo {
+    /// The exact timestamp used in both the desktop DTO and stale-revocation checks.
+    pub fn paired_at_rfc3339(&self) -> String {
+        device_time::format(self.paired_at, "+00:00")
+    }
+}
+
+mod device_time {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use time::{OffsetDateTime, UtcDateTime, format_description::well_known::Rfc3339};
+
+    pub(super) fn parse(value: &str) -> Option<UtcDateTime> {
+        OffsetDateTime::parse(value, &Rfc3339)
+            .ok()?
+            .checked_to_utc()
+    }
+
+    // Preserve the old 0/3/6/9 fractional digits, including trailing zeroes.
+    // devices.json and revocation tokens use +00:00, DeviceInfo serde uses Z.
+    pub(super) fn format(value: UtcDateTime, suffix: &str) -> String {
+        let (hour, minute, second, nanos) = value.as_hms_nano();
+        let fraction = match nanos {
+            0 => String::new(),
+            n if n.is_multiple_of(1_000_000) => format!(".{:03}", n / 1_000_000),
+            n if n.is_multiple_of(1_000) => format!(".{:06}", n / 1_000),
+            n => format!(".{n:09}"),
+        };
+        format!(
+            "{}T{hour:02}:{minute:02}:{second:02}{fraction}{suffix}",
+            value.date()
+        )
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &UtcDateTime,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&format(*value, "Z"))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<UtcDateTime, D::Error> {
+        parse(&String::deserialize(deserializer)?)
+            .ok_or_else(|| serde::de::Error::custom("invalid RFC3339 device timestamp"))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -158,7 +209,7 @@ pub enum RegistryError {
 #[derive(Debug, Default)]
 struct RegistryWriter {
     pending: bool,
-    last_pairing: chrono::DateTime<chrono::Utc>,
+    last_pairing: Option<UtcDateTime>,
 }
 
 /// Manages paired devices and active tunnel sessions with disk persistence.
@@ -224,8 +275,15 @@ impl SessionManager {
     ) -> Result<DeviceInfo, RegistryError> {
         let mut writer = sync::lock(&self.persist, "devices_file");
         // paired_at guards delayed confirmations even if the clock repeats or goes backwards.
-        let now = chrono::Utc::now().max(writer.last_pairing + chrono::Duration::nanoseconds(1));
-        writer.last_pairing = now;
+        let mut now = UtcDateTime::now();
+        if let Some(previous) = writer.last_pairing {
+            now = now.max(
+                previous
+                    .checked_add(SignedDuration::nanoseconds(1))
+                    .ok_or(RegistryError::Changed)?,
+            );
+        }
+        writer.last_pairing = Some(now);
         let info = DeviceInfo {
             device_id,
             device_name,
@@ -253,7 +311,7 @@ impl SessionManager {
         // Lock order is authorization → sessions → tokens, also used by admission.
         let mut auth = sync::write(&self.authorized, "authorized_devices");
         let current = auth.get(&device_id.0).ok_or(RegistryError::Changed)?;
-        if paired_at.is_some_and(|expected| current.paired_at.to_rfc3339() != expected) {
+        if paired_at.is_some_and(|expected| current.paired_at_rfc3339() != expected) {
             return Err(RegistryError::Changed);
         }
         auth.remove(&device_id.0);
@@ -576,13 +634,11 @@ impl SessionManager {
                     let mut writer = sync::lock(&self.persist, "devices_file");
                     let mut auth = sync::write(&self.authorized, "authorized_devices");
                     for e in entries {
-                        let paired_at = chrono::DateTime::parse_from_rfc3339(&e.paired_at)
-                            .map(|d| d.with_timezone(&chrono::Utc))
-                            .unwrap_or_else(|_| chrono::Utc::now());
-                        let last_seen = chrono::DateTime::parse_from_rfc3339(&e.last_seen)
-                            .map(|d| d.with_timezone(&chrono::Utc))
-                            .unwrap_or_else(|_| chrono::Utc::now());
-                        writer.last_pairing = writer.last_pairing.max(paired_at);
+                        let paired_at =
+                            device_time::parse(&e.paired_at).unwrap_or_else(UtcDateTime::now);
+                        let last_seen =
+                            device_time::parse(&e.last_seen).unwrap_or_else(UtcDateTime::now);
+                        writer.last_pairing = writer.last_pairing.max(Some(paired_at));
                         auth.insert(
                             e.device_id.clone(),
                             DeviceInfo {
@@ -637,8 +693,8 @@ impl SessionManager {
                 device_id: d.device_id.0.clone(),
                 device_name: d.device_name.clone(),
                 public_key_hex: d.public_key_hex.clone(),
-                paired_at: d.paired_at.to_rfc3339(),
-                last_seen: d.last_seen.to_rfc3339(),
+                paired_at: d.paired_at_rfc3339(),
+                last_seen: device_time::format(d.last_seen, "+00:00"),
             })
             .collect();
 
@@ -834,7 +890,7 @@ mod tests {
         let first = manager
             .authorize_device(device.clone(), "First".into())
             .unwrap();
-        let at = first.paired_at.to_rfc3339();
+        let at = first.paired_at_rfc3339();
         std::fs::rename(&dir, &backup).unwrap();
         std::fs::write(&dir, []).unwrap();
         assert_eq!(

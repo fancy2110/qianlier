@@ -1,12 +1,12 @@
 //! Fixed legacy input, independent of the current serializers and schema builders.
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Duration, Utc};
 use proxy::{BodyContent, StorageConfig, TrafficSource, TrafficStorage, TunnelType};
 use qianlier::model::spill::{BodySpillStore, DEFAULT_RETENTION_DAYS};
 use rusqlite::{Connection, params};
 use serde_json::Value;
 use std::fs;
+use time::{SignedDuration, Timestamp, UtcDateTime, format_description::well_known::Rfc3339};
 use tunnel_core::types::DeviceId;
 use tunnel_gateway::SessionManager;
 
@@ -34,11 +34,11 @@ fn paired_devices_with_and_without_keys_survive_registry_rewrite() -> Result<()>
         assert_eq!(info.device_name, "测试机");
         assert_eq!(
             info.paired_at,
-            "2024-05-01T04:00:00Z".parse::<DateTime<Utc>>()?
+            UtcDateTime::parse("2024-05-01T04:00:00Z", &Rfc3339)?
         );
         assert_eq!(
             info.last_seen,
-            "2024-05-02T04:30:00.123Z".parse::<DateTime<Utc>>()?
+            UtcDateTime::parse("2024-05-02T04:30:00.123Z", &Rfc3339)?
         );
         assert_eq!(manager.device_public_key(&phone), Some((0..32).collect()));
         assert!(manager.active_sessions().is_empty());
@@ -67,12 +67,12 @@ fn spill_reopens_legacy_schema_and_prunes_at_seven_days() -> Result<()> {
     );
     CREATE INDEX idx_spilled_started ON spilled_records (started_at);",
     )?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let session: Value = serde_json::from_str(include_str!("data/compat/session_store.json"))?;
     let mut payload = session[1]["detail"].clone();
     // Straddle the documented cutoff with enough margin for slow CI.
     for (id, age_hours) in [("expired", 169), ("recent", 167)] {
-        let started = (now - Duration::hours(age_hours)).timestamp_millis();
+        let started = (now - SignedDuration::hours(age_hours)).as_milliseconds();
         payload["id"] = id.into();
         payload["timing"]["start_time"] = started.into();
         db.execute(
