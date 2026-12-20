@@ -87,37 +87,33 @@ impl Panel for State {
         Self::refresh(s, w, cx);
     }
     fn render(&self, s: &Workspace, _: &mut Window, cx: &mut Cx) -> AnyElement {
-        let mut body = v_flex()
-            .p_4()
-            .gap_3()
+        let tools = command_bar(cx)
             .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        button("vpn-back", s.t("Devices", "设备"))
-                            .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::Devices, w, cx))),
-                    )
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(s.t("VPN diagnostics", "VPN 诊断")),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("vpn-refresh")
-                            .small()
-                            .disabled(self.refreshing)
-                            .label(s.t("Refresh", "刷新"))
-                            .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx))),
-                    ),
+                button("vpn-back", s.t("Devices", "设备"))
+                    .icon(crate::ui::icon(crate::ui::Glyph::ArrowLeft))
+                    .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::Devices, w, cx))),
             )
-            .child(div().text_color(cx.theme().muted_foreground).child(s.t(
-                "Read-only · Updates every 3 seconds. VPN start, stop and capture are unavailable.",
-                "只读 · 每 3 秒刷新。不支持启停 VPN 或抓取 VPN 流量。",
-            )));
+            .child(div().flex_1())
+            .child(
+                Button::new("vpn-refresh")
+                    .small()
+                    .disabled(self.refreshing)
+                    .label(if self.refreshing {
+                        s.t("Checking…", "检查中…")
+                    } else {
+                        s.t("Refresh", "刷新")
+                    })
+                    .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx))),
+            );
+        let mut body = v_flex().p_3().gap_2().max_w(rems(52.)).child(caption(
+            s.t(
+                "Readonly · Every 3 s · No VPN controls or capture",
+                "每 3 秒刷新 · 只读，不支持启停或抓包",
+            ),
+            cx,
+        ));
         match &self.result {
-            None => body = body.child(s.t("Checking system tunnels…", "正在检查系统隧道…")),
+            None => {}
             Some(Err(error)) => {
                 body = body.child(div().text_color(cx.theme().danger).child(format!(
                     "{} {error}",
@@ -143,20 +139,27 @@ impl Panel for State {
                             .border_b_1()
                             .border_color(cx.theme().border)
                             .child(div().flex_1().min_w_0().child(row.name.clone()))
-                            .child(if service {
+                            .child(div().flex_shrink_0().text_xs().child(if service {
                                 s.t("VPN service · Connected", "VPN 服务 · 已连接")
                             } else {
                                 s.t("Tunnel interface · Detected", "隧道接口 · 已检测到")
-                            }),
+                            })),
                     );
                 }
             }
         }
-        div()
-            .id("vpn-scroll")
+        v_flex()
             .size_full()
-            .overflow_y_scroll()
-            .child(body)
+            .min_h_0()
+            .child(tools)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .id("vpn-scroll")
+                    .child(body),
+            )
             .into_any_element()
     }
 }

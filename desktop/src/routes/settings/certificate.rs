@@ -311,22 +311,33 @@ impl Certificate {
             }
         }
         let guidance = s.t(
-            "Only trust this root for authorized testing. Remove trust after debugging. Export uses an existing public certificate and a new file.",
-            "仅在获授权的测试中信任此证书，调试后请移除信任。只能将已有的公开证书导出到新文件。",
+            "Trust only for authorized tests. Remove trust afterwards. Export writes the existing public PEM to a new file.",
+            "仅限授权测试，结束后移除信任。仅导出已有公开证书，须新建文件。",
         );
         let clients = s.t(
-            "Login keychain trust covers Safari and other system clients. OpenSSL clients may need the public PEM via SSL_CERT_FILE or NODE_EXTRA_CA_CERTS.",
+            "Safari and system clients use login keychain trust. OpenSSL clients may need the public PEM via SSL_CERT_FILE or NODE_EXTRA_CA_CERTS.",
             "登录钥匙串信任适用于 Safari 等系统客户端。OpenSSL 客户端可能需要通过 SSL_CERT_FILE 或 NODE_EXTRA_CA_CERTS 指定公开 PEM。",
         );
         v_flex()
             .gap_3()
-            .child(heading(s.t("Qianlier root certificate", "Qianlier 根证书")))
             .child(
-                h_flex().gap_3().child(verdict).child(
-                    button("ca-check", s.t("Check trust", "验证信任"))
-                        .disabled(self.busy)
-                        .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx))),
-                ),
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(heading(s.t("Qianlier root", "Qianlier 根证书")))
+                    .child(
+                        div()
+                            .when(status.is_some_and(|v| v.trusted), |v| {
+                                v.text_color(cx.theme().success)
+                            })
+                            .child(verdict),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        button("ca-check", s.t("Check trust", "验证信任"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx))),
+                    ),
             )
             .when_some(self.error.as_ref(), |v, e| {
                 v.child(div().text_color(cx.theme().danger).child(e.clone()))
@@ -344,7 +355,10 @@ impl Certificate {
                     cx,
                 ))
             })
-            .child(hint(guidance, cx))
-            .child(hint(clients, cx))
+            .child(
+                section(cx)
+                    .child(hint(guidance, cx))
+                    .child(hint(clients, cx)),
+            )
     }
 }

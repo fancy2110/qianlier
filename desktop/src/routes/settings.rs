@@ -56,22 +56,16 @@ impl Panel for State {
     }
 
     fn render(&self, s: &Workspace, _: &mut Window, cx: &mut Cx) -> AnyElement {
-        let mut navigation = h_flex()
-            .flex_wrap()
-            .gap_1()
-            .p_2()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(cx.theme().border);
+        let mut navigation = command_bar(cx);
         for (page, id, en, zh) in [
             (Page::Proxy, "settings-proxy", "Connection", "连接"),
             (
                 Page::Storage,
                 "settings-storage",
-                "Body & storage",
+                "Bodies & disk",
                 "正文与存储",
             ),
-            (Page::Certificate, "settings-ca", "Certificates", "证书"),
+            (Page::Certificate, "settings-ca", "CA", "证书"),
             (Page::System, "settings-system", "System proxy", "系统代理"),
         ] {
             navigation = navigation.child(
@@ -83,7 +77,13 @@ impl Panel for State {
         let Some(form) = &self.form else {
             return navigation.into_any_element();
         };
-        let mut body = v_flex().max_w(rems(48.)).gap_3().p_4().flex_shrink_0();
+        let mut body = v_flex()
+            .w_full()
+            .max_w(rems(46.))
+            .gap_3()
+            .px_3()
+            .py_3()
+            .flex_shrink_0();
         body = match self.page {
             Page::Proxy => body.child(self.mode(s, cx)).child(form.connection(s, cx)),
             Page::Storage => body.child(form.storage(s, cx)),
@@ -94,7 +94,14 @@ impl Panel for State {
             .size_full()
             .min_h_0()
             .child(navigation)
-            .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .id(("settings-page", self.page as usize))
+                    .child(body),
+            )
             .when(matches!(self.page, Page::Proxy | Page::Storage), |v| {
                 v.child(form.footer(s, cx))
             })
@@ -155,15 +162,17 @@ impl State {
             );
         }
         v_flex().gap_1().child(row).child(hint(
-            if locked {
+            if self.changing_mode {
+                s.t("Saving mode…", "正在保存模式…")
+            } else if locked {
                 s.t(
                     "Stop the service before switching modes.",
                     "请先停止服务再切换模式。",
                 )
             } else {
                 s.t(
-                    "Mode changes are saved immediately. Start the service from its sidebar page.",
-                    "模式更改立即保存。请从侧栏进入相应页面启动服务。",
+                    "Saved immediately. Start from the sidebar.",
+                    "切换即保存，从侧栏对应页面启动。",
                 )
             },
             cx,
@@ -176,10 +185,7 @@ fn heading(label: &'static str) -> Div {
 }
 
 fn hint(label: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(label.into())
+    caption(label, cx)
 }
 
 fn notice(error: String, w: &mut Window, cx: &mut Cx) {

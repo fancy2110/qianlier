@@ -300,7 +300,7 @@ impl Form {
     }
 
     fn rows(&self, range: std::ops::Range<usize>, s: &Workspace, cx: &mut Cx) -> Div {
-        let mut list = v_flex().gap_3();
+        let mut list = v_flex().gap_2();
         for row in &self.rows[range] {
             let id = row.field.id;
             let label = s.t(row.field.en, row.field.zh);
@@ -310,7 +310,15 @@ impl Form {
                     list = list.child(
                         h_flex()
                             .gap_2()
-                            .child(div().min_w_0().flex_1().child(label))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .when(row.value(cx).is_none(), |v| {
+                                        v.text_color(cx.theme().danger)
+                                    })
+                                    .child(label),
+                            )
                             .child(
                                 Input::new(input)
                                     .small()
@@ -370,18 +378,18 @@ impl Form {
             );
         }
         let ssl = s.t(
-            "Trust the root before decrypting. Set SSL per host in session details. Restart after adding the first host if the proxy started without decryption.",
-            "解密前请先信任根证书。在会话详情中设置单个主机的 SSL。若启动时未启用任何解密，首次添加主机后请重启代理。",
+            "Trust the root first. Set SSL per host in session details. If started without decryption, restart after the first host.",
+            "先信任根证书。单个主机可在会话详情中启用 SSL。若启动时未解密，首次添加后需重启。",
         );
         let policy = s.t(
             "The engine does not enforce SNI consistency.",
             "引擎暂未执行 SNI 一致性检查。",
         );
         let hosts = s.t("SSL hosts", "SSL 主机");
-        v_flex()
-            .gap_3()
+        section(cx)
             .child(heading(s.t("Next proxy start", "下次启动代理时生效")))
-            .child(self.rows(0..CONNECTION.len(), s, cx))
+            .child(self.rows(0..CONNECTION.len() - 1, s, cx))
+            .child(section(cx).child(self.rows(CONNECTION.len() - 1..CONNECTION.len(), s, cx)))
             .child(hint(ssl, cx))
             .child(hint(
                 format!(
@@ -394,20 +402,26 @@ impl Form {
     }
 
     pub(super) fn storage(&self, s: &Workspace, cx: &mut Cx) -> Div {
-        let live = s.t(
-            "Session saving and disk caching change on save. Turning off the cache clears evicted records. Traffic may contain secrets.",
-            "保存后立即调整会话持久化与磁盘缓存。关闭缓存将清除已移出内存的记录。流量可能含敏感信息。",
-        );
-        let startup = s.t(
-            "Body capture and the proxy database use the next startup configuration. The database does not enforce a row limit.",
-            "正文采集和代理数据库配置在下次启动代理时生效。数据库暂不限制记录条数。",
+        let first = CONNECTION.len();
+        let privacy = s.t(
+            "Traffic may contain secrets. Disabling the cache clears evicted records.",
+            "流量可能含敏感信息。关闭缓存会清除已移出内存的记录。",
         );
         v_flex()
             .gap_3()
-            .child(heading(s.t("Bodies and session history", "正文与会话历史")))
-            .child(self.rows(CONNECTION.len()..self.rows.len(), s, cx))
-            .child(hint(live, cx))
-            .child(hint(startup, cx))
+            .child(heading(s.t("Next proxy start", "下次启动代理时生效")))
+            .child(self.rows(first..first + 2, s, cx))
+            .child(self.rows(first + 4..self.rows.len(), s, cx))
+            .child(hint(
+                s.t("No database row limit.", "数据库不限记录条数。"),
+                cx,
+            ))
+            .child(
+                section(cx)
+                    .child(heading(s.t("On save", "保存后立即生效")))
+                    .child(self.rows(first + 2..first + 4, s, cx))
+                    .child(hint(privacy, cx)),
+            )
     }
 
     pub(super) fn footer(&self, s: &Workspace, cx: &mut Cx) -> Div {
@@ -417,6 +431,8 @@ impl Form {
         let invalid = changes.as_ref().err().or(self.error.as_ref());
         let status = if busy {
             s.t("Saving…", "正在保存…")
+        } else if invalid.is_some() {
+            ""
         } else if !unchanged {
             s.t("Unsaved changes", "尚未保存")
         } else {
@@ -426,25 +442,41 @@ impl Form {
             .flex_shrink_0()
             .border_t_1()
             .border_color(cx.theme().border)
-            .p_3()
+            .py_2()
+            .px_3()
             .gap_1()
+            .text_xs()
             .when_some(invalid, |v, e| {
-                v.child(div().text_color(cx.theme().danger).child(e.clone()))
-            })
-            .when(s.restart_required, |v| {
-                v.child(div().text_color(cx.theme().warning).child(s.t(
-                    "Restart the proxy to use the saved configuration.",
-                    "请重启代理以使用已保存的配置。",
-                )))
+                v.child(
+                    div()
+                        .id("settings-error")
+                        .max_h_12()
+                        .overflow_y_scroll()
+                        .text_color(cx.theme().danger)
+                        .child(e.clone()),
+                )
             })
             .child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .child(hint(status, cx))
+                    .when(!status.is_empty(), |v| v.child(hint(status, cx)))
+                    .when(s.restart_required && s.running.is_none(), |v| {
+                        v.child(
+                            div()
+                                .text_color(cx.theme().warning)
+                                .child(s.t("Restart proxy", "需重启代理")),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
                         button("settings-reload", s.t("Reload", "重新载入"))
+                            .when(!unchanged, |b| {
+                                b.tooltip(s.t(
+                                    "Discard connection and storage edits",
+                                    "放弃连接和存储的未保存修改",
+                                ))
+                            })
                             .disabled(busy)
                             .on_click(cx.listener(|s, _, w, cx| {
                                 // Do not let a delayed reload replace newer typing.

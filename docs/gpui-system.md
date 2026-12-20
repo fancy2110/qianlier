@@ -16,15 +16,16 @@ exit. This does not activate the first process. The standalone binary only enabl
 
 ## Workspace
 
-The main window opens at 1220×790 and allows 480×320 logical pixels. Below
-52 rem wide, navigation moves above the route and the inspector switches
-between the list and the selected detail. Wide editors scroll inside their
+The main window opens at 1220×790 and allows 480×320 logical pixels. At
+50 rem wide or less, Proxy keeps the navigation rail and switches between
+the list and the selected detail. The detail includes a back button. Wide editors scroll inside their
 own viewport. The standalone host calls `Workspace::restore_appearance` once
 after mounting. See the [persistence policy](persistence-policy.md).
 
-The footer shows live service status and cumulative dropped records even
-outside the workbench. Only a running Proxy with an available listener pair
-shows ports. Editing saved ports leaves those labels unchanged until restart.
+Proxy shows the listener in the title bar and reports dropped records above
+the session list. Other routes use the footer. The network service menu
+shows the live port pair while Proxy runs and configured ports while idle.
+Editing saved ports leaves the running labels unchanged until restart.
 The count survives navigation and stopping. Starting or changing mode resets
 it. Receivers read the current total on subscription and after lag.
 
@@ -35,6 +36,9 @@ application shortcuts. The modifier is Command on macOS and Control on
 other desktop platforms. The ten keys L, S, Return, period, 1, 2, F, T, K
 and R clear sessions, export HAR, start, stop, navigate to Proxy, navigate to
 Capture, focus search, toggle tree/list, clear search and replay respectively.
+In Proxy, Shift plus the application modifier and F dispatches `FindBody`.
+It searches the current Request or Response body and opens Response from
+other detail tabs. Escape in the search input returns focus to the find button.
 The host binds CloseInspector and QuitInspector. Edit targets the focused
 Kit input. HAR dialogs, file contents, traffic copies and command validation
 belong to the workspace. Canceled or failed exports cannot grant a new

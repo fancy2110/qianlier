@@ -43,6 +43,9 @@ pub struct Pending {
     recent: VecDeque<(Instant, String)>,
     message: Entity<TextareaState>,
     validating: bool,
+    collapsed: bool,
+    confirming_abort: bool,
+    pub(super) last_timeout: Option<Instant>,
 }
 
 impl Pending {
@@ -50,6 +53,9 @@ impl Pending {
         Self {
             queue: VecDeque::new(),
             validating: false,
+            collapsed: false,
+            confirming_abort: false,
+            last_timeout: None,
             recent: VecDeque::new(),
             message: cx.new(|cx| TextareaState::new(w, cx)),
         }
@@ -64,6 +70,8 @@ impl Pending {
             })
             .unwrap_or_default();
         self.validating = false;
+        self.collapsed = false;
+        self.confirming_abort = false;
         // A new head must never inherit another hit's draft or undo history.
         self.message = cx.new(|cx| TextareaState::new(w, cx).default_value(text));
         cx.notify()
@@ -246,7 +254,25 @@ impl Workspace {
     }
 
     fn apply_event(&mut self, event: Event, w: &mut Window, cx: &mut Cx) {
+        // A dropped relay alone does not prove a timeout (e.g. service stop).
+        let timed_out = self
+            .pending
+            .queue
+            .iter()
+            .any(|e| e.published.elapsed() >= TIMEOUT);
         self.pending.prune(w, cx);
+        if timed_out && !matches!(event, Event::Status(..)) {
+            // A toast obscures the next hit or its rule controls in a short window.
+            self.pending.last_timeout = Some(Instant::now());
+            cx.notify();
+        } else if self
+            .pending
+            .last_timeout
+            .is_some_and(|at| at.elapsed() >= Duration::from_secs(5))
+        {
+            self.pending.last_timeout = None;
+            cx.notify();
+        }
         match event {
             Event::Hit(hit) => self.apply_hit(*hit, w, cx),
             Event::Notice(text) => {
@@ -274,6 +300,9 @@ impl Workspace {
                 }
             }
             Event::Tick => {
+                if !self.pending.queue.is_empty() {
+                    cx.notify();
+                }
                 self.refresh_devices(cx);
                 self.refresh_system(false, w, cx);
             }
@@ -305,30 +334,151 @@ impl Workspace {
         self.pending.queue.len()
     }
 
-    pub(super) fn decisions(&self, cx: &mut Cx) -> Option<AnyElement> {
-        let hit = &self.pending.queue.front()?.hit;
+    pub(super) fn hit_fills_view(&self, w: &Window) -> bool {
+        !self.pending.queue.is_empty()
+            && !self.pending.collapsed
+            && w.viewport_size().height < w.rem_size() * 26.
+    }
+
+    pub(super) fn decisions(&self, w: &Window, cx: &mut Cx) -> Option<AnyElement> {
+        let event = self.pending.queue.front()?;
+        let hit = &event.hit;
         let readonly = read_only_response(hit);
         let phase = hit.phase;
+        let remaining = TIMEOUT
+            .saturating_sub(event.published.elapsed())
+            .as_secs_f64()
+            .ceil() as u64;
+        let phase_name = match phase {
+            BreakpointPhase::Request => self.t("Request", "请求"),
+            BreakpointPhase::Response => self.t("Response", "响应"),
+            BreakpointPhase::Both => self.t("Both", "请求和响应"),
+        };
+        let rule = hit.rule_id.clone();
+        let collapsed = self.pending.collapsed;
+        let title = h_flex()
+            .gap_2()
+            .flex_shrink_0()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                "{phase_name} · {} {}",
+                self.pending_breakpoint_count(),
+                self.t("pending", "待处理")
+            )))
+            .child(
+                div()
+                    .id("hit-rule")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(rule.clone())
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(rule.clone()).build(w, cx)
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(if remaining <= 10 {
+                        cx.theme().danger
+                    } else {
+                        cx.theme().warning
+                    })
+                    .child(format!("{} {remaining} s", self.t("Abort in", "自动中止"))),
+            )
+            .child(
+                button(
+                    "toggle-hit",
+                    if collapsed {
+                        self.t("Review", "处理")
+                    } else {
+                        self.t("Collapse", "收起")
+                    },
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.pending.collapsed = !s.pending.collapsed;
+                    s.pending.confirming_abort = false;
+                    cx.notify();
+                })),
+            );
+        let mut pane = v_flex()
+            .px_3()
+            .py_1()
+            .gap_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().sidebar)
+            .child(title);
+        if collapsed {
+            return Some(pane.flex_shrink_0().into_any_element());
+        }
+        let full = self.hit_fills_view(w);
+        pane = pane
+            .when(full, |v| v.flex_1().min_h_0())
+            .when(!full, |v| v.flex_shrink_0());
+        let confirming = self.pending.confirming_abort;
         let mut buttons = h_flex()
             .gap_1()
-            .child(div().flex_1().min_w_0().truncate().child(format!(
-                "{:?} · {}  ({})",
-                hit.phase,
-                hit.rule_id,
-                self.pending_breakpoint_count()
-            )));
+            .flex_shrink_0()
+            .flex_wrap()
+            .when(confirming, |v| {
+                v.child(self.t("Abort this exchange?", "中止当前会话？"))
+            })
+            .when(self.pending.validating, |v| {
+                v.child(self.t("Validating…", "校验中…"))
+            })
+            .child(div().flex_1())
+            .when(confirming, |v| {
+                v.child(
+                    button("cancel-abort", self.t("Cancel", "取消")).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.pending.confirming_abort = false;
+                            cx.notify();
+                        },
+                    )),
+                )
+            });
         for (action, en, zh) in [
             (Action::Forward, "Forward", "放行"),
             (Action::Replace, "Replace and forward", "修改后放行"),
             (Action::Abort, "Abort", "中止"),
         ] {
+            if confirming && !matches!(action, Action::Abort) {
+                continue;
+            }
             let expected = hit.id.clone();
             buttons = buttons.child(
-                button(en, self.t(en, zh))
+                Button::new(if confirming { "confirm-abort" } else { en })
+                    .small()
+                    .label(if matches!(action, Action::Abort) && !confirming {
+                        self.t("Abort…", "中止…")
+                    } else {
+                        self.t(en, zh)
+                    })
+                    .when(matches!(action, Action::Abort), |b| {
+                        if confirming {
+                            b.danger()
+                        } else {
+                            b.ghost().when(!self.pending.validating, |b| {
+                                b.text_color(cx.theme().danger)
+                            })
+                        }
+                    })
                     .disabled(
                         self.pending.validating || (readonly && matches!(action, Action::Replace)),
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
+                        if matches!(action, Action::Abort) && !confirming {
+                            if s.pending.queue.front().is_some_and(|e| {
+                                e.hit.id == expected && e.hit.phase == phase && live(e)
+                            }) {
+                                s.pending.confirming_abort = true;
+                                cx.notify();
+                            }
+                            return;
+                        }
+                        if s.pending.confirming_abort != confirming {
+                            return;
+                        }
                         if let Some(decision) = s.pending.take((&expected, phase), action, w, cx) {
                             s.respond(expected.clone(), decision, w, cx);
                         }
@@ -336,31 +486,30 @@ impl Workspace {
             );
         }
         Some(
-            v_flex()
-                .p_2()
-                .bg(cx.theme().muted)
-                .child(buttons)
-                .when(readonly, |pane| {
-                    let reason = self.t(
-                        "No editable response text. Forward unchanged or abort.",
-                        "响应没有可编辑的文本，只能原样放行或中止。",
-                    );
-                    let hint = div()
-                        .id("response-readonly")
-                        .role(Role::Status)
-                        .aria_label(reason)
-                        .text_sm()
-                        .child(reason);
-                    #[cfg(test)]
-                    let hint = gpui_kit::test::TestSupportExt::test_support(hint);
-                    pane.child(hint)
-                })
-                .child(
-                    Textarea::new(&self.pending.message)
-                        .readonly(readonly || self.pending.validating)
-                        .h(rems(8.)),
-                )
-                .into_any_element(),
+            pane.when(readonly, |pane| {
+                let reason = self.t(
+                    "No text to edit. Forward unchanged or abort.",
+                    "无可编辑响应正文，仅可原样放行或中止。",
+                );
+                let hint = div()
+                    .id("response-readonly")
+                    .role(Role::Status)
+                    .aria_label(reason)
+                    .text_sm()
+                    .child(reason);
+                #[cfg(test)]
+                let hint = gpui_kit::test::TestSupportExt::test_support(hint);
+                pane.child(hint)
+            })
+            .child(
+                Textarea::new(&self.pending.message)
+                    .readonly(readonly || self.pending.validating)
+                    .aria_label(self.t("Intercepted message (JSON)", "拦截消息（JSON）"))
+                    .when(full, |v| v.flex_1().min_h_0())
+                    .when(!full, |v| v.h(rems(7.))),
+            )
+            .child(buttons)
+            .into_any_element(),
         )
     }
 }

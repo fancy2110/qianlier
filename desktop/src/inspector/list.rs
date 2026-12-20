@@ -1,6 +1,52 @@
 use super::*;
 use ui::{Glyph, icon, icon_button, unit};
 
+const PROXY_ROW_HEIGHT: f32 = 46.;
+
+// Compute against this frame's geometry, including fractional wheel offsets.
+// The list still measures and renders only its visible range.
+struct PinnedSelection {
+    owner: WeakEntity<Workspace>,
+    ix: usize,
+}
+
+impl UniformListDecoration for PinnedSelection {
+    fn compute(
+        &self,
+        _: std::ops::Range<usize>,
+        bounds: Bounds<Pixels>,
+        offset: Point<Pixels>,
+        height: Pixels,
+        _: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let y = height * self.ix as f32 + offset.y;
+        let bottom = (bounds.size.height - height).max(Pixels::ZERO);
+        if (Pixels::ZERO..=bottom).contains(&y) {
+            return div().into_any_element();
+        }
+        let Some(owner) = self.owner.upgrade() else {
+            return div().into_any_element();
+        };
+        owner.update(cx, |s, cx| {
+            if s.ins.selected_ix != Some(self.ix) {
+                return div().into_any_element();
+            }
+            div()
+                .id("pinned-session")
+                .relative()
+                .top(y.clamp(Pixels::ZERO, bottom) - offset.y)
+                .w(bounds.size.width)
+                .h(height)
+                .bg(cx.theme().background)
+                .occlude()
+                .child(s.row(self.ix, false, false, cx))
+                .into_any_element()
+        })
+    }
+}
+
 pub(super) fn status_color(code: Option<u16>, cx: &App) -> Hsla {
     match code.map(|v| v / 100) {
         Some(2) => cx.theme().success,
@@ -79,6 +125,7 @@ fn packet_grid(values: [String; 7], narrow: bool, header: bool, cx: &App) -> Div
 #[derive(Clone, Copy)]
 pub(super) enum RowAction {
     CopyUrl,
+    InspectUrl,
     Export,
     Favorite,
     Curl,
@@ -108,6 +155,11 @@ impl Workspace {
             RowAction::Export => {
                 self.har_selection(false, Some(vec![self.ins.selected.clone()]), w, cx)
             }
+            RowAction::InspectUrl => {
+                if let Some(r) = self.ins.record.as_ref().and_then(|r| r.as_proxy()) {
+                    self.inspect_text(self.t("Full URL", "完整网址"), request_url(r), w, cx);
+                }
+            }
             RowAction::CopyUrl => {
                 if let Some(r) = self.ins.record.as_ref().and_then(|r| r.as_proxy()) {
                     cx.write_to_clipboard(ClipboardItem::new_string(request_url(r)));
@@ -118,18 +170,21 @@ impl Workspace {
             RowAction::Replay => self.replay_selected(w, cx),
             RowAction::Tags | RowAction::Notes => {
                 self.ins.show_details = true;
-                self.ins.tab = if matches!(action, RowAction::Tags) {
-                    6
-                } else {
-                    7
-                };
-                self.format(w, cx);
+                self.select_detail_tab(
+                    if matches!(action, RowAction::Tags) {
+                        6
+                    } else {
+                        7
+                    },
+                    w,
+                    cx,
+                );
                 cx.notify();
             }
         }
     }
 
-    fn row(&self, ix: usize, narrow: bool, cx: &mut Cx) -> impl IntoElement + use<> {
+    fn row(&self, ix: usize, narrow: bool, grouped: bool, cx: &mut Cx) -> impl IntoElement + use<> {
         let r = &self.ins.rows[ix];
         let selected = r.id == self.ins.selected;
         let id = r.id.clone();
@@ -174,7 +229,8 @@ impl Workspace {
                     raw.destination.clone(),
                     r.protocol.clone(),
                     size.clone(),
-                    r.title.clone(),
+                    r.captured_length
+                        .map_or_else(|| "—".into(), |len| len.to_string()),
                 ],
                 narrow,
                 false,
@@ -216,7 +272,7 @@ impl Workspace {
             let status = r.status_code.map_or_else(|| "—".into(), |n| n.to_string());
             row = row
                 .group("proxy-row")
-                .h(unit(if self.ins.tree { 29. } else { 50. }))
+                .h(unit(PROXY_ROW_HEIGHT))
                 .border_l_2()
                 .border_color(if selected {
                     cx.theme().primary
@@ -224,8 +280,7 @@ impl Workspace {
                     cx.theme().transparent
                 })
                 .pr_3()
-                .pl_1()
-                .font_family(cx.theme().mono_font_family.clone())
+                .pl_2()
                 .text_xs()
                 .aria_label(format!(
                     "{method} {status} {url} · {}",
@@ -264,119 +319,167 @@ impl Workspace {
                             .child(r.title.clone()),
                     );
             } else {
-                let identity = h_flex()
-                    .gap_1()
-                    .text_size(unit(11.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(div().min_w_12().child(method.to_owned()))
-                    .child(
-                        div()
-                            .w_6()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(status_color(r.status_code, cx))
-                            .child(status),
-                    )
-                    .when(r.tunnel, |v| v.child(icon(Glyph::Smartphone).size_3()))
-                    .when(r.graphql, |v| v.child("GraphQL"));
                 let secure = r.protocol_label() == "HTTPS";
                 let marked = self.ins.filters.favorites.contains(&r.id);
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("star-slot-{}", r.id)))
-                        .w(unit(18.))
-                        .flex_shrink_0()
-                        .when(!marked, |v| {
-                            v.opacity(0.)
-                                .group_hover("proxy-row", |v| v.opacity(1.))
-                                .in_focus(|v| v.opacity(1.))
-                        })
-                        .child(
-                            self.favorite_button(format!("star-{}", r.id), r.id.clone(), cx)
-                                .size(unit(17.))
-                                .icon(icon(Glyph::Star).size_3()),
-                        ),
-                );
-                let identity = identity
-                    .when(r.replay_of.is_some(), |v| {
-                        v.child(icon(Glyph::RotateCw).size_3())
-                    })
-                    .when(secure, |v| {
-                        v.child(
-                            icon(if r.inspection == Some(proxy::InspectionMode::HttpsMitm) {
-                                Glyph::LockOpen
-                            } else {
-                                Glyph::Lock
-                            })
-                            .size_3(),
-                        )
-                    });
-                if self.ins.tree {
-                    row = row.gap_1().child(identity).child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .child(r.path.clone().unwrap_or_default()),
-                    );
+                let stripped = without_http_scheme(url);
+                let split = stripped.find(['/', '?']).unwrap_or(stripped.len());
+                let (authority, path) = stripped.split_at(split);
+                let host = if authority.is_empty() {
+                    r.host.as_deref().unwrap_or_default()
                 } else {
-                    let meta = r
-                        .duration_ms
-                        .map(|n| format!("{n} ms"))
-                        .or_else(|| r.response_size.map(|n| format!("{n} B")));
-                    let full_address = SharedString::from(url.to_owned());
-                    row = row.child(
+                    authority
+                };
+                let path = if path.is_empty() {
+                    r.path.as_deref().filter(|p| !p.is_empty()).unwrap_or("/")
+                } else {
+                    path
+                };
+                let meta = r
+                    .duration_ms
+                    .map(|n| format!("{n} ms"))
+                    .or_else(|| r.response_size.map(|n| format!("{n} B")));
+                let tip = format!(
+                    "{method} {url}\n{} · {}",
+                    r.origin(self.locale()),
+                    meta.as_deref().unwrap_or("—")
+                );
+                let muted = cx.theme().muted_foreground;
+                let grouped = grouped
+                    && r.host
+                        .as_deref()
+                        .is_some_and(|key| key.eq_ignore_ascii_case(host));
+                let device_name = r
+                    .device_name
+                    .as_ref()
+                    .filter(|name| !name.is_empty() && Some(*name) != r.device_id.as_ref());
+                let source = device_name.or(r.app_label.as_ref());
+                row = row
+                    .relative()
+                    .gap_1()
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                    })
+                    .child(
+                        v_flex()
+                            .w(unit(50.))
+                            .flex_shrink_0()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(status_color(r.status_code, cx))
+                                    .child(status),
+                            )
+                            .child(div().truncate().text_color(muted).child(method.to_owned())),
+                    )
+                    .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap_0p5()
                             .child(
                                 div()
                                     .truncate()
-                                    .id(SharedString::from(format!("address-{}", r.id)))
-                                    .tooltip(move |w, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            full_address.clone(),
-                                        )
-                                        .build(w, cx)
-                                    })
+                                    .text_size(unit(14.))
                                     .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
                                         FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
                                     })
-                                    .child(if url.starts_with('/') {
-                                        format!("{}{url}", r.host.as_deref().unwrap_or_default())
-                                    } else {
-                                        without_http_scheme(url).to_owned()
-                                    }),
+                                    .child(path.to_owned()),
                             )
                             .child(
                                 h_flex()
-                                    .gap_2()
                                     .min_w_0()
-                                    .child(identity)
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .flex_1()
-                                            .text_size(unit(10.5))
-                                            .text_color(cx.theme().muted_foreground)
-                                            .children(
-                                                r.app_label
-                                                    .clone()
-                                                    .or_else(|| r.device_name.clone()),
-                                            ),
+                                    .gap_1()
+                                    .text_color(muted)
+                                    .when(!grouped, |v| {
+                                        v.child(div().min_w_0().truncate().child(host.to_owned()))
+                                    })
+                                    .when_some(
+                                        r.app_label.as_ref().filter(|_| device_name.is_some()),
+                                        |v, label| {
+                                            v.child(div().min_w_0().truncate().child(label.clone()))
+                                        },
                                     )
+                                    .when(secure, |v| {
+                                        v.child(
+                                            icon(
+                                                if r.inspection
+                                                    == Some(proxy::InspectionMode::HttpsMitm)
+                                                {
+                                                    Glyph::LockOpen
+                                                } else {
+                                                    Glyph::Lock
+                                                },
+                                            )
+                                            .size_3(),
+                                        )
+                                    })
+                                    .when(r.graphql, |v| v.child("GraphQL"))
+                                    .when(r.replay_of.is_some(), |v| {
+                                        v.child(icon(Glyph::RotateCw).size_3())
+                                    }),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .items_end()
+                            .max_w(if r.device_hint.is_some() {
+                                unit(124.)
+                            } else {
+                                unit(80.)
+                            })
+                            .text_color(muted)
+                            .child(div().truncate().children(meta))
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .gap_0p5()
+                                    .when(r.tunnel, |v| v.child(icon(Glyph::Smartphone).size_3()))
+                                    .when_some(source, |v, source| {
+                                        v.child(div().truncate().min_w_0().child(source.clone()))
+                                    })
+                                    .when_some(r.device_hint.clone(), |v, hint| {
+                                        v.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .font_family(cx.theme().mono_font_family.clone())
+                                                .child(hint),
+                                        )
+                                    })
                                     .child(
                                         div()
-                                            .text_size(unit(10.5))
-                                            .text_color(cx.theme().muted_foreground)
+                                            .id(format!("star-slot-{}", r.id))
                                             .flex_shrink_0()
-                                            .children(meta),
+                                            .when(!marked, |v| {
+                                                v.opacity(0.)
+                                                    .group_hover("proxy-row", |v| v.opacity(1.))
+                                                    .in_focus(|v| v.opacity(1.))
+                                            })
+                                            .child(
+                                                self.favorite_button(
+                                                    format!("star-{}", r.id),
+                                                    r.id.clone(),
+                                                    cx,
+                                                )
+                                                .size(unit(17.))
+                                                .icon(icon(Glyph::Star).size_3()),
+                                            ),
                                     ),
                             ),
-                    );
-                }
+                    )
+                    .when(selected, |v| {
+                        v.child(
+                            div()
+                                .absolute()
+                                .right_0()
+                                .top(unit(19.))
+                                .size(unit(7.))
+                                .rounded_l_full()
+                                .bg(cx.theme().primary),
+                        )
+                    });
             }
         }
         #[cfg(test)]
@@ -507,7 +610,7 @@ impl Workspace {
         if rows.is_empty() || event.keystroke.modifiers.modified() {
             return;
         }
-        let pos = rows.iter().position(|r| r.id == self.ins.selected);
+        let pos = self.ins.selected_ix;
         let last = rows.len() - 1;
         let (start, back) = match event.keystroke.key.as_str() {
             "up" => (pos.map_or(last, |i| i.saturating_sub(1)), true),
@@ -585,8 +688,12 @@ impl Workspace {
                             self.t("Waiting for requests", "正在等待请求")
                         } else if self.route == Route::Proxy {
                             self.t("Start the proxy", "启动代理以查看请求")
+                        } else if self.running.is_some() {
+                            self.t("Waiting for packets", "等待数据包")
+                        } else if self.pages.capture.can_start(cx) {
+                            self.t("Start capture to see packets", "开始抓包后显示数据包")
                         } else {
-                            self.t("Start to collect traffic", "点击开始以采集流量")
+                            self.t("No packets", "暂无数据包")
                         }
                     } else if self.route == Route::Proxy {
                         self.t("No matches", "暂无匹配请求")
@@ -611,9 +718,41 @@ impl Workspace {
                 uniform_list(
                     "sessions",
                     self.ins.rows.len(),
-                    cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|ix| s.row(ix, narrow, cx)).collect()
+                    cx.processor(move |s, range: std::ops::Range<usize>, w, cx| {
+                        // The title is centered inside the row. Clipping only its
+                        // padding leaves the host legible, even below a pinned row.
+                        let mut first = range.start;
+                        if s.route == Route::Proxy && s.ins.tree {
+                            let height = w.rem_size() * (PROXY_ROW_HEIGHT / 16.);
+                            let mut top = -s.ins.scroll.0.borrow().base_handle.offset().y;
+                            if s.ins
+                                .selected_ix
+                                .is_some_and(|ix| height * (ix as f32) < top)
+                            {
+                                top += height;
+                            }
+                            let title_inset = (height - w.rem_size() * 1.25) * 0.5;
+                            first = ((top - title_inset) / height).ceil() as usize;
+                        }
+                        let mut grouped = false;
+                        range
+                            .map(|ix| {
+                                if s.ins.rows[ix].record_type == "Group" {
+                                    grouped = ix >= first;
+                                }
+                                s.row(ix, narrow, grouped, cx)
+                            })
+                            .collect()
                     }),
+                )
+                .when_some(
+                    self.ins.selected_ix.filter(|_| self.route == Route::Proxy),
+                    |list, ix| {
+                        list.with_decoration(PinnedSelection {
+                            owner: cx.weak_entity(),
+                            ix,
+                        })
+                    },
                 )
                 .track_scroll(&self.ins.scroll)
                 .size_full(),
@@ -626,6 +765,7 @@ impl Workspace {
             .id("traffic-query")
             .small()
             .h_7()
+            .when(self.route == Route::Proxy, |q| q.h_8())
             .prefix(icon(Glyph::Search))
             .aria_label(self.t("Filter traffic", "筛选流量"))
             .cleanable(true)
@@ -664,9 +804,13 @@ impl Workspace {
         }))
     }
 
+    pub(crate) fn single_packet_pane(w: &Window) -> bool {
+        let rem = w.rem_size();
+        w.viewport_size().width < rem * 52. || w.viewport_size().height < rem * 26.
+    }
     fn packets(&self, w: &Window, cx: &mut Cx) -> AnyElement {
         let rem = w.rem_size();
-        let compact = w.viewport_size().width < rem * 52. || w.viewport_size().height < rem * 26.;
+        let compact = Self::single_packet_pane(w);
         let narrow = w.viewport_size().width < rem * 46.;
         let details = compact && self.ins.show_details && !self.ins.selected.is_empty();
         let expanded = !compact && self.ins.packet_expanded;
@@ -678,7 +822,7 @@ impl Workspace {
                 self.t("Destination", "目标"),
                 self.t("Protocol", "协议"),
                 self.t("Bytes", "长度"),
-                self.t("Info", "信息"),
+                self.t("Captured", "已捕获"),
             ]
             .map(str::to_owned),
             narrow,
@@ -713,50 +857,100 @@ impl Workspace {
                         .bg(cx.theme().background)
                         .border_b_1()
                         .border_color(cx.theme().border)
-                        .relative()
-                        .child(headings)
-                        .when(!compact, |v| {
-                            v.child(search(cx).absolute().right_2().w(unit(
-                                if w.viewport_size().width < rem * 68. {
-                                    100.
-                                } else {
-                                    172.
-                                },
-                            )))
-                        }),
+                        .child(headings),
                 )
                 .child(self.sessions(narrow, cx))
             });
+        let metrics = routes::capture::metrics(self, compact, cx);
         if compact {
-            return top
-                .when(details, |d| {
+            return v_flex()
+                .size_full()
+                .child(metrics)
+                .child(top.flex_1().min_h_0().when(details, |d| {
                     d.child(div().flex_1().min_h_0().child(self.details(w, cx)))
-                })
+                }))
                 .into_any_element();
         }
-        gpui_kit::component::v_resizable("capture-workbench")
+        v_flex()
+            .size_full()
             .child(
-                resizable_panel()
-                    .visible(!expanded)
-                    .size((w.viewport_size().height - rem * 10.6875) * 0.575)
-                    .size_range(rem * 6.0..Pixels::MAX)
-                    .child(top),
+                h_flex()
+                    .flex_shrink_0()
+                    .pr_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(metrics)
+                    .child(search(cx).w(rems(17.))),
             )
             .child(
-                resizable_panel().size_range(rem * 7.0..Pixels::MAX).child(
-                    v_flex()
-                        .size_full()
-                        .when(!expanded, |p| p.pt(unit(5.)).bg(cx.theme().border))
+                div().flex_1().min_h_0().child(
+                    gpui_kit::component::v_resizable("capture-workbench")
                         .child(
-                            div()
-                                .size_full()
-                                .min_h_0()
-                                .bg(cx.theme().background)
-                                .child(self.details(w, cx)),
+                            resizable_panel()
+                                .visible(!expanded)
+                                .size((w.viewport_size().height - rem * 9.5) * 0.56)
+                                .size_range(rem * 6.0..Pixels::MAX)
+                                .child(top),
+                        )
+                        .child(
+                            resizable_panel().size_range(rem * 7.0..Pixels::MAX).child(
+                                v_flex()
+                                    .size_full()
+                                    .when(!expanded, |p| p.pt(unit(5.)).bg(cx.theme().border))
+                                    .child(
+                                        div()
+                                            .size_full()
+                                            .min_h_0()
+                                            .bg(cx.theme().background)
+                                            .child(self.details(w, cx)),
+                                    ),
+                            ),
                         ),
                 ),
             )
             .into_any_element()
+    }
+
+    pub(crate) fn listener_status(&self, compact: bool, cx: &Cx) -> impl IntoElement + use<> {
+        let port = self
+            .running
+            .and_then(|v| v.ports)
+            .map(|p| p.0)
+            .or(self.settings.http_port)
+            .unwrap_or(8080);
+        let drops = format!("{} {}", self.t("Dropped", "丢弃记录"), self.dropped);
+        let status = self.service_label();
+        let summary = if self.status == "Idle" {
+            format!("127.0.0.1:{port}")
+        } else if let Some((http, https)) = self.running.and_then(|r| r.ports) {
+            format!("HTTP {http} / HTTPS {https}")
+        } else {
+            status.clone()
+        };
+        let bar = h_flex()
+            .id("service-status")
+            .role(Role::Status)
+            .aria_label(format!("{status} · {drops}"))
+            .min_w_0()
+            .gap_2()
+            .pl_2()
+            .text_color(cx.theme().muted_foreground)
+            .when(!compact, |v| {
+                v.child(
+                    div()
+                        .id("proxy-listener")
+                        .min_w_0()
+                        .truncate()
+                        .child(summary)
+                        .tooltip(move |w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(status.clone()).build(w, cx)
+                        }),
+                )
+            });
+        #[cfg(test)]
+        let bar = bar.test_support();
+        bar
     }
 
     pub(crate) fn workbench(&self, w: &Window, cx: &mut Cx) -> AnyElement {
@@ -764,81 +958,9 @@ impl Workspace {
             return self.packets(w, cx);
         }
         let rem = w.rem_size();
-        let compact = w.viewport_size().width < rem * 52.;
+        let compact = w.viewport_size().width <= rem * 50.;
         let details = compact && self.ins.show_details && !self.ins.selected.is_empty();
-        let port = self
-            .running
-            .and_then(|v| v.ports)
-            .map(|p| p.0)
-            .or(self.settings.http_port)
-            .unwrap_or(8080);
         let short = w.viewport_size().height < rem * 26.;
-        let drops = format!("{} {}", self.t("Dropped", "丢弃记录"), self.dropped);
-        let status = self.service_label();
-        let summary = match (self.feedback.as_ref(), self.running.and_then(|r| r.ports)) {
-            (Some(message), _) if compact => message.clone(),
-            (_, Some((http, _))) if compact => format!("HTTP {http}"),
-            (_, None) if self.status == "Idle" && !compact => format!("127.0.0.1:{port}"),
-            _ => status.clone(),
-        };
-        let bar = ui::toolbar(cx)
-            .id("service-status")
-            .role(Role::Status)
-            .aria_label(format!("{status} · {drops}"))
-            .h_10()
-            .when(compact, |v| v.gap_1().px_2())
-            .child(div().size(unit(7.)).flex_shrink_0().rounded_full().bg(
-                if self.status.starts_with("Failed") {
-                    cx.theme().danger
-                } else if self.running.is_some() {
-                    cx.theme().success
-                } else {
-                    cx.theme().muted_foreground
-                },
-            ))
-            .child(
-                div()
-                    .id("proxy-listener")
-                    .min_w_0()
-                    .truncate()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(summary)
-                    .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(status.clone()).build(w, cx)
-                    }),
-            )
-            .when(self.dropped > 0, |bar| {
-                bar.child(div().text_color(cx.theme().warning).child(drops))
-            })
-            .child(div().flex_1())
-            .when(!compact, |bar| {
-                bar.when_some(self.feedback.as_ref(), |bar, message| {
-                    bar.child(
-                        div()
-                            .id("proxy-feedback")
-                            .role(Role::Status)
-                            .text_color(cx.theme().info)
-                            .child(message.clone()),
-                    )
-                })
-            })
-            .child(
-                icon_button("import", Glyph::Upload, self.t("Import HAR…", "导入 HAR…"))
-                    .on_click(cx.listener(|s, _, w, cx| s.har(true, w, cx))),
-            )
-            .child(
-                icon_button(
-                    "export",
-                    Glyph::Download,
-                    self.t("Export HAR…", "导出 HAR…"),
-                )
-                .on_click(cx.listener(|s, _, w, cx| s.har(false, w, cx))),
-            )
-            .child(div().w_px().h_5().bg(cx.theme().border))
-            .child(self.system_switch(compact, cx))
-            .child(self.run_button(cx));
-        #[cfg(test)]
-        let bar = bar.test_support();
         let (_, download, tunnel) = self.proxy_totals();
         let totals = format!(
             "{} · ↓ {download} B",
@@ -850,14 +972,28 @@ impl Workspace {
         );
         let count = if self.ins.matched > DISPLAY_LIMIT {
             format!("{DISPLAY_LIMIT} / {}", self.ins.matched)
+        } else if self.ins.matched != self.ins.total {
+            format!("{}/{}", self.ins.matched, self.ins.total)
         } else {
             self.ins.matched.to_string()
+        };
+        let totals = if self.ins.matched > DISPLAY_LIMIT {
+            format!(
+                "{} {} / {} · {} {DISPLAY_LIMIT} · {totals}",
+                self.t("Matched", "匹配"),
+                self.ins.matched,
+                self.ins.total,
+                self.t("Shown", "显示")
+            )
+        } else {
+            format!("{count} · {totals}")
         };
         let count = div()
             .id("record-count")
             .role(Role::Status)
-            .aria_label(count.clone())
-            .flex_shrink_0()
+            .aria_label(totals.clone())
+            .min_w_0()
+            .truncate()
             .text_xs()
             .child(count)
             .tooltip(move |w, cx| {
@@ -865,8 +1001,56 @@ impl Workspace {
             });
         #[cfg(test)]
         let count = count.test_support();
+        let locale = self.locale();
+        let tree = self.ins.tree;
+        let has_traffic = self.ins.has_traffic;
+        let owner = cx.weak_entity();
+        use gpui_kit::component::menu::DropdownMenu;
+        let more = icon_button(
+            "sessions-more",
+            Glyph::Ellipsis,
+            self.t("Session actions", "会话操作"),
+        )
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let command = |label: &'static str, action: DesktopCommand| {
+                let owner = owner.clone();
+                PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                    if let Some(owner) = owner.upgrade() {
+                        owner.update(cx, |s, cx| {
+                            if s.route == Route::Proxy {
+                                s.dispatch(action, w, cx)
+                            }
+                        });
+                    }
+                })
+            };
+            menu.item(
+                command(
+                    locale.text("Group by host", "按主机分组"),
+                    DesktopCommand::ToggleTree,
+                )
+                .checked(tree),
+            )
+            .separator()
+            .item(command(
+                locale.text("Import HAR…", "导入 HAR…"),
+                DesktopCommand::ImportHar,
+            ))
+            .item(command(
+                locale.text("Export HAR…", "导出 HAR…"),
+                DesktopCommand::ExportHar,
+            ))
+            .separator()
+            .item(
+                command(
+                    locale.text("Clear sessions and packets…", "清空会话与数据包…"),
+                    DesktopCommand::Clear,
+                )
+                .disabled(!has_traffic),
+            )
+        });
         let head = h_flex()
-            .h_8()
+            .h(unit(if short { 34. } else { 44. }))
             .px_3()
             .gap_1()
             .flex_shrink_0()
@@ -891,18 +1075,6 @@ impl Workspace {
             .when(compact, |h| h.child(self.toggle_details(details, cx)))
             .child(
                 icon_button(
-                    "tree",
-                    Glyph::ListTree,
-                    self.t("Group by host", "按主机分组"),
-                )
-                .toggled(self.ins.tree)
-                .when(self.ins.tree, |b| {
-                    b.bg(cx.theme().accent).text_color(cx.theme().info)
-                })
-                .on_click(cx.listener(|s, _, w, cx| s.toggle_tree(w, cx))),
-            )
-            .child(
-                icon_button(
                     "favorites-only",
                     Glyph::Star,
                     self.t("Show only starred sessions", "仅显示已收藏会话"),
@@ -914,13 +1086,14 @@ impl Workspace {
                 })
                 .on_click(cx.listener(|s, _, w, cx| {
                     s.ins.filters.favorites_only = !s.ins.filters.favorites_only;
-                    s.ins.reconcile_favorite = s.ins.filters.favorites_only;
+                    s.ins.reconcile_favorite =
+                        s.ins.filters.favorites_only && s.ins.selected.is_empty();
                     s.ins.scroll.scroll_to_item(0, ScrollStrategy::Top);
                     s.refresh(w, cx);
                     cx.notify();
                 })),
             )
-            .child(self.clear_button(cx));
+            .child(more);
         let left = v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -929,7 +1102,7 @@ impl Workspace {
                     .child(
                         v_flex()
                             .px_3()
-                            .pb_1()
+                            .pb_2()
                             .gap_1()
                             .flex_shrink_0()
                             .border_b_1()
@@ -938,14 +1111,8 @@ impl Workspace {
                                 h_flex()
                                     .gap_1()
                                     .child(div().min_w_0().flex_1().child(self.search(cx)))
+                                    .children(self.active_filters(cx))
                                     .child(self.filter_picker(short, cx)),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .child(self.quick_filters(cx))
-                                    .child(div().flex_1())
-                                    .children(self.active_filters(cx)),
                             ),
                     )
                     .child(self.sessions(short, cx))
@@ -967,7 +1134,7 @@ impl Workspace {
                 ))
                 .child(
                     resizable_panel()
-                        .size(rem * 20.5)
+                        .size(rem * 19.)
                         .fixed()
                         .size_range(rem * 17.0..rem * 36.)
                         .child(left),
@@ -985,7 +1152,43 @@ impl Workspace {
         };
         v_flex()
             .size_full()
-            .child(bar)
+            .when(
+                self.dropped > 0
+                    || self.status.starts_with("Failed")
+                    || self.restart_required && self.running.is_some()
+                    || self.feedback.is_some(),
+                |v| {
+                    v.child(
+                        h_flex()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .px_3()
+                            .text_xs()
+                            .text_color(cx.theme().warning)
+                            .when(self.dropped > 0, |v| {
+                                v.child(format!(
+                                    "{} {}",
+                                    self.t("Dropped", "丢弃记录"),
+                                    self.dropped
+                                ))
+                            })
+                            .when(
+                                self.status.starts_with("Failed")
+                                    || self.restart_required && self.running.is_some(),
+                                |v| v.child(div().min_w_0().truncate().child(self.service_label())),
+                            )
+                            .when_some(self.feedback.as_ref(), |v, msg| {
+                                v.child(
+                                    div()
+                                        .id("proxy-feedback")
+                                        .role(Role::Status)
+                                        .text_color(cx.theme().info)
+                                        .child(msg.clone()),
+                                )
+                            }),
+                    )
+                },
+            )
             .children(self.system_warning(cx))
             .child(div().flex_1().min_h_0().child(panel))
             .into_any_element()

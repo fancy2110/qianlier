@@ -253,7 +253,8 @@ impl System {
         let header = h_flex()
             .gap_3()
             .flex_wrap()
-            .child(heading(s.t("macOS system proxy", "macOS 系统代理")))
+            .child(heading(s.t("macOS network service", "macOS 网络服务")))
+            .child(div().flex_1())
             .child(refresh);
         let mut content = v_flex()
             .gap_3()
@@ -289,10 +290,25 @@ impl System {
                     })),
             );
         }
-        content = content
-            .child(heading(s.t("Choose a network service", "选择网络服务")))
-            .child(services);
-        if let Some(name) = &snapshot.selected {
+        content = content.child(services);
+        if self.selection.is_none()
+            && !snapshot.services.is_empty()
+            && snapshot.managed.is_none()
+            && !snapshot.stale
+        {
+            content = content.child(hint(
+                s.t(
+                    "Select a service to enable the proxy.",
+                    "选择网络服务后可启用代理。",
+                ),
+                cx,
+            ));
+        }
+        if let Some(name) = &snapshot.selected
+            && self.selection.as_ref() != Some(name)
+            && !snapshot.stale
+            && snapshot.managed.is_none()
+        {
             content = content.child(hint(
                 format!("{}  ·  {name}", s.t("Diagnostics", "诊断服务")),
                 cx,
@@ -361,8 +377,8 @@ impl System {
             .filter(|name| running && snapshot.allows(name, snapshot.port))
             .map(|name| Request::Enable(name.clone(), snapshot.port));
         let help = s.t(
-            "Both web proxies use the HTTP port via CONNECT. Stopping the proxy restores the previous system settings.",
-            "两项网页代理共用 HTTP 端口，HTTPS 使用 CONNECT。停止代理时恢复原有系统设置。",
+            "HTTPS uses CONNECT on the HTTP port. Stopping restores system settings.",
+            "共用 HTTP 端口，HTTPS 走 CONNECT。停止时恢复原设置。",
         );
         content
             .child(
@@ -372,7 +388,7 @@ impl System {
                     .child(
                         Button::new("system-enable")
                             .small()
-                            .label(s.t("Enable for selection", "为所选服务启用"))
+                            .label(s.t("Enable…", "启用…"))
                             .disabled(busy || enable.is_none())
                             .on_click(cx.listener(move |s, _, w, cx| {
                                 if let Some(request) = enable.clone() {
@@ -383,7 +399,7 @@ impl System {
                     .child(
                         Button::new("system-restore")
                             .small()
-                            .label(s.t("Restore original settings", "恢复原设置"))
+                            .label(s.t("Restore settings", "恢复原设置"))
                             .disabled(busy || (snapshot.managed.is_none() && !snapshot.stale))
                             .on_click(
                                 cx.listener(|s, _, w, cx| Self::run(s, Request::Restore, w, cx)),
@@ -492,6 +508,12 @@ impl Workspace {
             name
         };
         let diagnostics = self.t("Diagnostics…", "系统代理诊断…");
+        let status = self.service_label();
+        let ports = format!(
+            "HTTP {} / HTTPS {}",
+            self.settings.http_port.unwrap_or(8080),
+            self.settings.https_port.unwrap_or(8443)
+        );
         let selector = ui::icon_button(
             "system-service",
             ui::Glyph::ChevronDown,
@@ -501,7 +523,15 @@ impl Workspace {
         .when(!compact && !label.is_empty(), |b| {
             b.w_auto().max_w_32().label(label.to_owned())
         })
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, _| {
+            menu = menu
+                .scrollable(true)
+                .max_h(window.viewport_size().height - window.rem_size() * 4.)
+                .item(PopupMenuItem::new(status.clone()).disabled(true));
+            if port.is_none() {
+                menu = menu.item(PopupMenuItem::new(ports.clone()).disabled(true));
+            }
+            menu = menu.separator();
             for name in &services {
                 let owner = owner.clone();
                 let key = name.clone();
@@ -546,10 +576,17 @@ impl Workspace {
         } else {
             let v = snapshot?;
             if v.stale || v.conflict || v.competing {
-                self.t(
-                    "Proxy conflict. Check network settings.",
-                    "系统代理冲突，请检查网络设置。",
-                )
+                if v.managed.is_none() {
+                    self.t(
+                        "Proxy conflict. Not managed by Qianlier.",
+                        "系统代理冲突，未接管。",
+                    )
+                } else {
+                    self.t(
+                        "Proxy conflict. Check network settings.",
+                        "系统代理冲突，请检查网络设置。",
+                    )
+                }
             } else if v.services.is_empty() {
                 self.t("No enabled network services", "没有已启用的网络服务")
             } else if v.managed.is_some() && !v.ready {

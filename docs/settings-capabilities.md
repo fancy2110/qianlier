@@ -1,8 +1,12 @@
 # Settings capability matrix
 
-The native Settings route edits a window-local draft. Connection and Body & storage
+The native Settings route edits a window-local draft. Connection and Bodies & disk
 share **Save all**. Reload discards both drafts and reads the current backend
 snapshot. Changing the page, language, theme or route keeps the draft.
+
+The storage form groups next-start options separately from changes that
+take effect on save. The shared action bar stays visible while scrolling.
+The CA and System proxy pages use their own commands and confirmations.
 
 ## Write and activation contract
 

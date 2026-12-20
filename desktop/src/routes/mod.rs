@@ -2,6 +2,33 @@
 //! input entities on entry, and schedule work through Workspace::run.
 use super::*;
 
+// Route-level controls stay outside the scrolling document.
+fn command_bar(cx: &App) -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .flex_wrap()
+        .gap_1()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+}
+
+fn section(cx: &App) -> Div {
+    v_flex()
+        .gap_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .pt_3()
+}
+
+fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
 pub(crate) mod capture;
 pub(crate) mod devices;
 pub(crate) mod rules;

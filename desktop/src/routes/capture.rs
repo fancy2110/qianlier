@@ -184,7 +184,7 @@ impl State {
             .when(narrow, |b| b.px_2().gap_1())
             .child(
                 div()
-                    .w(unit(if narrow { 130. } else { 218. }))
+                    .w(unit(if narrow { 130. } else { 196. }))
                     .flex_shrink_0()
                     .child(
                         Select::new(&c.device)
@@ -194,7 +194,11 @@ impl State {
                             .bg(cx.theme().sidebar)
                             .menu_width(rems(22.))
                             .accessibility_label(s.t("Capture interface", "抓包接口"))
-                            .placeholder(s.t("Interface", "选择接口"))
+                            .placeholder(if self.loading {
+                                s.t("Loading…", "加载中…")
+                            } else {
+                                s.t("Interface", "选择接口")
+                            })
                             .disabled(locked || c.interfaces == 0),
                     ),
             )
@@ -284,8 +288,17 @@ impl State {
                     }),
             )
             .when(wide, |bar| bar.child(div().w(unit(6.))))
-            .child(s.run_button(cx));
+            .child(s.run_button(cx).when(
+                !locked && c.interfaces > 0 && c.selected(cx).is_none(),
+                |b| b.tooltip(s.t("Choose an interface first", "请先选择抓包接口")),
+            ));
         let mut messages = v_flex().text_xs().px_2();
+        if s.system_writing() || s.proxy_pending {
+            messages = messages.child(caption(
+                s.t("Waiting for proxy changes…", "正在等待代理变更完成…"),
+                cx,
+            ));
+        }
         if c.extension_unavailable {
             messages = messages.child(
                 Label::new(s.t(
@@ -339,7 +352,7 @@ impl Panel for State {
         v_flex()
             .size_full()
             .child(self.controls(s, w, cx))
-            .when(self.starting.get(), |v| {
+            .when(self.starting.get() && !s.transitioning(), |v| {
                 v.child(
                     div()
                         .px_2()
@@ -368,7 +381,6 @@ impl Panel for State {
                     )
                 },
             )
-            .child(metrics(s, w, cx))
             .child(div().flex_1().min_h_0().child(s.workbench(w, cx)))
             .into_any_element()
     }
@@ -458,9 +470,8 @@ pub(crate) fn packet(raw: &RawTraffic) -> String {
 
 // Counts describe the filtered Inspector projection. Ring-buffer retention and
 // filtering make packet timestamps unsuitable as a service clock or live rate.
-fn metrics(s: &Workspace, w: &Window, cx: &App) -> impl IntoElement {
+pub(crate) fn metrics(s: &Workspace, compact: bool, cx: &App) -> impl IntoElement + use<> {
     let (total, encrypted) = s.capture_counts();
-    let compact = w.viewport_size().width < w.rem_size() * 46.;
     let share = if total == 0 {
         "—".to_owned()
     } else {
@@ -477,15 +488,11 @@ fn metrics(s: &Workspace, w: &Window, cx: &App) -> impl IntoElement {
         .id("capture-metrics")
         .items_stretch()
         .flex_shrink_0()
-        .h(unit(if w.viewport_size().height < w.rem_size() * 25. {
-            44.
-        } else {
-            61.
-        }))
-        .bg(cx.theme().background)
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .font_family(cx.theme().mono_font_family.clone());
+        .h_10()
+        .when(compact, |row| {
+            row.w_full().border_b_1().border_color(cx.theme().border)
+        })
+        .when(!compact, |row| row.flex_1().min_w_0());
     #[cfg(test)]
     let row = row.test_support();
     row.children(values.into_iter().enumerate().map(|(ix, (title, value))| {
@@ -496,29 +503,33 @@ fn metrics(s: &Workspace, w: &Window, cx: &App) -> impl IntoElement {
             .w(relative(0.2))
             .min_w_0()
             .justify_center()
-            .gap(unit(2.))
-            .px(unit(if compact { 6. } else { 16. }))
+            .gap_0()
+            .px(unit(if compact { 6. } else { 12. }))
             .when(ix < 4, |v| {
                 v.border_r_1().border_color(cx.theme().border.opacity(0.55))
             })
             .child(
                 div()
                     .text_size(unit(10.5))
-                    .line_height(unit(16.))
+                    .line_height(unit(15.))
                     .text_color(cx.theme().muted_foreground)
                     .truncate()
                     .child(title),
             )
             .child(
                 div()
-                    .text_size(unit(if compact { 13. } else { 15. }))
-                    .line_height(unit(22.))
+                    .text_size(unit(12.))
+                    .line_height(unit(17.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(ix == 2 && s.dropped > 0, |v| {
                         v.text_color(cx.theme().warning)
                     })
                     .truncate()
-                    .child(value),
+                    .child(value.clone())
+                    .id(("capture-value", ix))
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(value.clone()).build(w, cx)
+                    }),
             );
         #[cfg(test)]
         let item = item.test_support();

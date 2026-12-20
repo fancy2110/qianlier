@@ -201,6 +201,8 @@ pub(super) fn preview(
 
 #[derive(Default)]
 pub(super) struct Navigation {
+    longest_header: Option<usize>,
+    longest_line: Option<usize>,
     pub(super) current: usize,
     pub(super) scroll: UniformListScrollHandle,
 }
@@ -216,6 +218,17 @@ impl Inspector {
         if self.request != request {
             return;
         }
+        self.navigation.longest_header = view
+            .headers
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, (key, value))| key.len().max(20) + value.len())
+            .map(|(ix, _)| ix);
+        self.navigation.longest_line = lines
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, line)| line.len())
+            .map(|(ix, _)| ix);
         self.lines = lines;
         self.formatted = view;
         self.navigation.current = target.min(self.formatted.hits.saturating_sub(1));
@@ -302,8 +315,55 @@ impl Workspace {
             )
     }
 
-    pub(super) fn body_view(&self, frame: Div, wide: bool, short: bool, cx: &mut Cx) -> AnyElement {
-        let fold = short && !wide;
+    pub(crate) fn find_body(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.route != Route::Proxy {
+            return;
+        }
+        if self.ins.record.is_none() {
+            w.push_notification(self.t("Select a session first", "请先选择会话"), cx);
+            return;
+        }
+        self.ins.show_details = true;
+        if !matches!(self.ins.tab, 1 | 2) {
+            self.select_detail_tab(2, w, cx);
+        }
+        self.ins.show_find = true;
+        self.ins.headers_open = false;
+        self.find.update(cx, |q, cx| q.focus(w, cx));
+        cx.notify();
+    }
+
+    fn close_find(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.ins.show_find = false;
+        self.find.update(cx, |q, cx| q.set_value("", w, cx));
+        self.ins.page = 0;
+        self.format(w, cx);
+        w.focus(&self.find_button, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn find_event(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.route != Route::Proxy || !self.ins.show_find || !matches!(self.ins.tab, 1 | 2) {
+            return;
+        }
+        match event {
+            InputEvent::Change => {
+                self.ins.path.clear();
+                self.ins.page = 0;
+                self.format(w, cx);
+            }
+            InputEvent::PressEnter { shift, .. } => self.change_match(!shift, w, cx),
+            _ => {}
+        }
+    }
+
+    pub(super) fn body_view(&self, frame: Div, short: bool, cx: &mut Cx) -> AnyElement {
         let card = || {
             v_flex()
                 .min_h_0()
@@ -313,33 +373,7 @@ impl Workspace {
         };
         let mut extended_caption = false;
         let mut pane = card().flex_1();
-        let mut header_pane = None;
-        let heading = |text: &str| {
-            h_flex()
-                .px_3()
-                .gap_1()
-                .h(unit(if short {
-                    26.
-                } else if wide {
-                    32.
-                } else {
-                    30.
-                }))
-                .flex_shrink_0()
-                .bg(cx.theme().sidebar.opacity(0.65))
-                .text_size(unit(11.))
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .text_color(cx.theme().muted_foreground)
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(text.to_owned()),
-                )
-                .child(div().flex_1())
-        };
-
+        use gpui_kit::component::menu::DropdownMenu;
         use std::sync::LazyLock;
         if let Some(r) = self.ins.record.as_ref().and_then(|r| r.as_proxy()) {
             if matches!(self.ins.tab, 1 | 2) {
@@ -349,34 +383,32 @@ impl Workspace {
                         .as_ref()
                         .filter(|_| !r.request.body_omitted())
                 } else {
-                    r.response.as_ref().and_then(|r| r.body.as_ref())
+                    r.response
+                        .as_ref()
+                        .filter(|r| !r.body_omitted)
+                        .and_then(|r| r.body.as_ref())
                 };
-                let request = self.ins.tab == 1;
-                let mut head = heading(if request {
-                    self.t("Request headers", "请求头")
-                } else {
-                    self.t("Response headers", "响应头")
-                });
-                if fold {
-                    head = head.child(
-                        icon_button(
-                            "toggle-headers",
-                            if self.ins.headers_open {
-                                Glyph::ChevronDown
-                            } else {
-                                Glyph::ChevronRight
-                            },
-                            self.t("Toggle headers", "展开或收起头部字段"),
-                        )
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.ins.headers_open = !s.ins.headers_open;
-                            if s.ins.headers_open {
-                                s.ins.show_find = false;
-                            }
-                            cx.notify();
-                        })),
-                    );
-                }
+                let count = self.ins.formatted.headers.len();
+                let open = self.ins.headers_open;
+                let label = format!("{} {count}", self.t("Headers", "头字段"));
+                let toggle = Button::new("toggle-headers")
+                    .small()
+                    .ghost()
+                    .px_1()
+                    .label(label)
+                    .icon(ui::icon(if open {
+                        Glyph::ChevronUp
+                    } else {
+                        Glyph::ChevronDown
+                    }))
+                    .toggled(open)
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        if s.ins.show_find {
+                            s.close_find(w, cx);
+                        }
+                        s.ins.headers_open = !s.ins.headers_open;
+                        cx.notify();
+                    }));
                 extended_caption = self.ins.formatted.image.is_some()
                     || body.is_some_and(|b| b.truncated || b.size > body::stored_len(b));
                 let size = self
@@ -385,30 +417,53 @@ impl Workspace {
                     .caption
                     .as_deref()
                     .filter(|_| !extended_caption);
-                let mut modes = heading(size.unwrap_or_default());
-                for (ix, name) in ["Pretty", "Raw", "Hex", "JSON"].into_iter().enumerate() {
-                    modes = modes.child(
-                        button(name, name)
-                            .xsmall()
-                            .text_size(unit(11.))
-                            .px_1()
-                            .toggled(ix == self.ins.mode)
-                            .when(ix == self.ins.mode, |b| {
-                                b.text_color(cx.theme().primary).bg(cx.theme().accent)
-                            })
-                            .disabled(
-                                ix == 3 && body.is_none_or(|b| b.truncated || b.size > body::LIMIT),
-                            )
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                s.ins.mode = ix;
-                                s.ins.headers_open = false;
-                                s.ins.path.clear();
-                                s.ins.page = 0;
-                                s.format(w, cx);
-                                cx.notify()
-                            })),
-                    );
-                }
+                const MODES: [&str; 4] = ["Pretty", "Raw", "Hex", "JSON"];
+                let mode = self.ins.mode;
+                let owner = cx.weak_entity();
+                let epoch = self.ins.selection_epoch;
+                let tab = self.ins.tab;
+                let json_disabled = body.is_none_or(|b| {
+                    b.truncated || b.size > body::LIMIT || body::stored_len(b) > body::LIMIT
+                });
+                let format = button("body-format", MODES[mode])
+                    .icon(ui::icon(Glyph::ChevronDown))
+                    .px_1()
+                    .accessibility_label(self.t("Body format", "正文格式"))
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                        for (ix, name) in MODES.iter().enumerate() {
+                            let owner = owner.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(*name)
+                                    .checked(ix == mode)
+                                    .disabled(ix == 3 && json_disabled)
+                                    .on_click(move |_, w, cx| {
+                                        if let Some(owner) = owner.upgrade() {
+                                            owner.update(cx, |s, cx| {
+                                                if s.ins.selection_epoch != epoch
+                                                    || s.ins.tab != tab
+                                                {
+                                                    return;
+                                                }
+                                                s.ins.mode = ix;
+                                                s.ins.path.clear();
+                                                s.ins.page = 0;
+                                                s.format(w, cx);
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                            );
+                        }
+                        menu
+                    });
+                let mut modes = h_flex()
+                    .flex_shrink_0()
+                    .px_2()
+                    .gap_1()
+                    .h(unit(if short { 38. } else { 40. }))
+                    .bg(cx.theme().sidebar)
+                    .child(toggle);
+                let mut copies = h_flex().gap_1();
                 for (kind, en, zh) in [
                     (0, "Copy headers", "复制头部"),
                     (1, "Copy body", "复制正文"),
@@ -418,12 +473,18 @@ impl Workspace {
                         en,
                         if kind == 2 {
                             Glyph::Binary
+                        } else if kind == 1 {
+                            Glyph::Clipboard
                         } else {
                             Glyph::Copy
                         },
                         self.t(en, zh),
                     )
-                    .disabled(kind != 0 && body.is_none())
+                    .disabled(if kind == 0 {
+                        count == 0
+                    } else {
+                        body.is_none()
+                    })
                     .on_click(cx.listener(move |s, _, w, cx| {
                         let Some(record) = s.ins.record.clone() else {
                             return;
@@ -467,99 +528,130 @@ impl Workspace {
                         );
                     }));
                     if kind == 0 {
-                        head = head.child(copy)
+                        if open {
+                            modes = modes.child(copy).child(
+                                icon_button(
+                                    "full-headers",
+                                    Glyph::Maximize,
+                                    self.t("View full headers…", "查看完整头字段…"),
+                                )
+                                .disabled(count == 0)
+                                .on_click(cx.listener(
+                                    |s, _, w, cx| {
+                                        let text = s
+                                            .ins
+                                            .formatted
+                                            .headers
+                                            .iter()
+                                            .map(|(k, v)| format!("{k}: {v}"))
+                                            .collect::<Vec<_>>()
+                                            .join("\r\n");
+                                        let label = if s.ins.tab == 1 {
+                                            s.t("Request headers", "请求头")
+                                        } else {
+                                            s.t("Response headers", "响应头")
+                                        };
+                                        s.inspect_text(label, text, w, cx);
+                                    },
+                                )),
+                            );
+                        }
                     } else {
-                        modes = modes.child(copy)
+                        copies = copies.child(copy);
                     }
                 }
-                let count = self.ins.formatted.headers.len();
-                let headers = uniform_list(
-                    "http-headers",
-                    count,
-                    cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                        range
-                            .map(|ix| {
-                                let (key, value) = &s.ins.formatted.headers[ix];
-                                let tooltip = format!("{key}: {value}");
-                                h_flex()
-                                    .id(("http-header", ix))
-                                    .w_full()
-                                    .min_w_0()
-                                    .h(unit(if short { 21. } else { 28. }))
-                                    .px_3()
-                                    .gap_2()
-                                    .border_b_1()
-                                    .border_color(cx.theme().border.opacity(0.5))
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .text_size(unit(11.5))
-                                    .child(
-                                        div()
-                                            .w(unit(98.))
-                                            .flex_shrink_0()
-                                            .truncate()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(key.clone()),
-                                    )
-                                    .child(div().min_w_0().flex_1().truncate().child(value.clone()))
-                                    .tooltip(move |w, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
-                                            .build(w, cx)
-                                    })
-                            })
-                            .collect()
-                    }),
-                )
-                .flex_1()
-                .min_h_0()
-                .w_full();
-                header_pane = Some(
-                    card()
-                        .when(wide, |v| v.w(relative(0.455)))
-                        .when(!wide, |v| {
-                            v.h(unit(if fold {
-                                if self.ins.headers_open {
-                                    28. + 21. * count.clamp(1, 3) as f32
-                                } else {
-                                    28.
-                                }
-                            } else {
-                                116.
-                            }))
-                            .flex_shrink_0()
-                        })
-                        .child(head)
-                        .when(!fold || self.ins.headers_open, |v| v.child(headers))
-                        .when(count == 0 && (!fold || self.ins.headers_open), |v| {
-                            v.child(
-                                div()
-                                    .p_3()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(self.t("No headers", "暂无头部字段")),
-                            )
-                        }),
-                );
-                {
-                    modes = modes.child(
+                modes = modes
+                    .child(div().w_px().h_4().mx_1().bg(cx.theme().border))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .children(size.map(str::to_owned)),
+                    )
+                    .child(format)
+                    .child(
                         icon_button(
                             "toggle-find",
                             Glyph::Search,
-                            self.t("Search body", "搜索正文"),
+                            self.t("Find in body · ⇧⌘F", "查找正文 · ⇧⌘F"),
                         )
+                        .track_focus(&self.find_button)
                         .selected(self.ins.show_find)
                         .on_click(cx.listener(|s, _, w, cx| {
-                            s.ins.show_find = !s.ins.show_find;
-                            s.ins.headers_open = false;
                             if s.ins.show_find {
-                                s.find.update(cx, |q, cx| q.focus(w, cx));
+                                s.close_find(w, cx)
+                            } else {
+                                s.find_body(w, cx)
                             }
-                            cx.notify();
                         })),
-                    );
+                    )
+                    .child(copies);
+                pane = pane.child(modes);
+                if open {
+                    let headers = uniform_list(
+                        format!("headers-{}-{tab}", self.ins.selected),
+                        count,
+                        cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                            range
+                                .map(|ix| {
+                                    let (key, value) = &s.ins.formatted.headers[ix];
+                                    let tooltip = format!("{key}: {value}");
+                                    h_flex()
+                                        .id(("http-header", ix))
+                                        .whitespace_nowrap()
+                                        .min_w_full()
+                                        .h(unit(if short { 21. } else { 28. }))
+                                        .px_3()
+                                        .gap_2()
+                                        .border_b_1()
+                                        .border_color(cx.theme().border.opacity(0.5))
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .text_xs()
+                                        .child(
+                                            div()
+                                                .min_w(unit(140.))
+                                                .flex_shrink_0()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(key.clone()),
+                                        )
+                                        .child(div().flex_shrink_0().child(value.clone()))
+                                        .tooltip(move |w, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                tooltip.clone(),
+                                            )
+                                            .build(w, cx)
+                                        })
+                                })
+                                .collect()
+                        }),
+                    )
+                    .with_width_from_item(self.ins.navigation.longest_header)
+                    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                    .w_full()
+                    .h(unit(if short { 21. } else { 28. })
+                        * count.clamp(1, if short { 3 } else { 4 }) as f32);
+                    if count > 0 {
+                        pane = pane.child(div().flex_shrink_0().child(headers));
+                    } else {
+                        pane = pane.child(
+                            div()
+                                .px_3()
+                                .text_xs()
+                                .child(self.t("No headers", "暂无头部字段")),
+                        );
+                    }
                 }
-                pane = pane.child(modes).when(self.ins.show_find, |v| {
+                pane = pane.when(self.ins.show_find, |v| {
                     v.child(
                         h_flex()
+                            .capture_action(cx.listener(
+                                |s, _: &gpui_kit::component::input::Escape, w, cx| {
+                                    s.close_find(w, cx);
+                                    cx.stop_propagation();
+                                },
+                            ))
                             .px_2()
                             .h_8()
                             .gap_1()
@@ -703,13 +795,30 @@ impl Workspace {
                                     )
                                 }))
                             }
-                            div()
-                                .h(unit(19.))
-                                .line_height(unit(19.))
+                            h_flex()
+                                .h(unit(21.))
+                                .line_height(unit(21.))
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .px_3()
-                                .text_xs()
+                                .text_size(unit(13.))
                                 .whitespace_nowrap()
+                                .when(
+                                    matches!(s.ins.tab, 1 | 2)
+                                        && s.ins.formatted.caption.is_some()
+                                        && !s.ins.formatted.searching
+                                        && s.ins.mode < 2,
+                                    |v| {
+                                        v.child(
+                                            div()
+                                                .w_8()
+                                                .mr_3()
+                                                .text_right()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child((ix + 1).to_string()),
+                                        )
+                                    },
+                                )
                                 .child(text)
                                 .into_any_element()
                         } else {
@@ -740,6 +849,7 @@ impl Workspace {
         )
         .flex_1()
         .min_h_0()
+        .with_width_from_item(self.ins.navigation.longest_line)
         .track_scroll(&self.ins.navigation.scroll)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained);
         let caption = self
@@ -761,18 +871,7 @@ impl Workspace {
                     .child(label),
             )
         });
-        let panels = div()
-            .flex()
-            .items_stretch()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .bg(cx.theme().border)
-            .gap_px()
-            .when(!wide, |v| v.flex_col())
-            .children(header_pane)
-            .child(content);
-        frame.child(panels).into_any_element()
+        frame.child(content).into_any_element()
     }
 }
 

@@ -64,9 +64,16 @@ pub(super) struct Devices {
     connected: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum FilterPage {
+    Quick,
+    Advanced(Field),
+}
+
 #[derive(Default, Clone)]
 pub(super) struct Filters {
-    pub(super) open: Option<Field>,
+    pub(super) open: Option<FilterPage>,
+    page: usize,
     selected: Selection,
     origins: BTreeSet<Origin>,
     pub(super) favorites: Arc<HashSet<String>>,
@@ -93,7 +100,7 @@ impl Filters {
     // Compute only the open dimension, off the render path. Include selected
     // identities even after eviction so a filter can always be removed.
     pub(super) fn choices(&self, rows: &[Row]) -> Vec<(String, String)> {
-        let Some(field) = self.open else {
+        let Some(FilterPage::Advanced(field)) = self.open else {
             return Vec::new();
         };
         let mut labels = BTreeMap::new();
@@ -133,53 +140,98 @@ impl Filters {
 }
 
 impl Workspace {
-    pub(super) fn quick_filters(&self, cx: &Cx) -> Div {
-        let mut bar = h_flex().gap_1().flex_wrap().text_size(ui::unit(10.5));
-        for label in ["All", "2xx", "3xx", "4xx", "5xx", "HTTPS"] {
-            let field = if label == "HTTPS" {
-                Field::Protocol
-            } else {
-                Field::Status
-            };
-            let active = if label == "All" {
-                !self.ins.filters.selected.keys().any(|f| !SCOPE.contains(f))
-            } else {
-                self.ins
-                    .filters
+    fn show_filters(&mut self, page: Option<FilterPage>, w: &mut Window, cx: &mut Cx) {
+        // Switching pages removes the focused button. Keep Tab and Escape
+        // inside the still-open popover instead of dropping focus.
+        if matches!(
+            (self.ins.filters.open, page),
+            (Some(FilterPage::Quick), Some(FilterPage::Advanced(_)))
+                | (Some(FilterPage::Advanced(_)), Some(FilterPage::Quick))
+        ) {
+            w.focus(&self.filter_panel_focus, cx);
+        }
+        self.ins.filters.open = page;
+        self.ins.filters.page = 0;
+        self.ins.choices.clear();
+        if matches!(page, Some(FilterPage::Advanced(_))) {
+            self.refresh(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn quick_filters(&self, cx: &Cx) -> Div {
+        let filters = &self.ins.filters;
+        let mut panel = v_flex().gap_1();
+        for (field, name, values) in [
+            (
+                Field::Status,
+                self.t("Status", "状态"),
+                &["2xx", "3xx", "4xx", "5xx"][..],
+            ),
+            (
+                Field::Method,
+                self.t("Method", "方法"),
+                &["GET", "POST", "DELETE"][..],
+            ),
+            (Field::Protocol, self.t("Protocol", "协议"), &["HTTPS"][..]),
+        ] {
+            let mut row = h_flex().gap_1().child(
+                div()
+                    .w_12()
+                    .flex_shrink_0()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(name),
+            );
+            for &label in values {
+                let active = filters
                     .selected
                     .get(&field)
-                    .is_some_and(|values| values.contains(label))
-            };
-            bar = bar.child(
-                button(
-                    label,
-                    if label == "All" {
-                        self.t("All", "全部")
-                    } else {
-                        label
-                    },
-                )
-                .xsmall()
-                .h(ui::unit(22.))
-                .px_1()
-                .text_size(ui::unit(10.5))
-                .toggled(active)
-                .when(active, |b| {
-                    b.bg(cx.theme().accent).text_color(cx.theme().info)
-                })
-                .when(!active, |b| b.text_color(cx.theme().muted_foreground))
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    if label == "All" {
-                        s.ins.filters.selected.retain(|f, _| SCOPE.contains(f))
-                    } else {
-                        s.ins.filters.toggle(field, label)
-                    }
-                    s.refresh(w, cx);
-                    cx.notify();
-                })),
-            );
+                    .is_some_and(|v| v.contains(label));
+                row = row.child(
+                    button(label, label)
+                        .xsmall()
+                        .px_1()
+                        .text_xs()
+                        .toggled(active)
+                        .when(active, |b| {
+                            b.bg(cx.theme().accent).text_color(cx.theme().info)
+                        })
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.ins.filters.toggle(field, label);
+                            s.refresh(w, cx);
+                            cx.notify();
+                        })),
+                );
+            }
+            panel = panel.child(row);
         }
-        bar
+        panel.child(
+            h_flex()
+                .pt_1()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(
+                    button("All", self.t("All", "全部"))
+                        .xsmall()
+                        .tooltip(
+                            self.t("Clear status, method and protocol", "清除状态、方法和协议"),
+                        )
+                        .toggled(filters.selected.keys().all(|f| SCOPE.contains(f)))
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.ins.filters.selected.retain(|f, _| SCOPE.contains(f));
+                            s.refresh(w, cx);
+                            cx.notify();
+                        })),
+                )
+                .child(div().flex_1())
+                .child(
+                    button("advanced", self.t("Advanced…", "高级筛选…"))
+                        .xsmall()
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.show_filters(Some(FilterPage::Advanced(Field::Source)), w, cx);
+                        })),
+                ),
+        )
     }
 
     pub(crate) fn refresh_devices(&mut self, cx: &mut Cx) {
@@ -206,11 +258,11 @@ impl Workspace {
             |o| matches!(o, Origin::Tunnel(id) if !self.ins.devices.connected.contains_key(id)),
         );
         let label = if count == 0 {
-            self.t("All devices", "全部设备").to_owned()
+            self.t("Devices", "设备").to_owned()
         } else if self.chinese {
-            format!("已选 {count}")
+            format!("{count} 台设备")
         } else {
-            format!("{count} selected")
+            format!("{count} devices")
         };
         let trigger = Button::new("device-link")
             .small()
@@ -230,6 +282,7 @@ impl Workspace {
                     .tooltip(self.t("Selection includes disconnected devices", "含已断开的设备"))
             });
         let picker = Popover::new("device-picker")
+            .anchor(Anchor::TopCenter)
             .trigger(trigger)
             .open(self.ins.devices.open)
             .on_open_change(cx.listener(|s, open, _, cx| {
@@ -311,7 +364,7 @@ impl Workspace {
         }
         picker.child(
             v_flex()
-                .w_64()
+                .w_48()
                 .gap_2()
                 .child(div().max_h_40().overflow_y_scrollbar().child(items))
                 .child(
@@ -320,19 +373,21 @@ impl Workspace {
                         .border_color(cx.theme().border)
                         .pt_1()
                         .child(
-                            button("history-devices", self.t("History…", "历史设备…")).on_click(
-                                cx.listener(|s, _, w, cx| {
+                            button("history-devices", self.t("History…", "历史设备…"))
+                                .xsmall()
+                                .on_click(cx.listener(|s, _, w, cx| {
                                     s.ins.devices.open = false;
-                                    s.ins.filters.open = Some(Field::Device);
-                                    s.ins.choices.clear();
-                                    s.refresh(w, cx);
-                                    cx.notify();
-                                }),
-                            ),
+                                    s.show_filters(
+                                        Some(FilterPage::Advanced(Field::Device)),
+                                        w,
+                                        cx,
+                                    );
+                                })),
                         )
                         .child(div().flex_1())
                         .child(
                             button("manage-devices", self.t("Manage devices", "管理设备"))
+                                .xsmall()
                                 .on_click(
                                     cx.listener(|s, _, w, cx| s.navigate(Route::Devices, w, cx)),
                                 ),
@@ -355,28 +410,42 @@ impl Workspace {
                 .text_color(cx.theme().info)
                 .w_auto()
                 .px_1()
-                .label(count.to_string())
+                .label(if count == 1 && filters.open.is_none() {
+                    filters
+                        .selected
+                        .iter()
+                        .find_map(|(field, values)| {
+                            matches!(field, Field::Method | Field::Protocol | Field::Status)
+                                .then(|| values.first())
+                                .flatten()
+                                .filter(|v| !v.is_empty() && v.len() <= 8)
+                                .cloned()
+                        })
+                        .unwrap_or_else(|| count.to_string())
+                } else {
+                    count.to_string()
+                })
         });
         let picker = Popover::new("session-filters")
+            .anchor(Anchor::TopRight)
             .trigger(trigger)
             .open(filters.open.is_some())
             .on_open_change(cx.listener(|s, open: &bool, w, cx| {
-                s.ins.filters.open = open.then_some(Field::Source);
-                s.ins.choices.clear();
-                s.refresh(w, cx);
-                cx.notify();
+                s.show_filters(open.then_some(FilterPage::Quick), w, cx);
             }));
-        if let Some(field) = filters.open {
-            picker.child(
-                div()
-                    .w(if short { rems(22.) } else { rems(26.) })
-                    .h(if short { rems(13.) } else { rems(18.) })
-                    .text_xs()
-                    .child(self.filter_panel(field, cx)),
-            )
-        } else {
-            picker
-        }
+        let panel = match filters.open {
+            None => return picker,
+            Some(FilterPage::Quick) => self.quick_filters(cx),
+            Some(FilterPage::Advanced(field)) => self.filter_panel(field, short, cx),
+        };
+        picker.child(
+            div()
+                .id("filter-page")
+                .track_focus(&self.filter_panel_focus)
+                .w_56()
+                .text_xs()
+                .child(panel),
+        )
     }
 
     fn clear_filters(&self, cx: &Cx) -> Button {
@@ -447,7 +516,6 @@ impl Workspace {
         let label = self.t("Scope name", "范围名称");
         v_flex()
             .flex_shrink_0()
-            .px_2()
             .gap_1()
             .child(
                 h_flex()
@@ -501,101 +569,144 @@ impl Workspace {
             })
     }
 
-    pub(super) fn filter_panel(&self, field: Field, cx: &mut Cx) -> AnyElement {
-        let mut tabs = h_flex().flex_shrink_0().flex_wrap().gap_1().p_1();
-        for (item, id, en, zh) in [
+    fn filter_panel(&self, field: Field, short: bool, cx: &mut Cx) -> Div {
+        let mut panel = v_flex().gap_1();
+        let fields = [
             (Field::Source, "scope", "Scope", "范围"),
             (Field::Device, "devices", "History", "历史设备"),
             (Field::App, "apps", "App", "应用"),
             (Field::Method, "methods", "Method", "方法"),
             (Field::Status, "statuses", "Status", "状态"),
             (Field::Protocol, "protocols", "Protocol", "协议"),
-        ] {
-            let n = self
+        ];
+        for group in fields.chunks(3) {
+            let mut tabs = h_flex().gap_1();
+            for &(item, id, en, zh) in group {
+                let n = self
+                    .ins
+                    .filters
+                    .selected
+                    .get(&item)
+                    .map_or(0, BTreeSet::len);
+                let name = self.t(en, zh);
+                tabs = tabs.child(
+                    button(id, name)
+                        .xsmall()
+                        .flex_1()
+                        .px_1()
+                        .toggled(field == item)
+                        .when(field == item, |b| {
+                            b.bg(cx.theme().accent).text_color(cx.theme().info)
+                        })
+                        .when(n > 0, |b| b.label(format!("{name} {n}")))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.show_filters(Some(FilterPage::Advanced(item)), w, cx);
+                        })),
+                );
+            }
+            panel = panel.child(tabs);
+        }
+        // A bounded page keeps every displayed choice in the Tab order.
+        let choices = &self.ins.choices;
+        let size = if short { 3 } else { 8 };
+        let pages = choices.len().div_ceil(size);
+        let page = self.ins.filters.page.min(pages.saturating_sub(1));
+        if choices.is_empty() {
+            panel = panel.child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.t("No recorded values", "暂无历史记录")),
+            );
+        }
+        for (id, label) in choices.iter().skip(page * size).take(size) {
+            let checked = self
                 .ins
                 .filters
                 .selected
-                .get(&item)
-                .map_or(0, BTreeSet::len);
-            let name = self.t(en, zh);
-            tabs = tabs.child(
-                button(id, name)
-                    .xsmall()
-                    .toggled(field == item)
-                    .when(field == item, |b| {
-                        b.bg(cx.theme().accent).text_color(cx.theme().info)
-                    })
-                    .when(n > 0, |b| b.label(format!("{name} ({n})")))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.ins.filters.open = Some(item);
-                        s.ins.choices.clear();
+                .get(&field)
+                .is_some_and(|v| v.contains(id));
+            let title = match (field, label.as_str()) {
+                (_, "") => self.t("Unknown", "未知"),
+                (Field::Source, "Local") => self.t("Local proxy", "本地代理"),
+                (Field::Source, "Tunnel") => self.t("Device tunnel", "设备隧道"),
+                _ => label,
+            }
+            .to_owned();
+            let key = id.clone();
+            panel = panel.child(
+                Checkbox::new(format!("filter-{field:?}-{id}"))
+                    .small()
+                    .accessibility_label(title.clone())
+                    .tooltip(title.clone())
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .checked(checked)
+                    .on_change(cx.listener(move |s, _, w, cx| {
+                        s.ins.filters.toggle(field, &key);
                         s.refresh(w, cx);
                         cx.notify();
                     })),
             );
         }
-        tabs = tabs.child(
-            button("reset-filters", self.t("Reset", "重置"))
-                .xsmall()
-                .disabled(!self.ins.filters.active())
-                .on_click(cx.listener(|s, _, w, cx| {
-                    s.ins.filters.selected.clear();
-                    s.ins.filters.origins.clear();
-                    s.refresh(w, cx);
-                    cx.notify();
-                })),
-        );
-        v_flex()
-            .size_full()
-            .child(tabs)
+        panel
             .when(field == Field::Source, |d| d.child(self.scopes(cx)))
-            .when(self.ins.choices.is_empty(), |d| {
-                d.child(
-                    div()
-                        .p_2()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(self.t("No recorded values", "暂无历史记录")),
-                )
-            })
             .child(
-                uniform_list(
-                    SharedString::from(format!("choices-{field:?}")),
-                    self.ins.choices.len(),
-                    cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                        range
-                            .map(|ix| {
-                                let (id, label) = &s.ins.choices[ix];
-                                let checked = s
-                                    .ins
-                                    .filters
-                                    .selected
-                                    .get(&field)
-                                    .is_some_and(|set| set.contains(id));
-                                let title = match (field, label.as_str()) {
-                                    (_, "") => s.t("Unknown", "未知"),
-                                    (Field::Source, "Local") => s.t("Local proxy", "本地代理"),
-                                    (Field::Source, "Tunnel") => s.t("Device tunnel", "设备隧道"),
-                                    _ => label,
-                                };
-                                let key = id.clone();
-                                div().w_full().min_w_0().h_7().px_2().truncate().child(
-                                    Checkbox::new(format!("filter-{field:?}-{id}"))
-                                        .small()
-                                        .label(title.to_owned())
-                                        .checked(checked)
-                                        .on_change(cx.listener(move |s, _, w, cx| {
-                                            s.ins.filters.toggle(field, &key);
-                                            s.refresh(w, cx);
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .collect()
-                    }),
-                )
-                .flex_1()
-                .min_h_0(),
+                h_flex()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_1()
+                    .child(
+                        button("quick", self.t("Quick", "快捷筛选"))
+                            .xsmall()
+                            .px_1()
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.show_filters(Some(FilterPage::Quick), w, cx);
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .when(pages > 1, |d| {
+                        d.child(
+                            ui::icon_button(
+                                "prev-filter",
+                                ui::Glyph::ChevronLeft,
+                                self.t("Previous", "上一页"),
+                            )
+                            .disabled(page == 0)
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    s.ins.filters.page = page.saturating_sub(1);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(format!("{} / {pages}", page + 1))
+                        .child(
+                            ui::icon_button(
+                                "next-filter",
+                                ui::Glyph::ChevronRight,
+                                self.t("Next", "下一页"),
+                            )
+                            .disabled(page + 1 >= pages)
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    s.ins.filters.page = page + 1;
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        button("reset-filters", self.t("Reset", "重置"))
+                            .xsmall()
+                            .px_1()
+                            .disabled(!self.ins.filters.active())
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.ins.filters.selected.clear();
+                                s.ins.filters.origins.clear();
+                                s.refresh(w, cx);
+                                cx.notify();
+                            })),
+                    ),
             )
-            .into_any_element()
     }
 }

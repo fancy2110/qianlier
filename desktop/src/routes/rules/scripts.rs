@@ -53,11 +53,12 @@ impl Examples {
         });
     }
     pub(super) fn render(&self, s: &Workspace, cx: &mut Cx) -> AnyElement {
-        let mut choices = h_flex().flex_wrap().gap_2();
+        let mut choices = command_bar(cx);
         for (ix, example) in EXAMPLES.iter().enumerate() {
             choices = choices.child(
                 Button::new(example.id)
                     .small()
+                    .ghost()
                     .selected(self.selected == ix)
                     .label(s.t(example.name.0, example.name.1))
                     .on_click(cx.listener(move |s, _, w, cx| {
@@ -71,41 +72,57 @@ impl Examples {
         }
         let example = &EXAMPLES[self.selected];
         let label = s.t("Example code", "示例代码");
-        div()
-            .id("scripts-content")
+        v_flex()
             .size_full()
-            .overflow_y_scroll()
+            .min_h_0()
+            .child(choices)
             .child(
-                v_flex()
-                    .gap_3()
-                    .p_4()
-                    .child(s.t(
-                        "Readonly examples. Scripts cannot be saved or run.",
-                        "仅供只读预览。无法保存或执行脚本。",
-                    ))
-                    .child(choices)
-                    .child(format!(
-                        "{}   {}",
-                        phase_label(example.phase, s.locale()),
-                        example.scope
-                    ))
-                    .child(label)
-                    .when_some(self.code.as_ref(), |pane, code| {
-                        pane.child(
-                            Textarea::new(code)
-                                .readonly(true)
-                                .aria_label(label)
-                                .h(rems(12.)),
-                        )
-                    })
-                    .child(s.t("Example log", "示例日志"))
-                    .child(div().text_color(cx.theme().muted_foreground).child(
-                        if example.logs.is_empty() {
-                            s.t("No example entries", "暂无示例日志")
-                        } else {
-                            example.logs
-                        },
-                    )),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .id(("scripts-content", self.selected))
+                    .child(
+                        v_flex()
+                            .gap_3()
+                            .p_3()
+                            .max_w(rems(56.))
+                            .child(caption(
+                                s.t(
+                                    "Readonly examples · No saving or execution",
+                                    "只读示例 · 不可保存或执行",
+                                ),
+                                cx,
+                            ))
+                            .child(format!(
+                                "{}   {}",
+                                phase_label(example.phase, s.locale()),
+                                example.scope
+                            ))
+                            .when_some(self.code.as_ref(), |pane, code| {
+                                pane.child(Textarea::new(code).readonly(true).aria_label(label).h(
+                                    rems(if example.code.lines().count() > 2 {
+                                        10.
+                                    } else {
+                                        6.
+                                    }),
+                                ))
+                            })
+                            .child(
+                                section(cx).child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(s.t("Example log", "示例日志")),
+                                ),
+                            )
+                            .child(div().text_color(cx.theme().muted_foreground).child(
+                                if example.logs.is_empty() {
+                                    s.t("No example entries", "暂无示例日志")
+                                } else {
+                                    example.logs
+                                },
+                            )),
+                    ),
             )
             .into_any_element()
     }

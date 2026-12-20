@@ -22,6 +22,7 @@ struct Row {
     app_label: Option<String>,
     app_id: Option<String>,
     device_id: Option<String>,
+    device_hint: Option<SharedString>,
     tunnel: bool,
     inspection: Option<proxy::InspectionMode>,
     host: Option<String>,
@@ -29,6 +30,7 @@ struct Row {
     protocol: String,
     duration_ms: Option<u64>,
     response_size: Option<u64>,
+    captured_length: Option<u64>,
     replay_of: Option<String>,
     graphql: bool,
     capture: Option<Endpoints>,
@@ -59,6 +61,7 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
             app_label: None,
             app_id: None,
             device_id: None,
+            device_hint: None,
             tunnel: false,
             inspection: None,
             host: None,
@@ -66,6 +69,7 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
             protocol: raw.protocol.clone(),
             duration_ms: None,
             response_size: Some(raw.size),
+            captured_length: Some(raw.captured_length),
             replay_of: None,
             graphql: false,
             capture: Some(Endpoints {
@@ -88,6 +92,7 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
                     .unwrap_or_else(|| format!("pid:{}", app.pid.unwrap_or(0)))
             }),
             device_id: r.metadata.device_id.clone(),
+            device_hint: None,
             tunnel: r.metadata.source == proxy::TrafficSource::Tunnel
                 || r.metadata.device_id.is_some(),
             inspection: r.metadata.inspection_mode,
@@ -101,6 +106,7 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
             }
             .into(),
             duration_ms: r.timing.total_duration_ms,
+            captured_length: None,
             response_size: r.response.as_ref().and_then(|v| {
                 v.content_length
                     .or_else(|| v.body.as_ref().map(|body| body.size as u64))
@@ -130,6 +136,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
         app_label: r.app_label.clone(),
         app_id: r.app_id.clone(),
         device_id: r.device_id.clone(),
+        device_hint: None,
         tunnel: r.source_type == "tunnel" || r.device_id.is_some(),
         inspection: match r.inspection_mode.as_deref() {
             Some("https_mitm") => Some(proxy::InspectionMode::HttpsMitm),
@@ -143,6 +150,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
         protocol: r.protocol.clone(),
         duration_ms: r.duration_ms,
         response_size: r.response_size,
+        captured_length: None,
         replay_of: r.replay_of.clone(),
         graphql: r.graphql_operation.is_some(),
         capture: None,
@@ -167,8 +175,9 @@ pub(super) struct Inspector {
     selection_epoch: u64,
     pending_action: Option<list::RowAction>,
     reconcile_favorite: bool,
+    total: usize,
     has_traffic: bool,
-    selected_visible: bool,
+    selected_ix: Option<usize>,
     sending: bool,
     rows: Vec<Row>,
     groups: HashSet<String>,
@@ -265,7 +274,10 @@ impl Row {
             _ => format!("{} · {source}", self.protocol_label()),
         };
         for label in [
-            self.device_name.as_ref().or(self.device_id.as_ref()),
+            self.device_name.as_ref(),
+            self.device_id
+                .as_ref()
+                .filter(|id| Some(*id) != self.device_name.as_ref()),
             self.app_label.as_ref().or(self.app_id.as_ref()),
         ]
         .into_iter()
@@ -319,6 +331,43 @@ impl Row {
     }
 }
 
+// Keep short IDs intact. For longer IDs prefer the last four characters,
+// moving left on collisions. Only display characters from the stored ID.
+fn label_devices(records: &mut [Row]) {
+    let mut labels = std::collections::BTreeMap::new();
+    for id in records
+        .iter()
+        .filter_map(|r| r.device_id.as_deref())
+        .filter(|id| !id.is_empty())
+    {
+        if !labels.contains_key(id) {
+            labels.insert(id.to_owned(), SharedString::default());
+        }
+    }
+    let mut used = HashSet::new();
+    for (id, label) in &mut labels {
+        let chars: Vec<_> = id.chars().collect();
+        let hint = if chars.len() > 6 {
+            chars
+                .windows(4)
+                .rev()
+                .map(|part| part.iter().collect::<String>())
+                .find(|part| used.insert(part.clone()))
+                .map(|part| format!("…{part}"))
+        } else {
+            None
+        };
+        *label = hint.unwrap_or_else(|| id.clone()).into();
+    }
+    for row in records {
+        row.device_hint = row
+            .device_id
+            .as_ref()
+            .and_then(|id| labels.get(id))
+            .cloned();
+    }
+}
+
 fn project(
     mut records: Vec<Row>,
     capture: bool,
@@ -369,6 +418,9 @@ fn project(
     records.truncate(DISPLAY_LIMIT);
     if records.capacity() > DISPLAY_LIMIT {
         records.shrink_to_fit();
+    }
+    if tunnel && !capture {
+        label_devices(&mut records);
     }
     if tree && !capture {
         for row in &mut records {
@@ -444,12 +496,19 @@ async fn load_record(backend: &Backend, id: &str) -> Option<Arc<TrafficRecord>> 
 }
 
 impl Inspector {
+    pub(super) fn proxy() -> Self {
+        Self {
+            tab: 2,
+            ..Default::default()
+        }
+    }
+
     fn begin_detail(&mut self, id: String) -> u64 {
         if id.is_empty() {
             self.packet_expanded = false;
             self.show_details = false;
         }
-        self.selected_visible = !id.is_empty() && self.rows.iter().any(|r| r.id == id);
+        self.selected_ix = self.rows.iter().position(|r| r.id == id);
         self.selected = id;
         self.headers_open = false;
         self.show_find = false;
@@ -479,6 +538,7 @@ impl Inspector {
         self.has_traffic = false;
         self.scroll = Default::default();
         self.matched = 0;
+        self.total = 0;
         self.secure_packets = 0;
         self.download = 0;
         self.tunnel = false;
@@ -495,8 +555,7 @@ impl Inspector {
             return;
         }
         self.rows = projection.rows;
-        self.selected_visible =
-            !self.selected.is_empty() && self.rows.iter().any(|row| row.id == self.selected);
+        self.selected_ix = self.rows.iter().position(|row| row.id == self.selected);
         self.matched = projection.matched;
         self.secure_packets = projection.secure_packets;
         self.download = projection.download;
@@ -521,6 +580,7 @@ impl Workspace {
         if !ids.remove(id) {
             ids.insert(id.to_owned());
         }
+
         self.ins.reconcile_favorite = self.ins.filters.favorites_only && id == self.ins.selected;
         self.save_favorites(&self.ins.filters.favorites, w, cx);
         self.refresh(w, cx);
@@ -552,8 +612,8 @@ impl Workspace {
     pub(super) fn proxy_totals(&self) -> (usize, u64, bool) {
         (self.ins.matched, self.ins.download, self.ins.tunnel)
     }
-    pub(super) fn selected_packet_number(&self) -> Option<&str> {
-        if self.route != Route::Capture {
+    pub(super) fn selected_packet_number(&self, w: &Window) -> Option<&str> {
+        if self.route != Route::Capture || !Self::single_packet_pane(w) || self.ins.show_details {
             return None;
         }
         packet_number(&self.ins.selected)
@@ -651,30 +711,31 @@ impl Workspace {
                     replay::Threads::from_rows(&records)
                 };
                 Ok((
+                    records.len(),
                     project(records, capture, query, tree, groups, &filters),
                     expired,
                     threads,
                     has_traffic,
                 ))
             },
-            move |s, (rows, expired, threads, has_traffic), w, cx| {
+            move |s, (total, rows, expired, threads, has_traffic), w, cx| {
                 if revision != s.ins.revision {
                     return;
                 }
+                s.ins.total = total;
                 s.ins.has_traffic = has_traffic;
                 s.ins.threads = threads;
                 let expired = expired.filter(|_| s.ins.selection_epoch == epoch);
                 s.ins.apply_rows(revision, rows, expired);
+                // Advance after explicitly unstarring a result. Filtering alone
+                // must not replace a selected request or discard its drafts.
                 if !capture
                     && std::mem::take(&mut s.ins.reconcile_favorite)
                     && s.ins.filters.favorites_only
-                    && !s.ins.selected_visible
+                    && s.ins.selected_ix.is_none()
+                    && let Some(first) = s.ins.rows.iter().find(|r| r.record_type != "Group")
                 {
-                    if let Some(first) = s.ins.rows.iter().find(|r| r.record_type != "Group") {
-                        s.select_detail(first.id.clone(), w, cx);
-                    } else if s.ins.matched == 0 && !s.ins.selected.is_empty() {
-                        s.ins.begin_detail(String::new());
-                    }
+                    s.select_detail(first.id.clone(), w, cx);
                 }
             },
         );
@@ -738,6 +799,7 @@ impl Workspace {
                     return;
                 };
                 if let Some(r) = r.as_proxy() {
+                    s.find.update(cx, |q, cx| q.set_value("", w, cx));
                     s.notes.update(cx, |n, cx| {
                         n.set_value(r.metadata.notes.clone().unwrap_or_default(), w, cx)
                     });
@@ -756,6 +818,12 @@ impl Workspace {
             },
         );
     }
+    pub(super) fn refresh_detail_locale(&mut self, w: &Window, cx: &Cx) {
+        if matches!(self.ins.tab, 1..=4) {
+            self.format_at(w, cx, self.ins.navigation.current);
+        }
+    }
+
     fn format(&mut self, w: &Window, cx: &Cx) {
         self.format_at(w, cx, self.ins.page.saturating_mul(body::PAGE));
     }
@@ -784,18 +852,7 @@ impl Workspace {
                 if let Some(r) = record.as_proxy() {
                     let req = &r.request;
                     match tab {
-                        0 => {
-                            view.text = format!(
-                                "{}  {}\n{}\n\n{}",
-                                req.method,
-                                req.uri,
-                                r.response
-                                    .as_ref()
-                                    .map(|v| v.status_code.to_string())
-                                    .unwrap_or_default(),
-                                pretty(&r.metadata)
-                            )
-                        }
+                        0 => view.text = pretty(&r.metadata),
                         1 | 2 => {
                             view =
                                 body_view::preview(r, tab == 1, mode, &path, &query, page, locale);
@@ -823,7 +880,51 @@ impl Workspace {
                                 view.text = text.to_owned();
                             }
                         }
-                        3 => view.text = pretty(&r.timing),
+                        3 => {
+                            let t = &r.timing;
+                            // Older records can mix offsets with timestamps. Keep the
+                            // stored fields below, but derive only ordered intervals.
+                            let interval = |start: Option<u64>, end: Option<u64>| {
+                                let start = start?;
+                                let end = end?;
+                                if start < t.start_time
+                                    || t.end_time.is_some_and(|limit| end > limit)
+                                {
+                                    return None;
+                                }
+                                end.checked_sub(start)
+                            };
+                            let phases = [
+                                ("DNS", interval(Some(t.start_time), t.dns_end)),
+                                (
+                                    locale.text("Connect", "连接"),
+                                    interval(t.dns_end.or(Some(t.start_time)), t.connect_end),
+                                ),
+                                (
+                                    "TLS",
+                                    interval(
+                                        t.connect_end.or(t.dns_end).or(Some(t.start_time)),
+                                        t.tls_end,
+                                    ),
+                                ),
+                                ("TTFB", interval(t.request_time, t.ttfb)),
+                                (
+                                    locale.text("Transfer", "传输"),
+                                    interval(t.ttfb, t.end_time),
+                                ),
+                            ];
+                            for (phase, ms) in phases {
+                                if let Some(ms) = ms {
+                                    view.text.push_str(&format!("{phase}   {ms} ms\n"));
+                                }
+                            }
+                            let mut timestamps =
+                                serde_json::to_value(t).map_err(|e| e.to_string())?;
+                            if let Some(fields) = timestamps.as_object_mut() {
+                                fields.remove("total_duration_ms");
+                            }
+                            view.text.push_str(&pretty(timestamps));
+                        }
                         4 => view.text = body_view::graphql::render(r, locale),
                         5 => view = body::ws_page(r, page),
                         8 => {
@@ -988,11 +1089,31 @@ impl Workspace {
         );
     }
 
+    fn inspect_text(&self, title: &'static str, text: String, w: &mut Window, cx: &mut Cx) {
+        let field = cx.new(|cx| TextareaState::new(w, cx).default_value(text));
+        let focus = field.clone();
+        w.open_dialog(cx, move |dialog, w, _| {
+            dialog
+                .title(title)
+                .centered()
+                .w((w.viewport_size().width - w.rem_size() * 3.).min(w.rem_size() * 42.))
+                .child(
+                    Textarea::new(&field)
+                        .aria_label(title)
+                        .readonly(true)
+                        .h(w.viewport_size().height * 0.45),
+                )
+        });
+        focus.update(cx, |field, cx| field.focus(w, cx));
+    }
+
     fn select_detail_tab(&mut self, ix: usize, w: &mut Window, cx: &mut Cx) {
         if self.ins.tab == ix {
             return;
         }
         self.ins.tab = ix;
+        self.ins.show_find = false;
+        self.find.update(cx, |q, cx| q.set_value("", w, cx));
         self.ins.headers_open = false;
         self.ins.page = 0;
         self.ins.path.clear();
@@ -1003,14 +1124,16 @@ impl Workspace {
     fn details(&self, w: &Window, cx: &mut Cx) -> AnyElement {
         use ui::{Glyph, icon, icon_button, unit};
         let rem = w.rem_size();
-        let width = if w.viewport_size().width < rem * 52. {
-            w.viewport_size().width - rem * 3.375
-        } else {
-            w.viewport_size().width - self.ins.sidebar_width.unwrap_or(rem * 20.5) - rem * 3.8125
-        };
-        let wide = width >= rem * 43.;
-        let compact = w.viewport_size().width < rem * 52.;
+        let compact = w.viewport_size().width <= rem * 50.;
         let short = w.viewport_size().height < rem * 30.;
+        let width = w.viewport_size().width
+            - rem * 2.75
+            - if compact {
+                Pixels::ZERO
+            } else {
+                self.ins.sidebar_width.unwrap_or(rem * 19.)
+            };
+        let wide = width >= rem * 43.;
 
         let Some(record) = &self.ins.record else {
             return v_flex()
@@ -1022,7 +1145,11 @@ impl Workspace {
                 .text_color(cx.theme().muted_foreground)
                 .child(icon(Glyph::ScanSearch).size_6())
                 .child(if self.ins.selected.is_empty() {
-                    self.t("Select a session", "选择会话查看详情")
+                    if self.route == Route::Capture {
+                        self.t("Select a packet", "选择数据包查看详情")
+                    } else {
+                        self.t("Select a session", "选择会话查看详情")
+                    }
                 } else {
                     self.t("Loading…", "正在加载…")
                 })
@@ -1036,28 +1163,48 @@ impl Workspace {
         }
         let mut pane = v_flex().size_full().min_w_0().overflow_hidden();
         if let Some(r) = record.as_proxy() {
+            let active = self.ins.tab;
+            let extra = if active >= 4 {
+                Some(active)
+            } else if r.request.path.contains("graphql")
+                || r.request
+                    .content_type
+                    .as_deref()
+                    .is_some_and(|t| t.contains("graphql"))
+            {
+                Some(4)
+            } else if !r.ws_frames.is_empty() || r.ws_frame.is_some() {
+                Some(5)
+            } else {
+                None
+            };
+            let condensed = width
+                < rem
+                    * (if self.chinese { 23. } else { 26. }
+                        + if extra.is_some() { 5. } else { 0. });
             let mut tabs = h_flex()
-                .px(if wide { unit(12.) } else { unit(4.) })
-                .flex_wrap()
+                .px(if wide { unit(12.) } else { unit(6.) })
                 .flex_shrink_0()
                 .border_b_1()
                 .border_color(cx.theme().border);
-            let visible = if !self.chinese && !wide {
-                4
-            } else {
-                TABS.len()
-            };
-            for (ix, &(en, zh)) in TABS.iter().take(visible).enumerate() {
+            for ix in (0..4).chain(extra) {
+                let (en, zh) = TABS[ix];
                 tabs = tabs.child(
                     v_flex()
-                        .h(unit(if short { 27. } else { 34. }))
+                        .h(unit(if short { 35. } else { 43. }))
                         .justify_center()
                         .relative()
                         .child(
                             button(en, self.t(en, zh))
-                                .text_size(unit(if short { 11.5 } else { 12.5 }))
+                                .text_size(unit(if !self.chinese && !wide { 12. } else { 14. }))
                                 .h(unit(if short { 24. } else { 28. }))
-                                .px(if wide { unit(12.) } else { unit(4.) })
+                                .px(if wide {
+                                    unit(10.)
+                                } else if condensed {
+                                    unit(3.)
+                                } else {
+                                    unit(6.)
+                                })
                                 .text_color(if self.ins.tab == ix {
                                     cx.theme().foreground
                                 } else {
@@ -1083,38 +1230,7 @@ impl Workspace {
                         }),
                 );
             }
-            if visible < TABS.len() {
-                let owner = cx.weak_entity();
-                let active = self.ins.tab;
-                let locale = self.locale();
-                let label = TABS
-                    .get(active)
-                    .filter(|_| active >= visible)
-                    .map_or("More", |tab| tab.0);
-                tabs = tabs.child(
-                    button("additional-tabs", label)
-                        .icon(icon(Glyph::ChevronDown))
-                        .toggled(active >= visible)
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                            for (ix, &(en, zh)) in TABS.iter().enumerate().skip(visible) {
-                                let owner = owner.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(locale.text(en, zh))
-                                        .checked(active == ix)
-                                        .on_click(move |_, w, cx| {
-                                            if let Some(owner) = owner.upgrade() {
-                                                owner.update(cx, |s, cx| {
-                                                    s.select_detail_tab(ix, w, cx)
-                                                });
-                                            }
-                                        }),
-                                );
-                            }
-                            menu
-                        }),
-                );
-            }
-            if !self.ins.selected_visible {
+            if self.ins.selected_ix.is_none() {
                 pane = pane.child(
                     div()
                         .px_2()
@@ -1145,7 +1261,7 @@ impl Workspace {
                 self.t("More request actions", "更多请求操作"),
             )
             .when(!compact, |b| b.size_7())
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
                 let item = |label: &'static str, action: list::RowAction| {
                     let owner = owner.clone();
                     let selected = selected.clone();
@@ -1159,7 +1275,7 @@ impl Workspace {
                         }
                     })
                 };
-                let menu = if compact {
+                let menu = if condensed {
                     let star = if starred {
                         locale.text("Unfavorite", "取消收藏")
                     } else {
@@ -1170,11 +1286,14 @@ impl Workspace {
                             .disabled(sending),
                     )
                     .item(item(star, list::RowAction::Favorite))
-                    .separator()
                 } else {
                     menu
                 };
                 let mut menu = menu
+                    .item(item(
+                        locale.text("View full URL…", "查看完整网址…"),
+                        list::RowAction::InspectUrl,
+                    ))
                     .item(item(
                         locale.text("Copy cURL…", "复制 cURL…"),
                         list::RowAction::Curl,
@@ -1203,29 +1322,58 @@ impl Workspace {
                         },
                     ));
                 }
-                menu
+                menu = menu.separator();
+                for (ix, &(en, zh)) in TABS.iter().enumerate().skip(4) {
+                    if extra == Some(ix) {
+                        continue;
+                    }
+                    let owner = owner.clone();
+                    let selected = selected.clone();
+                    menu = menu.item(PopupMenuItem::new(locale.text(en, zh)).on_click(
+                        move |_, w, cx| {
+                            if let Some(owner) = owner.upgrade() {
+                                owner.update(cx, |s, cx| {
+                                    if s.ins.selected == selected {
+                                        s.select_detail_tab(ix, w, cx)
+                                    }
+                                });
+                            }
+                        },
+                    ));
+                }
+                menu.scrollable(true)
+                    .max_h(window.viewport_size().height - window.rem_size() * 2.)
             });
             let tools = h_flex()
                 .gap_1()
                 .flex_shrink_0()
                 .child(
                     icon_button("copy-url", Glyph::Copy, self.t("Copy URL", "复制 URL"))
+                        .tooltip(format!(
+                            "{}\n{}\n{} · {}",
+                            self.t("Copy URL", "复制 URL"),
+                            request_url(r),
+                            r.metadata.http_version,
+                            if r.metadata.source == proxy::TrafficSource::Tunnel
+                                || r.metadata.device_id.is_some()
+                            {
+                                self.t("Device tunnel", "设备隧道")
+                            } else {
+                                self.t("Local proxy", "本机代理")
+                            }
+                        ))
                         .when(!compact, |b| b.size_7())
                         .on_click(cx.listener(|s, _, w, cx| {
                             s.run_row_action(list::RowAction::CopyUrl, w, cx)
                         })),
                 )
-                .when(!compact, |tools| {
+                .when(!condensed, |tools| {
                     tools
                         .child(
                             icon_button("replay", Glyph::RotateCw, self.t("Replay…", "重放…"))
                                 .size_7()
-                                .when(wide, |b| {
-                                    b.w_auto().text_xs().label(if self.ins.sending {
-                                        self.t("Sending…", "发送中…")
-                                    } else {
-                                        self.t("Replay…", "重放…")
-                                    })
+                                .when(self.ins.sending, |b| {
+                                    b.tooltip(self.t("Sending…", "发送中…"))
                                 })
                                 .disabled(self.ins.sending)
                                 .on_click(cx.listener(|s, _, w, cx| {
@@ -1238,110 +1386,106 @@ impl Workspace {
                         )
                 })
                 .child(more);
-            let status = r.response.as_ref().map(|v| v.status_code);
-            let method = list::method_color(&r.request.method, cx);
-            let host = r.request.host.as_deref().unwrap_or_default();
-            let url = request_url(r);
-            let path = without_http_scheme(&url).strip_prefix(host).unwrap_or(&url);
-            let origin = if r.metadata.source == proxy::TrafficSource::Tunnel
-                || r.metadata.device_id.is_some()
-            {
-                self.t("Device tunnel", "设备隧道")
-            } else {
-                self.t("Local proxy", "本机代理")
-            };
-            let mut metadata = vec![r.metadata.http_version.clone()];
-            if r.metadata.tls_enabled {
-                metadata.push(
-                    r.metadata
-                        .tls_version
-                        .clone()
-                        .unwrap_or_else(|| "TLS".into()),
-                );
-            }
-            metadata.push(origin.into());
-            let address = format!("{}\n{}", url, metadata.join(" · "));
-            let heading = h_flex()
-                .gap(if wide { unit(8.) } else { unit(4.) })
-                .when(compact, |v| {
-                    v.child(
-                        icon_button(
-                            "toggle-details",
-                            Glyph::ArrowLeft,
-                            self.t("Back to sessions", "返回会话列表"),
+            tabs = tabs.child(div().flex_1()).child(tools);
+            if compact || self.ins.selected_ix.is_none() {
+                let status = r.response.as_ref().map(|v| v.status_code);
+                let method = list::method_color(&r.request.method, cx);
+                let host = r.request.host.as_deref().unwrap_or_default();
+                let url = request_url(r);
+                let path = without_http_scheme(&url);
+                let (host, path) = path
+                    .strip_prefix(host)
+                    .map_or(("", path), |path| (host, path));
+                let origin = if r.metadata.source == proxy::TrafficSource::Tunnel
+                    || r.metadata.device_id.is_some()
+                {
+                    self.t("Device tunnel", "设备隧道")
+                } else {
+                    self.t("Local proxy", "本机代理")
+                };
+                let mut metadata = vec![r.metadata.http_version.clone()];
+                if r.metadata.tls_enabled {
+                    metadata.push(
+                        r.metadata
+                            .tls_version
+                            .clone()
+                            .unwrap_or_else(|| "TLS".into()),
+                    );
+                }
+                metadata.push(origin.into());
+                let address = format!("{}\n{}", url, metadata.join(" · "));
+                let heading = h_flex()
+                    .gap(if wide { unit(8.) } else { unit(4.) })
+                    .when(compact, |v| {
+                        v.child(
+                            icon_button(
+                                "toggle-details",
+                                Glyph::ArrowLeft,
+                                self.t("Back to sessions", "返回会话列表"),
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.ins.show_details = false;
+                                cx.notify();
+                            })),
                         )
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.ins.show_details = false;
-                            cx.notify();
-                        })),
+                    })
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(method)
+                            .child(r.request.method.clone()),
                     )
-                })
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .rounded_sm()
-                        .px_2()
-                        .py_0p5()
-                        .bg(method.opacity(0.14))
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_size(unit(11.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(method)
-                        .child(r.request.method.clone()),
-                )
-                .child(
-                    h_flex()
-                        .id("request-url")
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .max_w_full()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(host.to_owned()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(path.to_owned()),
-                        )
-                        .tooltip(move |w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(address.clone()).build(w, cx)
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(list::status_color(status, cx))
-                        .child(status.map_or_else(|| "—".into(), |n| n.to_string())),
-                )
-                .when_some(r.timing.total_duration_ms, |h, ms| {
-                    h.child(
+                    .child(
+                        h_flex()
+                            .id("request-url")
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .max_w_full()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(host.to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(path.to_owned()),
+                            )
+                            .tooltip(move |w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(address.clone())
+                                    .build(w, cx)
+                            }),
+                    )
+                    .child(
                         div()
                             .flex_shrink_0()
                             .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{ms} ms")),
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(list::status_color(status, cx))
+                            .child(status.map_or_else(|| "—".into(), |n| n.to_string())),
                     )
-                })
-                .child(tools);
-            pane = pane
-                .child(
-                    heading
-                        .h_10()
-                        .px(if wide { unit(12.) } else { unit(6.) })
-                        .flex_shrink_0(),
-                )
-                .child(tabs);
+                    .when_some(r.timing.total_duration_ms, |h, ms| {
+                        h.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{ms} ms")),
+                        )
+                    });
+                pane = pane.child(heading.h(unit(36.)).px_2().flex_shrink_0());
+            }
+            pane = pane.child(tabs);
             if let Some((enabled, result)) = &self.ins.ssl_feedback {
                 let message = match (result.running, *enabled, result.decrypting) {
                     (false, _, _) => self.t(
@@ -1441,7 +1585,7 @@ impl Workspace {
                     .into_any_element();
             }
         }
-        self.body_view(pane, wide, short, cx)
+        self.body_view(pane, short, cx)
     }
 }
 

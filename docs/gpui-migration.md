@@ -125,6 +125,28 @@ the distinction between a rewrite and a breakpoint replacement. Overflow aborts 
 visible queue. Rules panels observe settings and service changes. Hosts may consume
 `WorkspaceEvent::Breakpoint` by ID.
 
+## Working in compact windows
+
+The breakpoint editor shows the remaining time from the original publication
+instant. In short windows it takes the work area. Collapse it to resume the
+current page with the message draft intact. Collapsing never pauses the
+60-second deadline. Aborting requires confirmation for the same live hit.
+The next head starts expanded without a pending confirmation. The status
+bar reports timeouts for five seconds without covering the next decision.
+
+Breakpoints and Rewrite retain independent filters, list scroll positions
+and drafts. Narrow windows keep the method or target on the second line.
+Throttle and cache controls remain available through their filter at any width.
+Script previews show only the bundled code and example logs.
+
+Capture shows the wire and captured lengths in separate columns. Display
+search filters the retained list and metrics. BPF applies to the next
+ordinary capture. The system extension accepts neither BPF nor promiscuous
+mode. Wide windows can expand and restore the decoder. At smaller widths
+or heights use Details and Back. Packet and drop counts appear in the
+metrics strip. When only the list is visible, the footer identifies the
+selected packet. The decoded view shows the selection in its own header.
+
 ## Standalone menu integration
 
 `DesktopCommand::Start` and `Stop` request explicit states. `Toggle` is for
@@ -138,9 +160,11 @@ nothing, errors produce a notice. Reveal the file only on explicit request.
 Embedded windows use their own host's lifecycle.
 
 Proxy uses selection, control state or brief toolbar text for routine success.
-Errors and decisions still surface. The request menu groups cURL, selected
-HAR and SSL actions, plus replay and favorite in compact windows. Keyboard
-commands and the row context menu remain available.
+The session menu groups host grouping, HAR import and export, and confirmed
+clearing of all sessions and packets. The request menu opens the full URL,
+cURL, selected HAR, SSL actions, protocol views, tags and notes. Replay and
+favorite move there when the tab row runs out of room. Keyboard commands
+and the row context menu remain available.
 
 ## macOS proxy ownership
 
@@ -186,6 +210,13 @@ injects tracker output and verifies display and navigation only.
 
 ## Body inspection
 
+New Proxy windows open the Response tab on selection. Request and Response
+show a collapsed header count. Expand it for the scrollable table, a
+read-only text view or a copy of all stored key-value pairs. Repeated values
+are separate rows. The capture model does not retain wire order or whitespace.
+The body format menu offers Pretty, Raw, Hex and JSON. Toolbar copy actions
+distinguish the URL, retained body and hex bytes.
+
 The Request and Response tabs distinguish empty, omitted and truncated
 data. The body toolbar shows a complete payload's size once. Truncated
 previews show retained and original sizes, with unknown length marked
@@ -212,29 +243,42 @@ a union. All devices clears that restriction. Disconnected IDs remain
 selected and can still match historical records. The selection is part of
 a named scope and combines with the other dimensions below.
 
-Open **Filters** beside search to combine local or tunnel scope, historical device, application,
-method, status family and protocol. A record must match every active
-dimension and the search text. Multiple choices in a dimension form a
-union. Advanced filter choices come from the whole available Proxy history, including cold
-summaries. Device IDs and app bundle IDs (or PID fallback) distinguish
+Open **Filters** beside search for status families, GET, POST, DELETE and
+HTTPS. **Advanced** replaces the shortcuts with source scope, historical
+device, application, method, status and protocol choices. Both views share
+the same selection. Tab reaches each choice on the current page. Use the
+page arrows for long lists and Escape to dismiss either view. A record
+must match every active dimension and the search text. Multiple choices
+in a dimension form a union. Advanced filter choices come from the whole
+available Proxy history, including cold summaries. Device IDs and app bundle IDs (or PID fallback) distinguish
 duplicate names. Unknown values remain selectable. **Save scope** retains
 the selected source, device and application IDs by name for this window.
 Applying a scope preserves method, status, protocol and text. **Reset**
-clears structured choices. The quick **All** chip preserves source, device,
+clears structured choices. The quick **All** chip in **Filters** preserves source, device,
 application, favorites and text. Clear all removes every restriction,
 including text, device selection and favorites-only, while preserving the
 saved stars themselves. Search matches substrings, a leading or
 trailing wildcard, or an anchored regular expression, including app and
-device IDs. A hidden selection is marked in the detail pane. Toggling the
-favorites filter or removing the selected favorite can move selection to
-the first visible favorite. Later refreshes preserve explicit thread jumps. None of these controls alters collection or
+device IDs. With both panes open, the selected row stays at the
+nearest list edge as it scrolls out of view. A selection hidden by a filter,
+collapsed host or display limit appears in the detail header, marked outside
+the list. Entering favorites without a selection or explicitly removing the
+selected favorite can select the first visible favorite. Later refreshes
+preserve explicit thread jumps. None of these controls alters collection or
 device authorization.
 
-The session count excludes host headers and includes hidden children. When
+The filtered count shows matches over all available sessions. It excludes host headers and includes hidden children. When
 more than 5,000 records match, the header shows the projected limit and total.
 Only the first 5,000 matches are grouped. Selection survives grouping, search,
 newer records and filtering while the ID remains in the store. Only visible
-rows render. Source labels use recorded device and application metadata.
+rows render. While the host heading is legible, children omit the matching
+host. If the heading scrolls out or a pinned row covers it, the children
+show it again. The pinned row itself always includes its host.
+
+Source labels use recorded device and application metadata. Session rows
+show short device IDs intact or a distinguishing fragment of a long ID.
+The row tooltip and accessible name retain the full device ID and name.
+Filtering and saved scopes use the original ID.
 A lock denotes recorded TLS. Explicit MITM and pass-through annotations
 come from inspection metadata. Current policy cannot establish whether a
 past request was decrypted.

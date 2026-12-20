@@ -176,8 +176,10 @@ impl Workspace {
             .on_click(cx.listener(|s, _, w, cx| s.toggle(w, cx)))
     }
 
-    pub(super) fn title(&self, cx: &Cx) -> TitleBar {
+    pub(super) fn title(&self, w: &Window, cx: &Cx) -> TitleBar {
         let dark = cx.theme().is_dark();
+        let proxy = self.route == Route::Proxy;
+        let compact = w.viewport_size().width < w.rem_size() * 44.;
         let route = ROUTES
             .iter()
             .find(|(route, ..)| *route == self.route)
@@ -191,7 +193,7 @@ impl Workspace {
             .unwrap_or("VPN");
         let lang = self.t("切换到中文", "Switch to English");
         TitleBar::new()
-            .h(unit(38.))
+            .h(unit(if proxy { 44. } else { 38. }))
             .pr_3()
             .bg(cx.theme().sidebar)
             .border_color(cx.theme().border)
@@ -200,18 +202,42 @@ impl Workspace {
                     .gap_1()
                     .text_size(unit(12.5))
                     .min_w_0()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Qianlier"))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("· {route}")),
-                    ),
+                    .when(
+                        !compact
+                            || !proxy
+                            || self.chinese && !self.transitioning() && !self.system_writing(),
+                        |v| {
+                            v.child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Qianlier"),
+                            )
+                        },
+                    )
+                    .when(!proxy || !compact, |v| {
+                        v.child(
+                            div()
+                                .truncate()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("· {route}")),
+                        )
+                    })
+                    .when(proxy, |v| v.child(self.listener_status(compact, cx))),
             )
             .child(
                 h_flex()
                     .gap_0p5()
                     .flex_shrink_0()
+                    .when(proxy, |v| {
+                        v.gap_1()
+                            .child(self.system_switch(compact, cx))
+                            .child(
+                                self.run_button(cx)
+                                    .min_w(unit(if compact { 64. } else { 78. })),
+                            )
+                            .child(div().w_px().mx_1().h_5().bg(cx.theme().border))
+                    })
                     .child(
                         icon_button("github", Glyph::Github, "GitHub · fancy2110/qianlier")
                             .w_7()
@@ -230,6 +256,9 @@ impl Workspace {
                                 s.chinese = !s.chinese;
                                 s.save_appearance(w, cx);
                                 s.sync_query_hint(w, cx);
+                                if s.route == Route::Proxy {
+                                    s.refresh_detail_locale(w, cx);
+                                }
                                 cx.emit(WorkspaceEvent::LocaleChanged(s.locale()));
                                 cx.notify();
                             })),
@@ -264,7 +293,11 @@ impl Workspace {
     pub(super) fn rail(&self, w: &Window, cx: &Cx) -> Div {
         let short = w.viewport_size().height < w.rem_size() * 22.;
         let mut rail = v_flex()
-            .w(unit(54.))
+            .w(unit(if self.route == Route::Proxy {
+                if short { 40. } else { 44. }
+            } else {
+                54.
+            }))
             .flex_shrink_0()
             .items_center()
             .py(if short { unit(4.) } else { unit(10.) })
@@ -296,7 +329,7 @@ impl Workspace {
         rail
     }
 
-    pub(super) fn footer(&self, cx: &App) -> impl IntoElement + use<> {
+    pub(super) fn footer(&self, w: &Window, cx: &App) -> impl IntoElement + use<> {
         let status = self.service_label();
         let drops = format!("{} {}", self.t("Dropped", "丢弃记录"), self.dropped);
         let tint = if self.status.starts_with("Failed") {
@@ -308,10 +341,19 @@ impl Workspace {
         } else {
             cx.theme().muted_foreground
         };
+        let timeout = self
+            .pending
+            .last_timeout
+            .map(|_| self.t("Breakpoint timed out", "断点等待超时"));
+        let mut label = format!("{status} · {drops}");
+        if let Some(message) = timeout {
+            label.push_str(" · ");
+            label.push_str(message);
+        }
         let footer = h_flex()
             .id("service-status")
             .role(Role::Status)
-            .aria_label(format!("{status} · {drops}"))
+            .aria_label(label)
             .border_t_1()
             .border_color(cx.theme().border)
             .px_3()
@@ -322,15 +364,19 @@ impl Workspace {
             .text_color(cx.theme().muted_foreground)
             .child(div().size(unit(7.)).flex_shrink_0().rounded_full().bg(tint))
             .child(div().min_w_0().truncate().text_color(tint).child(status))
-            .when(self.route == Route::Capture, |bar| {
-                let (total, _) = self.capture_counts();
-                bar.child(format!("{} {}", total, self.t("packets", "个数据包")))
-            })
             .child(div().flex_1())
-            .when_some(self.selected_packet_number(), |bar, n| {
+            .when_some(timeout, |bar, message| {
+                bar.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(cx.theme().warning)
+                        .child(message),
+                )
+            })
+            .when_some(self.selected_packet_number(w), |bar, n| {
                 bar.child(format!("{} #{n}", self.t("Selected", "已选")))
             })
-            .when(self.dropped > 0, |bar| {
+            .when(self.dropped > 0 && self.route != Route::Capture, |bar| {
                 bar.child(
                     div()
                         .flex_shrink_0()

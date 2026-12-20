@@ -52,6 +52,8 @@ pub struct Workspace {
     restart_required: bool,
     subscriptions: Vec<Task<()>>,
     find: Entity<InputState>,
+    find_button: FocusHandle,
+    filter_panel_focus: FocusHandle,
     notes: Entity<TextareaState>,
     tags: Entity<InputState>,
     route: Route,
@@ -88,10 +90,12 @@ impl Workspace {
             feedback: None,
             feedback_timer: None,
             proxy_pending: false,
-            ins: Default::default(),
+            ins: inspector::Inspector::proxy(),
             pending: events::Pending::new(window, cx),
             restart_required: false,
             subscriptions: vec![],
+            find_button: cx.focus_handle().tab_stop(true),
+            filter_panel_focus: cx.focus_handle(),
             find: cx.new(|cx| InputState::new(window, cx).placeholder("搜索正文…")),
             notes: cx.new(|cx| TextareaState::new(window, cx)),
             tags: cx.new(|cx| InputState::new(window, cx).placeholder("tag, tag")),
@@ -104,6 +108,7 @@ impl Workspace {
             query,
             scope_name: cx.new(|cx| InputState::new(window, cx)),
         };
+        cx.subscribe_in(&s.find, window, Self::find_event).detach();
         // A host edit can precede the first visit to Settings or Rules.
         cx.subscribe_self(|s, event: &WorkspaceEvent, cx| {
             match event {
@@ -156,7 +161,10 @@ impl Workspace {
                 other => other.to_owned(),
             },
         };
-        if self.restart_required && self.running.is_some() {
+        if self.restart_required
+            && self.running.is_some()
+            && !matches!(self.route, Route::Breakpoints | Route::Rewrite)
+        {
             label.push_str(self.t(" · Restart required", " · 需重启"));
         }
         label
@@ -165,11 +173,11 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let nav = self.rail(window, cx);
-        let bar = self.title(cx);
+        let bar = self.title(window, cx);
         // Each route owns scrolling within the actual remaining viewport.
-        let decisions = self.decisions(cx);
-        let content = self.content(window, cx);
-        let footer = (self.route != Route::Proxy).then(|| self.footer(cx));
+        let decisions = self.decisions(window, cx);
+        let content = (!self.hit_fills_view(window)).then(|| self.content(window, cx));
+        let footer = (self.route != Route::Proxy).then(|| self.footer(window, cx));
         v_flex()
             .on_action(cx.listener(|s, _: &TogglePacketDetail, _, cx| s.toggle_packet_detail(cx)))
             .size_full()
@@ -190,7 +198,9 @@ impl Render for Workspace {
                             .min_h_0()
                             .overflow_hidden()
                             .children(decisions)
-                            .child(div().flex_1().min_h_0().min_w_0().child(content)),
+                            .when_some(content, |v, body| {
+                                v.child(div().flex_1().min_h_0().min_w_0().child(body))
+                            }),
                     ),
             )
             .children(footer)

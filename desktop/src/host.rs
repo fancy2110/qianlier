@@ -25,6 +25,7 @@ pub enum DesktopCommand {
     ImportHar,
     ExportHar,
     Search,
+    FindBody,
     Refresh,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +109,7 @@ impl Workspace {
             DesktopCommand::Clear => self.clear_sessions(w, cx),
             DesktopCommand::ImportHar => self.har(true, w, cx),
             DesktopCommand::ExportHar => self.har(false, w, cx),
+            DesktopCommand::FindBody => self.find_body(w, cx),
             DesktopCommand::Search => {
                 if !matches!(self.route, Route::Proxy | Route::Capture) {
                     self.navigate(Route::Proxy, w, cx)

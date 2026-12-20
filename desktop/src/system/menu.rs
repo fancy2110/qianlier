@@ -13,7 +13,7 @@ pub(super) enum Intent {
 use Command::*;
 use Intent::*;
 
-const BINDINGS: [(&str, Command); 10] = [
+const BINDINGS: [(&str, Command); 11] = [
     ("secondary-l", Clear),
     ("secondary-s", ExportHar),
     ("secondary-enter", Start),
@@ -21,6 +21,7 @@ const BINDINGS: [(&str, Command); 10] = [
     ("secondary-1", Navigate(Route::Proxy)),
     ("secondary-2", Navigate(Route::Capture)),
     ("secondary-f", Search),
+    ("secondary-shift-f", FindBody),
     ("secondary-t", ToggleTree),
     ("secondary-k", ClearSearch),
     ("secondary-r", ReplaySelected),
@@ -119,6 +120,7 @@ impl State {
             ]),
             Menu::new(t("View", "显示")).items([
                 item("Search", "搜索", Search),
+                item("Find in Body", "查找正文", FindBody).disabled(self.route != Route::Proxy),
                 item("Toggle Tree/List", "切换树形与列表", ToggleTree),
                 item("Clear Search", "清空搜索", ClearSearch),
                 item("Replay Selected", "重放所选请求", ReplaySelected),

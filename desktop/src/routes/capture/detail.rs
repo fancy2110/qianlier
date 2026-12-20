@@ -534,6 +534,7 @@ impl Packet {
         &self,
         raw: &RawTraffic,
         wide: bool,
+        action_target: FocusHandle,
         selected: Range<usize>,
         cx: &App,
     ) -> impl IntoElement + use<> {
@@ -546,6 +547,7 @@ impl Packet {
             .map(|(_, seq)| format!("#{seq}"));
         let bar = h_flex()
             .id("packet-heading")
+            .track_focus(&action_target)
             .flex_shrink_0()
             .h(unit(32.))
             .pl(unit(if wide { 14. } else { 6. }))
@@ -632,7 +634,9 @@ impl Packet {
                     Glyph::Maximize,
                     locale.text("Maximize or restore decoder", "最大化或还原解码区"),
                 )
-                .on_click(|_, w, cx| w.dispatch_action(Box::new(crate::TogglePacketDetail), cx)),
+                .on_click(move |_, w, cx| {
+                    action_target.dispatch_action(&crate::TogglePacketDetail, w, cx)
+                }),
             )
         })
     }
@@ -664,12 +668,21 @@ impl RenderOnce for Packet {
             tree_width: width(0),
         };
         let selected = decoder.cursor.read(cx).highlight.clone();
+        // A pointer click can arrive with focus outside the decoder.
+        let target = w.use_keyed_state("packet-actions", cx, |_, cx| cx.focus_handle());
+
         v_flex()
             .size_full()
             .min_w_0()
             .min_h_0()
             .bg(cx.theme().background)
-            .child(self.heading(raw, w.viewport_size().width >= rem * 52., selected, cx))
+            .child(self.heading(
+                raw,
+                !Workspace::single_packet_pane(w),
+                target.read(cx).clone(),
+                selected,
+                cx,
+            ))
             .child(
                 div().flex_1().min_h_0().min_w_0().child(
                     h_resizable("packet-split")

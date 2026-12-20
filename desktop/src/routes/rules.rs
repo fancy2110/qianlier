@@ -19,6 +19,7 @@ use model::{Change, Kind, Row, Rule, phase_label};
 #[derive(Default)]
 struct Page {
     search: Option<Entity<InputState>>,
+    scroll: UniformListScrollHandle,
     editor: Option<Editor>,
     saving: bool,
     error: Option<String>,
@@ -38,6 +39,17 @@ pub(crate) struct State {
     policies: Page,
     filter: Filter,
     scripts: scripts::Examples,
+}
+
+impl Page {
+    fn close_editor(&mut self, restore_focus: bool, w: &mut Window, cx: &mut Cx) {
+        self.editor = None;
+        self.error = None;
+        if restore_focus && let Some(input) = &self.search {
+            w.focus(&input.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
 }
 
 impl State {
@@ -64,11 +76,17 @@ impl Panel for State {
             state.scripts.enter(w, cx);
             return;
         }
-        let page = state.page_mut(s.route == Route::Breakpoints);
+        let bp = s.route == Route::Breakpoints;
+        let page = state.page_mut(bp);
         page.search.get_or_insert_with(|| {
             let input = cx.new(|cx| InputState::new(w, cx));
-            cx.subscribe(&input, |_, _, event, cx| {
+            cx.subscribe(&input, move |s, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
+                    s.pages
+                        .rules
+                        .page(bp)
+                        .scroll
+                        .scroll_to_item(0, ScrollStrategy::Top);
                     cx.notify()
                 }
             })
@@ -77,13 +95,14 @@ impl Panel for State {
         });
     }
 
-    fn render(&self, s: &Workspace, _: &mut Window, cx: &mut Cx) -> AnyElement {
+    fn render(&self, s: &Workspace, w: &mut Window, cx: &mut Cx) -> AnyElement {
         if s.route == Route::Scripts {
             return self.scripts.render(s, cx);
         }
         let bp = s.route == Route::Breakpoints;
         let page = self.page(bp);
-        let mut pane = v_flex().size_full().min_h_0().gap_3().p_4();
+        let compact = w.viewport_size().width < w.rem_size() * 43.;
+        let mut pane = v_flex().size_full().min_h_0().min_w_0();
         if s.restart_required {
             let hint = s.t(
                 "Restart the proxy to apply saved changes.",
@@ -91,6 +110,10 @@ impl Panel for State {
             );
             let notice = div()
                 .id("rules-restart")
+                .px_3()
+                .py_1()
+                .text_xs()
+                .flex_shrink_0()
                 .role(Role::Status)
                 .aria_label(hint)
                 .text_color(cx.theme().warning)
@@ -100,14 +123,22 @@ impl Panel for State {
             pane = pane.child(notice);
         }
         if let Some(error) = &page.error {
-            pane = pane.child(div().text_color(cx.theme().danger).child(error.clone()));
+            pane = pane.child(
+                div().id("rule-error").max_h_16().overflow_y_scroll().child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_color(cx.theme().danger)
+                        .child(error.clone()),
+                ),
+            );
         }
         if let Some(editor) = &page.editor {
             return pane
                 .child(editor.render(s, page.saving, cx))
                 .into_any_element();
         }
-        let mut tools = h_flex().gap_2().flex_wrap();
+        let mut tools = command_bar(cx).gap_2();
         if bp {
             tools = tools.child(
                 Checkbox::new("bp-global")
@@ -124,17 +155,27 @@ impl Panel for State {
         } else {
             pane = pane.child(self.filters(s, cx));
             if self.filter == Filter::Network {
-                return pane.child(network(s, cx)).into_any_element();
+                return pane
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .child(network(s, cx)),
+                    )
+                    .into_any_element();
             }
-            if self.filter == Filter::All {
+            if self.filter == Filter::All && !compact {
                 pane = pane.child(network(s, cx));
             }
         }
         if let Some(input) = &page.search {
-            tools = tools.child(s.t("Filter", "筛选")).child(
+            tools = tools.child(
                 div().flex_1().min_w_32().child(
                     Input::new(input)
                         .id("rule-search")
+                        .prefix(caption(s.t("Filter", "筛选"), cx))
+                        .cleanable(true)
                         .small()
                         .aria_label(s.t("Filter rules", "筛选规则")),
                 ),
@@ -148,8 +189,9 @@ impl Panel for State {
                 _ => Kind::POLICIES.to_vec(),
             }
         };
+        let mut additions = h_flex().gap_1().flex_wrap();
         for kind in kinds {
-            tools = tools.child(
+            additions = additions.child(
                 Button::new(format!("new-{kind:?}"))
                     .small()
                     .label(format!("+ {}", kind.label(s.locale())))
@@ -159,7 +201,7 @@ impl Panel for State {
                     })),
             );
         }
-        pane = pane.child(tools);
+        pane = pane.child(tools.child(additions));
         let query = page
             .search
             .as_ref()
@@ -186,18 +228,13 @@ impl Panel for State {
             .collect();
         if rows.is_empty() {
             return pane
-                .child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if query.is_empty() {
-                            s.t(
-                                "No rules yet. Add a rule above.",
-                                "暂无规则。在上方添加规则。",
-                            )
-                        } else {
-                            s.t("No matching rules.", "没有匹配的规则。")
-                        }),
-                )
+                .child(div().p_3().text_color(cx.theme().muted_foreground).child(
+                    if query.is_empty() {
+                        s.t("No rules yet. Use + to add one.", "暂无规则，使用 + 添加。")
+                    } else {
+                        s.t("No matching rules.", "没有匹配的规则。")
+                    },
+                ))
                 .into_any_element();
         }
         pane.child(
@@ -207,10 +244,13 @@ impl Panel for State {
                 cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
                     range
                         .filter_map(|ix| Row::at(&s.settings, bp, rows[ix]))
-                        .map(|row| rule_row(s, row, cx))
+                        .map(|row| rule_row(s, row, compact, cx))
                         .collect()
                 }),
             )
+            .track_scroll(&page.scroll)
+            .w_full()
+            .min_w_0()
             .flex_1()
             .min_h_0(),
         )
@@ -220,7 +260,7 @@ impl Panel for State {
 
 impl State {
     fn filters(&self, s: &Workspace, cx: &mut Cx) -> Div {
-        let mut filters = h_flex().gap_1().flex_wrap();
+        let mut filters = command_bar(cx);
         for kind in std::iter::once(Filter::All)
             .chain(Kind::POLICIES.map(Filter::Rules))
             .chain([Filter::Network])
@@ -238,6 +278,11 @@ impl State {
                     .label(label)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.pages.rules.filter = kind;
+                        s.pages
+                            .rules
+                            .policies
+                            .scroll
+                            .scroll_to_item(0, ScrollStrategy::Top);
                         cx.notify();
                     })),
             );
@@ -247,8 +292,7 @@ impl State {
 }
 
 fn network(s: &Workspace, cx: &mut Cx) -> Div {
-    let mut row = h_flex()
-        .flex_wrap()
+    let row = command_bar(cx)
         .gap_2()
         .child(
             Checkbox::new("no-cache")
@@ -274,8 +318,10 @@ fn network(s: &Workspace, cx: &mut Cx) -> Div {
                     })
                 })),
         );
+    let dedicated = s.pages.rules.filter == Filter::Network;
+    let mut profiles = h_flex().flex_wrap().gap_1();
     for profile in ["56K Modem", "ISDN", "3G", "4G/LTE", "WiFi", "No Limit"] {
-        row = row.child(
+        profiles = profiles.child(
             Button::new(profile)
                 .small()
                 .ghost()
@@ -289,10 +335,31 @@ fn network(s: &Workspace, cx: &mut Cx) -> Div {
                 })),
         );
     }
-    row
+    if dedicated {
+        v_flex().child(row).child(
+            v_flex()
+                .gap_2()
+                .p_3()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(s.t("Speed profile", "限速预设")),
+                )
+                .child(profiles)
+                .child(caption(
+                    s.t(
+                        "Requires throttling. Changes apply on the next proxy start.",
+                        "开启限速后使用所选预设，下次启动代理时生效。",
+                    ),
+                    cx,
+                )),
+        )
+    } else {
+        row.child(profiles)
+    }
 }
 
-fn rule_row(s: &Workspace, row: Row<'_>, cx: &mut Cx) -> Div {
+fn rule_row(s: &Workspace, row: Row<'_>, compact: bool, cx: &mut Cx) -> Div {
     let l = s.locale();
     let key = format!("{:?}-{}", row.kind(), row.id());
     let detail = match row {
@@ -307,15 +374,45 @@ fn rule_row(s: &Workspace, row: Row<'_>, cx: &mut Cx) -> Div {
     };
     let rule = Arc::new(row.owned());
     let original = rule.clone();
+    let label = format!("{} · {}", s.t("Enabled", "启用"), row.name());
+    let info = format!("{}\n{summary}", row.name());
+    let name = div()
+        .min_w_0()
+        .truncate()
+        .font_weight(FontWeight::MEDIUM)
+        .child(row.name().to_owned());
+    let summary = div()
+        .min_w_0()
+        .truncate()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(summary);
+    let identity = div()
+        .id(format!("rule-{key}"))
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .gap_1()
+        .when(compact, |v| v.flex_col().gap_0())
+        .when(!compact, |v| v.items_center().gap_3())
+        .child(name.when(!compact, |v| v.w_48().flex_shrink_0()))
+        .child(summary)
+        .tooltip(move |w, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(info.clone()).build(w, cx)
+        });
     h_flex()
-        .h_10()
-        .gap_3()
+        .w_full()
+        .min_w_0()
+        .px_3()
+        .hover(|v| v.bg(cx.theme().list_hover))
+        .h(if compact { rems(3.25) } else { rems(2.5) })
+        .gap_2()
         .border_b_1()
         .border_color(cx.theme().border)
         .child(
             Checkbox::new(format!("toggle-{key}"))
                 .checked(row.enabled())
-                .label(s.t("Enabled", "启用"))
+                .accessibility_label(label)
                 .on_change(cx.listener(move |s, value: &bool, w, cx| {
                     let mut after = (*original).clone();
                     after.set_enabled(*value);
@@ -326,18 +423,12 @@ fn rule_row(s: &Workspace, row: Row<'_>, cx: &mut Cx) -> Div {
                     s.patch_settings(w, cx, move |cfg| change.apply(cfg, l));
                 })),
         )
-        .child(div().w_32().truncate().child(detail))
-        .child(div().w_40().truncate().child(row.name().to_owned()))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_color(cx.theme().muted_foreground)
-                .truncate()
-                .child(summary),
-        )
+        .child(div().w_24().flex_shrink_0().text_xs().child(detail))
+        .child(identity)
         .child(
             Button::new(format!("edit-{key}"))
+                .flex_shrink_0()
+                .ghost()
                 .small()
                 .label(s.t("Edit…", "编辑…"))
                 .on_click(
@@ -379,8 +470,7 @@ fn save(s: &mut Workspace, delete: bool, w: &mut Window, cx: &mut Cx) {
     let page = s.pages.rules.page_mut(bp);
     page.error = None;
     if change.before == change.after {
-        page.editor = None;
-        cx.notify();
+        page.close_editor(true, w, cx);
         return;
     }
     page.saving = true;
@@ -402,13 +492,19 @@ fn save(s: &mut Workspace, delete: bool, w: &mut Window, cx: &mut Cx) {
             let settings = commands::settings::get_settings(&backend.state).await;
             Ok((result, settings))
         },
-        move |s, (result, settings), _, cx| {
+        move |s, (result, settings), w, cx| {
+            let active = s.route
+                == if bp {
+                    Route::Breakpoints
+                } else {
+                    Route::Rewrite
+                };
             let page = s.pages.rules.page_mut(bp);
             page.saving = false;
             match (result, settings) {
                 (Ok(()), Ok(snapshot)) if change.committed(&snapshot) => {
-                    page.editor = None;
-                    page.error = None;
+                    page.close_editor(active, w, cx);
+                    return;
                 }
                 (Err(e), Ok(snapshot)) => {
                     // A stale edit must be reopenable against the current row.

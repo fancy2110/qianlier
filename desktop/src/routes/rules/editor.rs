@@ -9,6 +9,7 @@ pub(super) struct Editor {
     target: Entity<InputState>,
     enabled: bool,
     phase: BreakpointPhase,
+    scroll: ScrollHandle,
     actions: Vec<ActionFields>,
     deleting: bool,
 }
@@ -41,6 +42,7 @@ impl Editor {
                 Row::Breakpoint(r) => r.phase,
                 _ => BreakpointPhase::Request,
             },
+            scroll: ScrollHandle::new(),
             actions: match row {
                 Row::Rewrite(r) => r
                     .actions
@@ -108,28 +110,40 @@ impl Editor {
         let kind = row.kind();
         let l = s.locale();
         let bp = kind == Kind::Breakpoint;
-        let mut bar = h_flex().gap_2().flex_wrap().child(kind.label(l));
+        let mut bar = command_bar(cx)
+            .gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(kind.label(l)));
         if self.deleting {
-            return bar
-                .child(div().flex_1().truncate().child(format!(
-                    "{} “{}”?",
-                    s.t("Delete", "删除"),
-                    row.name()
-                )))
+            return v_flex()
+                .flex_1()
+                .min_h_0()
                 .child(
-                    button("keep-rule", s.t("Cancel", "取消"))
-                        .disabled(busy)
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            modify(s, bp, cx, |e| e.deleting = false)
+                    div()
+                        .max_h_32()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .child(div().p_3().child(match l {
+                            Locale::En => format!("Delete “{}”?", row.name()),
+                            Locale::ZhCn => format!("删除「{}」？", row.name()),
                         })),
                 )
                 .child(
-                    Button::new("confirm-delete")
-                        .small()
-                        .danger()
-                        .disabled(busy)
-                        .label(s.t("Delete rule", "删除规则"))
-                        .on_click(cx.listener(|s, _, w, cx| save(s, true, w, cx))),
+                    bar.child(div().flex_1())
+                        .child(
+                            button("keep-rule", s.t("Cancel", "取消"))
+                                .disabled(busy)
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    modify(s, bp, cx, |e| e.deleting = false)
+                                })),
+                        )
+                        .child(
+                            Button::new("confirm-delete")
+                                .small()
+                                .danger()
+                                .disabled(busy)
+                                .label(s.t("Delete rule", "删除规则"))
+                                .on_click(cx.listener(|s, _, w, cx| save(s, true, w, cx))),
+                        ),
                 )
                 .into_any_element();
         }
@@ -159,11 +173,8 @@ impl Editor {
             .child(
                 button("cancel-rule", s.t("Cancel", "取消"))
                     .disabled(busy)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let page = s.pages.rules.page_mut(bp);
-                        page.editor = None;
-                        page.error = None;
-                        cx.notify();
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.pages.rules.page_mut(bp).close_editor(true, w, cx);
                     })),
             )
             .child(
@@ -179,8 +190,10 @@ impl Editor {
                     .on_click(cx.listener(|s, _, w, cx| save(s, false, w, cx))),
             );
         let mut fields = v_flex()
+            .w_full()
+            .max_w(rems(54.))
             .gap_3()
-            .p_1()
+            .p_3()
             .child(
                 h_flex()
                     .gap_3()
@@ -188,7 +201,7 @@ impl Editor {
                     .when(bp || kind == Kind::Rewrite, |div| {
                         div.child(field(
                             "rule-method",
-                            s.t("HTTP method · blank for all", "HTTP 方法 · 留空匹配全部"),
+                            s.t("Method · blank for all", "方法 · 留空不限"),
                             &self.method,
                             busy,
                         ))
@@ -207,10 +220,15 @@ impl Editor {
                         &self.pattern,
                         busy,
                     ))
-                    .child(div().text_color(cx.theme().muted_foreground).child(s.t(
-                        "Substring, prefix*, *suffix or ^regular expression$",
-                        "可用子串、前缀*、*后缀或 ^正则表达式$",
-                    ))),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(s.t(
+                                "Substring, prefix*, *suffix or ^regular expression$",
+                                "可用子串、前缀*、*后缀或 ^正则表达式$",
+                            )),
+                    ),
             );
         match kind {
             Kind::Breakpoint => {
@@ -234,9 +252,15 @@ impl Editor {
                             })),
                     );
                 }
-                fields=fields.child(phases).child(div().text_color(cx.theme().muted_foreground).child(s.t(
-                    "Enable breakpoints to pause matching traffic. Unanswered hits abort after 60 seconds.",
-                    "开启全局断点后，匹配流量将暂停。60 秒内未处理的命中将中止。")));
+                fields = fields.child(phases).child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(s.t(
+                            "Requires global breakpoints. Unanswered hits abort after 60 s.",
+                            "需启用全局断点。60 秒未处理将中止。",
+                        )),
+                );
             }
             Kind::Rewrite => {
                 let mut controls = h_flex()
@@ -251,13 +275,34 @@ impl Editor {
                             .label(action.label(l))
                             .on_click(cx.listener(move |s, _, w, cx| {
                                 let fields = ActionFields::blank(action, w, cx);
-                                modify(s, false, cx, |e| e.actions.push(fields));
+                                let focus = match action {
+                                    Action::SetHeader
+                                    | Action::RemoveHeader
+                                    | Action::SetQuery
+                                    | Action::RemoveQuery => fields.key.focus_handle(cx),
+                                    Action::SetBody => fields.body.as_ref().map_or_else(
+                                        || fields.value.focus_handle(cx),
+                                        |body| body.focus_handle(cx),
+                                    ),
+                                    _ => fields.value.focus_handle(cx),
+                                };
+                                modify(s, false, cx, |e| {
+                                    e.actions.push(fields);
+                                    e.scroll.scroll_to_bottom();
+                                });
+                                w.focus(&focus, cx);
                             })),
                     );
                 }
-                fields=fields.child(controls).child(div().text_color(cx.theme().muted_foreground).child(s.t(
-                    "URL and query affect requests. Status affects responses. Headers and body affect both.",
-                    "网址与查询参数作用于请求，状态码作用于响应，标头与正文作用于两个阶段。")));
+                fields = fields.child(controls).child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(s.t(
+                            "Request · URL, query   Response · status   Both · headers, body",
+                            "请求 · 网址、查询参数　响应 · 状态码　两者 · 标头、正文",
+                        )),
+                );
                 for action in &self.actions {
                     fields = fields.child(action.render(l, busy, cx));
                 }
@@ -274,7 +319,6 @@ impl Editor {
         v_flex()
             .flex_1()
             .min_h_0()
-            .gap_3()
             .child(bar)
             .child(
                 div()
@@ -282,6 +326,8 @@ impl Editor {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .vertical_scrollbar(&self.scroll)
                     .child(fields),
             )
             .into_any_element()
@@ -396,10 +442,7 @@ impl ActionFields {
     }
     fn render(&self, l: Locale, busy: bool, cx: &mut Cx) -> impl IntoElement {
         let id = self.key.entity_id();
-        let mut row = h_flex()
-            .id(("rewrite-action", id))
-            .gap_2()
-            .child(div().w_32().child(self.kind.label(l)));
+        let mut row = h_flex().items_end().flex_wrap().gap_2();
         if matches!(
             self.kind,
             Action::SetHeader | Action::RemoveHeader | Action::SetQuery | Action::RemoveQuery
@@ -423,14 +466,19 @@ impl ActionFields {
                 busy,
             ));
         }
-        row.child(
-            button("remove-action", l.text("Remove action", "删除动作"))
-                .disabled(busy)
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    modify(s, false, cx, |e| {
-                        e.actions.retain(|a| a.key.entity_id() != id)
-                    })
-                })),
-        )
+        section(cx)
+            .id(("rewrite-action", id))
+            .child(
+                h_flex().justify_between().child(self.kind.label(l)).child(
+                    button("remove-action", l.text("Remove action", "删除动作"))
+                        .disabled(busy)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            modify(s, false, cx, |e| {
+                                e.actions.retain(|a| a.key.entity_id() != id)
+                            })
+                        })),
+                ),
+            )
+            .child(row)
     }
 }
