@@ -264,5 +264,5 @@ D2 (证书引导, 与 C1 强相关)        │
 1. 代码 + 测试 + `ts-rs` 绑定（涉及 DTO 时）同一次提交。
 2. 更新对应规范文档（`docs/README.md` 索引）+ `CHANGELOG.md` Unreleased。
 3. 确定性流量场景加到 `crates/proxy/src/fixtures.rs`，`verify_fixtures.sh --write` 同步。
-4. 闸门全绿（pre-push 自动跑）；涉及代理运行时再加 `verify_proxy.sh`/真机脚本。
+4. pre-push 运行离线检查，CI 另跑锁定依赖审计。真实代理和设备验证需在获准环境单独运行。
 5. 一件事一个 Conventional Commit，直接落 `main`，不堆 WIP。

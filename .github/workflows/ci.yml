@@ -91,6 +91,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
+          arguments: --all-features --locked
           command: check
 
   test:
