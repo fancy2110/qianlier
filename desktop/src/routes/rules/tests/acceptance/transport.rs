@@ -107,10 +107,14 @@ pub(super) fn ssl_host(app: &Harness, cx: &mut TestAppContext, enabled: bool) {
     app.ui(cx, |w, cx| w.click("Proxy", cx));
     app.wait_for_control(cx, id.clone());
     app.ui(cx, |w, cx| w.click(id, cx));
-    app.wait_for_control(cx, "SSL".into());
+    app.wait_for_control(cx, "request-more".into());
     app.ui(cx, |w, cx| {
-        w.click("SSL", cx);
-        w.click("ssl-host", cx);
+        let label = if enabled {
+            "Add SSL host"
+        } else {
+            "Remove SSL host"
+        };
+        crate::ui_tests::choose_menu_item(w, cx, "request-more", label);
     });
     app.wait(cx, |s| {
         s.settings

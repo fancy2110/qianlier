@@ -251,6 +251,12 @@ impl Harness {
     }
 
     fn stop(&self, cx: &mut TestAppContext) {
+        // Settings notifications can cover the title bar while the test clock is parked.
+        self.ui(cx, |w, cx| {
+            use gpui_kit::component::WindowExt;
+            w.clear_notifications(cx);
+        });
+        cx.executor().advance_clock(Duration::from_millis(500));
         self.ui(cx, |w, cx| {
             w.click("Proxy", cx);
             w.click("run", cx);
@@ -489,6 +495,10 @@ impl Harness {
                 );
             }
             w.click(button, cx);
+            if button == "Abort" {
+                assert!(w.find("confirm-abort").visible());
+                w.click("confirm-abort", cx);
+            }
         });
         println!(
             "R1 page={page} rule={} id={} phase={:?} decision={button}",

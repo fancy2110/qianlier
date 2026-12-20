@@ -2,6 +2,19 @@ use gpui_kit::{AppContext, TestAppContext, component::Root, px, size, test::Test
 use qianlier::{Backend, settings::DaoSettings};
 use std::sync::Arc;
 
+pub(crate) fn choose_menu_item(
+    w: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+    trigger: &'static str,
+    label: &str,
+) {
+    w.click(trigger, cx);
+    let mut menu = w.within("popup-menu");
+    let item = menu.find_by_label(label);
+    assert!(item.visible(), "{label}");
+    menu.click(item.path().last().unwrap().clone(), cx);
+}
+
 #[gpui_kit::test]
 fn mounted_workspace_switches_locale_and_edits_chinese(cx: &mut TestAppContext) {
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -29,8 +42,20 @@ fn mounted_workspace_switches_locale_and_edits_chinese(cx: &mut TestAppContext) 
             w.input("测试中文", cx);
             assert_eq!(w.find("traffic-query").value(), Some("测试中文"));
             w.click("locale", cx);
-            w.click("tree", cx);
-            assert!(w.find("tree").visible());
+            choose_menu_item(w, cx, "sessions-more", "Group by host");
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.click("sessions-more", cx);
+            assert_eq!(
+                w.within("popup-menu")
+                    .find_by_label("Group by host")
+                    .checked(),
+                Some(true)
+            );
+            w.press("escape", cx);
             for (route, id, _) in super::ROUTES.into_iter().cycle().skip(1).take(7) {
                 let nav = w.find(id);
                 assert!(
@@ -42,7 +67,21 @@ fn mounted_workspace_switches_locale_and_edits_chinese(cx: &mut TestAppContext) 
                 );
                 w.click(id, cx);
                 let status = w.find("service-status");
-                assert!(status.visible() && status.bounds().bottom() <= px(height));
+                let indicator = if route == super::Route::Proxy
+                    && w.viewport_size().width < w.rem_size() * 44.
+                {
+                    assert!(status.label().unwrap().contains("Idle"));
+                    let run = w.find("run");
+                    assert_eq!(run.label(), Some("Start"));
+                    run
+                } else {
+                    status
+                };
+                assert!(
+                    indicator.visible() && indicator.bounds().bottom() <= px(height),
+                    "{id} {width} {:?}",
+                    indicator.bounds()
+                );
                 assert_eq!(workspace.as_ref().unwrap().read(cx).route, route);
             }
         })

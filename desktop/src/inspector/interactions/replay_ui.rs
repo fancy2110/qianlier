@@ -88,12 +88,12 @@ fn edit_echo_replay_child_and_navigate_differences(cx: &mut TestAppContext) {
     app.wait(cx, |s| s.ins.rows.len() == 1);
     app.click(cx, root.clone());
     app.wait(cx, |s| s.ins.record.is_some());
-    app.click(cx, "curl");
+    app.choose(cx, "request-more", "复制 cURL…");
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("取消");
     cx.run_until_parked();
     assert!(cx.read_from_clipboard().is_none());
-    app.click(cx, "curl");
+    app.choose(cx, "request-more", "复制 cURL…");
     cx.simulate_prompt_answer("复制");
     cx.run_until_parked();
     let copied = cx.read_from_clipboard().unwrap().text().unwrap();
@@ -164,13 +164,19 @@ fn edit_echo_replay_child_and_navigate_differences(cx: &mut TestAppContext) {
     app.click(cx, "diff-timing");
     app.wait(cx, |s| s.ins.tab == 3);
     app.click(cx, "diff-url");
-    app.wait(cx, |s| {
-        s.ins.tab == 0
-            && s.ins
-                .lines
-                .iter()
-                .any(|line| line.contains("PATCH") && line.contains("/edited"))
-    });
+    app.wait(cx, |s| s.ins.tab == 0 && s.ins.selected == first);
+    // Overview keeps the method and URL on the selected session row.
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let row = w.find(first.clone());
+        assert_eq!(row.selected(), Some(true));
+        assert!(
+            row.label()
+                .unwrap()
+                .contains(&format!("PATCH 201 http://{addr}/edited"))
+        );
+    })
+    .unwrap();
     app.click(cx, "diff-response-body");
     app.wait(cx, |s| {
         s.ins.tab == 2 && s.ins.lines.iter().any(|line| line == "edited")
@@ -202,6 +208,7 @@ fn edit_echo_replay_child_and_navigate_differences(cx: &mut TestAppContext) {
     }
     // Both descendants match PATCH. Navigation must still find the hidden WS root.
     app.click(cx, "filters");
+    app.click(cx, "advanced");
     app.click(cx, "methods");
     app.wait(cx, |s| s.ins.choices.iter().any(|v| v.0 == "PATCH"));
     app.click(cx, "filter-Method-PATCH");
@@ -222,6 +229,7 @@ fn edit_echo_replay_child_and_navigate_differences(cx: &mut TestAppContext) {
     app.dispatch(cx, DesktopCommand::ClearSearch);
     app.wait(cx, |s| s.ins.matched == 2 && s.ins.selected == root);
     app.click(cx, "filters");
+    app.click(cx, "advanced");
     app.click(cx, "reset-filters");
     app.wait(cx, |s| s.ins.rows.len() == 3 && s.ins.selected == root);
     app.click(cx, "filters");
@@ -300,7 +308,7 @@ fn incomplete_upload_requires_replacement_but_empty_chunked_is_valid(cx: &mut Te
             cx.update(|cx| {
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("keep me".into()))
             });
-            app.click(cx, "curl");
+            app.choose(cx, "request-more", "复制 cURL…");
             assert!(!cx.has_pending_prompt());
             assert_eq!(
                 cx.read_from_clipboard().unwrap().text().as_deref(),

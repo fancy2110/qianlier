@@ -1822,6 +1822,14 @@ mod interactions {
             .unwrap();
             cx.run_until_parked();
         }
+        fn choose(&self, cx: &mut TestAppContext, trigger: &'static str, label: &str) {
+            cx.update_window(self.window, |_, w, cx| {
+                w.render_frame(cx);
+                crate::ui_tests::choose_menu_item(w, cx, trigger, label);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
         fn dispatch(&self, cx: &mut TestAppContext, cmd: DesktopCommand) {
             cx.update_window(self.window, |_, w, cx| {
                 self.view.update(cx, |s, cx| s.dispatch(cmd, w, cx));
@@ -2190,7 +2198,7 @@ mod interactions {
                 .any(|e| matches!(e, WorkspaceEvent::Notice(_)))
         });
         assert_eq!(exports(), 0);
-        app.click(cx, "export-selected");
+        app.choose(cx, "request-more", "导出所选 HAR…");
         cx.simulate_new_path_selection(|_| Some(file.clone()));
         app.wait(cx, |_| exports() == 1);
         assert!(
@@ -2201,7 +2209,7 @@ mod interactions {
         let data: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(data["log"]["entries"].as_array().unwrap().len(), 1);
-        app.click(cx, "clear");
+        app.choose(cx, "sessions-more", "清空会话与数据包…");
         cx.simulate_prompt_answer("删除");
         app.wait(cx, |_| {
             app.events.borrow().contains(&WorkspaceEvent::Cleared)
@@ -2245,7 +2253,7 @@ mod interactions {
         app.wait(cx, |s| s.ins.rows.len() == 1);
         app.click(cx, id);
         app.wait(cx, |s| s.ins.record.is_some());
-        app.click(cx, "SSL");
+        app.choose(cx, "request-more", "SSL");
         // Alternate addition and removal. The fourth result still needs a
         // restart for an unrelated change, but this host is no longer pending.
         for (i, (running, decrypting, restart_required, expected)) in [
@@ -2268,7 +2276,15 @@ mod interactions {
                     })
                 })
             });
-            app.click(cx, "ssl-host");
+            app.choose(
+                cx,
+                "request-more",
+                if i % 2 == 0 {
+                    "添加 SSL 主机"
+                } else {
+                    "移除 SSL 主机"
+                },
+            );
             app.wait(cx, |s| {
                 s.restart_required == restart_required
                     && app
@@ -2320,6 +2336,7 @@ mod interactions {
         app.click(cx, "Request");
         app.click(cx, "toggle-details");
         app.click(cx, "filters");
+        app.click(cx, "advanced");
         app.click(cx, "protocols");
         app.wait(cx, |s| !s.ins.choices.is_empty());
         cx.update_window(app.window, |_, w, cx| {
@@ -2338,18 +2355,29 @@ mod interactions {
             assert_eq!(app.view.read(cx).ins.tab, 1);
             for id in [
                 "run",
-                "tree",
+                "sessions-more",
                 "traffic-query",
                 "filters",
-                "clear",
                 "toggle-details",
-                "import",
-                "export",
             ] {
                 let item = w.find(id);
                 assert!(
                     item.visible() && item.bounds().right() <= px(480.),
                     "{id} {:?}",
+                    item.bounds()
+                );
+            }
+            w.click("sessions-more", cx);
+            for label in [
+                "Group by host",
+                "Import HAR…",
+                "Export HAR…",
+                "Clear sessions and packets…",
+            ] {
+                let item = w.within("popup-menu").find_by_label(label);
+                assert!(
+                    item.visible() && item.bounds().right() <= px(480.),
+                    "{label} {:?}",
                     item.bounds()
                 );
             }
@@ -2407,12 +2435,13 @@ mod interactions {
             let row = w.find("sample-0");
             let title = row.label().unwrap();
             assert!(
-                title.contains("🔓 HTTPS · MITM") && title.contains("Phone · Browser"),
+                title.contains("🔓 HTTPS · MITM") && title.contains("Phone · phone-1 · Browser"),
                 "{title}"
             );
         })
         .unwrap();
         app.click(cx, "filters");
+        app.click(cx, "advanced");
         for (ix, (tab, field, value)) in [
             ("scope", "Source", "Tunnel"),
             ("devices", "Device", "phone-1"),
@@ -2432,13 +2461,18 @@ mod interactions {
         app.click(cx, "filter-Protocol-HTTP");
         app.wait(cx, |s| s.ins.matched == 2);
         app.click(cx, "filters");
-        app.click(cx, "tree");
+        app.choose(cx, "sessions-more", "按主机分组");
         app.wait(cx, |s| s.ins.rows.len() == 3);
         app.click(cx, "group-scope.example.test");
         app.wait(cx, |s| s.ins.rows.len() == 1 && s.ins.matched == 2);
         cx.update_window(app.window, |_, w, cx| {
             w.render_frame(cx);
-            assert_eq!(w.find("record-count").label(), Some("2"));
+            assert!(
+                w.find("record-count")
+                    .label()
+                    .unwrap()
+                    .starts_with("2/7 · ")
+            );
         })
         .unwrap();
         base.id = "newer".into();
@@ -2453,6 +2487,7 @@ mod interactions {
                 && s.ins.record.is_some()
         });
         app.click(cx, "filters");
+        app.click(cx, "advanced");
         app.click(cx, "scope-name");
         cx.update_window(app.window, |_, w, cx| w.input("Lab", cx))
             .unwrap();
@@ -2468,7 +2503,7 @@ mod interactions {
         })
         .unwrap();
         app.click(cx, "filters");
-        app.click(cx, "clear");
+        app.choose(cx, "sessions-more", "清空会话与数据包…");
         cx.simulate_prompt_answer("删除");
         app.wait(cx, |s| {
             s.ins.matched == 0
@@ -2494,7 +2529,7 @@ mod interactions {
         app.wait(cx, |s| s.ins.rows.len() == 1);
         app.click(cx, id.clone());
         app.wait(cx, |s| s.ins.record.is_some());
-        app.click(cx, "tree");
+        app.choose(cx, "sessions-more", "按主机分组");
         app.wait(cx, |s| s.ins.rows.len() == 2);
         app.click(cx, "group-paging.example.test");
         app.wait(cx, |s| {
@@ -2511,20 +2546,20 @@ mod interactions {
         app.dispatch(cx, DesktopCommand::ClearSearch);
         app.wait(cx, |s| s.ins.rows.len() == 1 && s.ins.rows[0].id == id);
         app.click(cx, "Request");
-        app.click(cx, "Pretty");
+        app.choose(cx, "body-format", "Pretty");
         app.wait(cx, |s| {
             s.ins.lines.iter().any(|line| line.contains("\"a/b~\": ["))
         });
-        app.click(cx, "Raw");
+        app.choose(cx, "body-format", "Raw");
         app.wait(cx, |s| s.ins.lines.iter().any(|line| line.as_ref() == data));
-        app.click(cx, "Hex");
+        app.choose(cx, "body-format", "Hex");
         app.wait(cx, |s| {
             s.ins
                 .lines
                 .iter()
                 .any(|line| line.contains("7b 22 61 2f 62 7e"))
         });
-        app.click(cx, "JSON");
+        app.choose(cx, "body-format", "JSON");
         app.wait(cx, |s| s.ins.formatted.nodes.len() == 1);
         app.click(cx, "node-/a~1b~0");
         app.wait(cx, |s| {
@@ -2540,6 +2575,7 @@ mod interactions {
         app.wait(cx, |s| {
             s.ins.page == 0 && s.ins.path.is_empty() && s.ins.formatted.nodes.len() == 1
         });
+        app.click(cx, "toggle-find");
         app.click(cx, "body-query");
         cx.update_window(app.window, |_, w, cx| w.input("100", cx))
             .unwrap();
@@ -2568,7 +2604,8 @@ mod interactions {
         app.click(cx, id);
         app.wait(cx, |s| s.ins.record.is_some());
         app.click(cx, "Request");
-        app.click(cx, "Raw");
+        app.choose(cx, "body-format", "Raw");
+        app.click(cx, "toggle-find");
         app.click(cx, "body-query");
         cx.update_window(app.window, |_, w, cx| w.input("findme", cx))
             .unwrap();
@@ -2580,7 +2617,7 @@ mod interactions {
         app.wait(cx, |s| s.ins.navigation.current == 1);
         app.click(cx, "match-prev");
         app.wait(cx, |s| s.ins.navigation.current == 0);
-        app.click(cx, "JSON");
+        app.choose(cx, "body-format", "JSON");
         app.wait(cx, |s| s.ins.formatted.nodes.len() == 100);
         app.click(cx, "match-prev");
         app.wait(cx, |s| {
@@ -2662,7 +2699,7 @@ mod interactions {
         app.wait(cx, |s| s.ins.rows.len() == 1);
         app.click(cx, id);
         app.wait(cx, |s| s.ins.record.is_some());
-        app.click(cx, "Tags");
+        app.choose(cx, "request-more", "标签");
         cx.update_window(app.window, |_, w, cx| {
             app.view
                 .read(cx)
@@ -2682,7 +2719,7 @@ mod interactions {
                 .and_then(|r| r.as_proxy())
                 .is_some_and(|p| p.metadata.tags == ["alpha", "beta"])
         });
-        app.click(cx, "Notes");
+        app.choose(cx, "request-more", "备注");
         cx.update_window(app.window, |_, w, cx| {
             app.view
                 .read(cx)
