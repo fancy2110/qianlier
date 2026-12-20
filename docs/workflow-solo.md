@@ -36,7 +36,7 @@ WIP does not live in the working tree overnight:
 | Whitespace / conflict markers, staged-only `rustfmt`, hand-edited generated bindings | `pre-commit` hook | seconds |
 | Conventional Commits message format | `commit-msg` hook | instant |
 | Full ladder: fmt, clippy, `cargo test --workspace`, vitest, layout contract, TS binding drift, fixture drift | `pre-push` hook + CI | minutes |
-| Security advisories & licenses (`cargo deny check`) | CI | minutes |
+| Advisories, licenses, bans and sources (`cargo deny --all-features --locked check`) | CI | minutes |
 | Cross-machine reproducibility | GitHub Actions CI | minutes |
 
 Install hooks once after clone:

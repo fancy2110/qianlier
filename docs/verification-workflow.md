@@ -7,6 +7,10 @@ before offline work. All-target dependency inspection may need additional
 platform crates. Use a clean isolated checkout, separate account and synthetic data.
 Record SHA, status, OS, architecture, tool versions and command exit codes.
 
+Run the CI dependency audit separately with `cargo deny --all-features --locked check`.
+Record the cargo-deny version and RustSec database revision. The offline tiers
+and pre-push hook omit this online check.
+
 ## Offline tiers
 
 Run `./scripts/verify_all.sh` on macOS. The only option is `--tier 1`,

@@ -1,5 +1,5 @@
 # cargo-deny configuration for Qianlier (MIT licensed).
-# Run locally with `cargo deny check`; CI runs the same on every push.
+# Run locally and in CI with `cargo deny --all-features --locked check`.
 # Docs: https://embarkstudios.github.io/cargo-deny/
 
 [graph]
@@ -11,10 +11,7 @@ version = 2
 yanked = "deny"
 
 [licenses]
-# Qianlier is MIT. Allow the standard permissive Rust ecosystem licenses;
-# copyleft licenses (GPL/AGPL/LGPL/MPL) are intentionally absent so a vendored
-# incompatible crate (like the earlier vendored Zed `paths` crate, GPL-3.0)
-# fails the check.
+# The allowlist includes MPL-2.0. GPL, AGPL and LGPL are excluded.
 version = 2
 confidence-threshold = 0.8
 allow = [
@@ -34,7 +31,6 @@ allow = [
     # CDLA-Permissive-2.0 covers Unicode character-data files pulled in via
     # the `icu_*`/`unicode-*` crates; it is a permissive data license.
     "CDLA-Permissive-2.0",
-    # `ksni` (via Tauri's `tray-icon` on Linux) is Unlicense-licensed.
     "Unlicense",
 ]
 
