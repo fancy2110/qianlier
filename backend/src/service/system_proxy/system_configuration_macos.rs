@@ -43,7 +43,7 @@ impl SystemConfigurationBackend {
                 let global = store.get(path)?.downcast::<CFDictionary>()?;
                 let id = cf_string(&global, key.as_concrete_TypeRef())?;
                 services.iter().find_map(|service| {
-                    if Self::service_enabled(&service) && service.id()?.to_string() == id {
+                    if Self::service_enabled(&service) && service.id()? == id {
                         Self::service_name(&service)
                     } else {
                         None
