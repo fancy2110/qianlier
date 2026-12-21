@@ -65,7 +65,11 @@ packet path. Its historical Tauri build steps apply only to the old host.
 
 ## Rollback
 
-Stop the native host, verify listener release and system proxy recovery, and
-preserve an isolated backup. Rehearse restore with compatible settings, paired
-devices and persisted sessions before using a separate `6c10f6a` build or an
-accepted default hybrid host. Never run two writers against the same data.
+Record the SHA and digest of a separately built historical `6c10f6a` package.
+Keep an isolated pre-migration backup. Stop the native host and verify listener
+release and system proxy recovery before starting the historical host.
+Rehearse restore on copies of settings, paired devices and persisted sessions.
+Verify those copies with the historical package and record any data loss.
+Native compatibility tests cover reading older data in the new host only.
+Keep rollback pending until the package and restore have both been verified.
+Never run two writers against the same data.
