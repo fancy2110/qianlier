@@ -121,6 +121,8 @@ copy then omits the response body.
 
 ### HAR, replay and connection buffers
 
+- HAR input is limited to 64 MiB, 5,000 entries and 1,024 headers or query items
+  per collection. The reader probes one additional byte.
 - Replay keeps at most the configured response prefix while counting chunks
   through EOF. This limit bounds retained payload, not total network bytes
   or elapsed time. The user can cancel an open stream.

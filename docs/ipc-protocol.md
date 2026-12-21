@@ -50,6 +50,13 @@ one. `ws-capture-incomplete` flags interrupted capture. Opaque tunnels
 provide no frames. Refreshing a selected handshake preserves annotations
 and the current draft.
 
+### Native HAR files
+
+`import_traffic_har_file` checks the selected regular file and caps the
+actual read. The string and file paths validate the entire document before
+adding Proxy records and returning the imported count. Neither resolves
+external references. See [HAR limits](memory-budget.md#har-replay-and-connection-buffers).
+
 ### Native system proxy
 
 `system_proxy_snapshot` reads diagnostics and the listener port under the

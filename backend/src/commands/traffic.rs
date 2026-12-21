@@ -125,8 +125,35 @@ pub async fn export_traffic_har(
     }
 }
 
-/// Import a HAR 1.2 document and append its entries to the store as proxy
-/// records. Returns the number of records imported.
+/// Only called for the file selected in the native open dialog. Limit the
+/// actual read even if the file grows after the metadata check.
+pub async fn import_traffic_har_file(
+    state: &AppState,
+    path: std::path::PathBuf,
+) -> Result<usize, String> {
+    use tokio::io::AsyncReadExt;
+    let limit = proxy::har::MAX_HAR_BYTES as u64;
+    let meta = tokio::fs::symlink_metadata(&path)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Select a regular HAR file".into());
+    }
+    if meta.len() > limit {
+        return Err("HAR exceeds 64 MiB".into());
+    }
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut content = String::new();
+    file.take(limit + 1)
+        .read_to_string(&mut content)
+        .await
+        .map_err(|e| e.to_string())?;
+    import_traffic_har(state, content).await
+}
+
+/// Validate the entire document before mutating the store.
 pub async fn import_traffic_har(state: &AppState, content: String) -> Result<usize, String> {
     let imported = proxy::har::import_har(&content).map_err(|error| {
         warn!(target: "qianlier_ipc", command = "import_traffic_har", %error, "ipc.command.failed");

@@ -13,6 +13,7 @@ All notable changes to Qianlier are documented here. Format follows
 - Keep selected and focused bytes visible while hovering or pressing Hex and ASCII cells.
 - Show malformed or truncated TCP headers and respect the TCP data offset.
 
+- Limit HAR input to 64 MiB and 5,000 entries.
 - Use packet timestamps and link types from the capture source. Report interface errors, failed reads and pending deliveries on stop. Show an unknown TLS / QUIC share when packet labels are incomplete.
 - Cancel a replay while waiting for headers or streaming the response. Completed replays preserve repeated headers and measure duration and bytes through the last chunk.
 - Refresh Settings and Rules from current saved values after overlapping edits. Keep unsaved drafts available after a failed write.

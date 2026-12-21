@@ -1,7 +1,39 @@
 use crate::record::{
     MetadataRecord, RequestRecord, ResponseRecord, TimingRecord, TrafficRecord, TrafficSource,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de};
+
+pub const MAX_HAR_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_HAR_ENTRIES: usize = 5000;
+const MAX_FIELDS: usize = 1024;
+
+// Enforce array limits while decoding, including arrays of tiny objects.
+// Cookies, cache contents and unrecognized extensions are skipped by serde.
+fn bounded<'de, D: de::Deserializer<'de>, T: Deserialize<'de>, const N: usize>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    struct Items<T, const N: usize>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>, const N: usize> de::Visitor<'de> for Items<T, N> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "at most {N} HAR items")
+        }
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut rows = Vec::new();
+            while rows.len() < N {
+                let Some(row) = seq.next_element()? else {
+                    return Ok(rows);
+                };
+                rows.push(row);
+            }
+            if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                return Err(de::Error::custom(format!("HAR array exceeds {N} items")));
+            }
+            Ok(rows)
+        }
+    }
+    d.deserialize_seq(Items::<T, N>(std::marker::PhantomData))
+}
 
 #[derive(Serialize, Deserialize)]
 struct HarFile {
@@ -12,6 +44,7 @@ struct HarFile {
 struct HarLog {
     version: String,
     creator: HarCreator,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_HAR_ENTRIES>")]
     entries: Vec<HarEntry>,
 }
 
@@ -27,6 +60,7 @@ struct HarEntry {
     time: u64,
     request: HarRequest,
     response: HarResponse,
+    #[serde(skip_deserializing)]
     cache: serde_json::Value,
     timings: HarTimings,
 }
@@ -36,8 +70,11 @@ struct HarRequest {
     method: String,
     url: String,
     http_version: String,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_FIELDS>")]
     headers: Vec<HarHeader>,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_FIELDS>")]
     query_string: Vec<HarQuery>,
+    #[serde(skip_deserializing)]
     cookies: Vec<serde_json::Value>,
     headers_size: i64,
     body_size: i64,
@@ -48,7 +85,9 @@ struct HarResponse {
     status: u16,
     status_text: String,
     http_version: String,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_FIELDS>")]
     headers: Vec<HarHeader>,
+    #[serde(skip_deserializing)]
     cookies: Vec<serde_json::Value>,
     content: HarContent,
     redirect_url: String,
@@ -225,7 +264,10 @@ pub fn export_har(entries: &[&TrafficRecord]) -> Result<String, anyhow::Error> {
 }
 
 pub fn import_har(json: &str) -> Result<Vec<TrafficRecord>, anyhow::Error> {
-    let har: HarFile = serde_json::from_str(json)?;
+    anyhow::ensure!(json.len() <= MAX_HAR_BYTES, "HAR exceeds 64 MiB");
+    let har: HarFile = serde_json::from_str(json)
+        .map_err(|e| anyhow::anyhow!("Invalid HAR at line {}, column {}", e.line(), e.column()))?;
+
     let entries: Vec<TrafficRecord> = har
         .log
         .entries

@@ -1054,10 +1054,7 @@ impl Workspace {
                     else {
                         return Ok(None);
                     };
-                    let content = tokio::fs::read_to_string(file)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let count = commands::traffic::import_traffic_har(&b.state, content).await?;
+                    let count = commands::traffic::import_traffic_har_file(&b.state, file).await?;
                     b.notify_traffic_changed();
                     Ok(Some(count))
                 },
