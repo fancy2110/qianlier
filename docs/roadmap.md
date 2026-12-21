@@ -1,12 +1,11 @@
 # Qianlier 执行计划（Roadmap）
 
-> 本文是基于当前代码、测试、规范文档核验后的**可执行路线图**，不是愿景清单。
-> 事实优先级：当前代码/测试 > 规范文档 > 本文。每个任务都标注了「现状证据」，
-> 开工前先按任务路由表（`AGENTS.md`）跑最小验证，避免在已完成的事上重复投入。
+> 本文保留历史任务和验收记录。Tauri 与 Svelte 的完成标记仅适用于旧宿主。
+> 核对当前实现时，以代码、测试和[原生架构](architecture.md)为准，按[验证流程](verification-workflow.md)重新验收。
 
 ## 1. 项目定位
 
-Qianlier（千里耳）是 **macOS 优先的 Tauri 3 流量检查工具**，三条数据面：
+Qianlier（千里耳）是 **macOS 优先的 GPUI Kit 流量检查工具**，有两个主模式和一项辅助诊断功能。
 
 1. **HTTP/HTTPS MITM 代理**（`crates/proxy`，核心）——本机代理抓包。
 2. **Capture 数据包捕获**——链路层/网络层观测（libpcap）。
@@ -261,7 +260,7 @@ D2 (证书引导, 与 C1 强相关)        │
 
 沿用 `docs/workflow-solo.md`：
 
-1. 代码 + 测试 + `ts-rs` 绑定（涉及 DTO 时）同一次提交。
+1. 代码和测试同一次提交。原生宿主核对冻结的 DTO 快照，只有维护实时 IPC 的宿主才重新生成绑定。
 2. 更新对应规范文档（`docs/README.md` 索引）+ `CHANGELOG.md` Unreleased。
 3. 确定性流量场景加到 `crates/proxy/src/fixtures.rs`，`verify_fixtures.sh --write` 同步。
 4. pre-push 运行离线检查，CI 另跑锁定依赖审计。真实代理和设备验证需在获准环境单独运行。
