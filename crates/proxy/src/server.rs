@@ -304,16 +304,6 @@ impl ProxyServer {
                     accept_result = listener.accept() => {
                         match accept_result {
                             Ok((stream, peer_addr)) => {
-                                // libproc scans can enumerate hundreds of
-                                // processes; resolve once per connection on a
-                                // blocking pool, before any request is served.
-                                let resolver = client_app_resolver.clone();
-                                let source_app =
-                                    tokio::task::spawn_blocking(move || {
-                                        resolver.resolve(peer_addr, addr)
-                                    })
-                                    .await
-                                    .unwrap_or(None);
                                 let current_count = request_count.fetch_add(1, Ordering::SeqCst);
                                 if current_count >= config.max_clients {
                                     request_count.fetch_sub(1, Ordering::SeqCst);
@@ -345,9 +335,22 @@ impl ProxyServer {
                                 // addressed to this listener (e.g. /cert from
                                 // a phone) and traffic records then carry the
                                 // real interface instead of 0.0.0.0.
-                                let server_addr = stream.local_addr().unwrap_or(addr);
+                                let local = stream.local_addr().ok();
+                                let server_addr = local.unwrap_or(addr);
+                                let resolver = client_app_resolver.clone();
 
                                 runtime_handle.spawn(async move {
+                                    // Resolve once after admission. A process scan must
+                                    // never stall accept or attribute a remote client.
+                                    let source_app = if local.is_some()
+                                        && matches!((peer_addr.ip(),server_addr.ip()),
+                                            (std::net::IpAddr::V4(peer),std::net::IpAddr::V4(server))
+                                                if peer.is_loopback() && server.is_loopback()) {
+                                        match tokio::task::spawn_blocking(move || resolver.resolve(peer_addr,server_addr)).await {
+                                            Ok(source)=>source,
+                                            Err(error)=> {debug!(%error,"Source attribution unavailable"); None}
+                                        }
+                                    } else {None};
                                     let io = TokioIo::new(stream);
                                     crate::metrics::inc_connections();
 

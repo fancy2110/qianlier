@@ -236,6 +236,11 @@ See [preview limits](memory-budget.md#native-preview-limits).
 
 ## Proxy session filters
 
+macOS application attribution uses the accepted socket's actual local address.
+The resolver runs once per admitted IPv4 loopback connection on the blocking
+pool. Remote clients, IPv6, address failures and unmatched scans remain
+unattributed. This best-effort information is independent of device identity.
+
 The session header's device menu reads connected, authorized devices from
 the bound gateway and deduplicates by stable device ID. It refreshes on
 entry, on opening and on the workspace tick. This Mac and selected IDs form

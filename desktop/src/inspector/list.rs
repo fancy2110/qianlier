@@ -352,7 +352,7 @@ impl Workspace {
                     .device_name
                     .as_ref()
                     .filter(|name| !name.is_empty() && Some(*name) != r.device_id.as_ref());
-                let source = device_name.or(r.app_label.as_ref());
+                let source = device_name.or(r.app_label.as_ref()).or(r.app_id.as_ref());
                 row = row
                     .relative()
                     .gap_1()
