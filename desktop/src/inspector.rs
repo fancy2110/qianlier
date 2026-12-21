@@ -621,13 +621,15 @@ impl Workspace {
         packet_number(&self.ins.selected)
     }
 
-    /// Filtered packets and TLS/QUIC subset before display truncation.
-    pub(crate) fn capture_counts(&self) -> (usize, usize) {
-        if self.route == Route::Capture {
-            (self.ins.matched, self.ins.secure_packets)
-        } else {
-            (0, 0)
+    /// TCP/UDP alone says nothing about encryption. We have positive labels
+    /// only, so any unclassified packet makes the overall share unknown.
+    pub(crate) fn capture_counts(&self) -> (usize, Option<usize>) {
+        if self.route != Route::Capture {
+            return (0, None);
         }
+        let total = self.ins.matched;
+        let secure = self.ins.secure_packets;
+        (total, (total > 0 && total == secure).then_some(secure))
     }
 
     pub(super) fn clear_sessions(&self, w: &mut Window, cx: &mut Cx) {

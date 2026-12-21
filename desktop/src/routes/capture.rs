@@ -500,11 +500,14 @@ pub(crate) fn packet(raw: &RawTraffic) -> String {
 // filtering make packet timestamps unsuitable as a service clock or live rate.
 pub(crate) fn metrics(s: &Workspace, compact: bool, cx: &App) -> impl IntoElement + use<> {
     let (total, encrypted) = s.capture_counts();
-    let share = if total == 0 {
-        "—".to_owned()
-    } else {
-        format!("{:.0}%", 100. * encrypted as f64 / total as f64)
-    };
+    let share = encrypted.map_or_else(
+        || "—".to_owned(),
+        |n| format!("{:.0}%", 100. * n as f64 / total as f64),
+    );
+    let unavailable = s.t(
+        "Encryption cannot be determined from the captured protocols.",
+        "无法从已解析的协议判断加密比例。",
+    );
     let values = [
         (s.t("Packets", "数据包"), total.to_string()),
         (s.t("Live rate", "实时速率"), "—".into()),
@@ -524,10 +527,15 @@ pub(crate) fn metrics(s: &Workspace, compact: bool, cx: &App) -> impl IntoElemen
     #[cfg(test)]
     let row = row.test_support();
     row.children(values.into_iter().enumerate().map(|(ix, (title, value))| {
+        let hint = if ix == 3 && encrypted.is_none() {
+            unavailable.to_string()
+        } else {
+            value.clone()
+        };
         let item = v_flex()
             .id(("capture-metric", ix))
             .role(Role::Status)
-            .aria_label(format!("{title} {value}"))
+            .aria_label(format!("{title} {hint}"))
             .w(relative(0.2))
             .min_w_0()
             .justify_center()
@@ -556,7 +564,7 @@ pub(crate) fn metrics(s: &Workspace, compact: bool, cx: &App) -> impl IntoElemen
                     .child(value.clone())
                     .id(("capture-value", ix))
                     .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(value.clone()).build(w, cx)
+                        gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
                     }),
             );
         #[cfg(test)]
