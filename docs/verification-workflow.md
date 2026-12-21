@@ -63,7 +63,9 @@ integration targets or trafficgen.
   `/usr/bin/diff` and rejects dirty or untracked outputs.
 - `./scripts/verify_tunnel.sh 127.0.0.1:19843` launches its own validator.
   It requires successful termination after TLS, matching device claim,
-  stream SYN and explicit PASS. It cannot verify desktop pairing or relay.
+  stream SYN and explicit PASS. The client accepts a disposable self-signed
+  certificate on loopback. Verify trust, desktop pairing, Noise interoperability
+  and relay separately with an authorized device.
 
 ## Native shell and rules
 
@@ -97,10 +99,10 @@ removal and shutdown. Use an authorized account for the README launch.
 Production startup can restore system proxy settings and enabling a service
 can open a LAN gateway. Packaging and CI evidence follow [release](release.md).
 
-Before a full run in loopback-only environments, inspect upstream destinations
-as well as listeners. In `crates/proxy/tests/mitm_http2_test.rs` the origin
-address is discarded and the request targets `h2-mitm.test:443`. Without
-explicit loopback routing, omit this case and record the missing coverage.
+Before a full run, check upstream destinations as well as listener addresses.
+`crates/proxy/tests/mitm_http2_test.rs` pre-signs the synthetic host and maps
+`https://h2-mitm.test/` to a local HTTP origin on `127.0.0.1`. It verifies the
+origin received the HTTP/2 GET and the recorded session retained its HTTPS URI.
 
 ## Scenario Corpus
 
