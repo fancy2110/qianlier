@@ -392,11 +392,13 @@ impl Decoder {
                             b.bg(cx.theme().primary)
                                 .text_color(cx.theme().primary_foreground)
                         })
-                        .hover(|b| {
-                            b.bg(cx.theme().list_hover)
-                                .text_color(cx.theme().foreground)
+                        .when(!selected && !(focus && state.offset == Some(offset)), |b| {
+                            b.hover(|b| {
+                                b.bg(cx.theme().list_hover)
+                                    .text_color(cx.theme().foreground)
+                            })
+                            .active(|b| b.bg(cx.theme().list_active))
                         })
-                        .active(|b| b.bg(cx.theme().list_active))
                         .child(label)
                         .accessibility_label(format!("{kind} {offset:04X} · {byte:02X}"))
                         .on_change(move |_, _, w, cx| {

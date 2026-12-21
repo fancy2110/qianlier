@@ -60,7 +60,7 @@ async fn ssl_host_restart_and_hot_edits_use_only_the_temporary_ca() {
         tx,
         SystemProxyManager::new(),
     );
-    let host = "127.0.0.1:443";
+    let host = "localhost:443";
     state.service.lock().await.connect(&settings).await.unwrap();
     assert_listeners([http, https], true);
     let result = update_host(host.into(), true, &state).await.unwrap();
@@ -73,7 +73,7 @@ async fn ssl_host_restart_and_hot_edits_use_only_the_temporary_ca() {
     let result = update_host(host.into(), true, &state).await.unwrap();
     assert!(!result.running && !result.decrypting && !result.restart_required);
     let saved = DaoSettings::load_from_file();
-    assert_eq!(saved.ssl_proxying_hosts, ["127.0.0.1"]);
+    assert_eq!(saved.ssl_proxying_hosts, ["localhost"]);
     assert!(!path.exists());
     state.service.lock().await.connect(&saved).await.unwrap();
     assert_listeners([http, https], true);
@@ -88,7 +88,7 @@ async fn ssl_host_restart_and_hot_edits_use_only_the_temporary_ca() {
             .with_no_client_auth(),
     ));
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = origin.local_addr().unwrap();
+    let addr = format!("localhost:{}", origin.local_addr().unwrap().port());
     let connect = || async {
         let mut client = TcpStream::connect(("127.0.0.1", http)).await.unwrap();
         client
@@ -104,7 +104,7 @@ async fn ssl_host_restart_and_hot_edits_use_only_the_temporary_ca() {
         client
     };
     tokio::time::timeout(Duration::from_secs(8), async {
-        let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap();
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
         let stream = tls.connect(name.clone(), connect().await).await.unwrap();
         drop(stream);
         let result = update_host(host.into(), false, &state).await.unwrap();

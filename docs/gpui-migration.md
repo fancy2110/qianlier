@@ -26,7 +26,7 @@ them and approving a new deployment target are release decisions.
 | Window and preferences | 480×320 minimum, window state plugin, browser-local language and theme. | Same minimum, compact navigation and list/detail toggle, separate placement and appearance files. No localStorage migration. Verify real displays, scale changes, IME and focus. |
 | Service status | WebView status bar and Capture report drops. | Live listener pair and cumulative losses across pages. Both system proxy slots still use HTTP/CONNECT. Live system proxy recovery needs dedicated OS validation. |
 | Session work | Device and app pickers, saved scopes, chips, favorites, tags, replay threads and body views. | [Structured filters and source metadata](#proxy-session-filters) use stored IDs. Named scopes last for the window. No import of browser-local marks. [Replay threads](ipc-protocol.md#native-replay) allow root and sibling navigation while filtered. [Body inspection](#body-inspection) includes bounded previews and GraphQL. Favorites, combined mark filters and foreground equivalence need further review. |
-| Rules and transport | Proxy policy and breakpoint controls, script examples. | Kit edits and loopback restarts can be exercised together. Scripts are read-only. A successful WebSocket upgrade can still yield zero stored frames. See [WebSocket records](#websocket-records). |
+| Rules and transport | Proxy policy and breakpoint controls, script examples. | Kit edits and loopback restarts can be exercised together. Scripts are read-only. Authorized HTTP/1.1 upgrades support bounded frame capture. See [WebSocket records](#websocket-records). |
 | Shortcuts and lifecycle | Foreground shortcuts, global shortcut plugin present, window plugin. | Only app-local shortcuts. No default instance lock or second-launch focus. [Shutdown](gpui-system.md) waits for restoration once and can delay exit. Global chords, arbitrating instances and real crash recovery remain open. |
 | Distribution and recovery | Separate WebView bundle, Tauri packaging scripts, mobile and extension tooling. | Unsigned validation app without NE. Signing, installation, real devices and CI artifacts need independent evidence. Follow the [release guide](release.md). Roll back only to a separately built and verified host after quitting and checking proxy state and backups. |
 
@@ -203,10 +203,19 @@ to the older single-frame field. Pages hold 100 frames. Text previews stop at
 a UTF-8 boundary within 4096 bytes and binary previews show the first 256 bytes
 as hex. An ellipsis marks omitted data. C denotes the client and S the server.
 
-This view requires recorded frames. A loopback WebSocket exchange over CONNECT
-on both the legacy and native proxy paths yielded a tunnel summary with zero
-frames. The production relay does not feed the frame tracker. The Kit test
-injects tracker output and verifies display and navigation only.
+For ordinary explicit HTTP and successfully inspected HTTPS, the HTTP/1.1
+relay checks the GET offer, version 13, nonce and matching 101 upgrade,
+including the server accept value. Opaque CONNECT never enters the decoder.
+Disabled body capture, a zero budget, negotiated extensions or an unoffered
+subprotocol leave the upgraded stream opaque. Forwarding remains bidirectional.
+Per-direction buffers handle partial frames, multiple frames per read, masking
+and continuation frames. Stop observing on an invalid boundary or at the
+first exceeded limit (64 KiB per frame, 1,024 frames, total payload bounded
+by the smaller of the body setting and 2 MiB). Mark incomplete capture with
+`ws-capture-incomplete`. Publish once on the original GET ID after both
+Close frames, observation stops or the relay exits. Preserve notes and tags.
+A selected provisional CONNECT or 101 can receive its terminal state without
+resetting the editor. Cold summaries omit frame payloads.
 
 ## Body inspection
 
@@ -236,6 +245,20 @@ See [preview limits](memory-budget.md#native-preview-limits).
 
 ## Proxy session filters
 
+Use **List** or **Tree**, the View menu or Command-T. Tree groups by host.
+**Group by path** adds up to five directory levels from the first 512 path
+bytes. Query strings, fragments and opaque tunnels create no directories.
+Repeated URLs remain distinct leaves. Fold a heading to count newly arrived
+matching IDs within the displayed projection. Reopening resets that badge.
+Left and Right collapse and expand the selected path. The default order
+within each group is newest first. Choose **Oldest first** to reverse time
+order. Favorites retain priority. Group headers are never sessions.
+
+macOS application attribution uses the accepted socket's actual local address.
+The resolver runs once per admitted IPv4 loopback connection on the blocking
+pool. Remote clients, IPv6, address failures and unmatched scans remain
+unattributed. This best-effort information is independent of device identity.
+
 The session header's device menu reads connected, authorized devices from
 the bound gateway and deduplicates by stable device ID. It refreshes on
 entry, on opening and on the workspace tick. This Mac and selected IDs form
@@ -245,17 +268,19 @@ a named scope and combines with the other dimensions below.
 
 Open **Filters** beside search for status families, GET, POST, DELETE and
 HTTPS. **Advanced** replaces the shortcuts with source scope, historical
-device, application, method, status and protocol choices. Both views share
+device, application, tag, method, status and protocol choices. Both views share
 the same selection. Tab reaches each choice on the current page. Use the
 page arrows for long lists and Escape to dismiss either view. A record
 must match every active dimension and the search text. Multiple choices
-in a dimension form a union. Advanced filter choices come from the whole
+in a dimension form a union except tags, which all must match. Trailing
+`#prefix` terms refine the search by case-insensitive tag prefix. Tag counts
+use the free text and other structured choices across hot and cold records. Advanced filter choices come from the whole
 available Proxy history, including cold summaries. Device IDs and app bundle IDs (or PID fallback) distinguish
 duplicate names. Unknown values remain selectable. **Save scope** retains
-the selected source, device and application IDs by name for this window.
+the selected source, device, application IDs and tags by name for this window.
 Applying a scope preserves method, status, protocol and text. **Reset**
 clears structured choices. The quick **All** chip in **Filters** preserves source, device,
-application, favorites and text. Clear all removes every restriction,
+application, tags, favorites and text. Clear all removes every restriction,
 including text, device selection and favorites-only, while preserving the
 saved stars themselves. Search matches substrings, a leading or
 trailing wildcard, or an anchored regular expression, including app and

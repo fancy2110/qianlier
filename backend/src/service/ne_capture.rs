@@ -1,19 +1,16 @@
 //! System-level packet capture fed by the macOS Network Extension.
 //!
 //! A signed `NEFilterPacketProvider` system extension runs inside the network
-//! stack (as root) and forwards raw Layer-2 frames to the container app over a
+//! stack (as root) and forwards raw IP packets to the container app over a
 //! Unix domain socket at a fixed `/tmp` path ([`SOCKET_PATH`]). This agent
 //! listens on that socket, decodes the length-prefixed frames and reuses the
 //! shared [`crate::service::capture_parser`] so the frontend sees the same
 //! [`RawTraffic`] shape produced by the libpcap backend — without opening
 //! `/dev/bpf` (which needs root and fails with "Permission denied").
 
+use super::capture::CaptureExit;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{
-    Arc, Mutex,
-    mpsc::{self, SyncSender},
-};
+use std::sync::mpsc::{self, SyncSender};
 use std::thread::{self, JoinHandle};
 
 use anyhow::{Result, anyhow};
@@ -54,70 +51,45 @@ struct Frame {
 /// Passive capture agent fed by the macOS Network Extension over a UDS.
 pub(crate) struct SystemExtensionCapture {
     traffic_tx: broadcast::Sender<TrafficRecord>,
-    running: Arc<AtomicBool>,
+    exit: Option<CaptureExit>,
     cancel: CancellationToken,
-    thread: Mutex<Option<JoinHandle<()>>>,
-}
-
-impl SystemExtensionCapture {
-    pub(crate) fn new() -> Self {
-        let (traffic_tx, _) = broadcast::channel(1024);
-        Self {
-            traffic_tx,
-            running: Arc::new(AtomicBool::new(false)),
-            cancel: CancellationToken::new(),
-            thread: Mutex::new(None),
-        }
-    }
-
-    fn spawn(&mut self) -> Result<()> {
-        let (startup_tx, startup_rx) = mpsc::sync_channel::<Result<()>>(1);
-
-        let running = self.running.clone();
-        let traffic_tx = self.traffic_tx.clone();
-        let cancel = self.cancel.clone();
-
-        let handle = thread::Builder::new()
-            .name("qianlier-ne-capture".to_string())
-            .spawn(move || run(running, traffic_tx, cancel, startup_tx))
-            .map_err(|e| anyhow!("Failed to spawn Network Extension capture thread: {e}"))?;
-        self.thread
-            .lock()
-            .map_err(|e| anyhow!("Failed to lock NE capture thread handle: {e}"))?
-            .replace(handle);
-
-        startup_rx
-            .recv()
-            .map_err(|_| anyhow!("Network Extension capture thread exited during startup"))?
-    }
-}
-
-impl Default for SystemExtensionCapture {
-    fn default() -> Self {
-        Self::new()
-    }
+    thread: Option<JoinHandle<()>>,
 }
 
 impl NetAgent for SystemExtensionCapture {
     fn start(&mut self) -> Result<()> {
-        if self.running.load(Ordering::SeqCst) {
+        if self.thread.is_some() {
             return Ok(());
         }
-        self.spawn()
+        let (startup_tx, startup_rx) = mpsc::sync_channel::<Result<()>>(1);
+        let traffic_tx = self.traffic_tx.clone();
+        let cancel = self.cancel.clone();
+        let exit = self
+            .exit
+            .take()
+            .ok_or_else(|| anyhow!("System capture already stopped"))?;
+        self.thread = Some(
+            thread::Builder::new()
+                .name("qianlier-ne-capture".to_string())
+                .spawn(move || {
+                    let result = run(traffic_tx, cancel, startup_tx);
+                    if exit.send(result).is_err() {
+                        debug!("Capture monitor closed");
+                    }
+                })
+                .map_err(|e| anyhow!("Failed to spawn Network Extension capture thread: {e}"))?,
+        );
+        startup_rx
+            .recv()
+            .map_err(|_| anyhow!("Network Extension capture thread exited during startup"))?
     }
 
     fn stop(&mut self) {
-        if !self.running.swap(false, Ordering::SeqCst) {
-            return;
-        }
-        info!(target: "qianlier_nepacket", "nepacket.stopping");
         self.cancel.cancel();
-        if let Ok(mut guard) = self.thread.lock() {
-            if let Some(handle) = guard.take() {
-                if handle.join().is_err() {
-                    warn!(target: "qianlier_nepacket", "NE capture thread panicked while stopping");
-                }
-            }
+        if let Some(handle) = self.thread.take()
+            && handle.join().is_err()
+        {
+            warn!(target: "qianlier_nepacket", "NE capture thread panicked while stopping");
         }
     }
 
@@ -130,16 +102,20 @@ impl NetAgent for SystemExtensionCapture {
     }
 }
 
-pub(crate) fn factory_system_extension() -> Box<dyn NetAgent> {
-    Box::new(SystemExtensionCapture::new())
+pub(crate) fn factory_system_extension(exit: CaptureExit) -> Box<dyn NetAgent> {
+    Box::new(SystemExtensionCapture {
+        traffic_tx: broadcast::channel(1024).0,
+        exit: Some(exit),
+        cancel: CancellationToken::new(),
+        thread: None,
+    })
 }
 
 fn run(
-    running: Arc<AtomicBool>,
     traffic_tx: broadcast::Sender<TrafficRecord>,
     cancel: CancellationToken,
     startup_tx: SyncSender<Result<()>>,
-) {
+) -> Result<()> {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -150,7 +126,7 @@ fn run(
             if let Err(error) = startup_tx.send(Err(anyhow!(message))) {
                 warn!(target: "qianlier_nepacket", %error, "nepacket.startup_channel_closed");
             }
-            return;
+            return Ok(());
         }
     };
 
@@ -172,7 +148,7 @@ fn run(
                 if let Err(error) = startup_tx.send(Err(anyhow!(msg))) {
                     warn!(target: "qianlier_nepacket", %error, "nepacket.startup_channel_closed");
                 }
-                return;
+                return Ok(());
             }
         };
         info!(
@@ -180,14 +156,14 @@ fn run(
             path = %socket_path.display(),
             "nepacket.listener.bound"
         );
-        running.store(true, Ordering::SeqCst);
+
         if let Err(error) = startup_tx.send(Ok(())) {
             warn!(target: "qianlier_nepacket", %error, "nepacket.startup_channel_closed");
         }
 
-        loop {
+        let result = loop {
             tokio::select! {
-                _ = cancel.cancelled() => break,
+                _ = cancel.cancelled() => break Ok(()),
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
                         debug!(target: "qianlier_nepacket", "nepacket.connection.accepted");
@@ -195,19 +171,19 @@ fn run(
                     }
                     Err(e) => {
                         error!(target: "qianlier_nepacket", error = %e, "nepacket.accept.failed");
-                        break;
+                        break Err(anyhow!("Network Extension listener failed: {e}"));
                     }
                 },
             }
-        }
+        };
 
         drop(listener);
         if let Err(error) = std::fs::remove_file(&socket_path) {
             debug!(target: "qianlier_nepacket", path = %socket_path.display(), %error, "nepacket.socket_remove_failed_on_close");
         }
-        running.store(false, Ordering::SeqCst);
         debug!(target: "qianlier_nepacket", "nepacket.listener.closed");
-    });
+        result
+    })
 }
 
 async fn relay_frames(
@@ -221,7 +197,6 @@ async fn relay_frames(
             _ = cancel.cancelled() => break,
             frame = read_frame(&mut stream) => match frame {
                 Ok(Some(frame)) => {
-                    packet_count += 1;
                     let mut raw = parse_ip_packet(&frame.payload, frame.original_length);
                     raw.timestamp = frame.timestamp_ms;
                     raw.metadata
@@ -242,6 +217,7 @@ async fn relay_frames(
                         debug!(target: "qianlier_nepacket", "nepacket.no_subscribers");
                         break;
                     }
+                    packet_count += 1;
                 }
                 Ok(None) => break, // extension closed this connection
                 Err(e) => {

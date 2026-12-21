@@ -1,10 +1,5 @@
-//! Out-of-band operational notices surfaced to the host application (the
-//! Tauri frontend), distinct from captured traffic.
-//!
-//! The first consumer is MITM certificate-trust guidance: when a client aborts
-//! the TLS handshake because it does not trust Qianlier's root CA, the proxy
-//! emits [`ProxyNotice::ClientCertificateUntrusted`] so the UI can guide the
-//! user to install the certificate instead of failing silently.
+//! TLS diagnostics are independent of traffic records. A client alert
+//! indicates rejection but does not identify the client's trust policy.
 
 use serde::Serialize;
 
@@ -12,7 +7,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProxyNotice {
-    /// A TLS client rejected the proxy's MITM certificate (root CA not trusted).
+    /// A TLS client rejected the proxy's MITM certificate.
     ClientCertificateUntrusted {
         /// Target host the client tried to reach through CONNECT.
         host: String,
@@ -68,6 +63,7 @@ fn classify_tls_error(error: &(dyn std::fmt::Display + Send + Sync)) -> Option<&
         ("unknown ca", "UnknownCA"),
         ("unknown issuer", "UnknownIssuer"),
         ("unknownissuer", "UnknownIssuer"),
+        ("certificateunknown", "CertificateUnknown"),
         ("certificate unknown", "CertificateUnknown"),
         ("certificate_unknown", "CertificateUnknown"),
         ("bad certificate", "BadCertificate"),

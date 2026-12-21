@@ -143,29 +143,40 @@ impl Workspace {
         edit: impl FnOnce(&mut DaoSettings) -> Job<()> + Send + 'static,
         complete: impl FnOnce(&mut Self, Option<String>) + 'static,
     ) {
-        let b = self.backend.clone();
-        let patch = async move {
-            let result = commands::settings::patch_settings(&b.state, edit).await?;
-            Ok::<_, String>((
-                commands::settings::get_settings(&b.state).await?,
-                result.restart_required,
-            ))
-        };
-        self.run(
-            w,
-            cx,
-            async move { Ok(patch.await) },
-            move |s, outcome, w, cx| {
-                complete(s, outcome.as_ref().err().cloned());
-                let (settings, restart_required) = match outcome {
-                    Ok(value) => value,
-                    Err(error) => {
-                        cx.emit(WorkspaceEvent::Notice(error.clone()));
-                        w.push_notification(error, cx);
-                        return;
-                    }
-                };
+        self.patch_settings_in(w, cx, edit, move |s, outcome, _, _| {
+            complete(s, outcome.err());
+        });
+    }
+
+    pub(super) fn patch_settings_in(
+        &self,
+        w: &Window,
+        cx: &Context<Self>,
+        edit: impl FnOnce(&mut DaoSettings) -> Job<()> + Send + 'static,
+        complete: impl FnOnce(&mut Self, Job<DaoSettings>, &mut Window, &mut Cx) + 'static,
+    ) {
+        let backend = self.backend.clone();
+        let write = self.runtime.spawn(async move {
+            commands::settings::commit_settings_patch(&backend.state, edit).await
+        });
+        let backend = self.backend.clone();
+        cx.spawn_in(w, async move |this, cx| {
+            let outcome = write.await.map_err(|e| e.to_string()).and_then(|v| v);
+            // Writes may finish out of order. Only the initiating form uses its
+            // own result. Read the live pair on the foreground executor with
+            // no yield before publication, including after a stale edit failed.
+            let (settings, restart_required) =
+                commands::settings::settings_for_display(&backend.state).await;
+            if let Err(error) = this.update_in(cx, |s, w, cx| {
                 s.settings = settings;
+                let error = outcome.as_ref().err().cloned();
+                complete(s, outcome, w, cx);
+                cx.notify();
+                if let Some(error) = error {
+                    cx.emit(WorkspaceEvent::Notice(error.clone()));
+                    w.push_notification(error, cx);
+                    return;
+                }
                 cx.emit(WorkspaceEvent::SettingsSaved { restart_required });
                 w.push_notification(
                     if restart_required {
@@ -178,7 +189,10 @@ impl Workspace {
                     },
                     cx,
                 )
-            },
-        );
+            }) {
+                eprintln!("Window closed: {error}");
+            }
+        })
+        .detach();
     }
 }

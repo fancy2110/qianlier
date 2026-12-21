@@ -28,7 +28,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
-use crate::tunnel;
+use crate::{tunnel, ws_upgrade};
 
 enum ForwardBody {
     Buffered(Vec<u8>),
@@ -138,7 +138,7 @@ impl HttpMessageHandler {
                 .handle_connect(req, client_addr, server_addr, source_app)
                 .await;
         }
-        self.handle_http_request(req, client_addr, server_addr, tls_enabled, source_app)
+        self.handle_http_request(req, client_addr, server_addr, tls_enabled, source_app, None)
             .await
     }
 
@@ -147,19 +147,45 @@ impl HttpMessageHandler {
         req: Request<Incoming>,
         client_addr: SocketAddr,
         server_addr: SocketAddr,
+        tunnel_host: &str,
+        connection_id: String,
         source_app: Option<SourceApp>,
     ) -> ProxyResult<Response<ResponseBody>> {
-        self.handle_http_request(req, client_addr, server_addr, true, source_app)
-            .await
+        // Reject coalesced requests before local routes, capture, policy or forwarding.
+        let matches =
+            |value: &str| crate::mitm_policy::normalize_host(value).as_deref() == Some(tunnel_host);
+        let mut hosts = req.headers().get_all(http::header::HOST).iter();
+        let host = hosts.next();
+        if hosts.next().is_some()
+            || host.is_some_and(|h| !h.to_str().is_ok_and(matches))
+            || req.uri().authority().is_some_and(|a| !matches(a.as_str()))
+            || (host.is_none() && req.uri().authority().is_none())
+            || req.uri().scheme_str().is_some_and(|s| s != "https")
+            || req.method() == http::Method::CONNECT
+        {
+            let mut response = Response::new(ResponseBody::from_bytes(Bytes::new()));
+            *response.status_mut() = StatusCode::MISDIRECTED_REQUEST;
+            return Ok(response);
+        }
+        self.handle_http_request(
+            req,
+            client_addr,
+            server_addr,
+            true,
+            source_app,
+            Some(connection_id),
+        )
+        .await
     }
 
     async fn handle_http_request(
         &self,
-        req: Request<Incoming>,
+        mut req: Request<Incoming>,
         client_addr: SocketAddr,
         server_addr: SocketAddr,
         tls_enabled: bool,
         source_app: Option<SourceApp>,
+        connection_id: Option<String>,
     ) -> ProxyResult<Response<ResponseBody>> {
         // Requests addressed to the listener itself (a device browsing the
         // Mac's proxy port during manual setup) must never be forwarded back
@@ -169,6 +195,18 @@ impl HttpMessageHandler {
             return Ok(response);
         }
 
+        let upgrade = ws_upgrade::offer(req.method(), req.version(), req.headers())
+            .filter(|_| {
+                req.body().is_end_stream()
+                    && (tls_enabled || req.uri().scheme_str().is_none_or(|s| s == "http"))
+            })
+            .map(|key| {
+                (
+                    key,
+                    ws_upgrade::protocols(req.headers()),
+                    hyper::upgrade::on(&mut req),
+                )
+            });
         let mut request_record = RequestRecord::from_request(&req);
         // Include short-circuited and uninspected streams. A completed capture
         // below replaces this provisional marker, including an empty upload.
@@ -180,14 +218,27 @@ impl HttpMessageHandler {
             traffic_record.set_source_app(app);
         }
         let started_at = std::time::Instant::now();
+        traffic_record.metadata.connection_id = connection_id;
         traffic_record.set_tls_info(tls_enabled, None);
+        traffic_record.metadata.inspection_mode = Some(if tls_enabled {
+            crate::InspectionMode::HttpsMitm
+        } else {
+            crate::InspectionMode::Http
+        });
         traffic_record.set_http_version(&req.version());
 
         let result = self
-            .handle_request_inner(req, &mut traffic_record, tls_enabled)
+            .handle_request_inner(
+                req,
+                &mut traffic_record,
+                tls_enabled,
+                upgrade
+                    .as_ref()
+                    .map(|(key, protocols, _)| (key.as_str(), protocols.as_slice())),
+            )
             .await;
 
-        match &result {
+        let mut response = match result {
             Ok(response) => {
                 let cl = response
                     .headers()
@@ -196,7 +247,7 @@ impl HttpMessageHandler {
                     .and_then(|s| s.parse::<u64>().ok())
                     .unwrap_or(0);
                 if traffic_record.response.is_none() {
-                    let response_record = ResponseRecord::from_response(response);
+                    let response_record = ResponseRecord::from_response(&response);
                     traffic_record.set_response(response_record);
                 }
 
@@ -214,6 +265,7 @@ impl HttpMessageHandler {
                     elapsed_ms = started_at.elapsed().as_millis(),
                     "proxy.request.complete"
                 );
+                response
             }
             Err(e) => {
                 error!(
@@ -226,18 +278,40 @@ impl HttpMessageHandler {
                     "proxy.request.failed"
                 );
                 traffic_record.add_tag("error".to_string());
-            }
-        }
-
-        self.record_traffic(traffic_record);
-
-        match result {
-            Ok(response) => Ok(response),
-            Err(e) => {
                 let status = StatusCode::from(e);
-                Ok(self.synthetic_error_response(status))
+                let response = self.synthetic_error_response(status);
+                traffic_record.set_response(ResponseRecord::from_response(&response));
+                response
             }
+        };
+
+        if let Some((key, protocols, client)) = upgrade
+            && response.status() == StatusCode::SWITCHING_PROTOCOLS
+            && ws_upgrade::accepted(response.headers(), &key)
+        {
+            let upstream = hyper::upgrade::on(&mut response);
+            let inspect = self.config.capture_body
+                && self.config.max_body_capture_size > 0
+                && !response
+                    .headers()
+                    .contains_key(http::header::SEC_WEBSOCKET_EXTENSIONS)
+                && ws_upgrade::protocol_agreed(response.headers(), &protocols);
+            // Publish the handshake first, then replace that same ID on close.
+            // Extensions may change framing, so leave those streams opaque.
+            let capture = inspect.then(|| {
+                (
+                    traffic_record.clone(),
+                    self.config.max_body_capture_size,
+                    self.traffic_sender.clone(),
+                )
+            });
+            self.record_traffic(traffic_record);
+            tokio::spawn(ws_upgrade::relay(client, upstream, capture));
+        } else {
+            self.record_traffic(traffic_record);
         }
+
+        Ok(response)
     }
 
     async fn handle_connect(
@@ -253,48 +327,11 @@ impl HttpMessageHandler {
             .map(|authority| authority.to_string())
             .unwrap_or_default();
 
-        // Decide per-host at runtime. MITM requires both a policy that selects
-        // this host and an available cert cache; otherwise passthrough. A host
-        // explicitly enabled from the UI must work even with the global switch
-        // off, so the service always provisions a CA whenever the allow-list
-        // is non-empty.
-        let decrypt = self
+        // Snapshot authorization once per CONNECT. Existing tunnels keep their decision.
+        let cert_cache = self
             .cert_cache
-            .as_ref()
-            .map(|_| self.mitm_policy.should_decrypt(&authority))
-            .unwrap_or(false);
-
-        // A host selected for interception whose certificate we cannot sign
-        // (e.g. an unusual name) must not break the request: pre-sign now so
-        // a failure falls back to passthrough before the CONNECT is consumed.
-        let cert_cache = if decrypt {
-            let cache = self.cert_cache.clone();
-            match cache {
-                Some(cache) => {
-                    let host = authority
-                        .rfind(':')
-                        .map(|index| &authority[..index])
-                        .filter(|_| authority.matches(':').count() == 1)
-                        .unwrap_or(&authority);
-                    match cache.get_or_sign(host) {
-                        Ok(_) => Some(cache),
-                        Err(error) => {
-                            warn!(
-                                target: "qianlier_proxy",
-                                authority = %authority,
-                                error = %error,
-                                "proxy.connect.cert_sign_failed_passthrough"
-                            );
-                            None
-                        }
-                    }
-                }
-                None => None,
-            }
-        } else {
-            None
-        };
-
+            .clone()
+            .filter(|_| self.mitm_policy.should_decrypt(&authority));
         if let Some(cert_cache) = cert_cache {
             info!(
                 target: "qianlier_proxy",
@@ -427,6 +464,7 @@ impl HttpMessageHandler {
         req: Request<Incoming>,
         traffic_record: &mut TrafficRecord,
         tls_enabled: bool,
+        upgrade_key: Option<(&str, &[String])>,
     ) -> ProxyResult<Response<ResponseBody>> {
         let mut method = req.method().clone();
         let mut uri = req.uri().clone();
@@ -714,6 +752,17 @@ impl HttpMessageHandler {
             );
         }
 
+        let websocket = upgrade_key
+            .filter(|(key, offered)| {
+                ws_upgrade::offer(&method, version, &headers).as_deref() == Some(*key)
+                    && ws_upgrade::protocols(&headers) == *offered
+            })
+            .map(|(key, _)| key);
+        if websocket.is_some() {
+            forward_req = forward_req
+                .header(http::header::CONNECTION, "Upgrade")
+                .header(http::header::UPGRADE, "websocket");
+        }
         for (name, value) in headers.iter() {
             if !is_hop_by_hop_header(name.as_str()) {
                 forward_req = forward_req.header(name, value);
@@ -750,6 +799,22 @@ impl HttpMessageHandler {
             traffic_record.request.set_body(BodyRecord::empty());
         }
         traffic_record.set_ttfb(current_timestamp_millis());
+        let switched = response.status() == StatusCode::SWITCHING_PROTOCOLS
+            && response.version() == http::Version::HTTP_11;
+        let negotiated =
+            switched && websocket.is_some_and(|key| ws_upgrade::accepted(response.headers(), key));
+        let protocol = response
+            .headers()
+            .get_all(http::header::SEC_WEBSOCKET_PROTOCOL)
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let extensions = response
+            .headers()
+            .get_all(http::header::SEC_WEBSOCKET_EXTENSIONS)
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
 
         let download_delay = {
             let mut engine = self.throttle_engine.lock().unwrap();
@@ -890,6 +955,24 @@ impl HttpMessageHandler {
             traffic_record.set_response(ResponseRecord::from_parts(parts.status, &parts.headers));
             Response::from_parts(parts, body)
         };
+
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS
+            && (!negotiated
+                || !websocket.is_some_and(|key| ws_upgrade::accepted(response.headers(), key))
+                || !protocol.iter().eq(response
+                    .headers()
+                    .get_all(http::header::SEC_WEBSOCKET_PROTOCOL)
+                    .iter())
+                || !extensions.iter().eq(response
+                    .headers()
+                    .get_all(http::header::SEC_WEBSOCKET_EXTENSIONS)
+                    .iter()))
+        {
+            traffic_record.response = None;
+            return Err(ProxyError::FailedToUpgrade(
+                "Unnegotiated WebSocket response".into(),
+            ));
+        }
 
         response.headers_mut().insert(
             http::header::SERVER,
@@ -1329,7 +1412,7 @@ fn html_response(title: &str, message: &str) -> Response<ResponseBody> {
 fn missing_cert_response() -> Response<ResponseBody> {
     html_response(
         "Qianlier root CA",
-        "The root CA has not been generated yet. Open Qianlier → Settings → HTTPS/CA and choose “Install & trust” or enable HTTPS inspection, then reload this page.",
+        "The root CA has not been generated yet. Add the exact host in Qianlier → Settings → Connection and restart the proxy, then reload this page. Only listed hosts with matching SNI can be inspected.",
     )
 }
 

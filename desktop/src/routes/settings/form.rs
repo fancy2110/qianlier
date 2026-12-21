@@ -74,11 +74,6 @@ const CONNECTION: &[Field] = &[
         u64::MAX - 1
     ),
     flag!(keepalive, "Keep connections alive", "保持连接"),
-    flag!(
-        ssl_proxying_enabled,
-        "Decrypt HTTPS for all hosts",
-        "解密所有主机的 HTTPS"
-    ),
 ];
 const STORAGE: &[Field] = &[
     flag!(
@@ -193,6 +188,7 @@ impl Row {
 }
 
 pub(super) struct Form {
+    host: Entity<InputState>,
     rows: Vec<Row>,
     pub(super) saving: bool,
     error: Option<String>,
@@ -229,6 +225,7 @@ impl Form {
             })
             .collect();
         Self {
+            host: cx.new(|cx| InputState::new(w, cx).placeholder("api.example.com")),
             rows,
             saving: false,
             error: None,
@@ -377,27 +374,62 @@ impl Form {
                     .on_click(cx.listener(move |s, _, w, cx| s.navigate(route, w, cx))),
             );
         }
-        let ssl = s.t(
-            "Trust the root first. Set SSL per host in session details. If started without decryption, restart after the first host.",
-            "先信任根证书。单个主机可在会话详情中启用 SSL。若启动时未解密，首次添加后需重启。",
-        );
-        let policy = s.t(
-            "The engine does not enforce SNI consistency.",
-            "引擎暂未执行 SNI 一致性检查。",
-        );
-        let hosts = s.t("SSL hosts", "SSL 主机");
-        section(cx)
-            .child(heading(s.t("Next proxy start", "下次启动代理时生效")))
-            .child(self.rows(0..CONNECTION.len() - 1, s, cx))
-            .child(section(cx).child(self.rows(CONNECTION.len() - 1..CONNECTION.len(), s, cx)))
-            .child(hint(ssl, cx))
-            .child(hint(
-                format!(
-                    "{hosts} · {}   {policy}",
-                    s.settings.ssl_proxying_hosts.len()
+        let hosts = &s.settings.ssl_proxying_hosts;
+        let label = s.t("HTTPS inspection", "HTTPS 监听");
+        let help = s.t("Only listed hosts with matching SNI are inspected. An empty list, missing SNI or a mismatch means pass-through. Changes are saved immediately for new connections.",
+            "仅解密名单内且 SNI 一致的主机。空名单、缺少 SNI 或名称冲突时直通。更改立即保存，仅影响新连接。");
+        let mut allowlist = v_flex().gap_2()
+            .child(heading(format!("{label} · {}", hosts.len())))
+            .child(hint(help,cx))
+            .child(h_flex().gap_2()
+                .child(div().flex_1().min_w_0().child(Input::new(&self.host).id("https-host").aria_label(s.t("Exact host","精确主机名")).small()))
+                .child(Button::new("add-https-host").small().label(s.t("Add host","添加主机"))
+                    .disabled(s.ssl_busy || self.saving)
+                    .on_click(cx.listener(|s,_,w,cx| {
+                        let Some(form) = s.pages.settings.form.as_ref() else {return;};
+                        let input = form.host.read(cx).value();
+                        let Some(host) = commands::ssl_proxying::normalize_host(&input) else {
+                            w.push_notification(s.t("Enter an exact ASCII host without a scheme, path or wildcard.","请输入精确的 ASCII 主机名，不含协议、路径或通配符。"),cx);
+                            return;
+                        };
+                        if s.settings.ssl_proxying_hosts.contains(&host) {
+                            w.push_notification(s.t("Host already listed.","该主机已在名单中。"),cx);
+                            return;
+                        }
+                        s.change_ssl_host(host,false,w,cx);
+                    }))));
+        if hosts.is_empty() {
+            allowlist = allowlist.child(hint(
+                s.t(
+                    "All new HTTPS tunnels pass through.",
+                    "所有新 HTTPS 隧道均直通。",
                 ),
                 cx,
-            ))
+            ));
+        }
+        for host in hosts {
+            let target = host.clone();
+            allowlist = allowlist.child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(host.clone()))
+                    .child(
+                        Button::new(format!("remove-host-{host}"))
+                            .small()
+                            .ghost()
+                            .label(s.t("Remove", "移除"))
+                            .disabled(s.ssl_busy || self.saving)
+                            .accessibility_label(format!("{} {host}", s.t("Remove", "移除")))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.change_ssl_host(target.clone(), true, w, cx)
+                            })),
+                    ),
+            );
+        }
+        section(cx)
+            .child(allowlist)
+            .child(heading(s.t("Next proxy start", "下次启动代理时生效")))
+            .child(self.rows(0..CONNECTION.len(), s, cx))
             .child(rules)
     }
 

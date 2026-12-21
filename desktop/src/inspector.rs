@@ -1,5 +1,6 @@
 mod list;
 mod replay;
+mod tree;
 use super::*;
 mod filters;
 use filters::Filters;
@@ -12,6 +13,12 @@ mod body_view;
 // record at a time, retaining only the server-issued ID and summary fields.
 #[derive(Clone, Default)]
 struct Row {
+    start_time: u64,
+    tags: Vec<String>,
+    tunnel_error: bool,
+    depth: usize,
+    count: usize,
+    added: usize,
     id: String,
     record_type: String,
     method: Option<String>,
@@ -77,6 +84,7 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
                 source: raw.source.clone(),
                 destination: raw.destination.clone(),
             }),
+            ..Default::default()
         }),
         TrafficRecord::Proxy(r) if !capture => Some(Row {
             id: id.into(),
@@ -117,7 +125,13 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
                     .content_type
                     .as_deref()
                     .is_some_and(|v| v.contains("graphql")),
-            capture: None,
+            start_time: r.timing.start_time,
+            tags: r.metadata.tags.clone(),
+            tunnel_error: r.request.method == "CONNECT"
+                && r.response
+                    .as_ref()
+                    .is_some_and(|r| r.headers.contains_key("X-Qianlier-Tunnel-Error")),
+            ..Default::default()
         }),
         _ => None,
     }
@@ -139,6 +153,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
         device_hint: None,
         tunnel: r.source_type == "tunnel" || r.device_id.is_some(),
         inspection: match r.inspection_mode.as_deref() {
+            Some("http") => Some(proxy::InspectionMode::Http),
             Some("https_mitm") => Some(proxy::InspectionMode::HttpsMitm),
             Some("tls_passthrough") => Some(proxy::InspectionMode::TlsPassthrough),
             Some("raw_tcp") => Some(proxy::InspectionMode::RawTcp),
@@ -153,7 +168,10 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
         captured_length: None,
         replay_of: r.replay_of.clone(),
         graphql: r.graphql_operation.is_some(),
-        capture: None,
+        start_time: r.start_time,
+        tags: r.tags.clone(),
+        tunnel_error: r.tunnel_error,
+        ..Default::default()
     }
 }
 
@@ -179,8 +197,10 @@ pub(super) struct Inspector {
     has_traffic: bool,
     selected_ix: Option<usize>,
     sending: bool,
+    replay_cancel: Option<Subscription>,
     rows: Vec<Row>,
-    groups: HashSet<String>,
+    groups: tree::Tree,
+    reveal_selection: bool,
     tree: bool,
     show_details: bool,
     headers_open: bool,
@@ -236,6 +256,7 @@ fn pretty(value: impl serde::Serialize) -> String {
 const DISPLAY_LIMIT: usize = 5000;
 #[derive(Default)]
 struct Projection {
+    groups: tree::Tree,
     rows: Vec<Row>,
     matched: usize,
     secure_packets: usize,
@@ -373,14 +394,13 @@ fn project(
     capture: bool,
     query: String,
     tree: bool,
-    collapsed: HashSet<String>,
+    mut groups: tree::Tree,
     filters: &Filters,
 ) -> Projection {
-    let choices = if capture {
-        vec![]
-    } else {
-        filters.choices(&records)
-    };
+    if !capture && (tree || !groups.folded.is_empty()) {
+        groups.observe(&records);
+    }
+    let (query, tags) = filters::search_terms(query, capture);
     let mut secure_packets = 0;
     let mut download = 0u64;
     let mut tunnel = false;
@@ -390,9 +410,18 @@ fn project(
     } else {
         None
     };
+    let choices = if capture {
+        vec![]
+    } else {
+        filters.choices(&records, &query, pattern.as_ref())
+    };
     records.retain(|r| {
         if r.capture.is_some() != capture
-            || (!capture && !filters.matches(r))
+            || (!capture
+                && (!filters.matches(r)
+                    || !tags
+                        .iter()
+                        .all(|tag| r.tags.iter().any(|v| v.to_lowercase().starts_with(tag)))))
             || !r.matches_search(&query, pattern.as_ref())
         {
             return false;
@@ -409,11 +438,18 @@ fn project(
         true
     });
     let matched = records.len();
-    // Both summary tiers arrive newest first. A stable partition preserves
-    // that order without opening cold details, including beyond the row cap.
     let pinned = !capture && !filters.favorites.is_empty();
-    if pinned && !filters.favorites_only {
-        records.sort_by_key(|r| !filters.favorites.contains(&r.id));
+    if !capture {
+        records.sort_by_key(|r| {
+            (
+                pinned && !filters.favorites.contains(&r.id),
+                if filters.oldest_first {
+                    r.start_time
+                } else {
+                    u64::MAX - r.start_time
+                },
+            )
+        });
     }
     records.truncate(DISPLAY_LIMIT);
     if records.capacity() > DISPLAY_LIMIT {
@@ -423,58 +459,10 @@ fn project(
         label_devices(&mut records);
     }
     if tree && !capture {
-        for row in &mut records {
-            row.host = Some(
-                row.host
-                    .as_deref()
-                    .filter(|h| !h.is_empty())
-                    .unwrap_or(&row.title)
-                    .to_lowercase(),
-            );
-        }
-        if pinned {
-            // Group in first-seen order so hosts with favorites stay on top.
-            let mut rank = std::collections::HashMap::new();
-            for (ix, row) in records.iter().enumerate() {
-                rank.entry(row.host.clone()).or_insert(ix);
-            }
-            records.sort_by_key(|row| rank[&row.host]);
-        } else {
-            records.sort_by(|a, b| a.host.cmp(&b.host));
-        }
-        let mut grouped = Vec::with_capacity(records.len());
-        let mut records = records.into_iter().peekable();
-        while let Some(first) = records.peek() {
-            let host = first.host.clone();
-            let key = host.as_deref().unwrap_or_default();
-            let closed = collapsed.contains(key);
-            let ix = grouped.len();
-            grouped.push(Row::default());
-            let mut count = 0;
-            while let Some(row) = records.next_if(|r| r.host == host) {
-                count += 1;
-                if !closed {
-                    grouped.push(row);
-                }
-            }
-            grouped[ix] = Row {
-                id: format!("group-{key}"),
-                record_type: "Group".into(),
-                title: format!("{key}  ·  {count}"),
-                host,
-                ..Default::default()
-            };
-        }
-        return Projection {
-            rows: grouped,
-            download,
-            tunnel,
-            secure_packets,
-            matched,
-            choices,
-        };
+        records = groups.group(records, pinned);
     }
     Projection {
+        groups,
         download,
         tunnel,
         secure_packets,
@@ -482,6 +470,18 @@ fn project(
         matched,
         choices,
     }
+}
+
+fn pending_relay(record: &proxy::TrafficRecord) -> bool {
+    !qianlier::model::traffic::is_relay_update(record)
+        && ((record.request.method == "CONNECT"
+            && record.metadata.inspection_mode.is_none()
+            && record.metadata.connection_id.as_deref() == Some(record.id.as_str()))
+            || (record.request.method == "GET"
+                && record
+                    .response
+                    .as_ref()
+                    .is_some_and(|v| v.status_code == 101)))
 }
 
 // Reuse the live snapshot. Only a cold selection needs a payload read.
@@ -504,6 +504,7 @@ impl Inspector {
     }
 
     fn begin_detail(&mut self, id: String) -> u64 {
+        self.replay_cancel = None;
         if id.is_empty() {
             self.packet_expanded = false;
             self.show_details = false;
@@ -547,15 +548,22 @@ impl Inspector {
         self.devices.open = false;
         self.show_details = false;
         self.threads = Default::default();
-        self.groups.clear();
+        self.groups = tree::Tree::default();
+        self.reveal_selection = false;
         self.begin_detail(String::new());
     }
     fn apply_rows(&mut self, revision: u64, projection: Projection, expired: Option<String>) {
         if revision != self.revision {
             return;
         }
+        self.groups = projection.groups;
         self.rows = projection.rows;
         self.selected_ix = self.rows.iter().position(|row| row.id == self.selected);
+        if std::mem::take(&mut self.reveal_selection)
+            && let Some(ix) = self.selected_ix
+        {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
         self.matched = projection.matched;
         self.secure_packets = projection.secure_packets;
         self.download = projection.download;
@@ -619,13 +627,15 @@ impl Workspace {
         packet_number(&self.ins.selected)
     }
 
-    /// Filtered packets and TLS/QUIC subset before display truncation.
-    pub(crate) fn capture_counts(&self) -> (usize, usize) {
-        if self.route == Route::Capture {
-            (self.ins.matched, self.ins.secure_packets)
-        } else {
-            (0, 0)
+    /// TCP/UDP alone says nothing about encryption. We have positive labels
+    /// only, so any unclassified packet makes the overall share unknown.
+    pub(crate) fn capture_counts(&self) -> (usize, Option<usize>) {
+        if self.route != Route::Capture {
+            return (0, None);
         }
+        let total = self.ins.matched;
+        let secure = self.ins.secure_packets;
+        (total, (total > 0 && total == secure).then_some(secure))
     }
 
     pub(super) fn clear_sessions(&self, w: &mut Window, cx: &mut Cx) {
@@ -681,11 +691,17 @@ impl Workspace {
         let revision = self.ins.revision;
         let selected = self.ins.selected.clone();
         let epoch = self.ins.selection_epoch;
+        let pending = self
+            .ins
+            .record
+            .as_deref()
+            .and_then(TrafficRecord::as_proxy)
+            .is_some_and(pending_relay);
         self.run(
             w,
             cx,
             async move {
-                let (hot, mut records, has_traffic) = {
+                let (hot, mut records, has_traffic, latest) = {
                     let store = b.state.traffic_store.lock().await;
                     let hot = store.hot_records().to_vec();
                     let cold = if capture {
@@ -693,11 +709,33 @@ impl Workspace {
                     } else {
                         store.cold_summaries().iter().map(cold_summary).collect()
                     };
-                    (hot, cold, !store.is_empty())
+                    let latest = if !capture && pending {
+                        hot.iter()
+                            .find(|item| {
+                                item.as_proxy().is_some_and(|p| {
+                                    p.id == selected && qianlier::model::traffic::is_relay_update(p)
+                                })
+                            })
+                            .cloned()
+                            .or_else(|| {
+                                if store
+                                    .cold_summaries()
+                                    .iter()
+                                    .any(|row| row.id == selected && row.relay_finished)
+                                {
+                                    store.get_by_id(&selected).map(Arc::new)
+                                } else {
+                                    None
+                                }
+                            })
+                    } else {
+                        None
+                    };
+                    (hot, cold, !store.is_empty(), latest)
                 };
                 let mut rows = Vec::with_capacity(hot.len() + records.len());
                 rows.extend(hot.iter().filter_map(|record| hot_summary(record, capture)));
-                // Rows now own their summaries. Release packet and body Arcs
+                // Keep at most the selected connection. Release other Arcs
                 // before filtering and sorting, even if a clear raced this job.
                 drop(hot);
                 rows.append(&mut records);
@@ -716,9 +754,10 @@ impl Workspace {
                     expired,
                     threads,
                     has_traffic,
+                    latest,
                 ))
             },
-            move |s, (total, rows, expired, threads, has_traffic), w, cx| {
+            move |s, (total, rows, expired, threads, has_traffic, latest), w, cx| {
                 if revision != s.ins.revision {
                     return;
                 }
@@ -727,6 +766,19 @@ impl Workspace {
                 s.ins.threads = threads;
                 let expired = expired.filter(|_| s.ins.selection_epoch == epoch);
                 s.ins.apply_rows(revision, rows, expired);
+                // Terminal CONNECT/WS updates share a row ID. Preserve the
+                // current tab, edits and selection across the replacement.
+                if epoch == s.ins.selection_epoch
+                    && let Some(record) = latest
+                    && let Some(now) = record.as_proxy()
+                    && let Some(old) = s.ins.record.as_deref().and_then(TrafficRecord::as_proxy)
+                    && now.id == s.ins.selected
+                    && old.id == now.id
+                    && pending_relay(old)
+                {
+                    s.ins.record = Some(record);
+                    s.format_at(w, cx, s.ins.navigation.current);
+                }
                 // Advance after explicitly unstarring a result. Filtering alone
                 // must not replace a selected request or discard its drafts.
                 if !capture
@@ -745,9 +797,8 @@ impl Workspace {
             return;
         };
         if row.record_type == "Group" {
-            let key = row.host.clone().unwrap_or_default();
-            if !self.ins.groups.remove(&key) {
-                self.ins.groups.insert(key);
+            if let Some(key) = row.id.strip_prefix("group-") {
+                self.ins.groups.toggle(key.to_owned());
             }
             self.refresh(w, cx);
             return;
@@ -808,9 +859,14 @@ impl Workspace {
                 }
                 s.ins.show_difference = difference.is_some();
                 s.ins.difference = difference;
+                let pending = r.as_proxy().is_some_and(pending_relay);
                 s.ins.record = Some(r);
                 if s.route == Route::Proxy {
                     s.format(w, cx);
+                    // Close the race with a terminal event during detail load.
+                    if pending {
+                        s.refresh(w, cx);
+                    }
                     if let Some(action) = s.ins.pending_action.take() {
                         s.run_row_action(action, w, cx);
                     }
@@ -932,7 +988,24 @@ impl Workspace {
                                 "TLS  ·  {}\n{}",
                                 r.metadata.tls_enabled,
                                 pretty(&r.metadata)
-                            )
+                            );
+                            if req.method == "CONNECT"
+                                && let Some(response) = r.response.as_ref()
+                            {
+                                for header in [
+                                    "X-Qianlier-Tunnel",
+                                    "X-Qianlier-Failure-Stage",
+                                    "X-Qianlier-Tunnel-Error",
+                                    "X-Qianlier-Tls-Error",
+                                ] {
+                                    if let Some(values) = response.headers.get(header) {
+                                        view.text.push_str(&format!(
+                                            "\n{header}  {}",
+                                            values.join(", ")
+                                        ));
+                                    }
+                                }
+                            }
                         }
                         _ => {}
                     }
@@ -981,10 +1054,7 @@ impl Workspace {
                     else {
                         return Ok(None);
                     };
-                    let content = tokio::fs::read_to_string(file)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let count = commands::traffic::import_traffic_har(&b.state, content).await?;
+                    let count = commands::traffic::import_traffic_har_file(&b.state, file).await?;
                     b.notify_traffic_changed();
                     Ok(Some(count))
                 },
@@ -1034,9 +1104,25 @@ impl Workspace {
             );
         }
     }
+    fn reveal_after_switch(&mut self) {
+        self.ins.reveal_selection = true;
+        if self.ins.tree
+            && let Some(row) = self
+                .ins
+                .record
+                .as_deref()
+                .and_then(|r| hot_summary(r, false))
+        {
+            for key in self.ins.groups.parents(&row) {
+                self.ins.groups.folded.remove(&key);
+            }
+        }
+    }
+
     pub(super) fn toggle_tree(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.route == Route::Proxy {
             self.ins.tree = !self.ins.tree;
+            self.reveal_after_switch();
             self.refresh(w, cx);
             cx.notify();
         }
@@ -1056,7 +1142,42 @@ impl Workspace {
         cx.notify();
     }
 
-    fn change_ssl_host(&mut self, host: String, enabled: bool, w: &Window, cx: &Cx) {
+    fn ssl_message(
+        &self,
+        removed: bool,
+        result: &commands::ssl_proxying::HostUpdate,
+    ) -> &'static str {
+        if !result.running {
+            self.t(
+                "Saved for the next proxy start.",
+                "已保存，下次启动代理时应用。",
+            )
+        } else if removed {
+            self.t(
+                "Host removed. New connections will pass through.",
+                "已移除主机，新连接将直接转发。",
+            )
+        } else if !result.decrypting {
+            self.t(
+                "Saved. Restart the proxy to inspect this host.",
+                "已保存，重启代理后才能解密此主机。",
+            )
+        } else {
+            self.t(
+                "New connections with matching SNI can be inspected.",
+                "已保存，仅尝试解密 SNI 匹配的新连接。",
+            )
+        }
+    }
+
+    pub(super) fn change_ssl_host(&mut self, host: String, enabled: bool, w: &Window, cx: &mut Cx) {
+        if self.ssl_busy || self.settings.ssl_proxying_hosts.contains(&host) != enabled {
+            return;
+        }
+        self.ssl_busy = true;
+        self.ins.ssl_feedback = None;
+        cx.notify();
+        let target = host.clone();
         let b = self.backend.clone();
         let epoch = self.ins.selection_epoch;
         #[cfg(test)]
@@ -1072,18 +1193,48 @@ impl Workspace {
                     if !enabled {
                         settings.ssl_proxying_hosts.push(host);
                     }
-                    return Ok((result, settings.clone()));
+                    return Ok((Ok(result), settings.clone()));
                 }
-                let result = commands::ssl_proxying::update_host(host, !enabled, &b.state).await?;
-                Ok((result, commands::settings::get_settings(&b.state).await?))
+                let result = commands::ssl_proxying::update_host(host, !enabled, &b.state).await;
+                let settings = b.state.settings.lock().await.clone();
+                Ok((result, settings))
             },
-            move |s, (result, settings), _, cx| {
-                s.settings = settings;
+            move |s, (result, settings), w, cx| {
+                s.ssl_busy = false;
+                s.settings.ssl_proxying_hosts = settings.ssl_proxying_hosts;
+                let result = match result {
+                    Ok(result) => result,
+                    Err(error) => {
+                        w.push_notification(
+                            format!(
+                                "{} · {error}",
+                                s.t("Could not change HTTPS inspection", "更改 HTTPS 监听失败")
+                            ),
+                            cx,
+                        );
+                        return;
+                    }
+                };
                 cx.emit(WorkspaceEvent::SettingsSaved {
                     restart_required: result.restart_required,
                 });
-                if s.ins.selection_epoch == epoch {
-                    s.ins.ssl_feedback = Some((enabled, result));
+                let message = s.ssl_message(enabled, &result);
+                if s.route == Route::Settings {
+                    w.push_notification(format!("{target} · {message}"), cx);
+                } else if s.route == Route::Proxy {
+                    if s.ins.selection_epoch == epoch
+                        && s.ins
+                            .record
+                            .as_deref()
+                            .and_then(|r| r.as_proxy())
+                            .and_then(|r| r.request.host.as_deref())
+                            .and_then(commands::ssl_proxying::normalize_host)
+                            .as_ref()
+                            == Some(&target)
+                    {
+                        s.ins.ssl_feedback = Some((enabled, result));
+                    }
+                    s.proxy_feedback(format!("{target} · {message}"), cx);
                 }
             },
         );
@@ -1248,7 +1399,7 @@ impl Workspace {
                 .request
                 .host
                 .as_deref()
-                .map(commands::ssl_proxying::normalize_host)
+                .and_then(commands::ssl_proxying::normalize_host)
                 .map(|host| {
                     let enabled = self.settings.ssl_proxying_hosts.contains(&host);
                     (host, enabled)
@@ -1367,23 +1518,36 @@ impl Workspace {
                             s.run_row_action(list::RowAction::CopyUrl, w, cx)
                         })),
                 )
+                .when(sending, |tools| {
+                    let label = self.t("Cancel replay", "取消重放");
+                    let stop = if wide {
+                        button("cancel-replay", label).icon(icon(Glyph::Square))
+                    } else {
+                        icon_button("cancel-replay", Glyph::Square, label)
+                    };
+                    tools.child(
+                        stop.text_color(cx.theme().danger)
+                            .disabled(self.ins.replay_cancel.is_none())
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.ins.replay_cancel = None;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(!condensed && !sending, |tools| {
+                    tools.child(
+                        icon_button("replay", Glyph::RotateCw, self.t("Replay…", "重放…"))
+                            .size_7()
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.dispatch(DesktopCommand::ReplaySelected, w, cx)
+                            })),
+                    )
+                })
                 .when(!condensed, |tools| {
-                    tools
-                        .child(
-                            icon_button("replay", Glyph::RotateCw, self.t("Replay…", "重放…"))
-                                .size_7()
-                                .when(self.ins.sending, |b| {
-                                    b.tooltip(self.t("Sending…", "发送中…"))
-                                })
-                                .disabled(self.ins.sending)
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    s.dispatch(DesktopCommand::ReplaySelected, w, cx)
-                                })),
-                        )
-                        .child(
-                            self.favorite_button("favorite", self.ins.selected.clone(), cx)
-                                .size_7(),
-                        )
+                    tools.child(
+                        self.favorite_button("favorite", self.ins.selected.clone(), cx)
+                            .size_7(),
+                    )
                 })
                 .child(more);
             tabs = tabs.child(div().flex_1()).child(tools);
@@ -1424,6 +1588,7 @@ impl Workspace {
                                 self.t("Back to sessions", "返回会话列表"),
                             )
                             .on_click(cx.listener(|s, _, _, cx| {
+                                s.ins.replay_cancel = None;
                                 s.ins.show_details = false;
                                 cx.notify();
                             })),
@@ -1487,29 +1652,7 @@ impl Workspace {
             }
             pane = pane.child(tabs);
             if let Some((enabled, result)) = &self.ins.ssl_feedback {
-                let message = match (result.running, *enabled, result.decrypting) {
-                    (false, _, _) => self.t(
-                        "Saved for the next proxy start.",
-                        "已保存，下次启动代理时应用。",
-                    ),
-                    (true, false, false) => self.t(
-                        "Saved. Restart the proxy to inspect this host.",
-                        "已保存，重启代理后才能解密此主机。",
-                    ),
-                    (true, true, true) => self.t(
-                        "Host removed. Global HTTPS inspection still applies.",
-                        "已移除主机，全局 HTTPS 解密仍生效。",
-                    ),
-                    (true, _, true) => self.t(
-                        "Saved. New connections will use HTTPS inspection.",
-                        "已保存，新连接将启用 HTTPS 解密。",
-                    ),
-                    (true, _, false) => self.t(
-                        "Host removed. New connections will pass through.",
-                        "已移除主机，新连接将直接转发。",
-                    ),
-                };
-
+                let message = self.ssl_message(*enabled, result);
                 let status = div()
                     .id("ssl-feedback")
                     .role(Role::Status)
@@ -1566,12 +1709,29 @@ impl Workspace {
                                         .await?;
                                     }
                                     b.notify_traffic_changed();
-                                    let record = b.state.traffic_store.lock().await.get_by_id(&id);
+                                    let record = load_record(&b, &id).await;
                                     Ok((id, record))
                                 },
                                 move |s, (id, record), w, cx| {
                                     if s.ins.selected == id && s.ins.selection_epoch == epoch {
-                                        s.ins.record = record.map(Arc::new);
+                                        // A save can finish just after the terminal
+                                        // update. Never replace it with an older handshake.
+                                        if record
+                                            .as_deref()
+                                            .and_then(TrafficRecord::as_proxy)
+                                            .is_some_and(pending_relay)
+                                            && s.ins
+                                                .record
+                                                .as_deref()
+                                                .and_then(TrafficRecord::as_proxy)
+                                                .is_some_and(
+                                                    qianlier::model::traffic::is_relay_update,
+                                                )
+                                        {
+                                            s.proxy_feedback(s.t("Saved", "已保存"), cx);
+                                            return;
+                                        }
+                                        s.ins.record = record;
                                         if s.ins.record.is_none() {
                                             s.ins.begin_detail(String::new());
                                         }
@@ -1687,7 +1847,10 @@ mod tests {
             false,
             String::new(),
             true,
-            ["many.test".into()].into(),
+            super::tree::Tree {
+                folded: [("many.test".into(), 0)].into(),
+                ..Default::default()
+            },
             &Default::default(),
         );
         assert_eq!(projected.matched, 5001);
@@ -2259,10 +2422,10 @@ mod interactions {
         for (i, (running, decrypting, restart_required, expected)) in [
             (true, false, true, "已保存，重启代理后才能解密此主机。"),
             (true, false, false, "已移除主机，新连接将直接转发。"),
-            (true, true, false, "已保存，新连接将启用 HTTPS 解密。"),
+            (true, true, false, "已保存，仅尝试解密 SNI 匹配的新连接。"),
             (true, false, true, "已移除主机，新连接将直接转发。"),
             (false, false, false, "已保存，下次启动代理时应用。"),
-            (true, true, false, "已移除主机，全局 HTTPS 解密仍生效。"),
+            (true, false, false, "已移除主机，新连接将直接转发。"),
         ]
         .into_iter()
         .enumerate()

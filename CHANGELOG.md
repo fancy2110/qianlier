@@ -5,6 +5,20 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Deduplicate explicit HAR selections and reject missing records instead of exporting incomplete results.
+- Bound WebSocket frame previews and identify continuation frames.
+- Show upstream dial failures separately from TLS rejection after CONNECT.
+- Refresh the selected tunnel when its handshake ends without replacing unsaved annotations.
+- Link decrypted requests to the original CONNECT session and preserve the destination port.
+- Explain client certificate rejection and the scope of root trust.
+- Keep selected and focused bytes visible while hovering or pressing Hex and ASCII cells.
+- Show malformed or truncated TCP headers and respect the TCP data offset.
+
+- Import and export HAR 1.2 with repeated headers, timestamps and retained text or binary bodies. Files are limited to 64 MiB and 5,000 entries. Exports mask known sensitive headers. URLs and bodies may still contain secrets.
+- Use packet timestamps and link types from the capture source. Report interface errors, failed reads and pending deliveries on stop. Show an unknown TLS / QUIC share when packet labels are incomplete.
+- Cancel a replay while waiting for headers or streaming the response. Completed replays preserve repeated headers and measure duration and bytes through the last chunk.
+- Refresh Settings and Rules from current saved values after overlapping edits. Keep unsaved drafts available after a failed write.
+
 - Replace direct Chrono use with the existing time crate while preserving UTC timestamps, saved device records and pairing confirmations.
 
 - Update SQLite, tunnel, URL, JSON and other audited dependencies. Use Rustls for PEM loading, inherit the workspace license in the desktop crate and remove advisory exceptions. CI checks the locked dependency graph with all features enabled.
@@ -12,6 +26,10 @@ All notable changes to Qianlier are documented here. Format follows
 - Use separate standard and Retina artwork to keep the macOS menu bar icon sharp across displays.
 
 - Group desktop settings by when they apply. Keep rule actions reachable on narrow windows, show the breakpoint countdown and confirm aborts. Review readonly scripts, pairing and VPN status in focused views. Capture separates display search from BPF and shows captured bytes beside wire length.
+
+- Require an exact HTTPS host entry and matching SNI before decryption. Older global settings cannot enable interception. Manage hosts in Settings or from a session and see when a restart is needed.
+- Switch between a list, host groups and optional path levels. See new arrivals under folded headings, filter hot and cold sessions by tags, sort by time and identify local applications on wildcard listeners.
+- Record bounded WebSocket frames for negotiated HTTP/1.1 upgrades on visible traffic. Update the same handshake once both sides close or forwarding ends. Opaque tunnels stay private.
 
 - Keep the selected Proxy session in view while scrolling, grouping or filtering. Open Response first, expand full headers on demand and use Shift–Command–F to find text in the body. Session and request menus keep less frequent commands within keyboard reach. Filter by status or method beside the list, open Advanced for saved scopes, and distinguish same-name devices by ID.
 

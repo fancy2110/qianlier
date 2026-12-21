@@ -20,6 +20,16 @@ pub async fn patch_settings(
     state: &AppState,
     edit: impl FnOnce(&mut DaoSettings) -> Result<(), String>,
 ) -> Result<SettingsUpdateResult, String> {
+    let next = commit_settings_patch(state, edit).await?;
+    let restart_required = state.service.lock().await.proxy_restart_required(&next);
+    Ok(SettingsUpdateResult { restart_required })
+}
+
+/// Return the exact snapshot this edit persisted, even if another edit follows.
+pub async fn commit_settings_patch(
+    state: &AppState,
+    edit: impl FnOnce(&mut DaoSettings) -> Result<(), String>,
+) -> Result<DaoSettings, String> {
     let mut current = state.settings.lock().await;
     let next = validated_patch(&current, edit)?;
     next.try_save().map_err(|e| e.to_string())?;
@@ -35,9 +45,14 @@ pub async fn patch_settings(
             store.set_body_spill(next.body_spill_enabled);
         }
     }
-    drop(current);
-    let restart_required = state.service.lock().await.proxy_restart_required(&next);
-    Ok(SettingsUpdateResult { restart_required })
+    Ok(next)
+}
+
+/// Read the current configuration and its restart hint together, in service lock order.
+pub async fn settings_for_display(state: &AppState) -> (DaoSettings, bool) {
+    let service = state.service.lock().await;
+    let current = state.settings.lock().await;
+    (current.clone(), service.proxy_restart_required(&current))
 }
 
 fn validated_patch(

@@ -46,7 +46,8 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 
 ### 数据源选择
 
-系统级抓包是 Capture 模式下的“虚拟设备”。`list_devices` 返回的列表首位是
+系统级抓包是 Capture 模式下的“虚拟设备”。GPUI 调用 `list_devices_with_warning`，
+在 macOS 上将 libpcap 枚举错误与启动错误分开展示，枚举失败仍保留扩展项。列表首位是
 `system-extension`（`system: true`），其余是真实 libpcap 网卡。GPUI 首次进入抓包页
 只读取接口和扩展状态，需要显式选择接口。刷新按名称保留选择，接口消失时取消选择。
 `start_capture` 识别该 name 后用
@@ -55,6 +56,17 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 
 ### GPUI 抓包与查看
 
+- libpcap 采用包头时间戳，按实际链路类型解析 Ethernet、NULL、LOOP 或 RAW。
+  未识别的类型保留 DLT 和原始字节。扩展沿用帧中毫秒时间。两条路径每包最多保留
+  16 KiB，界面区分原长和实际保留长度。
+- 服务先订阅再启动。工作线程退出时核对本次中继任务，避免旧事件影响后续启动。
+  正常 EOF 或手动停止会结束生产、排空中继，再等待下游接收队列清空，成功后回到
+  `Idle`。读取、监听或排空失败进入 `Failed`，可重新启动。下游等待最多 2 秒，
+  超时报待交付条数。此期限不含驱动停止时间，队列清空也不能证明逐包落盘。
+  中继无接收方和广播滞后造成的丢失计入累计值。
+- TLS / QUIC 统计以显示过滤后的匹配包为准。只有非空且每包均标为 TLS、TLSv13、
+  HTTPS 或 QUIC 时才显示 100%。空集或存在未分类包时显示横线，TCP、UDP 和端口
+  均不足以确定加密状态。
 - 普通接口可设置混杂模式和 libpcap 抓包过滤器（BPF，例如 `tcp port 443`）。
   启动时去掉表达式两端空白，留空表示不设过滤器。无效表达式或权限不足时，
   可修正后重新启动。系统扩展不支持这两项，切换到它后隐藏控件并省略这两个参数。
@@ -72,7 +84,7 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 
 | Command / Event | 方向 | 说明 |
 |---|---|---|
-| `list_devices` | app → backend | macOS 首位为 `system-extension` 虚拟设备（带 `system`、`active` 及可选的 `available`）。仅宿主明确不支持时返回 `available: false`。未激活、查询超时或字段缺省时仍允许尝试授权。 |
+| `list_devices_with_warning` | app → backend | 返回设备列表与可选警示。macOS 首位为 `system-extension` 虚拟设备（带 `system`、`active` 及可选的 `available`）。仅宿主明确不支持时返回 `available: false`。未激活、查询超时或字段缺省时仍允许尝试授权。 |
 | `activate_system_capture` | app → backend | 两步激活系统扩展；首次会弹系统授权，主线程执行 |
 | `get_system_capture_status` | app → backend | 先在主线程 `loadFromPreferences`，再返回 `NEFilterManager.isEnabled` |
 | `start_capture { device: "system-extension" }` | app → backend | 必要时执行两步激活，然后绑定 `/tmp` UDS 接收扩展帧 |

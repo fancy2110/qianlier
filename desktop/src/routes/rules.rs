@@ -449,9 +449,7 @@ fn open_editor(s: &mut Workspace, rule: Rule, new: bool, w: &mut Window, cx: &mu
     cx.notify();
 }
 
-// patch_settings has no failure callback. The closure signals while holding
-// the backend lock. Reading that same lock waits for validation and disk I/O.
-// Only the confirmed row (or confirmed absence) may dismiss this draft.
+// Only the initiating write can confirm this draft, even if the live row changes again.
 fn save(s: &mut Workspace, delete: bool, w: &mut Window, cx: &mut Cx) {
     let bp = s.route == Route::Breakpoints;
     let page = s.pages.rules.page(bp);
@@ -475,24 +473,13 @@ fn save(s: &mut Workspace, delete: bool, w: &mut Window, cx: &mut Cx) {
     }
     page.saving = true;
     cx.notify();
-    let (tx, rx) = tokio::sync::oneshot::channel();
     let l = s.locale();
     let edit = change.clone();
-    s.patch_settings(w, cx, move |cfg| {
-        let result = edit.apply(cfg, l);
-        tx.send(result.clone()).map_err(|_| "Rule editor closed")?;
-        result
-    });
-    let backend = s.backend.clone();
-    s.run(
+    s.patch_settings_in(
         w,
         cx,
-        async move {
-            let result = rx.await.map_err(|e| e.to_string()).and_then(|v| v);
-            let settings = commands::settings::get_settings(&backend.state).await;
-            Ok((result, settings))
-        },
-        move |s, (result, settings), w, cx| {
+        move |cfg| edit.apply(cfg, l),
+        move |s, result, w, cx| {
             let active = s.route
                 == if bp {
                     Route::Breakpoints
@@ -501,18 +488,10 @@ fn save(s: &mut Workspace, delete: bool, w: &mut Window, cx: &mut Cx) {
                 };
             let page = s.pages.rules.page_mut(bp);
             page.saving = false;
-            match (result, settings) {
-                (Ok(()), Ok(snapshot)) if change.committed(&snapshot) => {
-                    page.close_editor(active, w, cx);
-                    return;
-                }
-                (Err(e), Ok(snapshot)) => {
-                    // A stale edit must be reopenable against the current row.
-                    s.settings = snapshot;
-                    page.error = Some(e);
-                }
-                (_, Err(e)) => page.error = Some(e),
-                _ => {
+            match result {
+                Ok(snapshot) if change.committed(&snapshot) => page.close_editor(active, w, cx),
+                Err(e) => page.error = Some(e),
+                Ok(_) => {
                     page.error = Some(
                         l.text(
                             "Save unconfirmed. Your draft is still here.",
@@ -522,7 +501,6 @@ fn save(s: &mut Workspace, delete: bool, w: &mut Window, cx: &mut Cx) {
                     )
                 }
             }
-            cx.notify();
         },
     );
 }

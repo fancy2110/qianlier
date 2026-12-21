@@ -141,7 +141,7 @@ async fn mitm_negotiates_and_serves_http2() {
     // CONNECT passthrough and attempt to resolve the synthetic hostname.
     let cert_cache = Arc::new(CertCache::new(ca.clone(), 64));
     cert_cache.get_or_sign(HOST).unwrap();
-    let policy = proxy::mitm_policy::SharedMitmPolicy::new(true, Vec::new());
+    let policy = proxy::mitm_policy::SharedMitmPolicy::new(true, vec![HOST.into()]);
     let options = ProxyOptions::new(config)
         .with_storage(false)
         .with_policy(ProxyPolicyConfig {
@@ -185,7 +185,14 @@ async fn mitm_negotiates_and_serves_http2() {
 
     // Captures must retain the original HTTPS identity across the mapping.
     let get = timeout(Duration::from_secs(3), async {
-        assert_eq!(records.recv().await.unwrap().request.method, "CONNECT");
+        let opening = records.recv().await.unwrap();
+        assert_eq!(opening.request.method, "CONNECT");
+        let established = records.recv().await.unwrap();
+        assert_eq!(opening.id, established.id);
+        assert_eq!(
+            established.metadata.inspection_mode,
+            Some(proxy::InspectionMode::HttpsMitm)
+        );
         records.recv().await.unwrap()
     })
     .await

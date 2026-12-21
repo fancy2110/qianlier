@@ -90,6 +90,17 @@ impl Workspace {
         if self.ins.sending || self.ins.selected != input.source_id {
             return;
         }
+        let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+        // The subscription owns the only sender. Dropping it cancels the
+        // request even if a host retains this workspace after closing its window.
+        let window = w.window_handle().window_id();
+        let mut cancel = Some(cancel);
+        self.ins.replay_cancel = Some(cx.on_window_closed(move |_, closed| {
+            if closed == window {
+                drop(cancel.take());
+            }
+        }));
+        self.ins.show_details = true;
         self.ins.sending = true;
         cx.notify();
         let backend = self.backend.clone();
@@ -99,7 +110,13 @@ impl Workspace {
         // therefore clears the pending state for cancel, failure and success.
         let (sent, done) = tokio::sync::oneshot::channel();
         let send = async move {
-            let result = commands::proxy::replay_request(&backend.state, input).await?;
+            // Poll cancellation first, including before a delayed credential
+            // confirmation can start a request for a discarded selection.
+            let result = tokio::select! {
+                biased;
+                _ = cancelled => return Ok(()),
+                response = commands::proxy::replay_request(&backend.state, input) => response?,
+            };
             let id = result.as_proxy().ok_or("Missing replay record")?.id.clone();
             backend.notify_traffic_changed();
             if sent.send(id).is_err() {
@@ -121,8 +138,10 @@ impl Workspace {
             cx,
             async move { Ok(done.await.ok()) },
             move |s, id, w, cx| {
+                // Keep the submit guard until the previous send has exited.
                 s.ins.sending = false;
-                if let Some(id) = id
+                if s.ins.replay_cancel.take().is_some()
+                    && let Some(id) = id
                     && s.route == Route::Proxy
                     && s.ins.selection_epoch == epoch
                 {

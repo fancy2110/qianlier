@@ -40,7 +40,7 @@ separate desktop, retained frontend and device evidence.
 | [iOS Tunnel Feasibility](ios-tunnel-feasibility.md) | iOS Network Extension feasibility, entitlements, and phased plan (C3 research) |
 | [Runtime Logging](runtime-logging.md) | tracing targets, key runtime events, and stability/performance diagnosis workflow |
 | [Startup Performance](startup-performance.md) | paired release measurements and interaction evidence |
-| [Solo Workflow](workflow-solo.md) | trunk-based solo process: git hooks gates, changelog discipline, AI session rituals |
+| [Solo Workflow](workflow-solo.md) | one integration branch and PR per release, Git hooks, changelog discipline, AI session rituals |
 | [Roadmap](roadmap.md) | execution plan: industry feature matrix, verified current state, prioritized work batches |
 | [Release](release.md) | manual native validation matrix, signing requirements and blocked installer formats |
 | [Network Extension](network-extension.md) | macOS `NEFilterPacketProvider` system Capture: two-step activation, UDS frame protocol, signing/bundle-id traps |

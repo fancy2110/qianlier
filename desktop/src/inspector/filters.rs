@@ -11,6 +11,7 @@ pub(super) enum Field {
     Method,
     Status,
     Protocol,
+    Tag,
 }
 
 impl Field {
@@ -35,6 +36,7 @@ impl Field {
                 _ => "",
             },
             Self::Protocol => row.protocol_label(),
+            Self::Tag => "",
         }
     }
 
@@ -47,7 +49,27 @@ impl Field {
     }
 }
 
-const SCOPE: [Field; 3] = [Field::Source, Field::Device, Field::App];
+// A # token at a word boundary refines free text. Preserve URL fragments
+// and anchored regular expressions unchanged.
+pub(super) fn search_terms(mut query: String, capture: bool) -> (String, Vec<String>) {
+    let mut tags = Vec::new();
+    if !capture && !query.starts_with('^') {
+        while let Some(ix) = query.rfind('#') {
+            if !query[..ix].ends_with(char::is_whitespace) && ix != 0 {
+                break;
+            }
+            let token = query[ix + 1..].trim_end();
+            if token.is_empty() || token.contains(char::is_whitespace) {
+                break;
+            }
+            tags.push(token.to_owned());
+            query.truncate(query[..ix].trim_end().len());
+        }
+    }
+    (query, tags)
+}
+
+const SCOPE: [Field; 4] = [Field::Source, Field::Device, Field::App, Field::Tag];
 type Selection = BTreeMap<Field, BTreeSet<String>>;
 #[derive(Default)]
 pub(super) struct Scopes(BTreeMap<String, (Selection, BTreeSet<Origin>)>);
@@ -78,6 +100,7 @@ pub(super) struct Filters {
     origins: BTreeSet<Origin>,
     pub(super) favorites: Arc<HashSet<String>>,
     pub(super) favorites_only: bool,
+    pub(super) oldest_first: bool,
 }
 
 impl Filters {
@@ -91,18 +114,46 @@ impl Filters {
                     Origin::Local => !row.tunnel,
                     Origin::Tunnel(id) => row.tunnel && row.device_id.as_ref() == Some(id),
                 }))
-            && self
-                .selected
-                .iter()
-                .all(|(field, values)| values.contains(field.value(row)))
+            && self.selected.iter().all(|(field, values)| match field {
+                Field::Tag => values.iter().all(|tag| row.tags.contains(tag)),
+                _ => values.contains(field.value(row)),
+            })
     }
 
     // Compute only the open dimension, off the render path. Include selected
     // identities even after eviction so a filter can always be removed.
-    pub(super) fn choices(&self, rows: &[Row]) -> Vec<(String, String)> {
+    pub(super) fn choices(
+        &self,
+        rows: &[Row],
+        query: &str,
+        pattern: Option<&regex::Regex>,
+    ) -> Vec<(String, String)> {
         let Some(FilterPage::Advanced(field)) = self.open else {
             return Vec::new();
         };
+        if field == Field::Tag {
+            let mut scope = self.clone();
+            scope.selected.remove(&Field::Tag);
+            scope.favorites_only = false;
+            let mut counts = BTreeMap::<&str, usize>::new();
+            for row in rows
+                .iter()
+                .filter(|r| scope.matches(r) && r.matches_search(query, pattern))
+            {
+                for tag in row.tags.iter().collect::<BTreeSet<_>>() {
+                    *counts.entry(tag).or_default() += 1;
+                }
+            }
+            for tag in self.selected.get(&field).into_iter().flatten() {
+                counts.entry(tag).or_default();
+            }
+            let mut choices: Vec<_> = counts.into_iter().collect();
+            choices.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            return choices
+                .into_iter()
+                .map(|(tag, n)| (tag.into(), format!("#{tag} · {n}")))
+                .collect();
+        }
         let mut labels = BTreeMap::new();
         for row in rows {
             let id = field.value(row);
@@ -578,6 +629,12 @@ impl Workspace {
             (Field::Method, "methods", "Method", "方法"),
             (Field::Status, "statuses", "Status", "状态"),
             (Field::Protocol, "protocols", "Protocol", "协议"),
+            (
+                Field::Tag,
+                "tag-filter",
+                "Tags · match all",
+                "标签 · 同时匹配",
+            ),
         ];
         for group in fields.chunks(3) {
             let mut tabs = h_flex().gap_1();
@@ -608,7 +665,7 @@ impl Workspace {
         }
         // A bounded page keeps every displayed choice in the Tab order.
         let choices = &self.ins.choices;
-        let size = if short { 3 } else { 8 };
+        let size = if short { 2 } else { 8 };
         let pages = choices.len().div_ceil(size);
         let page = self.ins.filters.page.min(pages.saturating_sub(1));
         if choices.is_empty() {

@@ -17,6 +17,11 @@ read-only repository permissions, and stores validation artifacts only. It has
 no tag trigger, signing credentials, GitHub Release or publication step.
 The old installer formats remain open requirements. A green check does not
 authorize distribution. Keep CI logs and artifact identity separate from local runs.
+The macOS CI job checks a thin bundle without uploading it. The manual workflow
+uploads a universal macOS app ZIP, a Linux executable and a Windows EXE.
+Record the selected commit, run ID, tool versions and artifact digests.
+Check the Linux executable bit after download. A workspace check alone cannot
+establish that Windows linking or runtime dependencies work.
 
 ## macOS build
 
@@ -60,7 +65,11 @@ packet path. Its historical Tauri build steps apply only to the old host.
 
 ## Rollback
 
-Stop the native host, verify listener release and system proxy recovery, and
-preserve an isolated backup. Rehearse restore with compatible settings, paired
-devices and persisted sessions before using a separate `6c10f6a` build or an
-accepted default hybrid host. Never run two writers against the same data.
+Record the SHA and digest of a separately built historical `6c10f6a` package.
+Keep an isolated pre-migration backup. Stop the native host and verify listener
+release and system proxy recovery before starting the historical host.
+Rehearse restore on copies of settings, paired devices and persisted sessions.
+Verify those copies with the historical package and record any data loss.
+Native compatibility tests cover reading older data in the new host only.
+Keep rollback pending until the package and restore have both been verified.
+Never run two writers against the same data.

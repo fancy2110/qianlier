@@ -287,14 +287,25 @@ impl Workspace {
                     r.origin(self.locale())
                 ));
             if r.record_type == "Group" {
-                let closed = self
-                    .ins
-                    .groups
-                    .contains(r.host.as_deref().unwrap_or_default());
+                let closed =
+                    r.id.strip_prefix("group-")
+                        .is_some_and(|key| self.ins.groups.folded.contains_key(key));
+                let host = r
+                    .host
+                    .as_deref()
+                    .and_then(commands::ssl_proxying::normalize_host)
+                    .filter(|_| r.depth == 0);
+                let title = if r.added > 0 {
+                    format!("{} · {}  +{}", r.title, r.count, r.added)
+                } else {
+                    format!("{} · {}", r.title, r.count)
+                };
                 let group_id = r.id.clone();
                 row = row
                     .tab_stop(true)
-                    .aria_label(r.title.clone())
+                    .aria_label(title.clone())
+                    .pl(unit(8. + 12. * r.depth as f32))
+                    .when(r.depth == 0, |v| v.bg(cx.theme().sidebar))
                     .focus_visible(|v| v.border_1().border_color(cx.theme().ring))
                     .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
                         let key = e.keystroke.key.as_str();
@@ -316,8 +327,55 @@ impl Workspace {
                         div()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
+                            .flex_1()
+                            .min_w_0()
                             .child(r.title.clone()),
-                    );
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(r.count.to_string()),
+                    )
+                    .when(r.added > 0, |v| {
+                        v.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(cx.theme().info)
+                                .child(format!("+{}", r.added)),
+                        )
+                    })
+                    .when_some(host, |v, host| {
+                        let enabled = self.settings.ssl_proxying_hosts.contains(&host);
+                        let label = if enabled {
+                            self.t("Remove SSL host", "移除 SSL 主机")
+                        } else {
+                            self.t("Add SSL host", "添加 SSL 主机")
+                        };
+                        let tip = format!("{label} · {host}");
+                        v.child(
+                            Button::new(format!("listen-{host}"))
+                                .xsmall()
+                                .ghost()
+                                .px_1()
+                                .label(if enabled {
+                                    self.t("Listed", "已加入")
+                                } else {
+                                    self.t("Listen", "监听")
+                                })
+                                .toggled(enabled)
+                                .when(enabled, |b| {
+                                    b.bg(cx.theme().accent).text_color(cx.theme().info)
+                                })
+                                .accessibility_label(tip.clone())
+                                .tooltip(tip)
+                                .disabled(self.ssl_busy)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    s.change_ssl_host(host.clone(), enabled, w, cx);
+                                })),
+                        )
+                    });
             } else {
                 let secure = r.protocol_label() == "HTTPS";
                 let marked = self.ins.filters.favorites.contains(&r.id);
@@ -329,7 +387,21 @@ impl Workspace {
                 } else {
                     authority
                 };
-                let path = if path.is_empty() {
+                let path = if method == "CONNECT" {
+                    match (r.inspection, r.status_code) {
+                        (Some(proxy::InspectionMode::HttpsMitm), _) => {
+                            self.t("TLS established", "TLS 已建立")
+                        }
+                        (Some(proxy::InspectionMode::TlsPassthrough), _) if r.tunnel_error => {
+                            self.t("Tunnel error", "隧道错误")
+                        }
+                        (Some(proxy::InspectionMode::TlsPassthrough), _) => {
+                            self.t("Pass-through", "直通")
+                        }
+                        (_, Some(525)) => self.t("TLS failed", "TLS 握手失败"),
+                        _ => self.t("TLS tunnel", "TLS 隧道"),
+                    }
+                } else if path.is_empty() {
                     r.path.as_deref().filter(|p| !p.is_empty()).unwrap_or("/")
                 } else {
                     path
@@ -348,13 +420,22 @@ impl Workspace {
                     && r.host
                         .as_deref()
                         .is_some_and(|key| key.eq_ignore_ascii_case(host));
+                let path = if grouped && r.depth > 1 {
+                    tree::directories(r)
+                        .nth(r.depth - 2)
+                        .and_then(|prefix| path.strip_prefix(prefix))
+                        .unwrap_or(path)
+                } else {
+                    path
+                };
                 let device_name = r
                     .device_name
                     .as_ref()
                     .filter(|name| !name.is_empty() && Some(*name) != r.device_id.as_ref());
-                let source = device_name.or(r.app_label.as_ref());
+                let source = device_name.or(r.app_label.as_ref()).or(r.app_id.as_ref());
                 row = row
                     .relative()
+                    .pl(unit(8. + 12. * r.depth as f32))
                     .gap_1()
                     .tooltip(move |w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
@@ -414,6 +495,9 @@ impl Workspace {
                                             )
                                             .size_3(),
                                         )
+                                    })
+                                    .when_some(r.tags.first(), |v, tag| {
+                                        v.child(div().min_w_0().truncate().child(format!("#{tag}")))
                                     })
                                     .when(r.graphql, |v| v.child("GraphQL"))
                                     .when(r.replay_of.is_some(), |v| {
@@ -509,7 +593,7 @@ impl Workspace {
         let ssl = host
             .as_deref()
             .filter(|_| r.protocol_label() == "HTTPS")
-            .map(commands::ssl_proxying::normalize_host)
+            .and_then(commands::ssl_proxying::normalize_host)
             .map(|host| {
                 let enabled = self.settings.ssl_proxying_hosts.contains(&host);
                 (host, enabled)
@@ -618,23 +702,38 @@ impl Workspace {
             "home" => (0, false),
             "end" => (last, true),
             "left" | "right" if self.route == Route::Proxy && self.ins.tree => {
-                let Some(host) = self
+                let Some(row) = self
                     .ins
                     .record
-                    .as_ref()
-                    .and_then(|r| r.as_proxy())
-                    .and_then(|r| r.request.host.as_ref())
-                    .map(|h| h.to_lowercase())
+                    .as_deref()
+                    .and_then(|r| hot_summary(r, false))
                 else {
                     return;
                 };
-                if event.keystroke.key == "right" {
-                    self.ins.groups.remove(&host);
-                } else if pos.is_some() {
-                    self.ins.groups.insert(host);
-                } else {
+                let parents = self.ins.groups.parents(&row);
+                if !parents.iter().any(|key| {
+                    rows.iter().any(|r| {
+                        r.record_type == "Group"
+                            && r.id.strip_prefix("group-") == Some(key.as_str())
+                    })
+                }) {
                     return;
                 }
+                let key = if event.keystroke.key == "right" {
+                    parents
+                        .into_iter()
+                        .find(|key| self.ins.groups.folded.contains_key(key))
+                } else {
+                    parents
+                        .into_iter()
+                        .take_while(|key| !self.ins.groups.folded.contains_key(key))
+                        .last()
+                };
+                let Some(key) = key else {
+                    return;
+                };
+                self.ins.groups.toggle(key);
+                self.ins.reveal_selection = true;
                 self.refresh(w, cx);
                 cx.stop_propagation();
                 return;
@@ -737,7 +836,9 @@ impl Workspace {
                         let mut grouped = false;
                         range
                             .map(|ix| {
-                                if s.ins.rows[ix].record_type == "Group" {
+                                if s.ins.rows[ix].record_type == "Group"
+                                    && s.ins.rows[ix].depth == 0
+                                {
                                     grouped = ix >= first;
                                 }
                                 s.row(ix, narrow, grouped, cx)
@@ -1003,6 +1104,8 @@ impl Workspace {
         let count = count.test_support();
         let locale = self.locale();
         let tree = self.ins.tree;
+        let paths = self.ins.groups.paths;
+        let oldest = self.ins.filters.oldest_first;
         let has_traffic = self.ins.has_traffic;
         let owner = cx.weak_entity();
         use gpui_kit::component::menu::DropdownMenu;
@@ -1031,6 +1134,47 @@ impl Workspace {
                 )
                 .checked(tree),
             )
+            .item(
+                PopupMenuItem::new(locale.text("Group by path", "按路径分层"))
+                    .checked(paths && tree)
+                    .on_click({
+                        let owner = owner.clone();
+                        move |_, w, cx| {
+                            if let Some(owner) = owner.upgrade() {
+                                owner.update(cx, |s, cx| {
+                                    if s.route != Route::Proxy {
+                                        return;
+                                    }
+                                    s.ins.groups.paths = !(tree && paths);
+                                    s.ins.tree = true;
+                                    s.reveal_after_switch();
+                                    s.refresh(w, cx);
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(locale.text("Oldest first", "最早优先"))
+                    .checked(oldest)
+                    .on_click({
+                        let owner = owner.clone();
+                        move |_, w, cx| {
+                            if let Some(owner) = owner.upgrade() {
+                                owner.update(cx, |s, cx| {
+                                    if s.route != Route::Proxy {
+                                        return;
+                                    }
+                                    s.ins.filters.oldest_first = !oldest;
+                                    s.ins.reveal_selection = true;
+                                    s.refresh(w, cx);
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    }),
+            )
             .separator()
             .item(command(
                 locale.text("Import HAR…", "导入 HAR…"),
@@ -1056,18 +1200,26 @@ impl Workspace {
             .flex_shrink_0()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .when(
-                self.chinese
-                    || self.ins.sidebar_width.is_none_or(|size| size >= rem * 19.)
-                    || compact,
-                |h| {
-                    h.child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(cx.theme().foreground)
-                            .child(self.t("Sessions", "会话")),
-                    )
-                },
+            .children(
+                [
+                    (false, "session-list", self.t("List", "列表")),
+                    (true, "session-tree", self.t("Tree", "树状")),
+                ]
+                .map(|(mode, id, label)| {
+                    button(id, label)
+                        .xsmall()
+                        .px_1()
+                        .toggled(mode == tree)
+                        .tooltip(self.t("Toggle list and tree · ⌘T", "切换列表和树状 · ⌘T"))
+                        .when(mode == tree, |b| {
+                            b.bg(cx.theme().accent).text_color(cx.theme().info)
+                        })
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if mode != s.ins.tree {
+                                s.dispatch(DesktopCommand::ToggleTree, w, cx);
+                            }
+                        }))
+                }),
             )
             .child(count)
             .child(self.device_picker(cx))

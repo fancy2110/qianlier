@@ -87,7 +87,7 @@ async fn connect_record_is_emitted_even_when_tls_fails() {
         .build();
 
     let cert_cache = Arc::new(CertCache::new(ca.clone(), 64));
-    let policy = proxy::mitm_policy::SharedMitmPolicy::new(true, Vec::new());
+    let policy = proxy::mitm_policy::SharedMitmPolicy::new(true, vec![HOST.into()]);
     let options = ProxyOptions::new(config)
         .with_storage(false)
         .with_mitm_policy(policy);

@@ -42,6 +42,7 @@ mod transport;
 pub mod tunnel;
 pub mod types;
 pub mod websocket;
+mod ws_upgrade;
 
 pub use body::{BoxBody, CapturedBody, RequestBody, ResponseBody};
 pub use cache::{
@@ -108,7 +109,7 @@ pub struct ProxyOptions {
     pub config: ProxyConfig,
     pub storage_enabled: bool,
     pub policy: ProxyPolicyConfig,
-    /// Runtime per-host decryption policy; defaults to global off.
+    /// Exact HTTPS host policy. The default empty list forwards opaque tunnels.
     pub mitm_policy: Option<mitm_policy::SharedMitmPolicy>,
     /// Optional platform resolver attributing each connection to its local
     /// originating application (macOS `libproc`); defaults to no-op.

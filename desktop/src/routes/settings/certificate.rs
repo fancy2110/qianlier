@@ -213,8 +213,8 @@ impl Certificate {
             Action::Install => (
                 s.t("Trust the Qianlier root?", "信任 Qianlier 根证书？"),
                 s.t(
-                    "This adds trust in your login keychain and allows HTTPS inspection. A missing root will be generated.",
-                    "将在登录钥匙串中授予信任，允许检查 HTTPS 流量。若无根证书，将先生成。",
+                    "This trusts the root in your login keychain and generates it if missing. Inspection still requires a listed host and matching SNI.",
+                    "将在登录钥匙串中信任根证书，如缺失则先生成。仅监听名单内且 SNI 匹配的主机。",
                 ),
                 s.t("Install and trust", "安装并信任"),
             ),

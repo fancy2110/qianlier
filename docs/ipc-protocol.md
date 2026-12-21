@@ -21,6 +21,58 @@ The workspace reads the running service mode and listener pair from
 A subscription reads the current value and recovers it after broadcast lag.
 Identical totals can coalesce. A reset can publish zero.
 
+On macOS, `list_devices_with_warning` returns device rows and a separate
+libpcap warning so the extension can remain selectable. Capture subscribes
+before starting the worker. Only the current relay may report its exit.
+EOF leads to Idle after draining. Worker errors or a failed drain lead to
+Failed. See [capture lifecycle and statistics](network-extension.md#gpui-抓包与查看).
+
+### Native sessions and HTTPS
+
+The inspector filters hot and cold summaries, counts matches and sorts
+favorites and timestamps before taking 5,000 sessions. Host and optional
+path headings do not consume session slots. Repeated URLs keep distinct
+IDs. Folded groups count matching new IDs. Source, device, application and
+inspection mode describe the recorded connection.
+
+Only an explicit normalized host with matching ClientHello SNI and an
+available certificate cache can enable HTTPS interception. The legacy
+global flag grants no access. Host edits affect new CONNECT requests.
+Adding the first host after starting without a cache requires a restart.
+The CONNECT ID links decrypted requests via `connection_id`. A local 525
+can update an earlier 200 after the client handshake fails. See the
+[HTTPS design](https-mitm-design.md).
+
+For eligible HTTP/1.1 upgrades, the 101 appears first. Captured WebSocket
+frames arrive in a single update to that ID when both peers close or
+forwarding ends. `ws_frames` carries ordered frames and `ws_frame` the last
+one. `ws-capture-incomplete` flags interrupted capture. Opaque tunnels
+provide no frames. Refreshing a selected handshake preserves annotations
+and the current draft.
+
+### Native HAR files
+
+`export_traffic_har` includes only records with Proxy source. Omitting IDs
+selects the hot window. An explicit list can include current cold IDs.
+Duplicates collapse, an empty list yields zero entries and an unavailable
+ID fails the export. Known sensitive header values become `[redacted]`.
+**Treat HAR files as sensitive.** URLs, query parameters, custom headers
+and body bytes can contain credentials. Imported values are untrusted.
+
+HAR 1.2 output uses camelCase, `redirectURL` and UTC RFC 3339 timestamps
+with milliseconds. Import also accepts legacy snake_case fields and epoch
+milliseconds as strings or integers. HAR connect time includes SSL.
+Repeated headers survive. Binary `content.text` uses Base64 with `encoding`.
+Binary `postData.text` uses the private `_encoding` field. `_omitted` and
+`_truncated` distinguish absent bytes and prefixes from complete empty
+bodies. Other readers may ignore these extensions. Form parameters alone
+cannot reconstruct the original upload.
+
+`import_traffic_har_file` checks the selected regular file and caps the
+actual read. The string and file paths validate the entire document before
+adding Proxy records and returning the imported count. Neither resolves
+external references. See [HAR limits](memory-budget.md#har-replay-and-connection-buffers).
+
 ### Native system proxy
 
 `system_proxy_snapshot` reads diagnostics and the listener port under the
@@ -43,6 +95,16 @@ length or transfer encoding cannot prove completeness. Without either clue
 old missing uploads cannot be identified reliably.
 WS requests become ordinary HTTP GETs. The client removes transport-owned
 fields and does not follow redirects.
+
+Replay streams until EOF, counts all received bytes and retains a bounded
+prefix. It records the response HTTP version, repeated headers and elapsed
+time from send through the final chunk. There is no fixed overall deadline.
+Cancel, discarding the selection or closing the originating window stops
+pending work. Switching detail tabs keeps it running. Cancellation cannot
+undo a request already received by the server. A failed read yields no
+partial session. On success the command inserts once and the desktop
+signals a revision. Only a still-current selection on Proxy can open the
+result automatically.
 
 `include_sensitive_headers` defaults to false each time the editor opens.
 It controls **known** credential header names and decoded query names, such

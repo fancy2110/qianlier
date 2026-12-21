@@ -3,8 +3,57 @@
 //! source produces the identical [`RawTraffic`] shape.
 
 use crate::model::traffic::RawTraffic;
+use pcap::Linktype;
 
 pub(crate) const MAX_PACKET_BYTES: usize = 16 * 1024;
+
+// Both libpcap open paths use the default microsecond precision. libpcap
+// converts nanosecond savefiles to that precision before returning a packet.
+pub(super) fn parse_pcap(packet: pcap::Packet<'_>, link: Linktype) -> RawTraffic {
+    let ts = packet.header.ts;
+    let data = packet.data;
+    let len = u64::from(packet.header.len);
+    let bytes = &data[..data.len().min(MAX_PACKET_BYTES)];
+    let mut traffic = match link {
+        Linktype::ETHERNET => parse_packet(bytes, len),
+        // The pcap crate's RAW constant is the file LINKTYPE (101).
+        // pcap_datalink returns native DLT_RAW (12 on macOS and Linux).
+        Linktype::RAW => parse_ip_packet(bytes, len),
+        #[cfg(not(target_os = "openbsd"))]
+        Linktype(12) => parse_ip_packet(bytes, len),
+        Linktype::NULL | Linktype::LOOP => parse_loopback(bytes, len, link),
+        _ => {
+            let mut raw = new_raw_traffic(bytes, len);
+            raw.protocol = format!("RAW (unsupported DLT {})", link.0);
+            raw
+        }
+    };
+    traffic.timestamp = (ts.tv_sec as i64)
+        .saturating_mul(1000)
+        .saturating_add((ts.tv_usec as i64).div_euclid(1000));
+    traffic
+}
+
+fn parse_loopback(bytes: &[u8], len: u64, link: Linktype) -> RawTraffic {
+    let mut raw = new_raw_traffic(bytes, len);
+    let [a, b, c, d, ip, ..] = bytes else {
+        raw.protocol = "Truncated loopback".into();
+        return raw;
+    };
+    let header = [*a, *b, *c, *d];
+    // NULL stores the producer's host byte order, LOOP uses network order.
+    let family = if link == Linktype::NULL && *a != 0 {
+        u32::from_le_bytes(header)
+    } else {
+        u32::from_be_bytes(header)
+    };
+    match (family, ip >> 4) {
+        (2, 4) => parse_ipv4(bytes, 4, &mut raw),
+        (10 | 24 | 28 | 30, 6) => parse_ipv6(bytes, 4, &mut raw),
+        _ => raw.protocol = format!("RAW (loopback family {family})"),
+    }
+    raw
+}
 
 pub(crate) fn parse_packet(data: &[u8], original_length: u64) -> RawTraffic {
     use crate::model::traffic::{PacketField, ProtocolLayer};
@@ -51,7 +100,6 @@ pub(crate) fn parse_packet(data: &[u8], original_length: u64) -> RawTraffic {
 
 /// Parse an IP packet delivered by `NEFilterPacketProvider`. Unlike libpcap,
 /// that API provides the network-layer packet rather than an Ethernet frame.
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn parse_ip_packet(data: &[u8], original_length: u64) -> RawTraffic {
     let bytes = &data[..data.len().min(MAX_PACKET_BYTES)];
     let mut traffic = new_raw_traffic(bytes, original_length);
@@ -65,7 +113,7 @@ pub(crate) fn parse_ip_packet(data: &[u8], original_length: u64) -> RawTraffic {
 
 fn new_raw_traffic(bytes: &[u8], original_length: u64) -> RawTraffic {
     RawTraffic {
-        timestamp: time::Timestamp::now().as_milliseconds(),
+        timestamp: 0, // Supplied by the pcap or Network Extension frame.
         source: String::new(),
         destination: String::new(),
         protocol: "RAW".to_string(),
@@ -205,6 +253,20 @@ fn parse_transport(bytes: &[u8], offset: usize, protocol: u8, traffic: &mut RawT
         traffic.protocol = format!("Malformed {name}");
         return;
     }
+    let mut length = minimum;
+    let mut issue = None;
+    if protocol == 6 {
+        let declared = usize::from(bytes[offset + 12] >> 4) * 4;
+        if declared < minimum {
+            issue = Some("Malformed TCP data offset");
+        } else {
+            length = declared.min(bytes.len() - offset);
+            if length < declared {
+                issue = Some("Truncated TCP header");
+                traffic.truncated = true;
+            }
+        }
+    }
     let mut fields = Vec::new();
     let summary = if protocol == 6 || protocol == 17 {
         let source = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
@@ -239,9 +301,12 @@ fn parse_transport(bytes: &[u8], offset: usize, protocol: u8, traffic: &mut RawT
     };
     traffic.layers.push(ProtocolLayer {
         name: name.to_string(),
-        summary,
+        summary: match issue {
+            Some(problem) => format!("{summary} · {problem}"),
+            None => summary,
+        },
         offset,
-        length: minimum,
+        length,
         fields,
     });
 }

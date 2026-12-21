@@ -23,6 +23,13 @@ pub enum CaptureContext {
 }
 
 impl CaptureContext {
+    pub(super) fn datalink(&self) -> pcap::Linktype {
+        match self {
+            Self::Live(live) => live.cap.get_datalink(),
+            Self::Offline(file) => file.cap.get_datalink(),
+        }
+    }
+
     pub fn from_source(
         source: &CaptureSource,
         snaplen: i32,

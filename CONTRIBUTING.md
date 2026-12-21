@@ -27,7 +27,7 @@ Follow the nearest `AGENTS.md` for directory-specific rules.
 
 ## Pull Requests
 
-- Keep one behavioral purpose per commit or PR.
+- Keep one behavioral purpose per commit. Use the [release integration branch and PR](docs/workflow-solo.md) for all changes in that release. Never push directly to `main`.
 - Do not commit generated output, runtime databases, logs, `node_modules`, or `target`.
 - Describe user-visible behavior and tests performed.
 - Call out compatibility, persistence, security, and migration implications.

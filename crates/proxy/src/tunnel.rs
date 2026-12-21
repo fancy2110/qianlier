@@ -1,7 +1,9 @@
 use crate::ca::{CertCache, GeneratedCert};
 use crate::handler::HttpMessageHandler;
+use crate::mitm_policy::normalize_host;
 use crate::record::TrafficRecord;
 use crate::source_app::SourceApp;
+#[cfg(test)]
 use crate::websocket::WsFrame;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
@@ -13,13 +15,13 @@ use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, error, info, warn};
 
-pub async fn handle_connect_tunnel(
+pub(crate) async fn handle_connect_tunnel(
     req: Request<Incoming>,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
@@ -37,41 +39,59 @@ pub async fn handle_connect_tunnel(
             .unwrap());
     };
 
-    let hostname = authority.host().to_string();
+    let Some(hostname) = normalize_host(authority.as_str()) else {
+        return handle_connect_passthrough(
+            req,
+            client_addr,
+            server_addr,
+            traffic_sender,
+            source_app,
+        )
+        .await;
+    };
     let upstream_port = authority.port_u16().unwrap_or(443);
-    debug!(
-        "CONNECT tunnel requested for: {}:{}",
-        hostname, upstream_port
-    );
-
-    let generated_cert = match cert_cache.get_or_sign(&hostname) {
-        Ok(c) => c,
-        Err(e) => {
-            error!("Failed to generate certificate for {}: {}", hostname, e);
-            return Ok(Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .body(Full::new(Bytes::from("Certificate generation failed")))
-                .unwrap());
-        }
-    };
-
-    let tls_config = match build_tls_config(&generated_cert) {
-        Ok(c) => c,
-        Err(e) => {
-            error!("Failed to build TLS config: {}", e);
-            return Ok(Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .body(Full::new(Bytes::from("TLS config failed")))
-                .unwrap());
-        }
-    };
-
-    let acceptor = TlsAcceptor::from(Arc::new(tls_config));
+    let destination = authority.host().to_owned();
 
     tokio::spawn(async move {
         match hyper::upgrade::on(req).await {
             Ok(upgraded) => {
-                let io = TokioIo::new(upgraded);
+                let mut io = TokioIo::new(upgraded);
+                let mut prefix = Vec::new();
+                let authorized = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    matching_client_hello(&mut io, &mut prefix, &hostname),
+                )
+                .await
+                .unwrap_or(false);
+                // Include read-ahead beyond ClientHello in either direction, exactly once.
+                let (reader, writer) = tokio::io::split(io);
+                let io = tokio::io::join(std::io::Cursor::new(prefix).chain(reader), writer);
+                let acceptor = authorized
+                    .then(|| {
+                        let cert = cert_cache
+                            .get_or_sign(&hostname)
+                            .map_err(|e| e.to_string())?;
+                        build_tls_config(&cert).map_err(|e| e.to_string())
+                    })
+                    .and_then(|result| match result {
+                        Ok(config) => Some(TlsAcceptor::from(Arc::new(config))),
+                        Err(error) => {
+                            warn!(%error, "TLS setup failed, relaying unchanged");
+                            None
+                        }
+                    });
+                let Some(acceptor) = acceptor else {
+                    return passthrough_relay(
+                        io,
+                        destination,
+                        upstream_port,
+                        client_addr,
+                        server_addr,
+                        traffic_sender,
+                        source_app,
+                    )
+                    .await;
+                };
                 mitm_relay(
                     io,
                     acceptor,
@@ -95,6 +115,46 @@ pub async fn handle_connect_tunnel(
         .status(StatusCode::OK)
         .body(Full::new(Bytes::from("Connection Established")))
         .unwrap())
+}
+
+/// Parse without accepting TLS or sending alerts. A timeout, malformed or
+/// fragmented-over-budget hello, missing SNI or different name stays opaque.
+async fn matching_client_hello<I: AsyncRead + Unpin>(
+    io: &mut I,
+    prefix: &mut Vec<u8>,
+    host: &str,
+) -> bool {
+    let mut parser = rustls::server::Acceptor::default();
+    let mut chunk = [0; 4096];
+    while prefix.len() < 64 * 1024 {
+        let remaining = (64 * 1024 - prefix.len()).min(chunk.len());
+        let Ok(n) = io.read(&mut chunk[..remaining]).await else {
+            return false;
+        };
+        if n == 0 {
+            return false;
+        }
+        prefix.extend_from_slice(&chunk[..n]);
+        let mut remaining = &chunk[..n];
+        while !remaining.is_empty() {
+            if !matches!(parser.read_tls(&mut remaining), Ok(1..)) {
+                return false;
+            }
+            match parser.accept() {
+                Ok(Some(hello)) => {
+                    return hello
+                        .client_hello()
+                        .server_name()
+                        .and_then(normalize_host)
+                        .as_deref()
+                        == Some(host);
+                }
+                Ok(None) => {}
+                Err(_) => return false,
+            }
+        }
+    }
+    false
 }
 
 pub async fn handle_connect_passthrough(
@@ -182,21 +242,39 @@ async fn passthrough_relay<I>(
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let upstream_addr = format!("{}:{}", hostname, upstream_port);
-    let mut upstream_tcp = match TcpStream::connect(&upstream_addr).await {
+    let connect_id = connect_record_id(&hostname, client_addr);
+    let start = crate::record::current_timestamp_millis();
+    let mut upstream_tcp = match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        TcpStream::connect(&upstream_addr),
+    )
+    .await
+    .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
+    {
         Ok(stream) => stream,
         Err(err) => {
             error!(
                 "Failed to connect passthrough upstream {}: {}",
                 upstream_addr, err
             );
+            send_connect_record(
+                &connect_id,
+                &hostname,
+                upstream_port,
+                client_addr,
+                server_addr,
+                ConnectStatus::DialFailed(start, err.kind()),
+                &traffic_sender,
+                source_app,
+            );
             return;
         }
     };
 
-    let connect_id = connect_record_id(&hostname, client_addr);
     send_connect_record(
         &connect_id,
         &hostname,
+        upstream_port,
         client_addr,
         server_addr,
         ConnectStatus::TunnelPassthrough,
@@ -232,6 +310,7 @@ async fn mitm_relay<I>(
     send_connect_record(
         &connect_id,
         &hostname,
+        upstream_port,
         client_addr,
         server_addr,
         ConnectStatus::Accepted,
@@ -240,22 +319,23 @@ async fn mitm_relay<I>(
     );
 
     // ── Step 1: Accept TLS from client with our signed cert ──
-    let client_tls = match acceptor.accept(client_io).await {
+    let handshake = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        acceptor.accept(client_io),
+    )
+    .await
+    .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()));
+    let client_tls = match handshake {
         Ok(s) => s,
         Err(e) => {
-            // The client aborted during TLS negotiation. When this looks like a
-            // trust rejection (UnknownCA / bad certificate) it means the proxy CA
-            // is not installed; surface a notice so the UI can guide installation.
             warn!(
-                "Client TLS handshake failed for {} from {}: {}. \
-                 Install the proxy CA certificate on the client to fix this.",
+                "Client TLS handshake failed for {} from {}: {}",
                 hostname, client_addr, e
             );
-            // Keep the tunnel row visible, but mark that content could not be
-            // decrypted and why, so the detail pane can guide CA installation.
             send_connect_record(
                 &connect_id,
                 &hostname,
+                upstream_port,
                 client_addr,
                 server_addr,
                 ConnectStatus::TlsFailed(format!("{e}")),
@@ -279,18 +359,31 @@ async fn mitm_relay<I>(
         }
     };
 
+    send_connect_record(
+        &connect_id,
+        &hostname,
+        upstream_port,
+        client_addr,
+        server_addr,
+        ConnectStatus::Decrypted,
+        &traffic_sender,
+        source_app.clone(),
+    );
     let alpn = client_tls.get_ref().1.alpn_protocol();
     info!(
         "MITM TLS accepted for {} from {} (ALPN: {:?})",
         hostname, client_addr, alpn
     );
 
+    let tunnel_host = hostname.clone();
     let service = service_fn(move |request: Request<Incoming>| {
         let handler = handler.clone();
+        let host = tunnel_host.clone();
+        let id = connect_id.clone();
         let source_app = source_app.clone();
         async move {
             handler
-                .handle_decrypted_request(request, client_addr, server_addr, source_app)
+                .handle_decrypted_request(request, client_addr, server_addr, &host, id, source_app)
                 .await
         }
     });
@@ -316,22 +409,31 @@ async fn mitm_relay<I>(
 enum ConnectStatus {
     /// CONNECT 200 sent, TLS not negotiated yet (about to MITM).
     Accepted,
+    Decrypted,
     /// CONNECT tunnel established as a blind (non-decrypted) relay.
     TunnelPassthrough,
+    /// The proxy already replied 200. No origin connection was established.
+    DialFailed(u64, std::io::ErrorKind),
     /// CONNECT 200 sent but the client TLS handshake failed; content was not
     /// decrypted. Holds the rustls error for the detail pane.
     TlsFailed(String),
 }
 
-/// Deterministic record id for one CONNECT tunnel so the initial row and a
+/// Unique record id for one CONNECT tunnel so the initial row and a
 /// later failure/ state update collapse to the same frontend row.
 fn connect_record_id(hostname: &str, client_addr: SocketAddr) -> String {
-    format!("connect-{}-{}", hostname, client_addr)
+    format!(
+        "connect-{}-{}-{}",
+        hostname,
+        client_addr,
+        uuid::Uuid::new_v4()
+    )
 }
 
 fn send_connect_record(
     record_id: &str,
     hostname: &str,
+    port: u16,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
     status: ConnectStatus,
@@ -340,14 +442,19 @@ fn send_connect_record(
 ) {
     use crate::record::{RequestRecord, ResponseRecord};
     let mut request_headers = std::collections::HashMap::new();
-    request_headers.insert("Host".to_string(), vec![hostname.to_string()]);
+    let authority = if hostname.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{hostname}]:{port}")
+    } else {
+        format!("{hostname}:{port}")
+    };
+    request_headers.insert("Host".to_string(), vec![authority.clone()]);
 
     let request_record = RequestRecord {
         method: "CONNECT".to_string(),
-        uri: format!("https://{}", hostname),
+        uri: format!("https://{authority}"),
         scheme: Some("https".to_string()),
         host: Some(hostname.to_string()),
-        path: "/".to_string(),
+        path: String::new(),
         query: None,
         headers: request_headers,
         body: None,
@@ -356,10 +463,16 @@ fn send_connect_record(
     };
 
     let (status_code, status_text, tunnel_note): (u16, &str, &str) = match &status {
+        ConnectStatus::Decrypted => (200, "Connection Established", "Client TLS established"),
         ConnectStatus::Accepted => (
             200,
             "Connection Established",
             "CONNECT established; negotiating TLS",
+        ),
+        ConnectStatus::DialFailed(..) => (
+            200,
+            "Connection Established",
+            "Upstream TCP connection failed after CONNECT",
         ),
         ConnectStatus::TunnelPassthrough => (
             200,
@@ -378,7 +491,19 @@ fn send_connect_record(
         "X-Qianlier-Tunnel".to_string(),
         vec![tunnel_note.to_string()],
     );
+    response_headers.insert(
+        "X-Qianlier-Connect-Status".to_string(),
+        vec!["200".to_owned()],
+    );
+    if let ConnectStatus::DialFailed(_, kind) = &status {
+        response_headers.insert(
+            "X-Qianlier-Failure-Stage".into(),
+            vec!["upstream-connect".into()],
+        );
+        response_headers.insert("X-Qianlier-Tunnel-Error".into(), vec![format!("{kind:?}")]);
+    }
     if let ConnectStatus::TlsFailed(error) = &status {
+        response_headers.insert("X-Qianlier-Failure-Stage".into(), vec!["client-tls".into()]);
         response_headers.insert("X-Qianlier-Tls-Error".to_string(), vec![error.clone()]);
     }
 
@@ -393,10 +518,22 @@ fn send_connect_record(
     };
     let mut traffic = TrafficRecord::new(request_record, client_addr, server_addr);
     traffic.id = record_id.to_string();
+    traffic.metadata.connection_id = Some(record_id.to_string());
+    if let ConnectStatus::DialFailed(start, _) = status {
+        traffic.timing.start_time = start;
+        traffic.add_tag("error".into());
+    }
     traffic.set_response(response_record);
     // Mark the tunnel row with TLS intent regardless of outcome; the response
     // status above distinguishes decrypted from failed/passthrough.
     traffic.set_tls_info(true, None);
+    traffic.metadata.inspection_mode = match status {
+        ConnectStatus::Decrypted => Some(crate::InspectionMode::HttpsMitm),
+        ConnectStatus::TunnelPassthrough | ConnectStatus::DialFailed(..) => {
+            Some(crate::InspectionMode::TlsPassthrough)
+        }
+        _ => None,
+    };
     if let Some(app) = source_app {
         traffic.set_source_app(app);
     }
@@ -412,8 +549,7 @@ fn send_connect_record(
 /// record is flushed on `finish` (connection close) or immediately when a
 /// Close frame is observed.
 pub struct WsConnectionTracker {
-    frames: Vec<WsFrame>,
-    sequence: u64,
+    capture: crate::ws_upgrade::Frames,
     hostname: String,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
@@ -429,8 +565,7 @@ impl WsConnectionTracker {
         source_app: Option<SourceApp>,
     ) -> Self {
         Self {
-            frames: Vec::new(),
-            sequence: 0,
+            capture: crate::ws_upgrade::Frames::new(crate::MAX_BODY_CAPTURE_SIZE),
             hostname,
             client_addr,
             server_addr,
@@ -442,46 +577,25 @@ impl WsConnectionTracker {
     /// Inspect one data chunk for a leading WebSocket frame and collect it.
     /// Returns true when a Close frame ends the connection.
     pub fn observe(&mut self, data: &[u8], from_client: bool) -> bool {
-        if self.finished || data.len() < 2 {
-            return self.finished;
-        }
-        // Probe offsets 0..=3 to tolerate limited frame misalignment.
-        for offset in 0..=3 {
-            if offset >= data.len() || data.len() - offset < 2 {
-                break;
-            }
-            let first_byte = data[offset];
-            let opcode = first_byte & 0x0F;
-            let is_fin = (first_byte & 0x80) != 0;
-            if !is_fin || !matches!(opcode, 1 | 2 | 8 | 9 | 10) {
-                continue;
-            }
-            if let Some(frame) = WsFrame::parse(&data[offset..], from_client, self.sequence) {
-                let is_close = opcode == 8;
-                self.sequence += 1;
-                self.frames.push(frame);
-                if is_close {
-                    self.finished = true;
-                }
-                break;
-            }
+        if !self.finished {
+            self.finished = self.capture.observe(data, from_client);
         }
         self.finished
     }
 
     /// Number of frames collected so far.
     pub fn frame_count(&self) -> usize {
-        self.frames.len()
+        self.capture.frames.len()
     }
 
     /// Flush one aggregated record carrying every collected frame. No record
     /// is emitted when the connection carried no recognizable frames.
     pub fn finish(self, traffic_sender: &mpsc::UnboundedSender<TrafficRecord>) {
-        if self.frames.is_empty() {
+        if self.capture.frames.is_empty() {
             return;
         }
         let mut record = TrafficRecord::from_ws_frames(
-            self.frames,
+            self.capture.frames,
             self.client_addr,
             self.server_addr,
             &self.hostname,
@@ -499,6 +613,7 @@ impl WsConnectionTracker {
 ///
 /// Scans a data chunk for valid WebSocket frames and sends them through
 /// the traffic sender for UI display. Does not affect the relay data flow.
+#[cfg(test)]
 fn sniff_ws_frames(
     data: &[u8],
     from_client: bool,

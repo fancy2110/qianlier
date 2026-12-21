@@ -302,6 +302,8 @@ pub struct DaoSettings {
     pub static_file_root: String,
     pub default_internet_proxy_enabled: bool,
     pub network_mode: NetworkMode,
+    /// Historical field. Never authorizes interception.
+    #[serde(skip_deserializing)]
     pub ssl_proxying_enabled: bool,
     pub ssl_proxying_hosts: Vec<String>,
     pub breakpoints_enabled: bool,
@@ -384,7 +386,6 @@ impl DaoSettings {
             || self.max_concurrent_streams != other.max_concurrent_streams
             || self.proxy_idle_timeout_secs != other.proxy_idle_timeout_secs
             || self.upstream_idle_timeout_secs != other.upstream_idle_timeout_secs
-            || self.sni_consistency != other.sni_consistency
             || self.capture_body != other.capture_body
             || self.max_body_capture_size != other.max_body_capture_size
             || self.storage_enabled != other.storage_enabled
@@ -392,7 +393,6 @@ impl DaoSettings {
             || self.storage_retention_days != other.storage_retention_days
             || self.storage_max_records != other.storage_max_records
             || self.full_persistence != other.full_persistence
-            || self.ssl_proxying_enabled != other.ssl_proxying_enabled
             || self.breakpoints_enabled != other.breakpoints_enabled
             || self.throttle_enabled != other.throttle_enabled
             || self.throttle_profile != other.throttle_profile
@@ -422,6 +422,13 @@ impl DaoSettings {
             Ok(json) => match serde_json::from_str::<DaoSettings>(&json) {
                 Ok(mut settings) => {
                     settings.migrate_legacy_rules();
+                    let mut seen = std::collections::HashSet::new();
+                    settings.ssl_proxying_hosts = settings
+                        .ssl_proxying_hosts
+                        .into_iter()
+                        .filter_map(|host| proxy::mitm_policy::normalize_host(&host))
+                        .filter(|host| seen.insert(host.clone()))
+                        .collect();
                     info!("Loaded DaoSettings from {:?}", path);
                     settings
                 }

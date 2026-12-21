@@ -128,7 +128,7 @@ pub struct Service {
     dropped_traffic: DroppedTrafficTelemetry,
     agent: Option<Box<dyn NetAgent>>,
     relay_handle: Option<JoinHandle<()>>,
-    capture_options: Option<CaptureStartOptions>,
+    capture_options: Option<(CaptureStartOptions, capture::CaptureExit)>,
     active_proxy_settings: Option<crate::settings::DaoSettings>,
     tunnel_service: Option<Arc<TunnelService>>,
 }
@@ -250,7 +250,10 @@ impl Service {
         Ok(())
     }
 
-    pub(crate) fn configure_capture(&mut self, options: CaptureStartOptions) -> anyhow::Result<()> {
+    pub(crate) fn configure_capture(
+        &mut self,
+        options: CaptureStartOptions,
+    ) -> anyhow::Result<tokio::sync::oneshot::Receiver<anyhow::Result<()>>> {
         if self.is_active {
             info!(
                 target: "qianlier_service",
@@ -263,7 +266,71 @@ impl Service {
             target: "qianlier_service",
             "service.capture_config.updated"
         );
-        self.capture_options = Some(options);
+        let (exit, result) = tokio::sync::oneshot::channel();
+        self.capture_options = Some((options, exit));
+        Ok(result)
+    }
+
+    pub(crate) fn monitor_capture(
+        &self,
+        owner: &Arc<tokio::sync::Mutex<Self>>,
+        exit: tokio::sync::oneshot::Receiver<anyhow::Result<()>>,
+    ) {
+        let owner = Arc::downgrade(owner);
+        // Keep the task identity alive until the worker has exited. An explicit
+        // stop takes the relay, so a delayed exit cannot affect a later run.
+        let Some(run) = self.relay_handle.as_ref().map(JoinHandle::abort_handle) else {
+            return;
+        };
+        tokio::spawn(async move {
+            let result = exit
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Capture worker exited unexpectedly")));
+            let Some(owner) = owner.upgrade() else { return };
+            let mut service = owner.lock().await;
+            if service.relay_handle.as_ref().map(JoinHandle::id) != Some(run.id()) {
+                return;
+            }
+            let result = result.and(service.drain_capture().await);
+            if let Some(tunnel) = &service.tunnel_service {
+                tunnel.stop().await;
+            }
+            service.is_active = false;
+            service.last_error = result.err().map(|error| error.to_string());
+            service.status = service
+                .last_error
+                .clone()
+                .map_or(ServiceStatus::Idle, ServiceStatus::Failed);
+            service.publish_status(service.status.clone());
+        });
+    }
+
+    async fn drain_capture(&mut self) -> anyhow::Result<()> {
+        // Stop the producer first. Dropping the agent closes its last sender,
+        // leaving only the bounded broadcast backlog to relay, even on EOF.
+        if let Some(mut agent) = self.agent.take() {
+            agent.stop();
+        }
+        if let Some(relay) = self.relay_handle.take() {
+            relay.await?;
+        }
+        // The backend consumes a second bounded broadcast. Give it time to
+        // receive the tail before publishing Idle. A pending delivery is
+        // neither a confirmed write nor a definite drop.
+        let drained = async {
+            while !self.traffic_tx.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        };
+        if tokio::time::timeout(std::time::Duration::from_secs(2), drained)
+            .await
+            .is_err()
+        {
+            anyhow::bail!(
+                "Capture stopped with {} queued records awaiting delivery",
+                self.traffic_tx.len()
+            );
+        }
         Ok(())
     }
 
@@ -271,7 +338,10 @@ impl Service {
     // provisioned at startup. A policy edit cannot create that cache.
     fn has_tls_cache(&self) -> bool {
         self.active_proxy_settings.as_ref().is_some_and(|active| {
-            active.ssl_proxying_enabled || !active.ssl_proxying_hosts.is_empty()
+            active
+                .ssl_proxying_hosts
+                .iter()
+                .any(|h| ::proxy::mitm_policy::normalize_host(h).is_some())
         })
     }
 
@@ -349,24 +419,21 @@ impl Service {
                     )
                 })
             }
-            NetworkMode::Capture => {
-                let options = self
-                    .capture_options
-                    .take()
-                    .ok_or_else(|| anyhow::anyhow!("Capture requires a selected device"))?;
-                if options.is_system_extension() {
+            NetworkMode::Capture => match self.capture_options.take() {
+                None => Err(anyhow::anyhow!("Capture requires a selected device")),
+                Some((options, exit)) if options.is_system_extension() => {
                     #[cfg(target_os = "macos")]
                     {
-                        Ok(crate::service::ne_capture::factory_system_extension())
+                        Ok(ne_capture::factory_system_extension(exit))
                     }
                     #[cfg(not(target_os = "macos"))]
                     {
+                        drop(exit);
                         Err(anyhow::anyhow!("System Capture is only available on macOS"))
                     }
-                } else {
-                    Ok(crate::service::capture::factory_capture(options))
                 }
-            }
+                Some((options, exit)) => Ok(capture::factory_capture(options, exit)),
+            },
             NetworkMode::Vpn => Err(anyhow::anyhow!(
                 "VPN is a read-only system tunnel monitor; packet capture is not implemented"
             )),
@@ -388,7 +455,13 @@ impl Service {
             }
         };
 
+        // A short capture can complete before start returns.
+        let capture = self.current_mode == NetworkMode::Capture;
+        let capture_rx = capture.then(|| agent.subscribe());
         agent.start().map_err(|e| {
+            if capture {
+                agent.stop();
+            }
             let msg = format!("Failed to start {} agent: {}", agent.name(), e);
             error!(
                 target: "qianlier_service",
@@ -404,7 +477,7 @@ impl Service {
         })?;
 
         // ── Relay: agent's broadcast → AppState's broadcast → Tauri events ──
-        let mut agent_rx = agent.subscribe();
+        let mut agent_rx = capture_rx.unwrap_or_else(|| agent.subscribe());
         let traffic_tx = self.traffic_tx.clone();
         let dropped = self.dropped_traffic.clone();
         let status_tx = self.status_tx.clone();
@@ -416,11 +489,15 @@ impl Service {
             loop {
                 match agent_rx.recv().await {
                     Ok(record) => {
-                        count += 1;
                         if traffic_tx.send(record).is_err() {
                             debug!("{} traffic relay: no receivers", agent_name);
+                            if capture {
+                                dropped.record(1);
+                                continue;
+                            }
                             break;
                         }
+                        count += 1;
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         dropped.record(n);
@@ -436,7 +513,7 @@ impl Service {
                 "{} traffic relay stopped ({} records relayed)",
                 agent_name, count
             );
-            if let Err(err) = status_tx.send(ServiceStatus::Idle) {
+            if !capture && let Err(err) = status_tx.send(ServiceStatus::Idle) {
                 debug!("No service status subscribers available: {}", err);
             }
         });
@@ -501,16 +578,17 @@ impl Service {
             "service.disconnect.start"
         );
 
-        // Abort relay task
-        if let Some(handle) = self.relay_handle.take() {
-            handle.abort();
-        }
-
-        // Stop agent
-        if let Some(ref mut agent) = self.agent {
-            agent.stop();
-        }
-        self.agent = None;
+        let capture_error = if self.current_mode == NetworkMode::Capture {
+            self.drain_capture().await.err()
+        } else {
+            if let Some(handle) = self.relay_handle.take() {
+                handle.abort();
+            }
+            if let Some(mut agent) = self.agent.take() {
+                agent.stop();
+            }
+            None
+        };
         self.active_proxy_settings = None;
 
         // Stop tunnel gateway
@@ -520,8 +598,13 @@ impl Service {
         }
 
         self.is_active = false;
-        self.status = ServiceStatus::Idle;
-        self.publish_status(ServiceStatus::Idle);
+        if let Some(error) = capture_error {
+            self.last_error = Some(error.to_string());
+            self.status = ServiceStatus::Failed(error.to_string());
+        } else {
+            self.status = ServiceStatus::Idle;
+        }
+        self.publish_status(self.status.clone());
         info!(
             target: "qianlier_service",
             mode = %self.current_mode,

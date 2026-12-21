@@ -180,8 +180,8 @@ impl State {
     }
 }
 
-fn heading(label: &'static str) -> Div {
-    div().font_weight(FontWeight::SEMIBOLD).child(label)
+fn heading(label: impl Into<SharedString>) -> Div {
+    div().font_weight(FontWeight::SEMIBOLD).child(label.into())
 }
 
 fn hint(label: impl Into<SharedString>, cx: &App) -> Div {

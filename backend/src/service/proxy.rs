@@ -17,7 +17,6 @@ use crate::settings::{BreakpointPhase, DaoSettings, MapType, RewriteAction};
 #[derive(Clone)]
 pub(crate) struct ProxyLaunchConfig {
     engine: ProxyConfig,
-    ssl_proxying_enabled: bool,
     ssl_hosts: Vec<String>,
     storage_enabled: bool,
     policy: proxy::ProxyPolicyConfig,
@@ -193,7 +192,6 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
             target: "qianlier_proxy",
             http_port = http_port,
             https_port = https_port,
-            ssl_proxying_enabled = settings.ssl_proxying_enabled,
             capture_body = settings.capture_body,
             max_body_capture_size = settings.max_body_capture_size,
             storage_enabled = storage_enabled,
@@ -209,8 +207,11 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
 
         Ok(Self {
             engine,
-            ssl_proxying_enabled: settings.ssl_proxying_enabled,
-            ssl_hosts: settings.ssl_proxying_hosts.clone(),
+            ssl_hosts: settings
+                .ssl_proxying_hosts
+                .iter()
+                .filter_map(|h| proxy::mitm_policy::normalize_host(h))
+                .collect(),
             storage_enabled,
             policy,
         })
@@ -222,7 +223,6 @@ pub(crate) struct ProxyService {
     relay_thread: Option<thread::JoinHandle<()>>,
     relay_stop: Option<oneshot::Sender<()>>,
     config: ProxyConfig,
-    ssl_proxying_enabled: bool,
     ssl_hosts: Vec<String>,
     mitm_policy: Option<proxy::mitm_policy::SharedMitmPolicy>,
     storage_enabled: bool,
@@ -245,7 +245,6 @@ impl ProxyService {
             relay_thread: None,
             relay_stop: None,
             config: config.engine,
-            ssl_proxying_enabled: config.ssl_proxying_enabled,
             ssl_hosts: config.ssl_hosts,
             mitm_policy: None,
             storage_enabled: config.storage_enabled,
@@ -266,17 +265,17 @@ impl ProxyService {
     /// tracks the host set so a later start rebuilds the same policy.
     pub(crate) fn set_host_decryption(&mut self, host: &str, enabled: bool) -> Result<bool> {
         if enabled {
-            let normalized = host.trim().to_lowercase();
+            let normalized = host.to_owned();
             if !self.ssl_hosts.iter().any(|entry| entry == &normalized) {
                 self.ssl_hosts.push(normalized);
             }
         } else {
-            let target = host.trim().to_lowercase();
+            let target = host.to_owned();
             self.ssl_hosts.retain(|entry| entry != &target);
         }
         let state = match &self.mitm_policy {
             Some(policy) => policy.set_host(host, enabled),
-            None => self.ssl_proxying_enabled || enabled,
+            None => false,
         };
         Ok(state)
     }
@@ -307,18 +306,14 @@ impl NetAgent for ProxyService {
             target: "qianlier_proxy",
             http_port = ?self.config.http_port,
             https_port = ?self.config.https_port,
-            ssl_proxying_enabled = self.ssl_proxying_enabled,
             storage_enabled = self.storage_enabled,
             "proxy.service.start"
         );
 
-        // Provision a CA when interception is on globally OR for an explicit
-        // per-host allow-list, so right-click "decrypt this host" works with
-        // the master switch off.
-        let ssl_hosts = self.ssl_hosts.clone();
+        let ssl_hosts = &self.ssl_hosts;
         let mitm_policy =
-            proxy::mitm_policy::SharedMitmPolicy::new(self.ssl_proxying_enabled, ssl_hosts.clone());
-        let cert_cache = if self.ssl_proxying_enabled || !ssl_hosts.is_empty() {
+            proxy::mitm_policy::SharedMitmPolicy::new(false, ssl_hosts.iter().cloned());
+        let cert_cache = if !ssl_hosts.is_empty() {
             let ca = proxy::ca::RootCa::load_or_create(proxy::ca::CaAlgorithm::EcdsaP256)
                 .map_err(|e| anyhow!("Failed to load/create Root CA: {}", e))?;
             let cert_cache = Arc::new(proxy::ca::CertCache::new(ca, 256));
@@ -688,7 +683,6 @@ pub(super) mod tests {
         let mut settings = DaoSettings::default();
         settings.http_port = Some(http_port);
         settings.https_port = Some(https_port);
-        settings.ssl_proxying_enabled = false;
         settings.storage_enabled = false;
         let config = ProxyLaunchConfig::try_from(&settings).expect("valid launch config");
         let breakpoint_tx = super::super::BreakpointBus::new();

@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -8,10 +8,10 @@ use std::{
 
 use anyhow::Error;
 use tokio::sync::broadcast;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error};
 
 use crate::model::traffic::TrafficRecord;
-use crate::service::capture_parser::parse_packet;
+use crate::service::capture_parser::parse_pcap;
 use crate::service::{
     agent::NetAgent, capture_context::CaptureContext, capture_source::CaptureSource,
     device::DeviceInfo,
@@ -56,180 +56,52 @@ impl CaptureStartOptions {
     }
 }
 
-pub(crate) struct CaptureService {
-    target_device: Mutex<CaptureSource>,
-    bpf_filter: Option<String>,
-    promiscuous: bool,
-    snaplen: i32,
-    capture_running: Arc<AtomicBool>,
-    capture_cancel: Mutex<Option<Arc<AtomicBool>>>,
-    capture_handle: Mutex<Option<thread::JoinHandle<()>>>,
+pub(super) type CaptureExit = tokio::sync::oneshot::Sender<Result<(), Error>>;
+
+struct CaptureService {
+    options: CaptureStartOptions,
+    cancel: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
     traffic_tx: broadcast::Sender<TrafficRecord>,
-}
-
-impl CaptureService {
-    pub fn new(options: CaptureStartOptions) -> Self {
-        let (traffic_tx, _) = broadcast::channel(1024);
-        CaptureService {
-            target_device: Mutex::new(options.source),
-            bpf_filter: options.bpf_filter,
-            promiscuous: options.promiscuous,
-            snaplen: options.snaplen,
-            capture_running: Arc::new(AtomicBool::new(false)),
-            capture_cancel: Mutex::new(None),
-            capture_handle: Mutex::new(None),
-            traffic_tx,
-        }
-    }
-
-    fn connect_inner(&mut self) -> Result<(), Error> {
-        if self.capture_running.load(Ordering::SeqCst) {
-            info!(target: "qianlier_capture", "Capture is already running, disconnecting first");
-        }
-
-        let target = self.target_device.lock().map_err(|err| {
-            let msg = format!("Failed to lock target device: {}", err);
-            error!(target: "qianlier_capture", "{}", msg);
-            anyhow::anyhow!(msg)
-        })?;
-
-        match &*target {
-            CaptureSource::Device(device_info) => {
-                let Some(capture_dev) = device_info.clone().into_capture() else {
-                    anyhow::bail!("Not a capture device");
-                };
-                info!(target: "qianlier_capture", "Connecting to capture device: {}", capture_dev.name);
-                let context = CaptureContext::from_source(
-                    &target,
-                    self.snaplen,
-                    self.bpf_filter.as_deref(),
-                    self.promiscuous,
-                )?;
-
-                match context {
-                    CaptureContext::Live(live) => {
-                        let traffic_tx = self.traffic_tx.clone();
-                        let cancel = Arc::new(AtomicBool::new(false));
-                        let running = self.capture_running.clone();
-                        self.capture_cancel
-                            .lock()
-                            .map_err(|err| anyhow::anyhow!("Failed to lock cancel flag: {}", err))?
-                            .replace(cancel.clone());
-                        self.capture_running.store(true, Ordering::SeqCst);
-                        let handle = thread::spawn(move || {
-                            capture_loop_live(live, traffic_tx, cancel, running);
-                        });
-                        let mut guard = self.capture_handle.lock().map_err(|err| {
-                            anyhow::anyhow!("Failed to lock capture handle: {}", err)
-                        })?;
-                        *guard = Some(handle);
-                        info!(target: "qianlier_capture", "Capture loop started on device: {}", capture_dev.name);
-                    }
-                    CaptureContext::Offline(offline) => {
-                        let traffic_tx = self.traffic_tx.clone();
-                        let cancel = Arc::new(AtomicBool::new(false));
-                        let running = self.capture_running.clone();
-                        self.capture_cancel
-                            .lock()
-                            .map_err(|err| anyhow::anyhow!("Failed to lock cancel flag: {}", err))?
-                            .replace(cancel.clone());
-                        self.capture_running.store(true, Ordering::SeqCst);
-                        let handle = thread::spawn(move || {
-                            capture_loop_offline(offline, traffic_tx, cancel, running);
-                        });
-                        let mut guard = self.capture_handle.lock().map_err(|err| {
-                            anyhow::anyhow!("Failed to lock capture handle: {}", err)
-                        })?;
-                        *guard = Some(handle);
-                        info!(target: "qianlier_capture", "Offline capture loop started");
-                    }
-                }
-            }
-            CaptureSource::File(file_source) => {
-                info!(target: "qianlier_capture", "Opening pcap file: {}", file_source.path);
-                let context = CaptureContext::from_source(
-                    &target,
-                    self.snaplen,
-                    self.bpf_filter.as_deref(),
-                    self.promiscuous,
-                )?;
-
-                match context {
-                    CaptureContext::Offline(offline) => {
-                        let traffic_tx = self.traffic_tx.clone();
-                        let cancel = Arc::new(AtomicBool::new(false));
-                        let running = self.capture_running.clone();
-                        self.capture_cancel
-                            .lock()
-                            .map_err(|err| anyhow::anyhow!("Failed to lock cancel flag: {}", err))?
-                            .replace(cancel.clone());
-                        self.capture_running.store(true, Ordering::SeqCst);
-                        let handle = thread::spawn(move || {
-                            capture_loop_offline(offline, traffic_tx, cancel, running);
-                        });
-                        let mut guard = self.capture_handle.lock().map_err(|err| {
-                            anyhow::anyhow!("Failed to lock capture handle: {}", err)
-                        })?;
-                        *guard = Some(handle);
-                        info!(target: "qianlier_capture", "File capture loop started: {}", file_source.path);
-                    }
-                    CaptureContext::Live(_) => {
-                        anyhow::bail!("Unexpected live context for file source")
-                    }
-                }
-            }
-            CaptureSource::None => {
-                anyhow::bail!("Capture requires a selected source")
-            }
-            CaptureSource::SystemExtension => {
-                anyhow::bail!("System Extension capture is handled by its own agent")
-            }
-        }
-
-        Ok(())
-    }
+    exit: Option<CaptureExit>,
 }
 
 impl NetAgent for CaptureService {
-    fn start(&mut self) -> Result<(), anyhow::Error> {
-        if self.capture_running.load(Ordering::SeqCst) {
+    fn start(&mut self) -> Result<(), Error> {
+        if self.handle.is_some() {
             return Ok(());
         }
-
-        self.connect_inner()?;
+        let options = &self.options;
+        let context = CaptureContext::from_source(
+            &options.source,
+            options.snaplen,
+            options.bpf_filter.as_deref(),
+            options.promiscuous,
+        )?;
+        let exit = self
+            .exit
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("Capture already stopped"))?;
+        let traffic_tx = self.traffic_tx.clone();
+        let cancel = self.cancel.clone();
+        self.handle = Some(thread::Builder::new().name("qianlier-pcap".into()).spawn(
+            move || {
+                let result = capture_loop(context, traffic_tx, cancel);
+                if exit.send(result).is_err() {
+                    debug!("Capture monitor closed");
+                }
+            },
+        )?);
         Ok(())
     }
 
     fn stop(&mut self) {
-        if !self.capture_running.load(Ordering::SeqCst) {
-            return;
+        self.cancel.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take()
+            && handle.join().is_err()
+        {
+            error!("Capture thread panicked");
         }
-
-        info!(target: "qianlier_capture", "Disconnecting capture...");
-        if let Ok(mut guard) = self.capture_cancel.lock() {
-            if let Some(cancel) = guard.take() {
-                cancel.store(true, Ordering::SeqCst);
-            }
-        } else {
-            warn!(target: "qianlier_capture", "Failed to lock capture cancel flag during disconnect");
-        }
-
-        if let Ok(mut guard) = self.capture_handle.lock() {
-            if let Some(handle) = guard.take() {
-                debug!(target: "qianlier_capture", "Waiting for capture thread to finish...");
-                drop(guard);
-                match handle.join() {
-                    Ok(()) => info!(target: "qianlier_capture", "Capture thread joined"),
-                    Err(_) => {
-                        error!(target: "qianlier_capture", "Capture thread panicked while stopping")
-                    }
-                }
-            }
-        } else {
-            warn!(target: "qianlier_capture", "Failed to lock capture handle during disconnect");
-        }
-
-        self.capture_running.store(false, Ordering::SeqCst);
     }
 
     fn subscribe(&self) -> broadcast::Receiver<TrafficRecord> {
@@ -241,101 +113,50 @@ impl NetAgent for CaptureService {
     }
 }
 
-pub(crate) fn factory_capture(options: CaptureStartOptions) -> Box<dyn NetAgent> {
-    Box::new(CaptureService::new(options))
+pub(super) fn factory_capture(
+    options: CaptureStartOptions,
+    exit: CaptureExit,
+) -> Box<dyn NetAgent> {
+    Box::new(CaptureService {
+        options,
+        cancel: Arc::new(AtomicBool::new(false)),
+        handle: None,
+        traffic_tx: broadcast::channel(1024).0,
+        exit: Some(exit),
+    })
 }
 
-fn capture_loop_live(
-    mut live: crate::service::capture_context::Live,
+fn capture_loop(
+    mut context: CaptureContext,
     traffic_tx: broadcast::Sender<TrafficRecord>,
     cancel: Arc<AtomicBool>,
-    running: Arc<AtomicBool>,
-) {
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            info!(target: "qianlier_capture", "Live capture cancelled");
-            break;
-        }
-        match live.cap.next_packet() {
+) -> Result<(), Error> {
+    let link = context.datalink();
+    let offline = matches!(context, CaptureContext::Offline(_));
+    while !cancel.load(Ordering::SeqCst) {
+        let packet = match &mut context {
+            CaptureContext::Live(live) => live.cap.next_packet(),
+            CaptureContext::Offline(file) => file.next_packet(),
+        };
+        match packet {
             Ok(packet) => {
-                debug!(target: "qianlier_capture", "Captured packet: {} bytes from device", packet.data.len());
-                let record =
-                    TrafficRecord::Capture(parse_packet(packet.data, packet.header.len as u64));
-                if let Err(err) = traffic_tx.send(record) {
-                    debug!(target: "qianlier_capture", "No capture traffic subscribers available: {}", err);
+                let record = TrafficRecord::Capture(parse_pcap(packet, link));
+                if traffic_tx.send(record).is_err() {
+                    anyhow::bail!("Capture traffic relay closed");
                 }
             }
-            Err(pcap::Error::TimeoutExpired) => {
-                continue;
-            }
-            Err(e) => {
-                error!(target: "qianlier_capture", "Error reading packet: {}", e);
-                break;
-            }
+            Err(pcap::Error::TimeoutExpired) if !offline => continue,
+            Err(pcap::Error::NoMorePackets) if offline => break,
+            Err(error) => anyhow::bail!("Error reading packet: {error}"),
         }
     }
-    running.store(false, Ordering::SeqCst);
-    info!(target: "qianlier_capture", "Live capture loop ended");
-}
-
-fn capture_loop_offline(
-    mut offline: crate::service::capture_context::Offline,
-    traffic_tx: broadcast::Sender<TrafficRecord>,
-    cancel: Arc<AtomicBool>,
-    running: Arc<AtomicBool>,
-) {
-    let mut packet_count: u64 = 0;
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            info!(
-                target: "qianlier_capture",
-                "Offline capture cancelled, {} packets processed",
-                packet_count
-            );
-            break;
-        }
-
-        match offline.next_packet() {
-            Ok(packet) => {
-                packet_count += 1;
-                debug!(
-                    target: "qianlier_capture",
-                    "Read offline packet #{}: {} bytes",
-                    packet_count,
-                    packet.data.len()
-                );
-                let record =
-                    TrafficRecord::Capture(parse_packet(packet.data, packet.header.len as u64));
-                if let Err(err) = traffic_tx.send(record) {
-                    debug!(target: "qianlier_capture", "No capture traffic subscribers available: {}", err);
-                }
-            }
-            Err(pcap::Error::NoMorePackets) => {
-                info!(
-                    target: "qianlier_capture",
-                    "Offline capture complete, {} packets processed",
-                    packet_count
-                );
-                break;
-            }
-            Err(e) => {
-                error!(target: "qianlier_capture", "Error reading offline packet: {}", e);
-                break;
-            }
-        }
-    }
-    info!(
-        target: "qianlier_capture",
-        "Offline capture loop ended, total packets: {}",
-        packet_count
-    );
-    running.store(false, Ordering::SeqCst);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::capture_parser::MAX_PACKET_BYTES;
+    use crate::service::capture_parser::{MAX_PACKET_BYTES, parse_packet};
     use crate::service::device::CaptureDevice;
 
     fn test_device() -> DeviceInfo {

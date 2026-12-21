@@ -68,6 +68,7 @@ pub(crate) struct State {
     // event, including the potentially long macOS authorization step.
     starting: Cell<bool>,
     error: Option<String>,
+    enumeration_warning: Option<String>,
 }
 
 struct Start {
@@ -124,24 +125,33 @@ impl State {
             return;
         }
         state.loading = true;
+        state.enumeration_warning = None;
         state.error = None;
         cx.notify();
-        let backend = s.backend.clone();
         s.run(
             w,
             cx,
             async move {
-                let result = capture::list_devices(&backend.state)
-                    .await
-                    .and_then(|values| {
-                        values
-                            .into_iter()
-                            .map(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
-                            .collect()
-                    });
+                let result =
+                    capture::list_devices_with_warning()
+                        .await
+                        .and_then(|(values, warning)| {
+                            let devices = values
+                                .into_iter()
+                                .map(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+                                .collect::<Job<Vec<Device>>>()?;
+                            Ok((devices, warning))
+                        });
                 Ok(result)
             },
-            |s, result, w, cx| s.pages.capture.loaded(result, w, cx),
+            |s, result, w, cx| {
+                let (rows, warning) = match result {
+                    Ok((rows, warning)) => (Ok(rows), warning),
+                    Err(error) => (Err(error), None),
+                };
+                s.pages.capture.loaded(rows, w, cx);
+                s.pages.capture.enumeration_warning = warning;
+            },
         );
     }
 
@@ -309,7 +319,25 @@ impl State {
                 .text_color(cx.theme().muted_foreground),
             );
         }
-        if !self.loading && c.interfaces == 0 && self.error.is_none() {
+        if let Some(reason) = &self.enumeration_warning {
+            let message = format!(
+                "{} · {reason}",
+                s.t(
+                    "Cannot list interfaces. Refresh to retry.",
+                    "无法列出网卡，请刷新重试。"
+                )
+            );
+            messages = messages.child(
+                div()
+                    .id("capture-enumeration-warning")
+                    .text_color(cx.theme().danger)
+                    .truncate()
+                    .child(message.clone())
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(message.clone()).build(w, cx)
+                    }),
+            );
+        } else if !self.loading && c.interfaces == 0 && self.error.is_none() {
             messages = messages.child(
                 Label::new(s.t(
                     "No capture interfaces available. Check permissions and refresh.",
@@ -472,11 +500,14 @@ pub(crate) fn packet(raw: &RawTraffic) -> String {
 // filtering make packet timestamps unsuitable as a service clock or live rate.
 pub(crate) fn metrics(s: &Workspace, compact: bool, cx: &App) -> impl IntoElement + use<> {
     let (total, encrypted) = s.capture_counts();
-    let share = if total == 0 {
-        "—".to_owned()
-    } else {
-        format!("{:.0}%", 100. * encrypted as f64 / total as f64)
-    };
+    let share = encrypted.map_or_else(
+        || "—".to_owned(),
+        |n| format!("{:.0}%", 100. * n as f64 / total as f64),
+    );
+    let unavailable = s.t(
+        "Encryption cannot be determined from the captured protocols.",
+        "无法从已解析的协议判断加密比例。",
+    );
     let values = [
         (s.t("Packets", "数据包"), total.to_string()),
         (s.t("Live rate", "实时速率"), "—".into()),
@@ -496,10 +527,15 @@ pub(crate) fn metrics(s: &Workspace, compact: bool, cx: &App) -> impl IntoElemen
     #[cfg(test)]
     let row = row.test_support();
     row.children(values.into_iter().enumerate().map(|(ix, (title, value))| {
+        let hint = if ix == 3 && encrypted.is_none() {
+            unavailable.to_string()
+        } else {
+            value.clone()
+        };
         let item = v_flex()
             .id(("capture-metric", ix))
             .role(Role::Status)
-            .aria_label(format!("{title} {value}"))
+            .aria_label(format!("{title} {hint}"))
             .w(relative(0.2))
             .min_w_0()
             .justify_center()
@@ -528,7 +564,7 @@ pub(crate) fn metrics(s: &Workspace, compact: bool, cx: &App) -> impl IntoElemen
                     .child(value.clone())
                     .id(("capture-value", ix))
                     .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(value.clone()).build(w, cx)
+                        gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
                     }),
             );
         #[cfg(test)]

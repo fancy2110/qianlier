@@ -119,6 +119,31 @@ and streaming responses can only be forwarded unchanged or aborted. A stream
 over 16 MiB can resume before EOF, including after approval. The inspection
 copy then omits the response body.
 
+### HAR, replay and connection buffers
+
+- HAR input and serialized output each have a 64 MiB limit including JSON
+  escaping and Base64. The file reader probes one additional byte. Import
+  and export allow 5,000 entries, and an explicit export selection accepts
+  at most 5,000 IDs before deduplication. Each header or query collection
+  allows 1,024 items. Checked text fields allow 64 KiB each. Each decoded
+  request or response body allows 16 MiB. Import further applies
+  `capture_body` and `max_body_capture_size` (default 2 MiB).
+- Import validates all entries together before insertion. Input, decoded
+  records and parsing buffers can coexist. Export holds hot references,
+  reads selected cold records one at a time and encodes outside the store
+  lock. The file cap alone cannot bound peak RSS.
+- Replay keeps at most the configured response prefix while counting chunks
+  through EOF. This limit bounds retained payload, not total network bytes
+  or elapsed time. The user can cancel an open stream.
+- HTTPS inspection probes at most 64 KiB of ClientHello for up to five
+  seconds. WebSocket capture allows 1,024 frames, 64 KiB per frame and
+  total payload up to the smaller of 2 MiB and the configured body limit.
+  Hitting a limit stops capture and marks the result incomplete while
+  forwarding continues. These limits exclude frame metadata and copies.
+- Capture retains up to 16 KiB per packet. Path grouping uses at most
+  five directory levels within the first 512 path bytes, excluding query
+  and fragment. Each session keeps its own ID.
+
 ### Native preview limits
 
 JSON inspection checks the whole document before paging. The limits are
@@ -138,7 +163,7 @@ invalidates both pending refresh and detail work.
   retained.
 - Forwarding itself stays streaming. Avoid `body.collect()` of the *full*
   response on paths where size is unknown/unbounded; where a buffered body is
-  required (rewrites/breakpoints), the buffer is bounded by the capture size.
+  required (rewrites/breakpoints), the forwarding buffer limit is 16 MiB.
 - Storage disabled means **no per-record work**: no SQLite inserts and no JSON
   serialization. The engine forwards records straight through.
 - Traffic channels use bounded capacity where practical; an unbounded channel
@@ -162,9 +187,9 @@ invalidates both pending refresh and detail work.
 
 ## 6. What must not regress
 
-- List rendering, filtering, and tree building operate on summaries (hot
-  projected + cold) and stay O(n) over the visible window with no body decoding
-  and no disk IO.
+- Filtering scans summaries from both tiers without decoding bodies or
+  reading disk. Sorting can cost O(n log n) before the display cap.
+  Grouping uses the capped projection and rendering uses the viewport.
 - Opening one detail is one bounded `get_by_id` call (one PK read when
   cold).
 - Hot byte/count bounds and cold spill round-trip/prune are covered by unit

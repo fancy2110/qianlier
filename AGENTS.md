@@ -32,11 +32,15 @@ Keep commands thin. Put lifecycle behavior in `backend/src/service`, traffic DTO
 
 ## Solo Development Workflow
 
-This is a one-developer trunk-based project: commit directly to `main` as
-small, single-purpose Conventional Commits (no feature branches). The working
-tree must never accumulate unrelated multi-task changes — see
-`docs/workflow-solo.md`.
+Use one short-lived integration branch and one PR targeting `main` per release.
+Never push directly to `main`. Keep unrelated work out of the tree. Make small,
+single-purpose Conventional Commits and run focused checks for each goal.
 
+- Batch push the ready candidate. Reuse the release PR for review fixes.
+  Record scope, verification and remaining gaps in the PR. Require the full
+  local ladder and green CI on the same candidate SHA before merging through
+  the PR with a merge commit pinned to that SHA. See
+  [Solo Workflow](docs/workflow-solo.md) for rollback and release boundaries.
 - Gates are enforced by git hooks in `.githooks/` (`git config core.hooksPath
   .githooks`): pre-commit runs fast whitespace/fmt checks, commit-msg enforces
   Conventional Commits, pre-push runs the full verification ladder.
