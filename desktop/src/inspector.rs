@@ -1060,7 +1060,42 @@ impl Workspace {
         cx.notify();
     }
 
-    fn change_ssl_host(&mut self, host: String, enabled: bool, w: &Window, cx: &Cx) {
+    fn ssl_message(
+        &self,
+        removed: bool,
+        result: &commands::ssl_proxying::HostUpdate,
+    ) -> &'static str {
+        if !result.running {
+            self.t(
+                "Saved for the next proxy start.",
+                "已保存，下次启动代理时应用。",
+            )
+        } else if removed {
+            self.t(
+                "Host removed. New connections will pass through.",
+                "已移除主机，新连接将直接转发。",
+            )
+        } else if !result.decrypting {
+            self.t(
+                "Saved. Restart the proxy to inspect this host.",
+                "已保存，重启代理后才能解密此主机。",
+            )
+        } else {
+            self.t(
+                "New connections with matching SNI can be inspected.",
+                "已保存，仅尝试解密 SNI 匹配的新连接。",
+            )
+        }
+    }
+
+    pub(super) fn change_ssl_host(&mut self, host: String, enabled: bool, w: &Window, cx: &mut Cx) {
+        if self.ssl_busy || self.settings.ssl_proxying_hosts.contains(&host) != enabled {
+            return;
+        }
+        self.ssl_busy = true;
+        self.ins.ssl_feedback = None;
+        cx.notify();
+        let target = host.clone();
         let b = self.backend.clone();
         let epoch = self.ins.selection_epoch;
         #[cfg(test)]
@@ -1076,18 +1111,48 @@ impl Workspace {
                     if !enabled {
                         settings.ssl_proxying_hosts.push(host);
                     }
-                    return Ok((result, settings.clone()));
+                    return Ok((Ok(result), settings.clone()));
                 }
-                let result = commands::ssl_proxying::update_host(host, !enabled, &b.state).await?;
-                Ok((result, commands::settings::get_settings(&b.state).await?))
+                let result = commands::ssl_proxying::update_host(host, !enabled, &b.state).await;
+                let settings = b.state.settings.lock().await.clone();
+                Ok((result, settings))
             },
-            move |s, (result, settings), _, cx| {
-                s.settings = settings;
+            move |s, (result, settings), w, cx| {
+                s.ssl_busy = false;
+                s.settings.ssl_proxying_hosts = settings.ssl_proxying_hosts;
+                let result = match result {
+                    Ok(result) => result,
+                    Err(error) => {
+                        w.push_notification(
+                            format!(
+                                "{} · {error}",
+                                s.t("Could not change HTTPS inspection", "更改 HTTPS 监听失败")
+                            ),
+                            cx,
+                        );
+                        return;
+                    }
+                };
                 cx.emit(WorkspaceEvent::SettingsSaved {
                     restart_required: result.restart_required,
                 });
-                if s.ins.selection_epoch == epoch {
-                    s.ins.ssl_feedback = Some((enabled, result));
+                let message = s.ssl_message(enabled, &result);
+                if s.route == Route::Settings {
+                    w.push_notification(format!("{target} · {message}"), cx);
+                } else if s.route == Route::Proxy {
+                    if s.ins.selection_epoch == epoch
+                        && s.ins
+                            .record
+                            .as_deref()
+                            .and_then(|r| r.as_proxy())
+                            .and_then(|r| r.request.host.as_deref())
+                            .and_then(commands::ssl_proxying::normalize_host)
+                            .as_ref()
+                            == Some(&target)
+                    {
+                        s.ins.ssl_feedback = Some((enabled, result));
+                    }
+                    s.proxy_feedback(format!("{target} · {message}"), cx);
                 }
             },
         );
@@ -1252,7 +1317,7 @@ impl Workspace {
                 .request
                 .host
                 .as_deref()
-                .map(commands::ssl_proxying::normalize_host)
+                .and_then(commands::ssl_proxying::normalize_host)
                 .map(|host| {
                     let enabled = self.settings.ssl_proxying_hosts.contains(&host);
                     (host, enabled)
@@ -1505,29 +1570,7 @@ impl Workspace {
             }
             pane = pane.child(tabs);
             if let Some((enabled, result)) = &self.ins.ssl_feedback {
-                let message = match (result.running, *enabled, result.decrypting) {
-                    (false, _, _) => self.t(
-                        "Saved for the next proxy start.",
-                        "已保存，下次启动代理时应用。",
-                    ),
-                    (true, false, false) => self.t(
-                        "Saved. Restart the proxy to inspect this host.",
-                        "已保存，重启代理后才能解密此主机。",
-                    ),
-                    (true, true, true) => self.t(
-                        "Host removed. Global HTTPS inspection still applies.",
-                        "已移除主机，全局 HTTPS 解密仍生效。",
-                    ),
-                    (true, _, true) => self.t(
-                        "Saved. New connections will use HTTPS inspection.",
-                        "已保存，新连接将启用 HTTPS 解密。",
-                    ),
-                    (true, _, false) => self.t(
-                        "Host removed. New connections will pass through.",
-                        "已移除主机，新连接将直接转发。",
-                    ),
-                };
-
+                let message = self.ssl_message(*enabled, result);
                 let status = div()
                     .id("ssl-feedback")
                     .role(Role::Status)
@@ -2277,10 +2320,10 @@ mod interactions {
         for (i, (running, decrypting, restart_required, expected)) in [
             (true, false, true, "已保存，重启代理后才能解密此主机。"),
             (true, false, false, "已移除主机，新连接将直接转发。"),
-            (true, true, false, "已保存，新连接将启用 HTTPS 解密。"),
+            (true, true, false, "已保存，仅尝试解密 SNI 匹配的新连接。"),
             (true, false, true, "已移除主机，新连接将直接转发。"),
             (false, false, false, "已保存，下次启动代理时应用。"),
-            (true, true, false, "已移除主机，全局 HTTPS 解密仍生效。"),
+            (true, false, false, "已移除主机，新连接将直接转发。"),
         ]
         .into_iter()
         .enumerate()

@@ -2,19 +2,7 @@ use tracing::info;
 
 use crate::state::AppState;
 
-/// Normalize a host for the persistent allow-list: trim, drop a port,
-/// lowercase. Kept in sync with `proxy::mitm_policy`.
-pub fn normalize_host(raw: &str) -> String {
-    let value = raw.trim();
-    let value = value
-        .strip_prefix('[')
-        .map_or(value, |rest| rest.split(']').next().unwrap_or(rest));
-    let host = match value.rfind(':') {
-        Some(index) if value.matches(':').count() == 1 => &value[..index],
-        _ => value,
-    };
-    host.to_lowercase()
-}
+pub use proxy::mitm_policy::normalize_host;
 
 pub async fn set_ssl_proxying_for_host(
     host: String,
@@ -36,10 +24,7 @@ pub async fn update_host(
     enabled: bool,
     state: &AppState,
 ) -> Result<HostUpdate, String> {
-    let normalized = normalize_host(&host);
-    if normalized.is_empty() {
-        return Err("Host is required".to_string());
-    }
+    let normalized = normalize_host(&host).ok_or("Invalid HTTPS host")?;
 
     // Persist to the allow-list first so a restart keeps the same state.
     let mut service = state.service.lock().await;

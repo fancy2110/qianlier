@@ -509,7 +509,7 @@ impl Workspace {
         let ssl = host
             .as_deref()
             .filter(|_| r.protocol_label() == "HTTPS")
-            .map(commands::ssl_proxying::normalize_host)
+            .and_then(commands::ssl_proxying::normalize_host)
             .map(|host| {
                 let enabled = self.settings.ssl_proxying_hosts.contains(&host);
                 (host, enabled)

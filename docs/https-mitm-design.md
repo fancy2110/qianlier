@@ -5,16 +5,25 @@ Status: implemented and covered by proxy integration tests.
 ## Flow
 
 1. The client sends `CONNECT host:port` to the HTTP proxy listener.
-2. Global decryption defaults to off. The live policy selects every host
-   when enabled and only listed hosts otherwise. Unselected CONNECTs use
-   passthrough.
-3. Native proxy startup loads or creates a root and provisions a signing
-   cache only when global decryption is enabled or the host list is nonempty.
-   A live host edit changes the policy for new CONNECTs. Without a cache the
-   handler continues passthrough until restart. A signing failure also falls
-   back to passthrough. Client trust failures produce
-   `ClientCertificateUntrusted` notices.
-4. Qianlier terminates the client TLS session, parses the decrypted HTTP request, and creates an upstream TLS connection using platform certificate verification.
+2. Snapshot the explicit `ssl_proxying_hosts` list at CONNECT. The historical
+   `ssl_proxying_enabled` field grants no access. Normalize exact ASCII DNS
+   names (including A-labels), case, one trailing dot, IP literals and optional
+   numeric ports. Authorization covers the host across ports. No wildcards,
+   parent-domain inheritance, URL extraction or SNI-only promotion. Empty
+   lists and unlisted hosts take the opaque TCP path without reading a hello.
+3. A nonempty valid start list provisions the signing cache. Adding the first
+   host without a cache requires restarting the proxy. With a cache, edits
+   apply to subsequent CONNECTs only. For eligible connections, pre-read at
+   most 64 KiB for up to five seconds with the Rustls ClientHello parser.
+   Require matching SNI even with legacy `sni_consistency=false`. Replay all
+   buffered bytes once. Missing or conflicting SNI, incomplete or invalid
+   input, a missing cache or certificate setup failure mean opaque relay.
+   A typical IP-only client sends no SNI and therefore passes through.
+4. Once TLS acceptance begins, a failure ends the connection. The 10-second
+   handshake limit and peer alerts produce a local 525 diagnostic on the
+   original CONNECT ID. Reject conflicting HTTP Host or authority, nested
+   CONNECT and non-HTTPS schemes with 421 before recording or forwarding.
+   Normal HTTPS upstream connections use platform certificate verification.
 5. Request and response metadata are always recorded. Bodies are recorded only when `capture_body` is enabled and are bounded by `max_body_capture_size`.
 6. The proxy runtime sends each completed `proxy::TrafficRecord` through the service relay to the application traffic store.
 7. The HTTP listener also answers requests addressed to itself: `GET /cert`

@@ -124,6 +124,8 @@ copy then omits the response body.
 - Replay keeps at most the configured response prefix while counting chunks
   through EOF. This limit bounds retained payload, not total network bytes
   or elapsed time. The user can cancel an open stream.
+- HTTPS inspection probes at most 64 KiB of ClientHello for up to five
+  seconds.
 - Capture retains up to 16 KiB per packet.
 
 ### Native preview limits

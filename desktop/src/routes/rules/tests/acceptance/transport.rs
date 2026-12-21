@@ -137,9 +137,39 @@ pub(super) fn ssl_host(app: &Harness, cx: &mut TestAppContext, enabled: bool) {
 pub(super) fn tls_attempt(app: &Harness) {
     assert!(proxy::ca::RootCa::default_cert_path().exists());
     app.run(async {
-        let mut client = connect(app).await;
-        client.write_all(b"deliberate invalid TLS").await.unwrap();
-        drop(client);
+        // A non-TLS prefix or an IP without SNI must now go through untouched.
+        // Keep exercising the original 525 / zero origin contract after a
+        // matching DNS ClientHello, then reject the proxy leaf.
+        use qianlier::commands::ssl_proxying::update_host;
+        let state = &app.owner.state;
+        assert!(
+            update_host("localhost".into(), true, state)
+                .await
+                .unwrap()
+                .decrypting
+        );
+        let dest = format!("localhost:{}", app.addr().port());
+        let mut client = TcpStream::connect(app.http).await.unwrap();
+        client
+            .write_all(format!("CONNECT {dest} HTTP/1.1\r\nHost: {dest}\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        assert!(head(&mut client).await.starts_with("HTTP/1.1 200"));
+        // TLS 1.2, ECDHE-ECDSA-AES128-GCM-SHA256, SNI localhost,
+        // signature ecdsa_secp256r1_sha256 and group secp256r1.
+        let mut hello = vec![22, 3, 1, 0, 0, 1, 0, 0, 0, 3, 3];
+        hello.extend([1; 32]);
+        hello.extend([
+            0, 0, 2, 0xc0, 0x2b, 1, 0, 0, 34, 0, 0, 0, 14, 0, 12, 0, 0, 9,
+        ]);
+        hello.extend(b"localhost");
+        hello.extend([0, 13, 0, 4, 0, 2, 4, 3, 0, 10, 0, 4, 0, 2, 0, 23]);
+        hello[4] = (hello.len() - 5) as u8;
+        hello[8] = (hello.len() - 9) as u8;
+        client.write_all(&hello).await.unwrap();
+        assert_eq!(client.read_u8().await.unwrap(), 22);
+        client.write_all(&[21, 3, 3, 0, 2, 2, 46]).await.unwrap();
+        client.shutdown().await.unwrap();
         loop {
             let store = app.owner.state.traffic_store.lock().await;
             if store
@@ -153,12 +183,18 @@ pub(super) fn tls_attempt(app: &Harness) {
             tokio::task::yield_now().await;
         }
         assert!(
+            !update_host("localhost".into(), false, state)
+                .await
+                .unwrap()
+                .decrypting
+        );
+        assert!(
             tokio::time::timeout(std::time::Duration::from_millis(100), app.origin.accept())
                 .await
                 .is_err()
         );
     });
-    println!("P7 post-restart invalid TLS -> 525, origin accepts=0");
+    println!("P7 post-restart rejected certificate -> 525, origin accepts=0");
 }
 
 pub(super) fn binary_breakpoints(app: &Harness, cx: &mut TestAppContext) {

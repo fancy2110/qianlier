@@ -27,6 +27,13 @@ before starting the worker. Only the current relay may report its exit.
 EOF leads to Idle after draining. Worker errors or a failed drain lead to
 Failed. See [capture lifecycle and statistics](network-extension.md#gpui-抓包与查看).
 
+### Native sessions and HTTPS
+
+Only an explicit normalized host with matching ClientHello SNI and an
+available certificate cache can enable HTTPS interception. The legacy
+global flag grants no access. Host edits affect new CONNECT requests.
+Adding the first host after starting without a cache requires a restart.
+
 ### Native system proxy
 
 `system_proxy_snapshot` reads diagnostics and the listener port under the

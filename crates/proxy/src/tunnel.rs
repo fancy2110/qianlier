@@ -1,5 +1,6 @@
 use crate::ca::{CertCache, GeneratedCert};
 use crate::handler::HttpMessageHandler;
+use crate::mitm_policy::normalize_host;
 use crate::record::TrafficRecord;
 use crate::source_app::SourceApp;
 use crate::websocket::WsFrame;
@@ -13,13 +14,13 @@ use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, error, info, warn};
 
-pub async fn handle_connect_tunnel(
+pub(crate) async fn handle_connect_tunnel(
     req: Request<Incoming>,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
@@ -37,41 +38,59 @@ pub async fn handle_connect_tunnel(
             .unwrap());
     };
 
-    let hostname = authority.host().to_string();
+    let Some(hostname) = normalize_host(authority.as_str()) else {
+        return handle_connect_passthrough(
+            req,
+            client_addr,
+            server_addr,
+            traffic_sender,
+            source_app,
+        )
+        .await;
+    };
     let upstream_port = authority.port_u16().unwrap_or(443);
-    debug!(
-        "CONNECT tunnel requested for: {}:{}",
-        hostname, upstream_port
-    );
-
-    let generated_cert = match cert_cache.get_or_sign(&hostname) {
-        Ok(c) => c,
-        Err(e) => {
-            error!("Failed to generate certificate for {}: {}", hostname, e);
-            return Ok(Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .body(Full::new(Bytes::from("Certificate generation failed")))
-                .unwrap());
-        }
-    };
-
-    let tls_config = match build_tls_config(&generated_cert) {
-        Ok(c) => c,
-        Err(e) => {
-            error!("Failed to build TLS config: {}", e);
-            return Ok(Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .body(Full::new(Bytes::from("TLS config failed")))
-                .unwrap());
-        }
-    };
-
-    let acceptor = TlsAcceptor::from(Arc::new(tls_config));
+    let destination = authority.host().to_owned();
 
     tokio::spawn(async move {
         match hyper::upgrade::on(req).await {
             Ok(upgraded) => {
-                let io = TokioIo::new(upgraded);
+                let mut io = TokioIo::new(upgraded);
+                let mut prefix = Vec::new();
+                let authorized = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    matching_client_hello(&mut io, &mut prefix, &hostname),
+                )
+                .await
+                .unwrap_or(false);
+                // Include read-ahead beyond ClientHello in either direction, exactly once.
+                let (reader, writer) = tokio::io::split(io);
+                let io = tokio::io::join(std::io::Cursor::new(prefix).chain(reader), writer);
+                let acceptor = authorized
+                    .then(|| {
+                        let cert = cert_cache
+                            .get_or_sign(&hostname)
+                            .map_err(|e| e.to_string())?;
+                        build_tls_config(&cert).map_err(|e| e.to_string())
+                    })
+                    .and_then(|result| match result {
+                        Ok(config) => Some(TlsAcceptor::from(Arc::new(config))),
+                        Err(error) => {
+                            warn!(%error, "TLS setup failed, relaying unchanged");
+                            None
+                        }
+                    });
+                let Some(acceptor) = acceptor else {
+                    return passthrough_relay(
+                        io,
+                        destination,
+                        upstream_port,
+                        client_addr,
+                        server_addr,
+                        traffic_sender,
+                        source_app,
+                    )
+                    .await;
+                };
                 mitm_relay(
                     io,
                     acceptor,
@@ -95,6 +114,46 @@ pub async fn handle_connect_tunnel(
         .status(StatusCode::OK)
         .body(Full::new(Bytes::from("Connection Established")))
         .unwrap())
+}
+
+/// Parse without accepting TLS or sending alerts. A timeout, malformed or
+/// fragmented-over-budget hello, missing SNI or different name stays opaque.
+async fn matching_client_hello<I: AsyncRead + Unpin>(
+    io: &mut I,
+    prefix: &mut Vec<u8>,
+    host: &str,
+) -> bool {
+    let mut parser = rustls::server::Acceptor::default();
+    let mut chunk = [0; 4096];
+    while prefix.len() < 64 * 1024 {
+        let remaining = (64 * 1024 - prefix.len()).min(chunk.len());
+        let Ok(n) = io.read(&mut chunk[..remaining]).await else {
+            return false;
+        };
+        if n == 0 {
+            return false;
+        }
+        prefix.extend_from_slice(&chunk[..n]);
+        let mut remaining = &chunk[..n];
+        while !remaining.is_empty() {
+            if !matches!(parser.read_tls(&mut remaining), Ok(1..)) {
+                return false;
+            }
+            match parser.accept() {
+                Ok(Some(hello)) => {
+                    return hello
+                        .client_hello()
+                        .server_name()
+                        .and_then(normalize_host)
+                        .as_deref()
+                        == Some(host);
+                }
+                Ok(None) => {}
+                Err(_) => return false,
+            }
+        }
+    }
+    false
 }
 
 pub async fn handle_connect_passthrough(
@@ -240,19 +299,19 @@ async fn mitm_relay<I>(
     );
 
     // ── Step 1: Accept TLS from client with our signed cert ──
-    let client_tls = match acceptor.accept(client_io).await {
+    let handshake = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        acceptor.accept(client_io),
+    )
+    .await
+    .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()));
+    let client_tls = match handshake {
         Ok(s) => s,
         Err(e) => {
-            // The client aborted during TLS negotiation. When this looks like a
-            // trust rejection (UnknownCA / bad certificate) it means the proxy CA
-            // is not installed; surface a notice so the UI can guide installation.
             warn!(
-                "Client TLS handshake failed for {} from {}: {}. \
-                 Install the proxy CA certificate on the client to fix this.",
+                "Client TLS handshake failed for {} from {}: {}",
                 hostname, client_addr, e
             );
-            // Keep the tunnel row visible, but mark that content could not be
-            // decrypted and why, so the detail pane can guide CA installation.
             send_connect_record(
                 &connect_id,
                 &hostname,
@@ -285,12 +344,14 @@ async fn mitm_relay<I>(
         hostname, client_addr, alpn
     );
 
+    let tunnel_host = hostname.clone();
     let service = service_fn(move |request: Request<Incoming>| {
         let handler = handler.clone();
+        let host = tunnel_host.clone();
         let source_app = source_app.clone();
         async move {
             handler
-                .handle_decrypted_request(request, client_addr, server_addr, source_app)
+                .handle_decrypted_request(request, client_addr, server_addr, &host, source_app)
                 .await
         }
     });

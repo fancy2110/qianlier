@@ -147,8 +147,25 @@ impl HttpMessageHandler {
         req: Request<Incoming>,
         client_addr: SocketAddr,
         server_addr: SocketAddr,
+        tunnel_host: &str,
         source_app: Option<SourceApp>,
     ) -> ProxyResult<Response<ResponseBody>> {
+        // Reject coalesced requests before local routes, capture, policy or forwarding.
+        let matches =
+            |value: &str| crate::mitm_policy::normalize_host(value).as_deref() == Some(tunnel_host);
+        let mut hosts = req.headers().get_all(http::header::HOST).iter();
+        let host = hosts.next();
+        if hosts.next().is_some()
+            || host.is_some_and(|h| !h.to_str().is_ok_and(matches))
+            || req.uri().authority().is_some_and(|a| !matches(a.as_str()))
+            || (host.is_none() && req.uri().authority().is_none())
+            || req.uri().scheme_str().is_some_and(|s| s != "https")
+            || req.method() == http::Method::CONNECT
+        {
+            let mut response = Response::new(ResponseBody::from_bytes(Bytes::new()));
+            *response.status_mut() = StatusCode::MISDIRECTED_REQUEST;
+            return Ok(response);
+        }
         self.handle_http_request(req, client_addr, server_addr, true, source_app)
             .await
     }
@@ -253,48 +270,11 @@ impl HttpMessageHandler {
             .map(|authority| authority.to_string())
             .unwrap_or_default();
 
-        // Decide per-host at runtime. MITM requires both a policy that selects
-        // this host and an available cert cache; otherwise passthrough. A host
-        // explicitly enabled from the UI must work even with the global switch
-        // off, so the service always provisions a CA whenever the allow-list
-        // is non-empty.
-        let decrypt = self
+        // Snapshot authorization once per CONNECT. Existing tunnels keep their decision.
+        let cert_cache = self
             .cert_cache
-            .as_ref()
-            .map(|_| self.mitm_policy.should_decrypt(&authority))
-            .unwrap_or(false);
-
-        // A host selected for interception whose certificate we cannot sign
-        // (e.g. an unusual name) must not break the request: pre-sign now so
-        // a failure falls back to passthrough before the CONNECT is consumed.
-        let cert_cache = if decrypt {
-            let cache = self.cert_cache.clone();
-            match cache {
-                Some(cache) => {
-                    let host = authority
-                        .rfind(':')
-                        .map(|index| &authority[..index])
-                        .filter(|_| authority.matches(':').count() == 1)
-                        .unwrap_or(&authority);
-                    match cache.get_or_sign(host) {
-                        Ok(_) => Some(cache),
-                        Err(error) => {
-                            warn!(
-                                target: "qianlier_proxy",
-                                authority = %authority,
-                                error = %error,
-                                "proxy.connect.cert_sign_failed_passthrough"
-                            );
-                            None
-                        }
-                    }
-                }
-                None => None,
-            }
-        } else {
-            None
-        };
-
+            .clone()
+            .filter(|_| self.mitm_policy.should_decrypt(&authority));
         if let Some(cert_cache) = cert_cache {
             info!(
                 target: "qianlier_proxy",

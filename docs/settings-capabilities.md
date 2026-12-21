@@ -32,8 +32,8 @@ to pick up a different launch configuration.
 | HTTP/2 streams | `max_concurrent_streams` | Next start. Maximum concurrent streams per connection. |
 | Proxy timeout in seconds | `proxy_idle_timeout_secs` | Next start. Header timeout and HTTP/2 keep-alive timing. |
 | Upstream keepalive in seconds | `upstream_idle_timeout_secs` | Next start. TCP keepalive for outbound connections. |
-| Decrypt HTTPS for all hosts | `ssl_proxying_enabled` | Next start. Off by default. Global enablement includes hosts outside the explicit list. |
-| Session detail SSL action | `ssl_proxying_hosts` | Dedicated `set_ssl_proxying_for_host` persists each host and updates the running policy. New CONNECTs also require a certificate cache. A proxy started with decryption off and an empty list needs a restart for the first host. |
+| Legacy global HTTPS flag | `ssl_proxying_enabled` | Hidden and ignored on load. It never grants access. |
+| Settings and request details | `ssl_proxying_hosts` | Dedicated `update_host` saves exact host names. Only new CONNECTs with matching SNI are eligible. An empty list passes everything through. A proxy started without a signing cache requires a restart for the first host. |
 | Capture bodies | `capture_body` | Next start. Controls request and response body recording. Metadata remains available. |
 | Body limit in bytes | `max_body_capture_size` | Next start. Truncates recorded bodies when capture is enabled. |
 | Save full sessions | `full_persistence` | Changes subsequent application store writes immediately. The proxy database reevaluates this gate on its next start. Disabling does not erase existing session files. |
@@ -92,8 +92,8 @@ cannot atomically compare and change settings.
 
 ## Preserved without editable controls
 
-`sni_consistency` and `storage_max_records` reach the launch snapshot but the
-engine does not enforce SNI consistency or a database row cap. The storage
+The proxy requires matching SNI regardless of the preserved `sni_consistency`
+value. The database does not enforce `storage_max_records`. The storage
 validator still requires a positive record limit when the database is enabled.
 Preserve both values. The separate spill cache has its own row and age caps.
 

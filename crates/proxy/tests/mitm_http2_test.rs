@@ -141,7 +141,7 @@ async fn mitm_negotiates_and_serves_http2() {
     // CONNECT passthrough and attempt to resolve the synthetic hostname.
     let cert_cache = Arc::new(CertCache::new(ca.clone(), 64));
     cert_cache.get_or_sign(HOST).unwrap();
-    let policy = proxy::mitm_policy::SharedMitmPolicy::new(true, Vec::new());
+    let policy = proxy::mitm_policy::SharedMitmPolicy::new(true, vec![HOST.into()]);
     let options = ProxyOptions::new(config)
         .with_storage(false)
         .with_policy(ProxyPolicyConfig {

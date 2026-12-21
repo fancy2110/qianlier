@@ -338,7 +338,10 @@ impl Service {
     // provisioned at startup. A policy edit cannot create that cache.
     fn has_tls_cache(&self) -> bool {
         self.active_proxy_settings.as_ref().is_some_and(|active| {
-            active.ssl_proxying_enabled || !active.ssl_proxying_hosts.is_empty()
+            active
+                .ssl_proxying_hosts
+                .iter()
+                .any(|h| ::proxy::mitm_policy::normalize_host(h).is_some())
         })
     }
 
