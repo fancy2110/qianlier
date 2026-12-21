@@ -52,6 +52,10 @@ and the current draft.
 
 ### Native HAR files
 
+`export_traffic_har` includes only records with Proxy source. Omitting IDs
+selects the hot window. An explicit list can include current cold IDs.
+Duplicates collapse, an empty list yields zero entries and an unavailable
+ID fails the export. Known sensitive header values become `[redacted]`.
 **Treat HAR files as sensitive.** URLs, query parameters, custom headers
 and body bytes can contain credentials. Imported values are untrusted.
 

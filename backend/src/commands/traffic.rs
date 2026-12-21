@@ -68,61 +68,71 @@ pub async fn get_traffic_detail(
     Ok(detail)
 }
 
-/// Export the current proxy traffic records as a HAR 1.2 document.
-///
-/// `ids` optionally restricts the export to a specific set of record ids; when
-/// empty, every proxy record in the store is exported. Capture/VPN records are
-/// skipped because HAR only models HTTP transactions.
+/// None exports hot Proxy records only. An explicit list (even empty)
+/// exports only those IDs, including visible cold rows, once per ID.
 pub async fn export_traffic_har(
     state: &AppState,
     ids: Option<Vec<String>>,
 ) -> Result<String, String> {
-    let store = state.traffic_store.lock().await;
-    let hot_matched: Vec<&proxy::TrafficRecord> = store
-        .hot_records()
-        .iter()
-        .filter_map(|record| {
-            let proxy_record = record.as_proxy()?;
-            match &ids {
-                Some(wanted) if !wanted.contains(&proxy_record.id) => None,
-                _ => Some(proxy_record),
-            }
-        })
-        .collect();
-
-    // A full export only serializes the resident hot window so a long history
-    // is never read entirely off disk into memory. An explicit selection may
-    // include cold records, which are paged back one row at a time.
-    match &ids {
-        Some(wanted) => {
-            let hot_ids: std::collections::HashSet<&str> = hot_matched
-                .iter()
-                .map(|record| record.id.as_str())
-                .collect();
-            let mut paged: Vec<proxy::TrafficRecord> = Vec::new();
-            for id in wanted {
-                if hot_ids.contains(id.as_str()) {
-                    continue;
-                }
-                if let Some(record) = store.get_by_id(id) {
-                    if let Some(proxy_record) = record.as_proxy() {
-                        paged.push(proxy_record.clone());
-                    }
-                }
-            }
-            let paged_refs: Vec<&proxy::TrafficRecord> = paged.iter().collect();
-            let combined: Vec<&proxy::TrafficRecord> =
-                hot_matched.into_iter().chain(paged_refs).collect();
-            proxy::har::export_har(&combined).map_err(|error| {
-                warn!(target: "qianlier_ipc", command = "export_traffic_har", selected = true, %error, "ipc.command.failed");
-                error.to_string()
-            })
-        }
-        None => proxy::har::export_har(&hot_matched).map_err(|error| {
-            warn!(target: "qianlier_ipc", command = "export_traffic_har", selected = false, %error, "ipc.command.failed");
-            error.to_string()
-        }),
+    use std::collections::HashSet;
+    if ids
+        .as_ref()
+        .is_some_and(|ids| ids.len() > proxy::har::MAX_HAR_ENTRIES)
+    {
+        return Err("HAR selection exceeds 5000 IDs".into());
     }
+    let mut wanted = ids
+        .as_ref()
+        .map(|ids| ids.iter().map(String::as_str).collect::<HashSet<_>>());
+    let hot = {
+        let store = state.traffic_store.lock().await;
+        store
+            .hot_records()
+            .iter()
+            .filter(|record| {
+                let Some(ids) = &mut wanted else {
+                    return record.as_proxy().is_some();
+                };
+                if let Some(id) = crate::model::traffic::record_id(record) {
+                    ids.remove(id) && record.as_proxy().is_some()
+                } else {
+                    // VPN rows have a display ID only. Never page them from disk.
+                    let summary = crate::model::traffic::TrafficListRecord::from_record(record);
+                    ids.remove(summary.id.as_str());
+                    false
+                }
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let mut writer = proxy::har::HarWriter::new().map_err(|e| e.to_string())?;
+    for row in hot {
+        if let Some(record) = row.as_proxy() {
+            writer.push(record).map_err(|e| e.to_string())?;
+        }
+    }
+    // Never read arbitrary IDs from a previous session's spill database.
+    // Release the store before encoding each body.
+    if let (Some(ids), Some(mut remaining)) = (&ids, wanted) {
+        for id in ids {
+            if !remaining.remove(id.as_str()) {
+                continue;
+            }
+            let record = {
+                let store = state.traffic_store.lock().await;
+                if !store.cold_summaries().iter().any(|row| row.id == *id) {
+                    return Err("Selected HAR record is no longer available".into());
+                }
+                store
+                    .get_by_id(id)
+                    .ok_or("Cannot load selected HAR record")?
+            };
+            if let Some(record) = record.as_proxy() {
+                writer.push(record).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    writer.finish().map_err(|e| e.to_string())
 }
 
 /// Only called for the file selected in the native open dialog. Limit the

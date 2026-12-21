@@ -121,10 +121,17 @@ copy then omits the response body.
 
 ### HAR, replay and connection buffers
 
-- HAR input is limited to 64 MiB, 5,000 entries and 1,024 headers or query items
-  per collection. The reader probes one additional byte.
-- Serialized output is capped at 64 MiB. Checked fields allow 64 KiB. Each
-  decoded body allows 16 MiB before applying capture settings.
+- HAR input and serialized output each have a 64 MiB limit including JSON
+  escaping and Base64. The file reader probes one additional byte. Import
+  and export allow 5,000 entries, and an explicit export selection accepts
+  at most 5,000 IDs before deduplication. Each header or query collection
+  allows 1,024 items. Checked text fields allow 64 KiB each. Each decoded
+  request or response body allows 16 MiB. Import further applies
+  `capture_body` and `max_body_capture_size` (default 2 MiB).
+- Import validates all entries together before insertion. Input, decoded
+  records and parsing buffers can coexist. Export holds hot references,
+  reads selected cold records one at a time and encodes outside the store
+  lock. The file cap alone cannot bound peak RSS.
 - Replay keeps at most the configured response prefix while counting chunks
   through EOF. This limit bounds retained payload, not total network bytes
   or elapsed time. The user can cancel an open stream.

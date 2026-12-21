@@ -5,6 +5,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Deduplicate explicit HAR selections and reject missing records instead of exporting incomplete results.
 - Bound WebSocket frame previews and identify continuation frames.
 - Show upstream dial failures separately from TLS rejection after CONNECT.
 - Refresh the selected tunnel when its handshake ends without replacing unsaved annotations.
