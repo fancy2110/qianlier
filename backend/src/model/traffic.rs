@@ -97,6 +97,8 @@ impl TrafficRecord {
 pub struct TrafficListRecord {
     // Native-only sort and filter keys. Keep legacy serialized snapshots stable.
     #[serde(skip)]
+    pub start_time: u64,
+    #[serde(skip)]
     pub relay_finished: bool,
     #[serde(skip)]
     pub tunnel_error: bool,
@@ -192,6 +194,7 @@ impl TrafficListRecord {
             "proxy"
         };
         Self {
+            start_time: record.timing.start_time,
             relay_finished: is_relay_update(record),
             tunnel_error: record.request.method == "CONNECT"
                 && record
@@ -272,6 +275,7 @@ impl TrafficListRecord {
 
     fn from_raw(record_type: &str, source_type: &str, raw: &RawTraffic, id: Option<&str>) -> Self {
         Self {
+            start_time: 0,
             relay_finished: false,
             tunnel_error: false,
             tags: Vec::new(),

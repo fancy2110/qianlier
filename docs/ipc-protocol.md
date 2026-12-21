@@ -29,8 +29,8 @@ Failed. See [capture lifecycle and statistics](network-extension.md#gpui-抓包�
 
 ### Native sessions and HTTPS
 
-The inspector filters hot and cold summaries and counts matches before taking
-5,000 sessions. Host and optional
+The inspector filters hot and cold summaries, counts matches and sorts
+favorites and timestamps before taking 5,000 sessions. Host and optional
 path headings do not consume session slots. Repeated URLs keep distinct
 IDs. Folded groups count matching new IDs. Source, device, application and
 inspection mode describe the recorded connection.

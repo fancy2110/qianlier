@@ -13,6 +13,7 @@ mod body_view;
 // record at a time, retaining only the server-issued ID and summary fields.
 #[derive(Clone, Default)]
 struct Row {
+    start_time: u64,
     tags: Vec<String>,
     tunnel_error: bool,
     depth: usize,
@@ -124,6 +125,7 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
                     .content_type
                     .as_deref()
                     .is_some_and(|v| v.contains("graphql")),
+            start_time: r.timing.start_time,
             tags: r.metadata.tags.clone(),
             tunnel_error: r.request.method == "CONNECT"
                 && r.response
@@ -166,6 +168,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
         captured_length: None,
         replay_of: r.replay_of.clone(),
         graphql: r.graphql_operation.is_some(),
+        start_time: r.start_time,
         tags: r.tags.clone(),
         tunnel_error: r.tunnel_error,
         ..Default::default()
@@ -435,11 +438,18 @@ fn project(
         true
     });
     let matched = records.len();
-    // Both summary tiers arrive newest first. A stable partition preserves
-    // that order without opening cold details, including beyond the row cap.
     let pinned = !capture && !filters.favorites.is_empty();
-    if pinned && !filters.favorites_only {
-        records.sort_by_key(|r| !filters.favorites.contains(&r.id));
+    if !capture {
+        records.sort_by_key(|r| {
+            (
+                pinned && !filters.favorites.contains(&r.id),
+                if filters.oldest_first {
+                    r.start_time
+                } else {
+                    u64::MAX - r.start_time
+                },
+            )
+        });
     }
     records.truncate(DISPLAY_LIMIT);
     if records.capacity() > DISPLAY_LIMIT {

@@ -173,9 +173,9 @@ invalidates both pending refresh and detail work.
 
 ## 6. What must not regress
 
-- List rendering, filtering, and tree building operate on summaries (hot
-  projected + cold) and stay O(n) over the visible window with no body decoding
-  and no disk IO.
+- Filtering scans summaries from both tiers without decoding bodies or
+  reading disk. Sorting can cost O(n log n) before the display cap.
+  Grouping uses the capped projection and rendering uses the viewport.
 - Opening one detail is one bounded `get_by_id` call (one PK read when
   cold).
 - Hot byte/count bounds and cold spill round-trip/prune are covered by unit

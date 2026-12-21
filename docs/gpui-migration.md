@@ -243,7 +243,9 @@ Use **List** or **Tree**, the View menu or Command-T. Tree groups by host.
 bytes. Query strings, fragments and opaque tunnels create no directories.
 Repeated URLs remain distinct leaves. Fold a heading to count newly arrived
 matching IDs within the displayed projection. Reopening resets that badge.
-Left and Right collapse and expand the selected path. Group headers are never sessions.
+Left and Right collapse and expand the selected path. The default order
+within each group is newest first. Choose **Oldest first** to reverse time
+order. Favorites retain priority. Group headers are never sessions.
 
 macOS application attribution uses the accepted socket's actual local address.
 The resolver runs once per admitted IPv4 loopback connection on the blocking

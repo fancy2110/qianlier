@@ -100,6 +100,7 @@ pub(super) struct Filters {
     origins: BTreeSet<Origin>,
     pub(super) favorites: Arc<HashSet<String>>,
     pub(super) favorites_only: bool,
+    pub(super) oldest_first: bool,
 }
 
 impl Filters {

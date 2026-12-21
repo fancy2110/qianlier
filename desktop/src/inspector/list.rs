@@ -1069,6 +1069,7 @@ impl Workspace {
         let locale = self.locale();
         let tree = self.ins.tree;
         let paths = self.ins.groups.paths;
+        let oldest = self.ins.filters.oldest_first;
         let has_traffic = self.ins.has_traffic;
         let owner = cx.weak_entity();
         use gpui_kit::component::menu::DropdownMenu;
@@ -1111,6 +1112,26 @@ impl Workspace {
                                     s.ins.groups.paths = !(tree && paths);
                                     s.ins.tree = true;
                                     s.reveal_after_switch();
+                                    s.refresh(w, cx);
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(locale.text("Oldest first", "最早优先"))
+                    .checked(oldest)
+                    .on_click({
+                        let owner = owner.clone();
+                        move |_, w, cx| {
+                            if let Some(owner) = owner.upgrade() {
+                                owner.update(cx, |s, cx| {
+                                    if s.route != Route::Proxy {
+                                        return;
+                                    }
+                                    s.ins.filters.oldest_first = !oldest;
+                                    s.ins.reveal_selection = true;
                                     s.refresh(w, cx);
                                     cx.notify();
                                 });
