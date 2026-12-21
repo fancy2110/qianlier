@@ -253,6 +253,20 @@ fn parse_transport(bytes: &[u8], offset: usize, protocol: u8, traffic: &mut RawT
         traffic.protocol = format!("Malformed {name}");
         return;
     }
+    let mut length = minimum;
+    let mut issue = None;
+    if protocol == 6 {
+        let declared = usize::from(bytes[offset + 12] >> 4) * 4;
+        if declared < minimum {
+            issue = Some("Malformed TCP data offset");
+        } else {
+            length = declared.min(bytes.len() - offset);
+            if length < declared {
+                issue = Some("Truncated TCP header");
+                traffic.truncated = true;
+            }
+        }
+    }
     let mut fields = Vec::new();
     let summary = if protocol == 6 || protocol == 17 {
         let source = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
@@ -287,9 +301,12 @@ fn parse_transport(bytes: &[u8], offset: usize, protocol: u8, traffic: &mut RawT
     };
     traffic.layers.push(ProtocolLayer {
         name: name.to_string(),
-        summary,
+        summary: match issue {
+            Some(problem) => format!("{summary} · {problem}"),
+            None => summary,
+        },
         offset,
-        length: minimum,
+        length,
         fields,
     });
 }
