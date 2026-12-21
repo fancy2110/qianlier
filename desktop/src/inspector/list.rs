@@ -290,6 +290,11 @@ impl Workspace {
                 let closed =
                     r.id.strip_prefix("group-")
                         .is_some_and(|key| self.ins.groups.folded.contains_key(key));
+                let host = r
+                    .host
+                    .as_deref()
+                    .and_then(commands::ssl_proxying::normalize_host)
+                    .filter(|_| r.depth == 0);
                 let title = if r.added > 0 {
                     format!("{} · {}  +{}", r.title, r.count, r.added)
                 } else {
@@ -338,6 +343,37 @@ impl Workspace {
                                 .flex_shrink_0()
                                 .text_color(cx.theme().info)
                                 .child(format!("+{}", r.added)),
+                        )
+                    })
+                    .when_some(host, |v, host| {
+                        let enabled = self.settings.ssl_proxying_hosts.contains(&host);
+                        let label = if enabled {
+                            self.t("Remove SSL host", "移除 SSL 主机")
+                        } else {
+                            self.t("Add SSL host", "添加 SSL 主机")
+                        };
+                        let tip = format!("{label} · {host}");
+                        v.child(
+                            Button::new(format!("listen-{host}"))
+                                .xsmall()
+                                .ghost()
+                                .px_1()
+                                .label(if enabled {
+                                    self.t("Listed", "已加入")
+                                } else {
+                                    self.t("Listen", "监听")
+                                })
+                                .toggled(enabled)
+                                .when(enabled, |b| {
+                                    b.bg(cx.theme().accent).text_color(cx.theme().info)
+                                })
+                                .accessibility_label(tip.clone())
+                                .tooltip(tip)
+                                .disabled(self.ssl_busy)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    s.change_ssl_host(host.clone(), enabled, w, cx);
+                                })),
                         )
                     });
             } else {

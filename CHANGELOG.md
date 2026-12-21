@@ -27,7 +27,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 - Group desktop settings by when they apply. Keep rule actions reachable on narrow windows, show the breakpoint countdown and confirm aborts. Review readonly scripts, pairing and VPN status in focused views. Capture separates display search from BPF and shows captured bytes beside wire length.
 
-- Require an exact HTTPS host entry and matching SNI before decryption. Older global settings cannot enable interception. Manage hosts in Settings or from session details and see when a restart is needed.
+- Require an exact HTTPS host entry and matching SNI before decryption. Older global settings cannot enable interception. Manage hosts in Settings or from a session and see when a restart is needed.
 - Switch between a list, host groups and optional path levels. See new arrivals under folded headings, filter hot and cold sessions by tags, sort by time and identify local applications on wildcard listeners.
 - Record bounded WebSocket frames for negotiated HTTP/1.1 upgrades on visible traffic. Update the same handshake once both sides close or forwarding ends. Opaque tunnels stay private.
 

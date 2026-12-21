@@ -33,7 +33,7 @@ to pick up a different launch configuration.
 | Proxy timeout in seconds | `proxy_idle_timeout_secs` | Next start. Header timeout and HTTP/2 keep-alive timing. |
 | Upstream keepalive in seconds | `upstream_idle_timeout_secs` | Next start. TCP keepalive for outbound connections. |
 | Legacy global HTTPS flag | `ssl_proxying_enabled` | Hidden and ignored on load. It never grants access. |
-| Settings and request details | `ssl_proxying_hosts` | Dedicated `update_host` saves exact host names. Only new CONNECTs with matching SNI are eligible. An empty list passes everything through. A proxy started without a signing cache requires a restart for the first host. |
+| Settings, Proxy host rows and request details | `ssl_proxying_hosts` | Dedicated `update_host` saves exact host names. Only new CONNECTs with matching SNI are eligible. An empty list passes everything through. A proxy started without a signing cache requires a restart for the first host. |
 | Capture bodies | `capture_body` | Next start. Controls request and response body recording. Metadata remains available. |
 | Body limit in bytes | `max_body_capture_size` | Next start. Truncates recorded bodies when capture is enabled. |
 | Save full sessions | `full_persistence` | Changes subsequent application store writes immediately. The proxy database reevaluates this gate on its next start. Disabling does not erase existing session files. |
