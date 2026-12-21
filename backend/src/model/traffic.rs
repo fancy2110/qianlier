@@ -97,6 +97,8 @@ impl TrafficRecord {
 pub struct TrafficListRecord {
     #[serde(skip)]
     pub relay_finished: bool,
+    #[serde(skip)]
+    pub tunnel_error: bool,
     pub id: String,
     #[serde(rename = "type")]
     pub record_type: String,
@@ -188,6 +190,11 @@ impl TrafficListRecord {
         };
         Self {
             relay_finished: is_relay_update(record),
+            tunnel_error: record.request.method == "CONNECT"
+                && record
+                    .response
+                    .as_ref()
+                    .is_some_and(|r| r.headers.contains_key("X-Qianlier-Tunnel-Error")),
             id: record.id.clone(),
             record_type: "Proxy".to_string(),
             method: Some(record.request.method.clone()),
@@ -254,6 +261,7 @@ impl TrafficListRecord {
     fn from_raw(record_type: &str, source_type: &str, raw: &RawTraffic, id: Option<&str>) -> Self {
         Self {
             relay_finished: false,
+            tunnel_error: false,
             // Unstored packets and VPN records retain the timestamp-only label.
             id: id
                 .map(str::to_owned)

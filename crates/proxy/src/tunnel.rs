@@ -241,18 +241,35 @@ async fn passthrough_relay<I>(
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let upstream_addr = format!("{}:{}", hostname, upstream_port);
-    let mut upstream_tcp = match TcpStream::connect(&upstream_addr).await {
+    let connect_id = connect_record_id(&hostname, client_addr);
+    let start = crate::record::current_timestamp_millis();
+    let mut upstream_tcp = match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        TcpStream::connect(&upstream_addr),
+    )
+    .await
+    .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
+    {
         Ok(stream) => stream,
         Err(err) => {
             error!(
                 "Failed to connect passthrough upstream {}: {}",
                 upstream_addr, err
             );
+            send_connect_record(
+                &connect_id,
+                &hostname,
+                upstream_port,
+                client_addr,
+                server_addr,
+                ConnectStatus::DialFailed(start, err.kind()),
+                &traffic_sender,
+                source_app,
+            );
             return;
         }
     };
 
-    let connect_id = connect_record_id(&hostname, client_addr);
     send_connect_record(
         &connect_id,
         &hostname,
@@ -394,6 +411,8 @@ enum ConnectStatus {
     Decrypted,
     /// CONNECT tunnel established as a blind (non-decrypted) relay.
     TunnelPassthrough,
+    /// The proxy already replied 200. No origin connection was established.
+    DialFailed(u64, std::io::ErrorKind),
     /// CONNECT 200 sent but the client TLS handshake failed; content was not
     /// decrypted. Holds the rustls error for the detail pane.
     TlsFailed(String),
@@ -449,6 +468,11 @@ fn send_connect_record(
             "Connection Established",
             "CONNECT established; negotiating TLS",
         ),
+        ConnectStatus::DialFailed(..) => (
+            200,
+            "Connection Established",
+            "Upstream TCP connection failed after CONNECT",
+        ),
         ConnectStatus::TunnelPassthrough => (
             200,
             "Connection Established",
@@ -470,6 +494,13 @@ fn send_connect_record(
         "X-Qianlier-Connect-Status".to_string(),
         vec!["200".to_owned()],
     );
+    if let ConnectStatus::DialFailed(_, kind) = &status {
+        response_headers.insert(
+            "X-Qianlier-Failure-Stage".into(),
+            vec!["upstream-connect".into()],
+        );
+        response_headers.insert("X-Qianlier-Tunnel-Error".into(), vec![format!("{kind:?}")]);
+    }
     if let ConnectStatus::TlsFailed(error) = &status {
         response_headers.insert("X-Qianlier-Failure-Stage".into(), vec!["client-tls".into()]);
         response_headers.insert("X-Qianlier-Tls-Error".to_string(), vec![error.clone()]);
@@ -487,13 +518,19 @@ fn send_connect_record(
     let mut traffic = TrafficRecord::new(request_record, client_addr, server_addr);
     traffic.id = record_id.to_string();
     traffic.metadata.connection_id = Some(record_id.to_string());
+    if let ConnectStatus::DialFailed(start, _) = status {
+        traffic.timing.start_time = start;
+        traffic.add_tag("error".into());
+    }
     traffic.set_response(response_record);
     // Mark the tunnel row with TLS intent regardless of outcome; the response
     // status above distinguishes decrypted from failed/passthrough.
     traffic.set_tls_info(true, None);
     traffic.metadata.inspection_mode = match status {
         ConnectStatus::Decrypted => Some(crate::InspectionMode::HttpsMitm),
-        ConnectStatus::TunnelPassthrough => Some(crate::InspectionMode::TlsPassthrough),
+        ConnectStatus::TunnelPassthrough | ConnectStatus::DialFailed(..) => {
+            Some(crate::InspectionMode::TlsPassthrough)
+        }
         _ => None,
     };
     if let Some(app) = source_app {

@@ -27,7 +27,10 @@ Status: implemented and covered by proxy integration tests.
    CONNECT connection ID. Reject conflicting HTTP Host or authority, nested
    CONNECT and non-HTTPS schemes with 421 before recording or forwarding.
    Normal HTTPS upstream connections use platform certificate verification.
-   CONNECT rows preserve the destination port and have no HTTP path.
+   CONNECT rows preserve the destination port and have no HTTP path. The
+   proxy already answered 200 before tunnel setup. A failed opaque dial
+   retains that status and records `upstream-connect` and the I/O error kind.
+   A 525 describes client TLS failure, never an upstream HTTP response.
 5. Request and response metadata are always recorded. Bodies are recorded only when `capture_body` is enabled and are bounded by `max_body_capture_size`.
 6. The proxy runtime sends each completed `proxy::TrafficRecord` through the service relay to the application traffic store.
 7. The HTTP listener also answers requests addressed to itself: `GET /cert`

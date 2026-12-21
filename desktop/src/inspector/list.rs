@@ -334,6 +334,9 @@ impl Workspace {
                         (Some(proxy::InspectionMode::HttpsMitm), _) => {
                             self.t("TLS established", "TLS 已建立")
                         }
+                        (Some(proxy::InspectionMode::TlsPassthrough), _) if r.tunnel_error => {
+                            self.t("Tunnel error", "隧道错误")
+                        }
                         (Some(proxy::InspectionMode::TlsPassthrough), _) => {
                             self.t("Pass-through", "直通")
                         }

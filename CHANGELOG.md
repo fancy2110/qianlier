@@ -5,6 +5,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Show upstream dial failures separately from TLS rejection after CONNECT.
 - Refresh the selected tunnel when its handshake ends without replacing unsaved annotations.
 - Link decrypted requests to the original CONNECT session and preserve the destination port.
 - Explain client certificate rejection and the scope of root trust.

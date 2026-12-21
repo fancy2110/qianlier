@@ -12,6 +12,7 @@ mod body_view;
 // record at a time, retaining only the server-issued ID and summary fields.
 #[derive(Clone, Default)]
 struct Row {
+    tunnel_error: bool,
     id: String,
     record_type: String,
     method: Option<String>,
@@ -77,6 +78,7 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
                 source: raw.source.clone(),
                 destination: raw.destination.clone(),
             }),
+            ..Default::default()
         }),
         TrafficRecord::Proxy(r) if !capture => Some(Row {
             id: id.into(),
@@ -117,7 +119,11 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
                     .content_type
                     .as_deref()
                     .is_some_and(|v| v.contains("graphql")),
-            capture: None,
+            tunnel_error: r.request.method == "CONNECT"
+                && r.response
+                    .as_ref()
+                    .is_some_and(|r| r.headers.contains_key("X-Qianlier-Tunnel-Error")),
+            ..Default::default()
         }),
         _ => None,
     }
@@ -154,7 +160,8 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
         captured_length: None,
         replay_of: r.replay_of.clone(),
         graphql: r.graphql_operation.is_some(),
-        capture: None,
+        tunnel_error: r.tunnel_error,
+        ..Default::default()
     }
 }
 
@@ -998,6 +1005,7 @@ impl Workspace {
                                 for header in [
                                     "X-Qianlier-Tunnel",
                                     "X-Qianlier-Failure-Stage",
+                                    "X-Qianlier-Tunnel-Error",
                                     "X-Qianlier-Tls-Error",
                                 ] {
                                     if let Some(values) = response.headers.get(header) {
