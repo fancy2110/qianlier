@@ -329,7 +329,18 @@ impl Workspace {
                 } else {
                     authority
                 };
-                let path = if path.is_empty() {
+                let path = if method == "CONNECT" {
+                    match (r.inspection, r.status_code) {
+                        (Some(proxy::InspectionMode::HttpsMitm), _) => {
+                            self.t("TLS established", "TLS 已建立")
+                        }
+                        (Some(proxy::InspectionMode::TlsPassthrough), _) => {
+                            self.t("Pass-through", "直通")
+                        }
+                        (_, Some(525)) => self.t("TLS failed", "TLS 握手失败"),
+                        _ => self.t("TLS tunnel", "TLS 隧道"),
+                    }
+                } else if path.is_empty() {
                     r.path.as_deref().filter(|p| !p.is_empty()).unwrap_or("/")
                 } else {
                     path

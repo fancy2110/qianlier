@@ -138,7 +138,7 @@ impl HttpMessageHandler {
                 .handle_connect(req, client_addr, server_addr, source_app)
                 .await;
         }
-        self.handle_http_request(req, client_addr, server_addr, tls_enabled, source_app)
+        self.handle_http_request(req, client_addr, server_addr, tls_enabled, source_app, None)
             .await
     }
 
@@ -148,6 +148,7 @@ impl HttpMessageHandler {
         client_addr: SocketAddr,
         server_addr: SocketAddr,
         tunnel_host: &str,
+        connection_id: String,
         source_app: Option<SourceApp>,
     ) -> ProxyResult<Response<ResponseBody>> {
         // Reject coalesced requests before local routes, capture, policy or forwarding.
@@ -166,8 +167,15 @@ impl HttpMessageHandler {
             *response.status_mut() = StatusCode::MISDIRECTED_REQUEST;
             return Ok(response);
         }
-        self.handle_http_request(req, client_addr, server_addr, true, source_app)
-            .await
+        self.handle_http_request(
+            req,
+            client_addr,
+            server_addr,
+            true,
+            source_app,
+            Some(connection_id),
+        )
+        .await
     }
 
     async fn handle_http_request(
@@ -177,6 +185,7 @@ impl HttpMessageHandler {
         server_addr: SocketAddr,
         tls_enabled: bool,
         source_app: Option<SourceApp>,
+        connection_id: Option<String>,
     ) -> ProxyResult<Response<ResponseBody>> {
         // Requests addressed to the listener itself (a device browsing the
         // Mac's proxy port during manual setup) must never be forwarded back
@@ -197,7 +206,13 @@ impl HttpMessageHandler {
             traffic_record.set_source_app(app);
         }
         let started_at = std::time::Instant::now();
+        traffic_record.metadata.connection_id = connection_id;
         traffic_record.set_tls_info(tls_enabled, None);
+        traffic_record.metadata.inspection_mode = Some(if tls_enabled {
+            crate::InspectionMode::HttpsMitm
+        } else {
+            crate::InspectionMode::Http
+        });
         traffic_record.set_http_version(&req.version());
 
         let result = self

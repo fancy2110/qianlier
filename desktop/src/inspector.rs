@@ -139,6 +139,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
         device_hint: None,
         tunnel: r.source_type == "tunnel" || r.device_id.is_some(),
         inspection: match r.inspection_mode.as_deref() {
+            Some("http") => Some(proxy::InspectionMode::Http),
             Some("https_mitm") => Some(proxy::InspectionMode::HttpsMitm),
             Some("tls_passthrough") => Some(proxy::InspectionMode::TlsPassthrough),
             Some("raw_tcp") => Some(proxy::InspectionMode::RawTcp),
@@ -936,7 +937,23 @@ impl Workspace {
                                 "TLS  ·  {}\n{}",
                                 r.metadata.tls_enabled,
                                 pretty(&r.metadata)
-                            )
+                            );
+                            if req.method == "CONNECT"
+                                && let Some(response) = r.response.as_ref()
+                            {
+                                for header in [
+                                    "X-Qianlier-Tunnel",
+                                    "X-Qianlier-Failure-Stage",
+                                    "X-Qianlier-Tls-Error",
+                                ] {
+                                    if let Some(values) = response.headers.get(header) {
+                                        view.text.push_str(&format!(
+                                            "\n{header}  {}",
+                                            values.join(", ")
+                                        ));
+                                    }
+                                }
+                            }
                         }
                         _ => {}
                     }

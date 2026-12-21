@@ -185,7 +185,14 @@ async fn mitm_negotiates_and_serves_http2() {
 
     // Captures must retain the original HTTPS identity across the mapping.
     let get = timeout(Duration::from_secs(3), async {
-        assert_eq!(records.recv().await.unwrap().request.method, "CONNECT");
+        let opening = records.recv().await.unwrap();
+        assert_eq!(opening.request.method, "CONNECT");
+        let established = records.recv().await.unwrap();
+        assert_eq!(opening.id, established.id);
+        assert_eq!(
+            established.metadata.inspection_mode,
+            Some(proxy::InspectionMode::HttpsMitm)
+        );
         records.recv().await.unwrap()
     })
     .await

@@ -33,6 +33,9 @@ Only an explicit normalized host with matching ClientHello SNI and an
 available certificate cache can enable HTTPS interception. The legacy
 global flag grants no access. Host edits affect new CONNECT requests.
 Adding the first host after starting without a cache requires a restart.
+The CONNECT ID links decrypted requests via `connection_id`. A local 525
+can update an earlier 200 after the client handshake fails. See the
+[HTTPS design](https-mitm-design.md).
 
 ### Native system proxy
 

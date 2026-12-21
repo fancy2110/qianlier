@@ -256,6 +256,7 @@ async fn passthrough_relay<I>(
     send_connect_record(
         &connect_id,
         &hostname,
+        upstream_port,
         client_addr,
         server_addr,
         ConnectStatus::TunnelPassthrough,
@@ -291,6 +292,7 @@ async fn mitm_relay<I>(
     send_connect_record(
         &connect_id,
         &hostname,
+        upstream_port,
         client_addr,
         server_addr,
         ConnectStatus::Accepted,
@@ -315,6 +317,7 @@ async fn mitm_relay<I>(
             send_connect_record(
                 &connect_id,
                 &hostname,
+                upstream_port,
                 client_addr,
                 server_addr,
                 ConnectStatus::TlsFailed(format!("{e}")),
@@ -338,6 +341,16 @@ async fn mitm_relay<I>(
         }
     };
 
+    send_connect_record(
+        &connect_id,
+        &hostname,
+        upstream_port,
+        client_addr,
+        server_addr,
+        ConnectStatus::Decrypted,
+        &traffic_sender,
+        source_app.clone(),
+    );
     let alpn = client_tls.get_ref().1.alpn_protocol();
     info!(
         "MITM TLS accepted for {} from {} (ALPN: {:?})",
@@ -348,10 +361,11 @@ async fn mitm_relay<I>(
     let service = service_fn(move |request: Request<Incoming>| {
         let handler = handler.clone();
         let host = tunnel_host.clone();
+        let id = connect_id.clone();
         let source_app = source_app.clone();
         async move {
             handler
-                .handle_decrypted_request(request, client_addr, server_addr, &host, source_app)
+                .handle_decrypted_request(request, client_addr, server_addr, &host, id, source_app)
                 .await
         }
     });
@@ -377,6 +391,7 @@ async fn mitm_relay<I>(
 enum ConnectStatus {
     /// CONNECT 200 sent, TLS not negotiated yet (about to MITM).
     Accepted,
+    Decrypted,
     /// CONNECT tunnel established as a blind (non-decrypted) relay.
     TunnelPassthrough,
     /// CONNECT 200 sent but the client TLS handshake failed; content was not
@@ -384,15 +399,21 @@ enum ConnectStatus {
     TlsFailed(String),
 }
 
-/// Deterministic record id for one CONNECT tunnel so the initial row and a
+/// Unique record id for one CONNECT tunnel so the initial row and a
 /// later failure/ state update collapse to the same frontend row.
 fn connect_record_id(hostname: &str, client_addr: SocketAddr) -> String {
-    format!("connect-{}-{}", hostname, client_addr)
+    format!(
+        "connect-{}-{}-{}",
+        hostname,
+        client_addr,
+        uuid::Uuid::new_v4()
+    )
 }
 
 fn send_connect_record(
     record_id: &str,
     hostname: &str,
+    port: u16,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
     status: ConnectStatus,
@@ -401,14 +422,19 @@ fn send_connect_record(
 ) {
     use crate::record::{RequestRecord, ResponseRecord};
     let mut request_headers = std::collections::HashMap::new();
-    request_headers.insert("Host".to_string(), vec![hostname.to_string()]);
+    let authority = if hostname.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{hostname}]:{port}")
+    } else {
+        format!("{hostname}:{port}")
+    };
+    request_headers.insert("Host".to_string(), vec![authority.clone()]);
 
     let request_record = RequestRecord {
         method: "CONNECT".to_string(),
-        uri: format!("https://{}", hostname),
+        uri: format!("https://{authority}"),
         scheme: Some("https".to_string()),
         host: Some(hostname.to_string()),
-        path: "/".to_string(),
+        path: String::new(),
         query: None,
         headers: request_headers,
         body: None,
@@ -417,6 +443,7 @@ fn send_connect_record(
     };
 
     let (status_code, status_text, tunnel_note): (u16, &str, &str) = match &status {
+        ConnectStatus::Decrypted => (200, "Connection Established", "Client TLS established"),
         ConnectStatus::Accepted => (
             200,
             "Connection Established",
@@ -439,7 +466,12 @@ fn send_connect_record(
         "X-Qianlier-Tunnel".to_string(),
         vec![tunnel_note.to_string()],
     );
+    response_headers.insert(
+        "X-Qianlier-Connect-Status".to_string(),
+        vec!["200".to_owned()],
+    );
     if let ConnectStatus::TlsFailed(error) = &status {
+        response_headers.insert("X-Qianlier-Failure-Stage".into(), vec!["client-tls".into()]);
         response_headers.insert("X-Qianlier-Tls-Error".to_string(), vec![error.clone()]);
     }
 
@@ -454,10 +486,16 @@ fn send_connect_record(
     };
     let mut traffic = TrafficRecord::new(request_record, client_addr, server_addr);
     traffic.id = record_id.to_string();
+    traffic.metadata.connection_id = Some(record_id.to_string());
     traffic.set_response(response_record);
     // Mark the tunnel row with TLS intent regardless of outcome; the response
     // status above distinguishes decrypted from failed/passthrough.
     traffic.set_tls_info(true, None);
+    traffic.metadata.inspection_mode = match status {
+        ConnectStatus::Decrypted => Some(crate::InspectionMode::HttpsMitm),
+        ConnectStatus::TunnelPassthrough => Some(crate::InspectionMode::TlsPassthrough),
+        _ => None,
+    };
     if let Some(app) = source_app {
         traffic.set_source_app(app);
     }

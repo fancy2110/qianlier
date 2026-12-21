@@ -22,9 +22,12 @@ Status: implemented and covered by proxy integration tests.
 4. Once TLS acceptance begins, a failure ends the connection. The 10-second
    handshake limit and peer alerts produce a local 525 diagnostic on the
    original CONNECT ID. CertificateUnknown and UnknownCA alerts can produce
-   `ClientCertificateUntrusted` notices. Reject conflicting HTTP Host or authority, nested
+   `ClientCertificateUntrusted` notices. A successful handshake marks that
+   same row as inspected. Inner requests have their own IDs and share the
+   CONNECT connection ID. Reject conflicting HTTP Host or authority, nested
    CONNECT and non-HTTPS schemes with 421 before recording or forwarding.
    Normal HTTPS upstream connections use platform certificate verification.
+   CONNECT rows preserve the destination port and have no HTTP path.
 5. Request and response metadata are always recorded. Bodies are recorded only when `capture_body` is enabled and are bounded by `max_body_capture_size`.
 6. The proxy runtime sends each completed `proxy::TrafficRecord` through the service relay to the application traffic store.
 7. The HTTP listener also answers requests addressed to itself: `GET /cert`
