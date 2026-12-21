@@ -21,6 +21,11 @@ The workspace reads the running service mode and listener pair from
 A subscription reads the current value and recovers it after broadcast lag.
 Identical totals can coalesce. A reset can publish zero.
 
+Capture subscribes
+before starting the worker. Only the current relay may report its exit.
+EOF leads to Idle after draining. Worker errors or a failed drain lead to
+Failed. See [capture lifecycle and statistics](network-extension.md#gpui-抓包与查看).
+
 ### Native system proxy
 
 `system_proxy_snapshot` reads diagnostics and the listener port under the

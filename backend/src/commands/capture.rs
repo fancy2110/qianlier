@@ -68,7 +68,7 @@ pub async fn start_capture(
     let settings =
         super::settings::bind_mode(state, &mut service, crate::settings::NetworkMode::Capture)
             .await?;
-    service.configure_capture(options).map_err(|e| {
+    let exit = service.configure_capture(options).map_err(|e| {
         warn!(target: "qianlier_ipc", command = "start_capture", error = %e, "ipc.command.failed");
         e.to_string()
     })?;
@@ -76,13 +76,18 @@ pub async fn start_capture(
     service.connect(&settings).await.map_err(|e| {
         warn!(target: "qianlier_ipc", command = "start_capture", error = %e, "ipc.command.failed");
         e.to_string()
-    })
+    })?;
+    service.monitor_capture(&state.service, exit);
+    Ok(())
 }
 
 pub async fn stop_capture(state: &AppState) -> Result<(), String> {
     info!(target: "qianlier_ipc", command = "stop_capture", "ipc.command.start");
     let mut service = state.service.lock().await;
     service.disconnect().await;
+    if let crate::service::ServiceStatus::Failed(error) = service.status() {
+        return Err(error.clone());
+    }
     Ok(())
 }
 
