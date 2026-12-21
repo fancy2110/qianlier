@@ -95,10 +95,13 @@ impl TrafficRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrafficListRecord {
+    // Native-only sort and filter keys. Keep legacy serialized snapshots stable.
     #[serde(skip)]
     pub relay_finished: bool,
     #[serde(skip)]
     pub tunnel_error: bool,
+    #[serde(skip)]
+    pub tags: Vec<String>,
     pub id: String,
     #[serde(rename = "type")]
     pub record_type: String,
@@ -172,7 +175,7 @@ pub fn is_relay_update(record: &proxy::TrafficRecord) -> bool {
 impl TrafficListRecord {
     pub fn from_record(record: &TrafficRecord) -> Self {
         match record {
-            TrafficRecord::Proxy(record) => Self::from_proxy(record),
+            TrafficRecord::Proxy(record) => Self::from_proxy(record, true),
             TrafficRecord::Capture(raw) => {
                 Self::from_raw("Capture", "capture", raw, record_id(record))
             }
@@ -180,7 +183,7 @@ impl TrafficListRecord {
         }
     }
 
-    fn from_proxy(record: &proxy::TrafficRecord) -> Self {
+    fn from_proxy(record: &proxy::TrafficRecord, include_frames: bool) -> Self {
         let source_type = if matches!(record.metadata.source, proxy::TrafficSource::Tunnel)
             || record.metadata.device_id.is_some()
         {
@@ -195,6 +198,7 @@ impl TrafficListRecord {
                     .response
                     .as_ref()
                     .is_some_and(|r| r.headers.contains_key("X-Qianlier-Tunnel-Error")),
+            tags: record.metadata.tags.clone(),
             id: record.id.clone(),
             record_type: "Proxy".to_string(),
             method: Some(record.request.method.clone()),
@@ -252,8 +256,16 @@ impl TrafficListRecord {
                 .source_app
                 .as_ref()
                 .and_then(|app| app.name.clone()),
-            ws_frame: record.ws_frame.clone(),
-            ws_frames: record.ws_frames.clone(),
+            ws_frame: if include_frames {
+                record.ws_frame.clone()
+            } else {
+                None
+            },
+            ws_frames: if include_frames {
+                record.ws_frames.clone()
+            } else {
+                Vec::new()
+            },
             raw: None,
         }
     }
@@ -262,6 +274,7 @@ impl TrafficListRecord {
         Self {
             relay_finished: false,
             tunnel_error: false,
+            tags: Vec::new(),
             // Unstored packets and VPN records retain the timestamp-only label.
             id: id
                 .map(str::to_owned)
@@ -751,12 +764,12 @@ impl TrafficStore {
         // Reopening an oversized session can evict the same ID again.
         // Its SQLite copy may contain newer notes or tags than the JSON.
         if origin == RecordOrigin::Session {
-            if let Some(saved) = spill.get(&proxy.id)? {
-                return Ok(TrafficListRecord::from_record(&saved));
+            if let Some(TrafficRecord::Proxy(saved)) = spill.get(&proxy.id)? {
+                return Ok(TrafficListRecord::from_proxy(&saved, false));
             }
         }
         spill.put(proxy)?;
-        Ok(TrafficListRecord::from_proxy(proxy))
+        Ok(TrafficListRecord::from_proxy(proxy, false))
     }
 
     /// Bound the resident cold summary list. Dropping a cold summary also
@@ -868,10 +881,10 @@ impl TrafficStore {
             return Ok(());
         }
 
-        // Cold record: read the spilled payload, mutate the note, re-write it.
-        // Notes never appear in the list projection, so the cold summary is
-        // unchanged.
-        if let Some(spill) = &self.spill {
+        // Publish filter metadata only after a successful write.
+        if let Some(summary) = self.cold.iter_mut().find(|row| row.id == id)
+            && let Some(spill) = &self.spill
+        {
             let mut record = spill
                 .get(id)
                 .map_err(|error| anyhow::anyhow!("read cold record: {error}"))?
@@ -881,6 +894,7 @@ impl TrafficStore {
                 spill
                     .put(proxy)
                     .map_err(|error| anyhow::anyhow!("update cold record: {error}"))?;
+                summary.tags.clone_from(&proxy.metadata.tags);
             }
             return Ok(());
         }

@@ -12,6 +12,7 @@ mod body_view;
 // record at a time, retaining only the server-issued ID and summary fields.
 #[derive(Clone, Default)]
 struct Row {
+    tags: Vec<String>,
     tunnel_error: bool,
     id: String,
     record_type: String,
@@ -119,6 +120,7 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
                     .content_type
                     .as_deref()
                     .is_some_and(|v| v.contains("graphql")),
+            tags: r.metadata.tags.clone(),
             tunnel_error: r.request.method == "CONNECT"
                 && r.response
                     .as_ref()
@@ -160,6 +162,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
         captured_length: None,
         replay_of: r.replay_of.clone(),
         graphql: r.graphql_operation.is_some(),
+        tags: r.tags.clone(),
         tunnel_error: r.tunnel_error,
         ..Default::default()
     }
@@ -385,11 +388,7 @@ fn project(
     collapsed: HashSet<String>,
     filters: &Filters,
 ) -> Projection {
-    let choices = if capture {
-        vec![]
-    } else {
-        filters.choices(&records)
-    };
+    let (query, tags) = filters::search_terms(query, capture);
     let mut secure_packets = 0;
     let mut download = 0u64;
     let mut tunnel = false;
@@ -399,9 +398,18 @@ fn project(
     } else {
         None
     };
+    let choices = if capture {
+        vec![]
+    } else {
+        filters.choices(&records, &query, pattern.as_ref())
+    };
     records.retain(|r| {
         if r.capture.is_some() != capture
-            || (!capture && !filters.matches(r))
+            || (!capture
+                && (!filters.matches(r)
+                    || !tags
+                        .iter()
+                        .all(|tag| r.tags.iter().any(|v| v.to_lowercase().starts_with(tag)))))
             || !r.matches_search(&query, pattern.as_ref())
         {
             return false;

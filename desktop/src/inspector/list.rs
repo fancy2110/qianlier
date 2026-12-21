@@ -429,6 +429,9 @@ impl Workspace {
                                             .size_3(),
                                         )
                                     })
+                                    .when_some(r.tags.first(), |v, tag| {
+                                        v.child(div().min_w_0().truncate().child(format!("#{tag}")))
+                                    })
                                     .when(r.graphql, |v| v.child("GraphQL"))
                                     .when(r.replay_of.is_some(), |v| {
                                         v.child(icon(Glyph::RotateCw).size_3())

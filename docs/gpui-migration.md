@@ -208,7 +208,7 @@ on both the legacy and native proxy paths yielded a tunnel summary with zero
 frames. The production relay does not feed the frame tracker. The Kit test
 injects tracker output and verifies display and navigation only.
 A selected provisional CONNECT can receive its terminal state without
-resetting the editor.
+resetting the editor. Cold summaries omit frame payloads.
 
 ## Body inspection
 
@@ -252,17 +252,19 @@ a named scope and combines with the other dimensions below.
 
 Open **Filters** beside search for status families, GET, POST, DELETE and
 HTTPS. **Advanced** replaces the shortcuts with source scope, historical
-device, application, method, status and protocol choices. Both views share
+device, application, tag, method, status and protocol choices. Both views share
 the same selection. Tab reaches each choice on the current page. Use the
 page arrows for long lists and Escape to dismiss either view. A record
 must match every active dimension and the search text. Multiple choices
-in a dimension form a union. Advanced filter choices come from the whole
+in a dimension form a union except tags, which all must match. Trailing
+`#prefix` terms refine the search by case-insensitive tag prefix. Tag counts
+use the free text and other structured choices across hot and cold records. Advanced filter choices come from the whole
 available Proxy history, including cold summaries. Device IDs and app bundle IDs (or PID fallback) distinguish
 duplicate names. Unknown values remain selectable. **Save scope** retains
-the selected source, device and application IDs by name for this window.
+the selected source, device, application IDs and tags by name for this window.
 Applying a scope preserves method, status, protocol and text. **Reset**
 clears structured choices. The quick **All** chip in **Filters** preserves source, device,
-application, favorites and text. Clear all removes every restriction,
+application, tags, favorites and text. Clear all removes every restriction,
 including text, device selection and favorites-only, while preserving the
 saved stars themselves. Search matches substrings, a leading or
 trailing wildcard, or an anchored regular expression, including app and
