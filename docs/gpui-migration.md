@@ -238,6 +238,13 @@ See [preview limits](memory-budget.md#native-preview-limits).
 
 ## Proxy session filters
 
+Use **List** or **Tree**, the View menu or Command-T. Tree groups by host.
+**Group by path** adds up to five directory levels from the first 512 path
+bytes. Query strings, fragments and opaque tunnels create no directories.
+Repeated URLs remain distinct leaves. Fold a heading to count newly arrived
+matching IDs within the displayed projection. Reopening resets that badge.
+Left and Right collapse and expand the selected path. Group headers are never sessions.
+
 macOS application attribution uses the accepted socket's actual local address.
 The resolver runs once per admitted IPv4 loopback connection on the blocking
 pool. Remote clients, IPv6, address failures and unmatched scans remain

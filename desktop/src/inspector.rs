@@ -1,5 +1,6 @@
 mod list;
 mod replay;
+mod tree;
 use super::*;
 mod filters;
 use filters::Filters;
@@ -14,6 +15,9 @@ mod body_view;
 struct Row {
     tags: Vec<String>,
     tunnel_error: bool,
+    depth: usize,
+    count: usize,
+    added: usize,
     id: String,
     record_type: String,
     method: Option<String>,
@@ -192,7 +196,8 @@ pub(super) struct Inspector {
     sending: bool,
     replay_cancel: Option<Subscription>,
     rows: Vec<Row>,
-    groups: HashSet<String>,
+    groups: tree::Tree,
+    reveal_selection: bool,
     tree: bool,
     show_details: bool,
     headers_open: bool,
@@ -248,6 +253,7 @@ fn pretty(value: impl serde::Serialize) -> String {
 const DISPLAY_LIMIT: usize = 5000;
 #[derive(Default)]
 struct Projection {
+    groups: tree::Tree,
     rows: Vec<Row>,
     matched: usize,
     secure_packets: usize,
@@ -385,9 +391,12 @@ fn project(
     capture: bool,
     query: String,
     tree: bool,
-    collapsed: HashSet<String>,
+    mut groups: tree::Tree,
     filters: &Filters,
 ) -> Projection {
+    if !capture && (tree || !groups.folded.is_empty()) {
+        groups.observe(&records);
+    }
     let (query, tags) = filters::search_terms(query, capture);
     let mut secure_packets = 0;
     let mut download = 0u64;
@@ -440,58 +449,10 @@ fn project(
         label_devices(&mut records);
     }
     if tree && !capture {
-        for row in &mut records {
-            row.host = Some(
-                row.host
-                    .as_deref()
-                    .filter(|h| !h.is_empty())
-                    .unwrap_or(&row.title)
-                    .to_lowercase(),
-            );
-        }
-        if pinned {
-            // Group in first-seen order so hosts with favorites stay on top.
-            let mut rank = std::collections::HashMap::new();
-            for (ix, row) in records.iter().enumerate() {
-                rank.entry(row.host.clone()).or_insert(ix);
-            }
-            records.sort_by_key(|row| rank[&row.host]);
-        } else {
-            records.sort_by(|a, b| a.host.cmp(&b.host));
-        }
-        let mut grouped = Vec::with_capacity(records.len());
-        let mut records = records.into_iter().peekable();
-        while let Some(first) = records.peek() {
-            let host = first.host.clone();
-            let key = host.as_deref().unwrap_or_default();
-            let closed = collapsed.contains(key);
-            let ix = grouped.len();
-            grouped.push(Row::default());
-            let mut count = 0;
-            while let Some(row) = records.next_if(|r| r.host == host) {
-                count += 1;
-                if !closed {
-                    grouped.push(row);
-                }
-            }
-            grouped[ix] = Row {
-                id: format!("group-{key}"),
-                record_type: "Group".into(),
-                title: format!("{key}  ·  {count}"),
-                host,
-                ..Default::default()
-            };
-        }
-        return Projection {
-            rows: grouped,
-            download,
-            tunnel,
-            secure_packets,
-            matched,
-            choices,
-        };
+        records = groups.group(records, pinned);
     }
     Projection {
+        groups,
         download,
         tunnel,
         secure_packets,
@@ -572,15 +533,22 @@ impl Inspector {
         self.devices.open = false;
         self.show_details = false;
         self.threads = Default::default();
-        self.groups.clear();
+        self.groups = tree::Tree::default();
+        self.reveal_selection = false;
         self.begin_detail(String::new());
     }
     fn apply_rows(&mut self, revision: u64, projection: Projection, expired: Option<String>) {
         if revision != self.revision {
             return;
         }
+        self.groups = projection.groups;
         self.rows = projection.rows;
         self.selected_ix = self.rows.iter().position(|row| row.id == self.selected);
+        if std::mem::take(&mut self.reveal_selection)
+            && let Some(ix) = self.selected_ix
+        {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
         self.matched = projection.matched;
         self.secure_packets = projection.secure_packets;
         self.download = projection.download;
@@ -814,9 +782,8 @@ impl Workspace {
             return;
         };
         if row.record_type == "Group" {
-            let key = row.host.clone().unwrap_or_default();
-            if !self.ins.groups.remove(&key) {
-                self.ins.groups.insert(key);
+            if let Some(key) = row.id.strip_prefix("group-") {
+                self.ins.groups.toggle(key.to_owned());
             }
             self.refresh(w, cx);
             return;
@@ -1125,9 +1092,25 @@ impl Workspace {
             );
         }
     }
+    fn reveal_after_switch(&mut self) {
+        self.ins.reveal_selection = true;
+        if self.ins.tree
+            && let Some(row) = self
+                .ins
+                .record
+                .as_deref()
+                .and_then(|r| hot_summary(r, false))
+        {
+            for key in self.ins.groups.parents(&row) {
+                self.ins.groups.folded.remove(&key);
+            }
+        }
+    }
+
     pub(super) fn toggle_tree(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.route == Route::Proxy {
             self.ins.tree = !self.ins.tree;
+            self.reveal_after_switch();
             self.refresh(w, cx);
             cx.notify();
         }
@@ -1852,7 +1835,10 @@ mod tests {
             false,
             String::new(),
             true,
-            ["many.test".into()].into(),
+            super::tree::Tree {
+                folded: [("many.test".into(), 0)].into(),
+                ..Default::default()
+            },
             &Default::default(),
         );
         assert_eq!(projected.matched, 5001);

@@ -287,14 +287,20 @@ impl Workspace {
                     r.origin(self.locale())
                 ));
             if r.record_type == "Group" {
-                let closed = self
-                    .ins
-                    .groups
-                    .contains(r.host.as_deref().unwrap_or_default());
+                let closed =
+                    r.id.strip_prefix("group-")
+                        .is_some_and(|key| self.ins.groups.folded.contains_key(key));
+                let title = if r.added > 0 {
+                    format!("{} · {}  +{}", r.title, r.count, r.added)
+                } else {
+                    format!("{} · {}", r.title, r.count)
+                };
                 let group_id = r.id.clone();
                 row = row
                     .tab_stop(true)
-                    .aria_label(r.title.clone())
+                    .aria_label(title.clone())
+                    .pl(unit(8. + 12. * r.depth as f32))
+                    .when(r.depth == 0, |v| v.bg(cx.theme().sidebar))
                     .focus_visible(|v| v.border_1().border_color(cx.theme().ring))
                     .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
                         let key = e.keystroke.key.as_str();
@@ -316,8 +322,24 @@ impl Workspace {
                         div()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
+                            .flex_1()
+                            .min_w_0()
                             .child(r.title.clone()),
-                    );
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(r.count.to_string()),
+                    )
+                    .when(r.added > 0, |v| {
+                        v.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(cx.theme().info)
+                                .child(format!("+{}", r.added)),
+                        )
+                    });
             } else {
                 let secure = r.protocol_label() == "HTTPS";
                 let marked = self.ins.filters.favorites.contains(&r.id);
@@ -362,6 +384,14 @@ impl Workspace {
                     && r.host
                         .as_deref()
                         .is_some_and(|key| key.eq_ignore_ascii_case(host));
+                let path = if grouped && r.depth > 1 {
+                    tree::directories(r)
+                        .nth(r.depth - 2)
+                        .and_then(|prefix| path.strip_prefix(prefix))
+                        .unwrap_or(path)
+                } else {
+                    path
+                };
                 let device_name = r
                     .device_name
                     .as_ref()
@@ -369,6 +399,7 @@ impl Workspace {
                 let source = device_name.or(r.app_label.as_ref()).or(r.app_id.as_ref());
                 row = row
                     .relative()
+                    .pl(unit(8. + 12. * r.depth as f32))
                     .gap_1()
                     .tooltip(move |w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
@@ -635,23 +666,38 @@ impl Workspace {
             "home" => (0, false),
             "end" => (last, true),
             "left" | "right" if self.route == Route::Proxy && self.ins.tree => {
-                let Some(host) = self
+                let Some(row) = self
                     .ins
                     .record
-                    .as_ref()
-                    .and_then(|r| r.as_proxy())
-                    .and_then(|r| r.request.host.as_ref())
-                    .map(|h| h.to_lowercase())
+                    .as_deref()
+                    .and_then(|r| hot_summary(r, false))
                 else {
                     return;
                 };
-                if event.keystroke.key == "right" {
-                    self.ins.groups.remove(&host);
-                } else if pos.is_some() {
-                    self.ins.groups.insert(host);
-                } else {
+                let parents = self.ins.groups.parents(&row);
+                if !parents.iter().any(|key| {
+                    rows.iter().any(|r| {
+                        r.record_type == "Group"
+                            && r.id.strip_prefix("group-") == Some(key.as_str())
+                    })
+                }) {
                     return;
                 }
+                let key = if event.keystroke.key == "right" {
+                    parents
+                        .into_iter()
+                        .find(|key| self.ins.groups.folded.contains_key(key))
+                } else {
+                    parents
+                        .into_iter()
+                        .take_while(|key| !self.ins.groups.folded.contains_key(key))
+                        .last()
+                };
+                let Some(key) = key else {
+                    return;
+                };
+                self.ins.groups.toggle(key);
+                self.ins.reveal_selection = true;
                 self.refresh(w, cx);
                 cx.stop_propagation();
                 return;
@@ -754,7 +800,9 @@ impl Workspace {
                         let mut grouped = false;
                         range
                             .map(|ix| {
-                                if s.ins.rows[ix].record_type == "Group" {
+                                if s.ins.rows[ix].record_type == "Group"
+                                    && s.ins.rows[ix].depth == 0
+                                {
                                     grouped = ix >= first;
                                 }
                                 s.row(ix, narrow, grouped, cx)
@@ -1020,6 +1068,7 @@ impl Workspace {
         let count = count.test_support();
         let locale = self.locale();
         let tree = self.ins.tree;
+        let paths = self.ins.groups.paths;
         let has_traffic = self.ins.has_traffic;
         let owner = cx.weak_entity();
         use gpui_kit::component::menu::DropdownMenu;
@@ -1048,6 +1097,27 @@ impl Workspace {
                 )
                 .checked(tree),
             )
+            .item(
+                PopupMenuItem::new(locale.text("Group by path", "按路径分层"))
+                    .checked(paths && tree)
+                    .on_click({
+                        let owner = owner.clone();
+                        move |_, w, cx| {
+                            if let Some(owner) = owner.upgrade() {
+                                owner.update(cx, |s, cx| {
+                                    if s.route != Route::Proxy {
+                                        return;
+                                    }
+                                    s.ins.groups.paths = !(tree && paths);
+                                    s.ins.tree = true;
+                                    s.reveal_after_switch();
+                                    s.refresh(w, cx);
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    }),
+            )
             .separator()
             .item(command(
                 locale.text("Import HAR…", "导入 HAR…"),
@@ -1073,18 +1143,26 @@ impl Workspace {
             .flex_shrink_0()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .when(
-                self.chinese
-                    || self.ins.sidebar_width.is_none_or(|size| size >= rem * 19.)
-                    || compact,
-                |h| {
-                    h.child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(cx.theme().foreground)
-                            .child(self.t("Sessions", "会话")),
-                    )
-                },
+            .children(
+                [
+                    (false, "session-list", self.t("List", "列表")),
+                    (true, "session-tree", self.t("Tree", "树状")),
+                ]
+                .map(|(mode, id, label)| {
+                    button(id, label)
+                        .xsmall()
+                        .px_1()
+                        .toggled(mode == tree)
+                        .tooltip(self.t("Toggle list and tree · ⌘T", "切换列表和树状 · ⌘T"))
+                        .when(mode == tree, |b| {
+                            b.bg(cx.theme().accent).text_color(cx.theme().info)
+                        })
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if mode != s.ins.tree {
+                                s.dispatch(DesktopCommand::ToggleTree, w, cx);
+                            }
+                        }))
+                }),
             )
             .child(count)
             .child(self.device_picker(cx))
