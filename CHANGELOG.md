@@ -5,6 +5,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Keep selected and focused bytes visible while hovering or pressing Hex and ASCII cells.
 - Show malformed or truncated TCP headers and respect the TCP data offset.
 
 - Use packet timestamps and link types from the capture source. Report interface errors, failed reads and pending deliveries on stop. Show an unknown TLS / QUIC share when packet labels are incomplete.
