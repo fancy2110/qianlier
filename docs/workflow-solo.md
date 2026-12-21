@@ -1,19 +1,42 @@
 # Solo Workflow & AI-Assisted Development
 
-Operating model for a single developer working with AI coding agents. The goal
-is small, reviewable units of work without the overhead of feature branches.
+## One PR per release
 
-## Trunk-based development
+Keep `main` releasable. Start one short-lived integration branch from an
+up-to-date `origin/main` for the release. Never push directly to `main`.
 
-- One long-lived branch: `main`. No feature branches for solo work — they add
-  context-switching cost and no review benefit.
-- Commit directly to `main`. Commits are the review and rollback unit:
-  - One logical change per commit (`feat:`, `fix:`, `refactor:`, `test:`,
-    `docs:`, `chore:` …). Never mix unrelated files.
-  - Every pushed commit must pass the gates below; `main` is always releasable.
-- Native candidate builds are [manual](release.md). Tags do not publish the desktop. If an urgent fix is needed while
-  you have local WIP, commit the WIP as `chore: WIP <area> ...` or use
-  `git stash -u`, then fix.
+1. Commit one logical change at a time with a Conventional Commit subject.
+   Stage only its paths and run the owning checks in [AGENTS.md](../AGENTS.md).
+   Record each result against the change. Keep unrelated work separate.
+2. When the candidate is ready, check the full diff against `origin/main`
+   and record the clean branch head SHA. Push the commits together with a
+   normal push to the integration branch. Open one PR targeting `main` if
+   none exists for the release. Reuse it for all review fixes.
+3. Describe scope and commit groups in the PR. Include compatibility and
+   security impacts, the candidate SHA, focused checks, full local results,
+   CI links and any skipped or outstanding manual checks with reasons.
+4. Require the full local pre-push ladder and all PR CI checks to pass for
+   that same head SHA. If the head changes, batch the corrections, repeat
+   the gates and refresh the PR record. Keep the PR open if any check is blocked or missing.
+5. Confirm the diff still matches the scope and resolve all blocking reviews
+   and open threads. Use `gh pr merge <number> --merge --match-head-commit <sha>`
+   to preserve the individual commits. Fetch `origin/main` and verify the
+   candidate is an ancestor and the merge tree matches the reviewed result.
+
+## Rollback and release
+
+Before merge, revert a faulty commit with `git revert <sha>` on the same
+branch and revalidate the candidate. After merge, prepare a corrective release
+from current `origin/main` through the same branch and PR process. Revert
+individual commits in reverse dependency order, or verify the first parent
+is the previous main tip and use `git revert -m 1 <merge-sha>` for the whole
+release. Preserve history and run the same gates.
+
+Merging integrates code only. Native candidate builds are [manual](release.md).
+Tags do not publish the desktop. Follow the release checklist separately for
+distribution and for restoring a historical host and its data. If an urgent fix
+interrupts local work, save the unfinished changes as `chore: WIP <area> ...` or use `git stash -u`
+before switching tasks.
 
 > The AI agent must run `git status` first and never stage files outside the
 > task. If existing WIP blocks a gate (e.g. an uncommitted file that doesn't
@@ -45,8 +68,7 @@ Install hooks once after clone:
 git config core.hooksPath .githooks   # already set for this checkout
 ```
 
-Bypass in emergencies with `--no-verify`, then fix forward; the pushed CI
-gate still catches anything.
+Fix failures before pushing or merging. Do not bypass hooks or CI.
 
 ## Change log
 
@@ -78,7 +100,7 @@ No issue tracker is required for one person. Sources of truth, in order:
   trusting; see `docs/model-context-inventory.md`).
 - `TODO`/`FIXME` comments tied to a module.
 - For anything bigger than a day's work, add a short dated entry under
-  `docs/` rather than a branch.
+  `docs/` and keep using the release branch.
 
 ## Definition of done
 
@@ -87,4 +109,7 @@ A task is done when:
 - [ ] Code and tests land together. Follow the [bindings gate](verification-workflow.md#native-and-compatibility-gates) for frozen native snapshots or live IPC generation.
 - [ ] Owning normative doc updated (`docs/README.md` index)
 - [ ] `CHANGELOG.md` Unreleased section updated
-- [ ] Gates pass locally (`pre-push`) and the change is committed on `main`
+- [ ] Focused checks recorded and a single-purpose commit made on the release branch
+
+The release is integrated once the candidate passes the full local and CI
+gates above and its PR merge is verified on `origin/main`.
