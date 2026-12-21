@@ -3,6 +3,7 @@ use crate::handler::HttpMessageHandler;
 use crate::mitm_policy::normalize_host;
 use crate::record::TrafficRecord;
 use crate::source_app::SourceApp;
+#[cfg(test)]
 use crate::websocket::WsFrame;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
@@ -548,8 +549,7 @@ fn send_connect_record(
 /// record is flushed on `finish` (connection close) or immediately when a
 /// Close frame is observed.
 pub struct WsConnectionTracker {
-    frames: Vec<WsFrame>,
-    sequence: u64,
+    capture: crate::ws_upgrade::Frames,
     hostname: String,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
@@ -565,8 +565,7 @@ impl WsConnectionTracker {
         source_app: Option<SourceApp>,
     ) -> Self {
         Self {
-            frames: Vec::new(),
-            sequence: 0,
+            capture: crate::ws_upgrade::Frames::new(crate::MAX_BODY_CAPTURE_SIZE),
             hostname,
             client_addr,
             server_addr,
@@ -578,46 +577,25 @@ impl WsConnectionTracker {
     /// Inspect one data chunk for a leading WebSocket frame and collect it.
     /// Returns true when a Close frame ends the connection.
     pub fn observe(&mut self, data: &[u8], from_client: bool) -> bool {
-        if self.finished || data.len() < 2 {
-            return self.finished;
-        }
-        // Probe offsets 0..=3 to tolerate limited frame misalignment.
-        for offset in 0..=3 {
-            if offset >= data.len() || data.len() - offset < 2 {
-                break;
-            }
-            let first_byte = data[offset];
-            let opcode = first_byte & 0x0F;
-            let is_fin = (first_byte & 0x80) != 0;
-            if !is_fin || !matches!(opcode, 1 | 2 | 8 | 9 | 10) {
-                continue;
-            }
-            if let Some(frame) = WsFrame::parse(&data[offset..], from_client, self.sequence) {
-                let is_close = opcode == 8;
-                self.sequence += 1;
-                self.frames.push(frame);
-                if is_close {
-                    self.finished = true;
-                }
-                break;
-            }
+        if !self.finished {
+            self.finished = self.capture.observe(data, from_client);
         }
         self.finished
     }
 
     /// Number of frames collected so far.
     pub fn frame_count(&self) -> usize {
-        self.frames.len()
+        self.capture.frames.len()
     }
 
     /// Flush one aggregated record carrying every collected frame. No record
     /// is emitted when the connection carried no recognizable frames.
     pub fn finish(self, traffic_sender: &mpsc::UnboundedSender<TrafficRecord>) {
-        if self.frames.is_empty() {
+        if self.capture.frames.is_empty() {
             return;
         }
         let mut record = TrafficRecord::from_ws_frames(
-            self.frames,
+            self.capture.frames,
             self.client_addr,
             self.server_addr,
             &self.hostname,
@@ -635,6 +613,7 @@ impl WsConnectionTracker {
 ///
 /// Scans a data chunk for valid WebSocket frames and sends them through
 /// the traffic sender for UI display. Does not affect the relay data flow.
+#[cfg(test)]
 fn sniff_ws_frames(
     data: &[u8],
     from_client: bool,

@@ -28,7 +28,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
-use crate::tunnel;
+use crate::{tunnel, ws_upgrade};
 
 enum ForwardBody {
     Buffered(Vec<u8>),
@@ -180,7 +180,7 @@ impl HttpMessageHandler {
 
     async fn handle_http_request(
         &self,
-        req: Request<Incoming>,
+        mut req: Request<Incoming>,
         client_addr: SocketAddr,
         server_addr: SocketAddr,
         tls_enabled: bool,
@@ -195,6 +195,18 @@ impl HttpMessageHandler {
             return Ok(response);
         }
 
+        let upgrade = ws_upgrade::offer(req.method(), req.version(), req.headers())
+            .filter(|_| {
+                req.body().is_end_stream()
+                    && (tls_enabled || req.uri().scheme_str().is_none_or(|s| s == "http"))
+            })
+            .map(|key| {
+                (
+                    key,
+                    ws_upgrade::protocols(req.headers()),
+                    hyper::upgrade::on(&mut req),
+                )
+            });
         let mut request_record = RequestRecord::from_request(&req);
         // Include short-circuited and uninspected streams. A completed capture
         // below replaces this provisional marker, including an empty upload.
@@ -216,10 +228,17 @@ impl HttpMessageHandler {
         traffic_record.set_http_version(&req.version());
 
         let result = self
-            .handle_request_inner(req, &mut traffic_record, tls_enabled)
+            .handle_request_inner(
+                req,
+                &mut traffic_record,
+                tls_enabled,
+                upgrade
+                    .as_ref()
+                    .map(|(key, protocols, _)| (key.as_str(), protocols.as_slice())),
+            )
             .await;
 
-        match &result {
+        let mut response = match result {
             Ok(response) => {
                 let cl = response
                     .headers()
@@ -228,7 +247,7 @@ impl HttpMessageHandler {
                     .and_then(|s| s.parse::<u64>().ok())
                     .unwrap_or(0);
                 if traffic_record.response.is_none() {
-                    let response_record = ResponseRecord::from_response(response);
+                    let response_record = ResponseRecord::from_response(&response);
                     traffic_record.set_response(response_record);
                 }
 
@@ -246,6 +265,7 @@ impl HttpMessageHandler {
                     elapsed_ms = started_at.elapsed().as_millis(),
                     "proxy.request.complete"
                 );
+                response
             }
             Err(e) => {
                 error!(
@@ -258,18 +278,40 @@ impl HttpMessageHandler {
                     "proxy.request.failed"
                 );
                 traffic_record.add_tag("error".to_string());
-            }
-        }
-
-        self.record_traffic(traffic_record);
-
-        match result {
-            Ok(response) => Ok(response),
-            Err(e) => {
                 let status = StatusCode::from(e);
-                Ok(self.synthetic_error_response(status))
+                let response = self.synthetic_error_response(status);
+                traffic_record.set_response(ResponseRecord::from_response(&response));
+                response
             }
+        };
+
+        if let Some((key, protocols, client)) = upgrade
+            && response.status() == StatusCode::SWITCHING_PROTOCOLS
+            && ws_upgrade::accepted(response.headers(), &key)
+        {
+            let upstream = hyper::upgrade::on(&mut response);
+            let inspect = self.config.capture_body
+                && self.config.max_body_capture_size > 0
+                && !response
+                    .headers()
+                    .contains_key(http::header::SEC_WEBSOCKET_EXTENSIONS)
+                && ws_upgrade::protocol_agreed(response.headers(), &protocols);
+            // Publish the handshake first, then replace that same ID on close.
+            // Extensions may change framing, so leave those streams opaque.
+            let capture = inspect.then(|| {
+                (
+                    traffic_record.clone(),
+                    self.config.max_body_capture_size,
+                    self.traffic_sender.clone(),
+                )
+            });
+            self.record_traffic(traffic_record);
+            tokio::spawn(ws_upgrade::relay(client, upstream, capture));
+        } else {
+            self.record_traffic(traffic_record);
         }
+
+        Ok(response)
     }
 
     async fn handle_connect(
@@ -422,6 +464,7 @@ impl HttpMessageHandler {
         req: Request<Incoming>,
         traffic_record: &mut TrafficRecord,
         tls_enabled: bool,
+        upgrade_key: Option<(&str, &[String])>,
     ) -> ProxyResult<Response<ResponseBody>> {
         let mut method = req.method().clone();
         let mut uri = req.uri().clone();
@@ -709,6 +752,17 @@ impl HttpMessageHandler {
             );
         }
 
+        let websocket = upgrade_key
+            .filter(|(key, offered)| {
+                ws_upgrade::offer(&method, version, &headers).as_deref() == Some(*key)
+                    && ws_upgrade::protocols(&headers) == *offered
+            })
+            .map(|(key, _)| key);
+        if websocket.is_some() {
+            forward_req = forward_req
+                .header(http::header::CONNECTION, "Upgrade")
+                .header(http::header::UPGRADE, "websocket");
+        }
         for (name, value) in headers.iter() {
             if !is_hop_by_hop_header(name.as_str()) {
                 forward_req = forward_req.header(name, value);
@@ -745,6 +799,22 @@ impl HttpMessageHandler {
             traffic_record.request.set_body(BodyRecord::empty());
         }
         traffic_record.set_ttfb(current_timestamp_millis());
+        let switched = response.status() == StatusCode::SWITCHING_PROTOCOLS
+            && response.version() == http::Version::HTTP_11;
+        let negotiated =
+            switched && websocket.is_some_and(|key| ws_upgrade::accepted(response.headers(), key));
+        let protocol = response
+            .headers()
+            .get_all(http::header::SEC_WEBSOCKET_PROTOCOL)
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let extensions = response
+            .headers()
+            .get_all(http::header::SEC_WEBSOCKET_EXTENSIONS)
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
 
         let download_delay = {
             let mut engine = self.throttle_engine.lock().unwrap();
@@ -885,6 +955,24 @@ impl HttpMessageHandler {
             traffic_record.set_response(ResponseRecord::from_parts(parts.status, &parts.headers));
             Response::from_parts(parts, body)
         };
+
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS
+            && (!negotiated
+                || !websocket.is_some_and(|key| ws_upgrade::accepted(response.headers(), key))
+                || !protocol.iter().eq(response
+                    .headers()
+                    .get_all(http::header::SEC_WEBSOCKET_PROTOCOL)
+                    .iter())
+                || !extensions.iter().eq(response
+                    .headers()
+                    .get_all(http::header::SEC_WEBSOCKET_EXTENSIONS)
+                    .iter()))
+        {
+            traffic_record.response = None;
+            return Err(ProxyError::FailedToUpgrade(
+                "Unnegotiated WebSocket response".into(),
+            ));
+        }
 
         response.headers_mut().insert(
             http::header::SERVER,

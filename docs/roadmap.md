@@ -109,17 +109,12 @@ Qianlier（千里耳）是 **macOS 优先的 GPUI Kit 流量检查工具**，有
 - **验证**：`pnpm test`（新增纯函数测试）+ `pnpm check:layout`。
 - **预估**：1 天。
 
-#### A4. WebSocket 连接级帧流（模型/UI 已完成；数据面接线待真机）
-- **目标**：选中一条 WS 连接，看到该连接上的完整双向帧序列（方向/类型/时间/载荷）。
-- **现状证据**：`TrafficRecord` 新增有序 `ws_frames` 帧流（`record.rs`），
-  `WsConnectionTracker` 按连接聚合为一条记录（`tunnel.rs`，含单元测试），
-  前端 `WsTab.svelte` 渲染连接级帧时间线。**未完成**：`mitm_relay` 目前用
-  hyper 解析 HTTP，未接管 101 升级后的双向字节流，因此 tracker 尚未挂到
-  生产数据面（原 `sniff_ws_frames` 也仅测试调用）。
-- **剩余范围**：在 101 升级路径拦截双向 IO 流，逐块 `tracker.observe` 并在连接
-  结束时 `finish`；定义帧缓冲上限。需要真实 WS 客户端/服务器验证，不能离线回放。
-- **验收（真机）**：WS 握手后多条消息按序展示，含方向与文本/二进制标记。
-- **预估（剩余）**：1.5 天（需真机调试）。
+#### A4. WebSocket 连接级帧流（原生代理已接入，真机验收待做）
+- 普通 HTTP 和成功解密的名单内 HTTPS 经 HTTP/1.1 升级后可记录双向帧。
+  `crates/proxy/src/ws_upgrade.rs` 在握手请求原 ID 回填有序帧，原生 WS 页按需展示。
+- 盲透传、关闭正文采集、协商扩展的流保持不解析。分片、内存上限及结束条件见
+  [WebSocket 记录](gpui-migration.md#websocket-records)。
+- 真机验收仍需使用授权客户端核对握手、方向、文本与二进制内容及连接结束后的显示。
 
 ---
 

@@ -42,6 +42,7 @@ mod transport;
 pub mod tunnel;
 pub mod types;
 pub mod websocket;
+mod ws_upgrade;
 
 pub use body::{BoxBody, CapturedBody, RequestBody, ResponseBody};
 pub use cache::{

@@ -125,7 +125,10 @@ copy then omits the response body.
   through EOF. This limit bounds retained payload, not total network bytes
   or elapsed time. The user can cancel an open stream.
 - HTTPS inspection probes at most 64 KiB of ClientHello for up to five
-  seconds.
+  seconds. WebSocket capture allows 1,024 frames, 64 KiB per frame and
+  total payload up to the smaller of 2 MiB and the configured body limit.
+  Hitting a limit stops capture and marks the result incomplete while
+  forwarding continues. These limits exclude frame metadata and copies.
 - Capture retains up to 16 KiB per packet. Path grouping uses at most
   five directory levels within the first 512 path bytes, excluding query
   and fragment. Each session keeps its own ID.

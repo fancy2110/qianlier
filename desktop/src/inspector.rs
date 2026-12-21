@@ -474,9 +474,14 @@ fn project(
 
 fn pending_relay(record: &proxy::TrafficRecord) -> bool {
     !qianlier::model::traffic::is_relay_update(record)
-        && record.request.method == "CONNECT"
-        && record.metadata.inspection_mode.is_none()
-        && record.metadata.connection_id.as_deref() == Some(record.id.as_str())
+        && ((record.request.method == "CONNECT"
+            && record.metadata.inspection_mode.is_none()
+            && record.metadata.connection_id.as_deref() == Some(record.id.as_str()))
+            || (record.request.method == "GET"
+                && record
+                    .response
+                    .as_ref()
+                    .is_some_and(|v| v.status_code == 101)))
 }
 
 // Reuse the live snapshot. Only a cold selection needs a payload read.

@@ -43,6 +43,13 @@ The CONNECT ID links decrypted requests via `connection_id`. A local 525
 can update an earlier 200 after the client handshake fails. See the
 [HTTPS design](https-mitm-design.md).
 
+For eligible HTTP/1.1 upgrades, the 101 appears first. Captured WebSocket
+frames arrive in a single update to that ID when both peers close or
+forwarding ends. `ws_frames` carries ordered frames and `ws_frame` the last
+one. `ws-capture-incomplete` flags interrupted capture. Opaque tunnels
+provide no frames. Refreshing a selected handshake preserves annotations
+and the current draft.
+
 ### Native system proxy
 
 `system_proxy_snapshot` reads diagnostics and the listener port under the

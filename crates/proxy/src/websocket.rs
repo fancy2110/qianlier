@@ -4,7 +4,7 @@
 //!   [FIN(1)|RSV(3)|Opcode(4)|Mask(1)|PayloadLength(7/7+16/7+64)]
 //!   [Masking Key(0/4 bytes)][Payload Data]
 //!
-//! Uses the `tungstenite` crate (via async-tungstenite dep) for parsing.
+//! The HTTP upgrade relay validates framing before decoding payloads.
 
 use serde::{Deserialize, Serialize};
 use std::time::SystemTime;

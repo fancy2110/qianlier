@@ -154,7 +154,7 @@ pub struct TrafficListRecord {
     pub raw: Option<RawTraffic>,
 }
 
-/// A live relay replaces the provisional CONNECT exactly once. This
+/// A live relay replaces the provisional CONNECT/101 exactly once. This
 /// flag also lets the native selection notice a terminal cold revision
 /// without paging payloads in during normal list refreshes.
 pub fn is_relay_update(record: &proxy::TrafficRecord) -> bool {
@@ -169,6 +169,18 @@ pub fn is_relay_update(record: &proxy::TrafficRecord) -> bool {
                         .response
                         .as_ref()
                         .is_some_and(|r| r.status_code == 525))
+        }
+        "GET" => {
+            record
+                .response
+                .as_ref()
+                .is_some_and(|r| r.status_code == 101)
+                && (!record.ws_frames.is_empty()
+                    || record
+                        .metadata
+                        .tags
+                        .iter()
+                        .any(|tag| tag == "ws-capture-incomplete"))
         }
         _ => false,
     }
@@ -658,6 +670,11 @@ impl TrafficStore {
         // Only a live relay publishes terminal updates. Do not restore
         // sessions cleared or pruned while a connection was still open.
         if let TrafficRecord::Proxy(next) = &mut record {
+            let incomplete = next
+                .metadata
+                .tags
+                .iter()
+                .any(|tag| tag == "ws-capture-incomplete");
             if is_relay_update(next) {
                 let stored;
                 let previous = if let Some(index) = existing {
@@ -677,6 +694,9 @@ impl TrafficStore {
                     return;
                 };
                 next.metadata.tags.clone_from(&previous.metadata.tags);
+                if incomplete {
+                    next.add_tag("ws-capture-incomplete".into());
+                }
                 next.metadata.notes.clone_from(&previous.metadata.notes);
                 next.timing.start_time = previous.timing.start_time;
                 next.timing.total_duration_ms = next

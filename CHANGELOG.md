@@ -27,6 +27,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 - Require an exact HTTPS host entry and matching SNI before decryption. Older global settings cannot enable interception. Manage hosts in Settings or from session details and see when a restart is needed.
 - Switch between a list, host groups and optional path levels. See new arrivals under folded headings, filter hot and cold sessions by tags, sort by time and identify local applications on wildcard listeners.
+- Record bounded WebSocket frames for negotiated HTTP/1.1 upgrades on visible traffic. Update the same handshake once both sides close or forwarding ends. Opaque tunnels stay private.
 
 - Keep the selected Proxy session in view while scrolling, grouping or filtering. Open Response first, expand full headers on demand and use Shift–Command–F to find text in the body. Session and request menus keep less frequent commands within keyboard reach. Filter by status or method beside the list, open Advanced for saved scopes, and distinguish same-name devices by ID.
 
