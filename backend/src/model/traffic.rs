@@ -95,6 +95,8 @@ impl TrafficRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrafficListRecord {
+    #[serde(skip)]
+    pub relay_finished: bool,
     pub id: String,
     #[serde(rename = "type")]
     pub record_type: String,
@@ -145,6 +147,26 @@ pub struct TrafficListRecord {
     pub raw: Option<RawTraffic>,
 }
 
+/// A live relay replaces the provisional CONNECT exactly once. This
+/// flag also lets the native selection notice a terminal cold revision
+/// without paging payloads in during normal list refreshes.
+pub fn is_relay_update(record: &proxy::TrafficRecord) -> bool {
+    if record.metadata.source != proxy::TrafficSource::Proxy {
+        return false;
+    }
+    match record.request.method.as_str() {
+        "CONNECT" => {
+            record.metadata.connection_id.as_deref() == Some(record.id.as_str())
+                && (record.metadata.inspection_mode == Some(proxy::InspectionMode::HttpsMitm)
+                    || record
+                        .response
+                        .as_ref()
+                        .is_some_and(|r| r.status_code == 525))
+        }
+        _ => false,
+    }
+}
+
 impl TrafficListRecord {
     pub fn from_record(record: &TrafficRecord) -> Self {
         match record {
@@ -165,6 +187,7 @@ impl TrafficListRecord {
             "proxy"
         };
         Self {
+            relay_finished: is_relay_update(record),
             id: record.id.clone(),
             record_type: "Proxy".to_string(),
             method: Some(record.request.method.clone()),
@@ -230,6 +253,7 @@ impl TrafficListRecord {
 
     fn from_raw(record_type: &str, source_type: &str, raw: &RawTraffic, id: Option<&str>) -> Self {
         Self {
+            relay_finished: false,
             // Unstored packets and VPN records retain the timestamp-only label.
             id: id
                 .map(str::to_owned)
@@ -606,6 +630,36 @@ impl TrafficStore {
                 .iter()
                 .position(|item| item.as_proxy().is_some_and(|proxy| proxy.id == incoming.id))
         });
+        // Only a live relay publishes terminal updates. Do not restore
+        // sessions cleared or pruned while a connection was still open.
+        if let TrafficRecord::Proxy(next) = &mut record {
+            if is_relay_update(next) {
+                let stored;
+                let previous = if let Some(index) = existing {
+                    self.hot[index].as_proxy()
+                } else if self.cold_ids.contains(&next.id) {
+                    stored = self.spill.as_ref().and_then(|s| {
+                        s.get(&next.id).unwrap_or_else(|e| {
+                            warn!("Could not load session before relay update: {e}");
+                            None
+                        })
+                    });
+                    stored.as_ref().and_then(TrafficRecord::as_proxy)
+                } else {
+                    None
+                };
+                let Some(previous) = previous else {
+                    return;
+                };
+                next.metadata.tags.clone_from(&previous.metadata.tags);
+                next.metadata.notes.clone_from(&previous.metadata.notes);
+                next.timing.start_time = previous.timing.start_time;
+                next.timing.total_duration_ms = next
+                    .timing
+                    .end_time
+                    .map(|end| end.saturating_sub(previous.timing.start_time));
+            }
+        }
         let record_bytes = record_memory_estimate(&record);
         if let Some(index) = existing {
             // A relay update keeps its arrival position. If it grew, it may

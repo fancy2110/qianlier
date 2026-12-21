@@ -207,6 +207,8 @@ This view requires recorded frames. A loopback WebSocket exchange over CONNECT
 on both the legacy and native proxy paths yielded a tunnel summary with zero
 frames. The production relay does not feed the frame tracker. The Kit test
 injects tracker output and verifies display and navigation only.
+A selected provisional CONNECT can receive its terminal state without
+resetting the editor.
 
 ## Body inspection
 

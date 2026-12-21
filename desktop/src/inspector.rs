@@ -486,6 +486,13 @@ fn project(
     }
 }
 
+fn pending_relay(record: &proxy::TrafficRecord) -> bool {
+    !qianlier::model::traffic::is_relay_update(record)
+        && record.request.method == "CONNECT"
+        && record.metadata.inspection_mode.is_none()
+        && record.metadata.connection_id.as_deref() == Some(record.id.as_str())
+}
+
 // Reuse the live snapshot. Only a cold selection needs a payload read.
 async fn load_record(backend: &Backend, id: &str) -> Option<Arc<TrafficRecord>> {
     let store = backend.state.traffic_store.lock().await;
@@ -686,11 +693,17 @@ impl Workspace {
         let revision = self.ins.revision;
         let selected = self.ins.selected.clone();
         let epoch = self.ins.selection_epoch;
+        let pending = self
+            .ins
+            .record
+            .as_deref()
+            .and_then(TrafficRecord::as_proxy)
+            .is_some_and(pending_relay);
         self.run(
             w,
             cx,
             async move {
-                let (hot, mut records, has_traffic) = {
+                let (hot, mut records, has_traffic, latest) = {
                     let store = b.state.traffic_store.lock().await;
                     let hot = store.hot_records().to_vec();
                     let cold = if capture {
@@ -698,11 +711,33 @@ impl Workspace {
                     } else {
                         store.cold_summaries().iter().map(cold_summary).collect()
                     };
-                    (hot, cold, !store.is_empty())
+                    let latest = if !capture && pending {
+                        hot.iter()
+                            .find(|item| {
+                                item.as_proxy().is_some_and(|p| {
+                                    p.id == selected && qianlier::model::traffic::is_relay_update(p)
+                                })
+                            })
+                            .cloned()
+                            .or_else(|| {
+                                if store
+                                    .cold_summaries()
+                                    .iter()
+                                    .any(|row| row.id == selected && row.relay_finished)
+                                {
+                                    store.get_by_id(&selected).map(Arc::new)
+                                } else {
+                                    None
+                                }
+                            })
+                    } else {
+                        None
+                    };
+                    (hot, cold, !store.is_empty(), latest)
                 };
                 let mut rows = Vec::with_capacity(hot.len() + records.len());
                 rows.extend(hot.iter().filter_map(|record| hot_summary(record, capture)));
-                // Rows now own their summaries. Release packet and body Arcs
+                // Keep at most the selected connection. Release other Arcs
                 // before filtering and sorting, even if a clear raced this job.
                 drop(hot);
                 rows.append(&mut records);
@@ -721,9 +756,10 @@ impl Workspace {
                     expired,
                     threads,
                     has_traffic,
+                    latest,
                 ))
             },
-            move |s, (total, rows, expired, threads, has_traffic), w, cx| {
+            move |s, (total, rows, expired, threads, has_traffic, latest), w, cx| {
                 if revision != s.ins.revision {
                     return;
                 }
@@ -732,6 +768,19 @@ impl Workspace {
                 s.ins.threads = threads;
                 let expired = expired.filter(|_| s.ins.selection_epoch == epoch);
                 s.ins.apply_rows(revision, rows, expired);
+                // Terminal CONNECT/WS updates share a row ID. Preserve the
+                // current tab, edits and selection across the replacement.
+                if epoch == s.ins.selection_epoch
+                    && let Some(record) = latest
+                    && let Some(now) = record.as_proxy()
+                    && let Some(old) = s.ins.record.as_deref().and_then(TrafficRecord::as_proxy)
+                    && now.id == s.ins.selected
+                    && old.id == now.id
+                    && pending_relay(old)
+                {
+                    s.ins.record = Some(record);
+                    s.format_at(w, cx, s.ins.navigation.current);
+                }
                 // Advance after explicitly unstarring a result. Filtering alone
                 // must not replace a selected request or discard its drafts.
                 if !capture
@@ -813,9 +862,14 @@ impl Workspace {
                 }
                 s.ins.show_difference = difference.is_some();
                 s.ins.difference = difference;
+                let pending = r.as_proxy().is_some_and(pending_relay);
                 s.ins.record = Some(r);
                 if s.route == Route::Proxy {
                     s.format(w, cx);
+                    // Close the race with a terminal event during detail load.
+                    if pending {
+                        s.refresh(w, cx);
+                    }
                     if let Some(action) = s.ins.pending_action.take() {
                         s.run_row_action(action, w, cx);
                     }
@@ -1644,12 +1698,29 @@ impl Workspace {
                                         .await?;
                                     }
                                     b.notify_traffic_changed();
-                                    let record = b.state.traffic_store.lock().await.get_by_id(&id);
+                                    let record = load_record(&b, &id).await;
                                     Ok((id, record))
                                 },
                                 move |s, (id, record), w, cx| {
                                     if s.ins.selected == id && s.ins.selection_epoch == epoch {
-                                        s.ins.record = record.map(Arc::new);
+                                        // A save can finish just after the terminal
+                                        // update. Never replace it with an older handshake.
+                                        if record
+                                            .as_deref()
+                                            .and_then(TrafficRecord::as_proxy)
+                                            .is_some_and(pending_relay)
+                                            && s.ins
+                                                .record
+                                                .as_deref()
+                                                .and_then(TrafficRecord::as_proxy)
+                                                .is_some_and(
+                                                    qianlier::model::traffic::is_relay_update,
+                                                )
+                                        {
+                                            s.proxy_feedback(s.t("Saved", "已保存"), cx);
+                                            return;
+                                        }
+                                        s.ins.record = record;
                                         if s.ins.record.is_none() {
                                             s.ins.begin_detail(String::new());
                                         }
