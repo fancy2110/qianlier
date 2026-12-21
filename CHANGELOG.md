@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Refresh Settings and Rules from current saved values after overlapping edits. Keep unsaved drafts available after a failed write.
+
 - Replace direct Chrono use with the existing time crate while preserving UTC timestamps, saved device records and pairing confirmations.
 
 - Update SQLite, tunnel, URL, JSON and other audited dependencies. Use Rustls for PEM loading, inherit the workspace license in the desktop crate and remove advisory exceptions. CI checks the locked dependency graph with all features enabled.
