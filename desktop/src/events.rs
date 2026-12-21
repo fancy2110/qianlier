@@ -148,6 +148,7 @@ impl Pending {
 enum Event {
     Hit(Box<BreakpointEvent>),
     Notice(String),
+    ProxyNotice(proxy::ProxyNotice),
     Dropped(u64),
     Status(String, Option<Running>),
     Tick,
@@ -201,7 +202,7 @@ impl Workspace {
                                 other => receive(other,|v|Event::Status(format!("{v:?}"),None)),
                             },
                             item=hits.recv()=>receive(item,|hit|Event::Hit(Box::new(hit))),
-                            item=notices.recv()=>receive(item,|v|Event::Notice(format!("{v:?}"))),
+                            item=notices.recv()=>receive(item,Event::ProxyNotice),
                             // Counts are cumulative. A lagged or delayed update must not
                             // double-count or reintroduce losses from before a reset.
                             item=drops.recv()=>match item {
@@ -275,6 +276,21 @@ impl Workspace {
         }
         match event {
             Event::Hit(hit) => self.apply_hit(*hit, w, cx),
+            Event::ProxyNotice(proxy::ProxyNotice::ClientCertificateUntrusted {
+                host,
+                reason,
+                ..
+            }) => {
+                let help = self.t("Client rejected the certificate. Check client trust and app policy or remove this host from HTTPS inspection.",
+                    "客户端拒绝了证书。请检查客户端信任与应用策略，或将此主机移出 HTTPS 监听名单。");
+                let text = format!("{host} · {reason} · {help}");
+                cx.emit(WorkspaceEvent::Notice(text.clone()));
+                if self.route == Route::Proxy {
+                    self.proxy_feedback(text, cx);
+                } else {
+                    w.push_notification(text, cx);
+                }
+            }
             Event::Notice(text) => {
                 cx.emit(WorkspaceEvent::Notice(text.clone()));
                 w.push_notification(text, cx)

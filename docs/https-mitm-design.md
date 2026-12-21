@@ -21,7 +21,8 @@ Status: implemented and covered by proxy integration tests.
    A typical IP-only client sends no SNI and therefore passes through.
 4. Once TLS acceptance begins, a failure ends the connection. The 10-second
    handshake limit and peer alerts produce a local 525 diagnostic on the
-   original CONNECT ID. Reject conflicting HTTP Host or authority, nested
+   original CONNECT ID. CertificateUnknown and UnknownCA alerts can produce
+   `ClientCertificateUntrusted` notices. Reject conflicting HTTP Host or authority, nested
    CONNECT and non-HTTPS schemes with 421 before recording or forwarding.
    Normal HTTPS upstream connections use platform certificate verification.
 5. Request and response metadata are always recorded. Bodies are recorded only when `capture_body` is enabled and are bounded by `max_body_capture_size`.

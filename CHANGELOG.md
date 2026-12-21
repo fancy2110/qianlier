@@ -5,6 +5,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Explain client certificate rejection and the scope of root trust.
 - Keep selected and focused bytes visible while hovering or pressing Hex and ASCII cells.
 - Show malformed or truncated TCP headers and respect the TCP data offset.
 

@@ -1309,7 +1309,7 @@ fn html_response(title: &str, message: &str) -> Response<ResponseBody> {
 fn missing_cert_response() -> Response<ResponseBody> {
     html_response(
         "Qianlier root CA",
-        "The root CA has not been generated yet. Open Qianlier → Settings → HTTPS/CA and choose “Install & trust” or enable HTTPS inspection, then reload this page.",
+        "The root CA has not been generated yet. Add the exact host in Qianlier → Settings → Connection and restart the proxy, then reload this page. Only listed hosts with matching SNI can be inspected.",
     )
 }
 
