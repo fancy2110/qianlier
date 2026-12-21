@@ -68,6 +68,7 @@ pub(crate) struct State {
     // event, including the potentially long macOS authorization step.
     starting: Cell<bool>,
     error: Option<String>,
+    enumeration_warning: Option<String>,
 }
 
 struct Start {
@@ -124,24 +125,33 @@ impl State {
             return;
         }
         state.loading = true;
+        state.enumeration_warning = None;
         state.error = None;
         cx.notify();
-        let backend = s.backend.clone();
         s.run(
             w,
             cx,
             async move {
-                let result = capture::list_devices(&backend.state)
-                    .await
-                    .and_then(|values| {
-                        values
-                            .into_iter()
-                            .map(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
-                            .collect()
-                    });
+                let result =
+                    capture::list_devices_with_warning()
+                        .await
+                        .and_then(|(values, warning)| {
+                            let devices = values
+                                .into_iter()
+                                .map(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+                                .collect::<Job<Vec<Device>>>()?;
+                            Ok((devices, warning))
+                        });
                 Ok(result)
             },
-            |s, result, w, cx| s.pages.capture.loaded(result, w, cx),
+            |s, result, w, cx| {
+                let (rows, warning) = match result {
+                    Ok((rows, warning)) => (Ok(rows), warning),
+                    Err(error) => (Err(error), None),
+                };
+                s.pages.capture.loaded(rows, w, cx);
+                s.pages.capture.enumeration_warning = warning;
+            },
         );
     }
 
@@ -309,7 +319,25 @@ impl State {
                 .text_color(cx.theme().muted_foreground),
             );
         }
-        if !self.loading && c.interfaces == 0 && self.error.is_none() {
+        if let Some(reason) = &self.enumeration_warning {
+            let message = format!(
+                "{} · {reason}",
+                s.t(
+                    "Cannot list interfaces. Refresh to retry.",
+                    "无法列出网卡，请刷新重试。"
+                )
+            );
+            messages = messages.child(
+                div()
+                    .id("capture-enumeration-warning")
+                    .text_color(cx.theme().danger)
+                    .truncate()
+                    .child(message.clone())
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(message.clone()).build(w, cx)
+                    }),
+            );
+        } else if !self.loading && c.interfaces == 0 && self.error.is_none() {
             messages = messages.child(
                 Label::new(s.t(
                     "No capture interfaces available. Check permissions and refresh.",

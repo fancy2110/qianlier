@@ -21,7 +21,8 @@ The workspace reads the running service mode and listener pair from
 A subscription reads the current value and recovers it after broadcast lag.
 Identical totals can coalesce. A reset can publish zero.
 
-Capture subscribes
+On macOS, `list_devices_with_warning` returns device rows and a separate
+libpcap warning so the extension can remain selectable. Capture subscribes
 before starting the worker. Only the current relay may report its exit.
 EOF leads to Idle after draining. Worker errors or a failed drain lead to
 Failed. See [capture lifecycle and statistics](network-extension.md#gpui-抓包与查看).

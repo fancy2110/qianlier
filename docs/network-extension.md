@@ -46,7 +46,8 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 
 ### 数据源选择
 
-系统级抓包是 Capture 模式下的“虚拟设备”。`list_devices` 返回的列表首位是
+系统级抓包是 Capture 模式下的“虚拟设备”。GPUI 调用 `list_devices_with_warning`，
+在 macOS 上将 libpcap 枚举错误与启动错误分开展示，枚举失败仍保留扩展项。列表首位是
 `system-extension`（`system: true`），其余是真实 libpcap 网卡。GPUI 首次进入抓包页
 只读取接口和扩展状态，需要显式选择接口。刷新按名称保留选择，接口消失时取消选择。
 `start_capture` 识别该 name 后用
@@ -80,7 +81,7 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 
 | Command / Event | 方向 | 说明 |
 |---|---|---|
-| `list_devices` | app → backend | macOS 首位为 `system-extension` 虚拟设备（带 `system`、`active` 及可选的 `available`）。仅宿主明确不支持时返回 `available: false`。未激活、查询超时或字段缺省时仍允许尝试授权。 |
+| `list_devices_with_warning` | app → backend | 返回设备列表与可选警示。macOS 首位为 `system-extension` 虚拟设备（带 `system`、`active` 及可选的 `available`）。仅宿主明确不支持时返回 `available: false`。未激活、查询超时或字段缺省时仍允许尝试授权。 |
 | `activate_system_capture` | app → backend | 两步激活系统扩展；首次会弹系统授权，主线程执行 |
 | `get_system_capture_status` | app → backend | 先在主线程 `loadFromPreferences`，再返回 `NEFilterManager.isEnabled` |
 | `start_capture { device: "system-extension" }` | app → backend | 必要时执行两步激活，然后绑定 `/tmp` UDS 接收扩展帧 |

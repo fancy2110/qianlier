@@ -92,19 +92,34 @@ pub async fn stop_capture(state: &AppState) -> Result<(), String> {
 }
 
 pub async fn list_devices(_state: &AppState) -> Result<Vec<serde_json::Value>, String> {
-    debug!(target: "qianlier_ipc", command = "list_devices", "ipc.command.start");
-    let devices = interfaces(pcap::Device::list());
+    let (rows, _) = list_devices_with_warning().await?;
+    Ok(rows)
+}
+
+pub async fn list_devices_with_warning() -> Result<(Vec<serde_json::Value>, Option<String>), String>
+{
+    let enumeration = pcap::Device::list();
+    let warning = enumeration
+        .as_ref()
+        .err()
+        .map(|error| format!("libpcap: {error}"));
+    #[cfg(not(target_os = "macos"))]
+    if let Some(error) = warning {
+        return Err(error);
+    }
+    let devices = interfaces(enumeration);
     debug!(
         target: "qianlier_ipc",
         command = "list_devices",
         count = devices.len(),
         "ipc.command.complete"
     );
-    device_rows(
+    let rows = device_rows(
         devices,
         #[cfg(target_os = "macos")]
         crate::service::ne_activation::status().await,
-    )
+    )?;
+    Ok((rows, warning))
 }
 
 fn interfaces(enumeration: Result<Vec<pcap::Device>, pcap::Error>) -> Vec<pcap::Device> {
