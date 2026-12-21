@@ -17,6 +17,11 @@ read-only repository permissions, and stores validation artifacts only. It has
 no tag trigger, signing credentials, GitHub Release or publication step.
 The old installer formats remain open requirements. A green check does not
 authorize distribution. Keep CI logs and artifact identity separate from local runs.
+The macOS CI job checks a thin bundle without uploading it. The manual workflow
+uploads a universal macOS app ZIP, a Linux executable and a Windows EXE.
+Record the selected commit, run ID, tool versions and artifact digests.
+Check the Linux executable bit after download. A workspace check alone cannot
+establish that Windows linking or runtime dependencies work.
 
 ## macOS build
 

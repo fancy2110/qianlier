@@ -184,12 +184,10 @@ Qianlier（千里耳）是 **macOS 优先的 GPUI Kit 流量检查工具**，有
 
 ### 批次 D：工程与发布 P2
 
-#### D1. 首次发布打包与签名 — 配置/CI 已完成（真实签名待证书）
-- **结果**：`bundle.macOS`（最低 10.15、hardened runtime entitlements、Info.plist、
-  DMG 布局）、tag 触发的 `.github/workflows/release.yml`（有 Apple secrets 时
-  tauri-action 签名+公证+发 Release，缺 secrets 时产出未签名 draft DMG）。
-  详见 `docs/release.md`。
-- **剩余**：配置 6 个 Apple secrets 并在干净机器实测安装；需要付费开发者证书。
+#### D1. 原生候选包与签名 — 发行待验收
+- 旧 Tauri 宿主的 10.15 配置、DMG 和标签发布流程已退出原生构建。
+- 当前 `.github/workflows/release.yml` 仅手动生成验证产物。标签不触发构建，工作流不签名、公证或发布。
+- 最低系统、双架构实机、签名公证、系统扩展和各平台安装包按[发行清单](release.md)单独验收。
 
 #### D2. 证书信任引导 — ✅ 已完成
 - **结果**：新增 `install_ca_trust`（macOS `security add-trusted-cert` 入 System
