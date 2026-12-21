@@ -55,6 +55,9 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 
 ### GPUI 抓包与查看
 
+- libpcap 采用包头时间戳，按实际链路类型解析 Ethernet、NULL、LOOP 或 RAW。
+  未识别的类型保留 DLT 和原始字节。扩展沿用帧中毫秒时间。两条路径每包最多保留
+  16 KiB，界面区分原长和实际保留长度。
 - 服务先订阅再启动。工作线程退出时核对本次中继任务，避免旧事件影响后续启动。
   正常 EOF 或手动停止会结束生产、排空中继，再等待下游接收队列清空，成功后回到
   `Idle`。读取、监听或排空失败进入 `Failed`，可重新启动。下游等待最多 2 秒，

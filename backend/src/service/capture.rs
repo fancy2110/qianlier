@@ -11,7 +11,7 @@ use tokio::sync::broadcast;
 use tracing::{debug, error};
 
 use crate::model::traffic::TrafficRecord;
-use crate::service::capture_parser::parse_packet;
+use crate::service::capture_parser::parse_pcap;
 use crate::service::{
     agent::NetAgent, capture_context::CaptureContext, capture_source::CaptureSource,
     device::DeviceInfo,
@@ -131,6 +131,7 @@ fn capture_loop(
     traffic_tx: broadcast::Sender<TrafficRecord>,
     cancel: Arc<AtomicBool>,
 ) -> Result<(), Error> {
+    let link = context.datalink();
     let offline = matches!(context, CaptureContext::Offline(_));
     while !cancel.load(Ordering::SeqCst) {
         let packet = match &mut context {
@@ -139,8 +140,7 @@ fn capture_loop(
         };
         match packet {
             Ok(packet) => {
-                let record =
-                    TrafficRecord::Capture(parse_packet(packet.data, packet.header.len as u64));
+                let record = TrafficRecord::Capture(parse_pcap(packet, link));
                 if traffic_tx.send(record).is_err() {
                     anyhow::bail!("Capture traffic relay closed");
                 }
@@ -156,7 +156,7 @@ fn capture_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::capture_parser::MAX_PACKET_BYTES;
+    use crate::service::capture_parser::{MAX_PACKET_BYTES, parse_packet};
     use crate::service::device::CaptureDevice;
 
     fn test_device() -> DeviceInfo {

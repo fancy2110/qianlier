@@ -5,7 +5,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
-- Report failed reads and pending deliveries on stop.
+- Use packet timestamps and link types from the capture source. Report failed reads and pending deliveries on stop.
 - Cancel a replay while waiting for headers or streaming the response. Completed replays preserve repeated headers and measure duration and bytes through the last chunk.
 - Refresh Settings and Rules from current saved values after overlapping edits. Keep unsaved drafts available after a failed write.
 
