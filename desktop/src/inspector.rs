@@ -179,6 +179,7 @@ pub(super) struct Inspector {
     has_traffic: bool,
     selected_ix: Option<usize>,
     sending: bool,
+    replay_cancel: Option<Subscription>,
     rows: Vec<Row>,
     groups: HashSet<String>,
     tree: bool,
@@ -504,6 +505,7 @@ impl Inspector {
     }
 
     fn begin_detail(&mut self, id: String) -> u64 {
+        self.replay_cancel = None;
         if id.is_empty() {
             self.packet_expanded = false;
             self.show_details = false;
@@ -1367,23 +1369,36 @@ impl Workspace {
                             s.run_row_action(list::RowAction::CopyUrl, w, cx)
                         })),
                 )
+                .when(sending, |tools| {
+                    let label = self.t("Cancel replay", "取消重放");
+                    let stop = if wide {
+                        button("cancel-replay", label).icon(icon(Glyph::Square))
+                    } else {
+                        icon_button("cancel-replay", Glyph::Square, label)
+                    };
+                    tools.child(
+                        stop.text_color(cx.theme().danger)
+                            .disabled(self.ins.replay_cancel.is_none())
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.ins.replay_cancel = None;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(!condensed && !sending, |tools| {
+                    tools.child(
+                        icon_button("replay", Glyph::RotateCw, self.t("Replay…", "重放…"))
+                            .size_7()
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.dispatch(DesktopCommand::ReplaySelected, w, cx)
+                            })),
+                    )
+                })
                 .when(!condensed, |tools| {
-                    tools
-                        .child(
-                            icon_button("replay", Glyph::RotateCw, self.t("Replay…", "重放…"))
-                                .size_7()
-                                .when(self.ins.sending, |b| {
-                                    b.tooltip(self.t("Sending…", "发送中…"))
-                                })
-                                .disabled(self.ins.sending)
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    s.dispatch(DesktopCommand::ReplaySelected, w, cx)
-                                })),
-                        )
-                        .child(
-                            self.favorite_button("favorite", self.ins.selected.clone(), cx)
-                                .size_7(),
-                        )
+                    tools.child(
+                        self.favorite_button("favorite", self.ins.selected.clone(), cx)
+                            .size_7(),
+                    )
                 })
                 .child(more);
             tabs = tabs.child(div().flex_1()).child(tools);
@@ -1424,6 +1439,7 @@ impl Workspace {
                                 self.t("Back to sessions", "返回会话列表"),
                             )
                             .on_click(cx.listener(|s, _, _, cx| {
+                                s.ins.replay_cancel = None;
                                 s.ins.show_details = false;
                                 cx.notify();
                             })),

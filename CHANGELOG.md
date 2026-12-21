@@ -5,6 +5,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Cancel a replay while waiting for headers or streaming the response.
 - Refresh Settings and Rules from current saved values after overlapping edits. Keep unsaved drafts available after a failed write.
 
 - Replace direct Chrono use with the existing time crate while preserving UTC timestamps, saved device records and pairing confirmations.

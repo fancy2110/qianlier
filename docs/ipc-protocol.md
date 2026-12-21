@@ -44,6 +44,10 @@ old missing uploads cannot be identified reliably.
 WS requests become ordinary HTTP GETs. The client removes transport-owned
 fields and does not follow redirects.
 
+Cancel, discarding the selection or closing the originating window stops
+pending work. Switching detail tabs keeps it running. Cancellation cannot
+undo a request already received by the server.
+
 `include_sensitive_headers` defaults to false each time the editor opens.
 It controls **known** credential header names and decoded query names, such
 as Authorization, Cookie, X-API-Key and access_token. The list in
