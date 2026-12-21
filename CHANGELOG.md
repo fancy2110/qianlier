@@ -5,6 +5,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Bound WebSocket frame previews and identify continuation frames.
 - Show upstream dial failures separately from TLS rejection after CONNECT.
 - Refresh the selected tunnel when its handshake ends without replacing unsaved annotations.
 - Link decrypted requests to the original CONNECT session and preserve the destination port.

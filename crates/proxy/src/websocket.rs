@@ -109,13 +109,15 @@ impl WsFrame {
         } else {
             header_offset
         };
-        let total_frame_len = payload_offset + payload_len as usize;
+        let total_frame_len =
+            (payload_offset as usize).checked_add(usize::try_from(payload_len).ok()?)?;
 
         if data.len() < total_frame_len {
             return None;
         }
 
-        let mut payload_bytes = data[payload_offset..total_frame_len].to_vec();
+        let mut payload_bytes =
+            data[payload_offset..total_frame_len.min(payload_offset + 65536)].to_vec();
 
         if is_masked {
             let mask = &data[mask_offset..mask_offset + 4];
@@ -124,11 +126,7 @@ impl WsFrame {
             }
         }
 
-        let store_bytes = if payload_bytes.len() > 65536 {
-            payload_bytes[..65536].to_vec()
-        } else {
-            payload_bytes.clone()
-        };
+        let store_bytes = payload_bytes;
 
         let payload_preview = match opcode {
             1 => String::from_utf8(store_bytes.clone())
@@ -141,6 +139,7 @@ impl WsFrame {
         };
 
         let opcode_label = match opcode {
+            0 => "Continuation",
             1 => "Text",
             2 => "Binary",
             8 => "Close",
