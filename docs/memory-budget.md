@@ -163,7 +163,7 @@ invalidates both pending refresh and detail work.
   retained.
 - Forwarding itself stays streaming. Avoid `body.collect()` of the *full*
   response on paths where size is unknown/unbounded; where a buffered body is
-  required (rewrites/breakpoints), the buffer is bounded by the capture size.
+  required (rewrites/breakpoints), the forwarding buffer limit is 16 MiB.
 - Storage disabled means **no per-record work**: no SQLite inserts and no JSON
   serialization. The engine forwards records straight through.
 - Traffic channels use bounded capacity where practical; an unbounded channel
