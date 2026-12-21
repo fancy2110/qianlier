@@ -155,7 +155,20 @@ pub async fn import_traffic_har_file(
 
 /// Validate the entire document before mutating the store.
 pub async fn import_traffic_har(state: &AppState, content: String) -> Result<usize, String> {
-    let imported = proxy::har::import_har(&content).map_err(|error| {
+    let limit = {
+        let settings = state.settings.lock().await;
+        if settings.capture_body {
+            settings.max_body_capture_size
+        } else {
+            0
+        }
+    };
+    let imported = tokio::task::spawn_blocking(move || {
+        proxy::har::import_har_with_body_limit(&content, limit)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|error| {
         warn!(target: "qianlier_ipc", command = "import_traffic_har", %error, "ipc.command.failed");
         error.to_string()
     })?;

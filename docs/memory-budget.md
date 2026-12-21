@@ -123,6 +123,8 @@ copy then omits the response body.
 
 - HAR input is limited to 64 MiB, 5,000 entries and 1,024 headers or query items
   per collection. The reader probes one additional byte.
+- Serialized output is capped at 64 MiB. Checked fields allow 64 KiB. Each
+  decoded body allows 16 MiB before applying capture settings.
 - Replay keeps at most the configured response prefix while counting chunks
   through EOF. This limit bounds retained payload, not total network bytes
   or elapsed time. The user can cancel an open stream.

@@ -52,6 +52,18 @@ and the current draft.
 
 ### Native HAR files
 
+**Treat HAR files as sensitive.** URLs, query parameters, custom headers
+and body bytes can contain credentials. Imported values are untrusted.
+
+HAR 1.2 output uses camelCase, `redirectURL` and UTC RFC 3339 timestamps
+with milliseconds. Import also accepts legacy snake_case fields and epoch
+milliseconds as strings or integers. HAR connect time includes SSL.
+Repeated headers survive. Binary `content.text` uses Base64 with `encoding`.
+Binary `postData.text` uses the private `_encoding` field. `_omitted` and
+`_truncated` distinguish absent bytes and prefixes from complete empty
+bodies. Other readers may ignore these extensions. Form parameters alone
+cannot reconstruct the original upload.
+
 `import_traffic_har_file` checks the selected regular file and caps the
 actual read. The string and file paths validate the entire document before
 adding Proxy records and returning the imported count. Neither resolves
