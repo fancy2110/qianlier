@@ -416,8 +416,10 @@ pub async fn replay_request(
         include_sensitive_headers = input.include_sensitive_headers,
         "ipc.command.start"
     );
-    let store = state.traffic_store.lock().await;
-    let record = store
+    let record = state
+        .traffic_store
+        .lock()
+        .await
         .get_by_id(&input.source_id)
         .ok_or_else(|| {
             warn!(
@@ -426,21 +428,15 @@ pub async fn replay_request(
                 "ipc.replay.record_not_found"
             );
             "Replay source not found".to_string()
-        })?
-        .clone();
-
-    let proxy_record = record
-        .as_proxy()
-        .ok_or_else(|| {
-            warn!(
-                target: "qianlier_ipc",
-                command = "replay_request",
-                "ipc.replay.not_a_proxy_record"
-            );
-            "Record is not a proxy record".to_string()
-        })?
-        .clone();
-    drop(store);
+        })?;
+    let proxy_record = record.as_proxy().ok_or_else(|| {
+        warn!(
+            target: "qianlier_ipc",
+            command = "replay_request",
+            "ipc.replay.not_a_proxy_record"
+        );
+        "Record is not a proxy record".to_string()
+    })?;
     // Replaying a replay child always re-anchors the new child to the root
     // request (mirrors the prototype's replayBase() normalization).
     let input = match proxy_record.metadata.replay_of.as_ref() {
@@ -451,7 +447,7 @@ pub async fn replay_request(
         _ => input,
     };
     let max_body_size = state.settings.lock().await.max_body_capture_size;
-    let prepared = prepare_replay(&proxy_record, input, max_body_size).map_err(|_| {
+    let prepared = prepare_replay(proxy_record, input, max_body_size).map_err(|_| {
         warn!(
             target: "qianlier_ipc",
             command = "replay_request",
@@ -459,6 +455,8 @@ pub async fn replay_request(
         );
         "Invalid replay method, URL, headers or body. Check the capture limit.".to_string()
     })?;
+
+    drop(record);
 
     // Keep replay diagnostics independent of request data. Even a transport
     // error can include the full URL, and imported record IDs are untrusted.
@@ -470,78 +468,71 @@ pub async fn replay_request(
         .build()
         .map_err(|_| "Could not initialize replay client")?;
     let request_builder = client
-        .request(prepared.method.clone(), prepared.url.clone())
-        .headers(prepared.headers.clone())
-        .body(prepared.body.clone());
+        .request(prepared.method, prepared.url.clone())
+        .headers(prepared.headers)
+        .body(prepared.body);
 
+    let start_time = time::Timestamp::now().as_milliseconds() as u64;
     let start = std::time::Instant::now();
-    let response = request_builder.send().await.map_err(|_| {
+    let mut response = request_builder.send().await.map_err(|error| {
         warn!(
             target: "qianlier_ipc",
             command = "replay_request",
             "ipc.replay.upstream_failed"
         );
-        "Could not send replay request".to_string()
+        if error.is_timeout() {
+            "Replay request timed out"
+        } else {
+            "Could not send replay request"
+        }
     })?;
-    let duration_ms = start.elapsed().as_millis() as u64;
 
-    let response_status = response.status();
-    let status = response_status.as_u16();
-    let status_text = response_status
-        .canonical_reason()
-        .unwrap_or("Unknown")
-        .to_string();
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let response_headers: std::collections::HashMap<String, Vec<String>> = response
-        .headers()
-        .iter()
-        .map(|(k, v)| {
-            let key = k.as_str().to_string();
-            let value = v.to_str().unwrap_or("").to_string();
-            (key, vec![value])
-        })
-        .collect();
-
-    let response_body = response.bytes().await.map_err(|_| {
+    let mut captured = proxy::ResponseRecord::from_parts(response.status(), response.headers());
+    let status = captured.status_code;
+    let http_version = format!("{:?}", response.version());
+    // Keep draining to EOF for timing and byte counts, even after the prefix is full.
+    let mut prefix = Vec::new();
+    let mut size = 0usize;
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
         warn!(
             target: "qianlier_ipc",
             command = "replay_request",
             "ipc.replay.read_body_failed"
         );
-        "Could not read replay response".to_string()
-    })?;
-    let content_length = response_body.len() as u64;
-    let now_ms = time::Timestamp::now().as_milliseconds() as u64;
+        if error.is_timeout() {
+            "Replay request timed out"
+        } else {
+            "Could not read replay response"
+        }
+    })? {
+        size = size
+            .checked_add(chunk.len())
+            .ok_or("Replay response too large")?;
+        let keep = chunk.len().min(max_body_size - prefix.len());
+        prefix.extend_from_slice(&chunk[..keep]);
+    }
+    let duration_ms = start.elapsed().as_millis() as u64;
+    let mut body =
+        proxy::BodyRecord::from_bytes(&prefix, max_body_size, captured.content_type.as_deref());
+    body.size = size;
+    body.truncated = size > prefix.len();
+    drop(prefix);
+    captured.set_body(body);
+    captured.content_length = Some(size as u64);
 
     let new_record = proxy::TrafficRecord {
         id: uuid::Uuid::new_v4().to_string(),
         request: prepared.request,
-        response: Some(proxy::ResponseRecord {
-            status_code: status,
-            status_text,
-            headers: response_headers,
-            body: Some(proxy::BodyRecord::from_bytes(
-                &response_body,
-                max_body_size,
-                content_type.as_deref(),
-            )),
-            content_type,
-            content_length: Some(content_length),
-            body_omitted: false,
-        }),
+        response: Some(captured),
         timing: proxy::TimingRecord {
-            start_time: now_ms,
+            start_time,
             dns_end: None,
             connect_end: None,
             tls_end: None,
             request_time: None,
             ttfb: None,
             response_time: None,
-            end_time: None,
+            end_time: Some(start_time.saturating_add(duration_ms)),
             total_duration_ms: Some(duration_ms),
         },
         metadata: proxy::MetadataRecord {
@@ -551,7 +542,7 @@ pub async fn replay_request(
             tls_enabled: prepared.url.scheme() == "https",
             tls_version: None,
             cipher_suite: None,
-            http_version: "HTTP/1.1".to_string(),
+            http_version,
             tags: vec![
                 "replay".to_string(),
                 format!("replay-source:{}", prepared.source_id),
@@ -571,18 +562,19 @@ pub async fn replay_request(
 
     let traffic_record = crate::model::traffic::TrafficRecord::Proxy(Box::new(new_record));
 
-    let mut store = state.traffic_store.lock().await;
-    store.add_traffic_record(traffic_record.clone());
-
-    if state.traffic_tx.send(traffic_record.clone()).is_err() {
-        debug!("No traffic subscribers available for replay record");
-    }
+    // The inspector opens this ID immediately and notifies the backend revision.
+    // Sending it through the live traffic relay would persist the same record twice.
+    state
+        .traffic_store
+        .lock()
+        .await
+        .add_traffic_record(traffic_record.clone());
 
     info!(
         target: "qianlier_ipc",
         command = "replay_request",
         status = status,
-        response_bytes = content_length,
+        response_bytes = size,
         duration_ms = duration_ms,
         "ipc.replay.complete"
     );

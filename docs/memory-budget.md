@@ -119,6 +119,12 @@ and streaming responses can only be forwarded unchanged or aborted. A stream
 over 16 MiB can resume before EOF, including after approval. The inspection
 copy then omits the response body.
 
+### HAR, replay and connection buffers
+
+- Replay keeps at most the configured response prefix while counting chunks
+  through EOF. This limit bounds retained payload, not total network bytes
+  or elapsed time. The user can cancel an open stream.
+
 ### Native preview limits
 
 JSON inspection checks the whole document before paging. The limits are

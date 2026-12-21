@@ -44,9 +44,15 @@ old missing uploads cannot be identified reliably.
 WS requests become ordinary HTTP GETs. The client removes transport-owned
 fields and does not follow redirects.
 
+Replay streams until EOF, counts all received bytes and retains a bounded
+prefix. It records the response HTTP version, repeated headers and elapsed
+time from send through the final chunk. There is no fixed overall deadline.
 Cancel, discarding the selection or closing the originating window stops
 pending work. Switching detail tabs keeps it running. Cancellation cannot
-undo a request already received by the server.
+undo a request already received by the server. A failed read yields no
+partial session. On success the command inserts once and the desktop
+signals a revision. Only a still-current selection on Proxy can open the
+result automatically.
 
 `include_sensitive_headers` defaults to false each time the editor opens.
 It controls **known** credential header names and decoded query names, such
