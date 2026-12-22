@@ -183,12 +183,11 @@ pub async fn import_traffic_har(state: &AppState, content: String) -> Result<usi
         error.to_string()
     })?;
     let count = imported.len();
+    let records = imported
+        .into_iter()
+        .map(|record| crate::model::traffic::TrafficRecord::Proxy(Box::new(record)));
     let mut store = state.traffic_store.lock().await;
-    for record in imported {
-        store.add_traffic_record(crate::model::traffic::TrafficRecord::Proxy(Box::new(
-            record,
-        )));
-    }
+    store.add_traffic_records(records);
     tracing::info!(
         target: "qianlier_ipc",
         command = "import_traffic_har",

@@ -48,7 +48,15 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
 - Hot notes and tags are persisted with full sessions. Cold edits update
   the individual spill row. Neither makes cold history restorable.
 - Each record retains its complete serialized request, response, timing, and metadata detail.
-- Writes occur when a record is added or the store is cleared.
+- Individual additions and clears write immediately. A HAR import validates
+  the whole document, applies entries in file order and saves the final hot
+  window once before releasing the store lock. Empty or invalid imports do
+  not write a snapshot.
+- If saving fails, the store logs a warning and retains the in-memory changes.
+  The import count reflects accepted entries, including evictions. Restart
+  uses the last successfully replaced snapshot. An interruption before
+  replacement cannot restore a prefix of the batch. Spill writes remain
+  independent of the session snapshot.
 - Startup restores only records with complete detail, preventing summary-only sessions from opening an empty inspector.
 
 Capture and VPN records are not persisted by this store.

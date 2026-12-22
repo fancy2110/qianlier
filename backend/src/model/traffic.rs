@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::io::{BufWriter, Write};
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use anyhow::Context;
+use serde::{Deserialize, Serialize, Serializer};
 use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -444,19 +446,20 @@ impl TrafficFilter {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PersistedRecord {
-    id: String,
-    method: String,
-    host: Option<String>,
-    path: String,
+// One wire format for owned restores and borrowed snapshot rows.
+#[derive(Serialize, Deserialize)]
+struct PersistedRecord<Text = String, Detail = proxy::TrafficRecord> {
+    id: Text,
+    method: Text,
+    host: Option<Text>,
+    path: Text,
     status_code: Option<u16>,
     tls_enabled: bool,
     start_time: u64,
-    #[serde(default)]
-    detail: Option<proxy::TrafficRecord>,
+    detail: Option<Detail>,
 }
 
+const SNAPSHOT_BUFFER_BYTES: usize = 128 * 1024;
 pub(crate) const SESSION_STORE_FILE: &str = "session_store.json";
 const STORE_FILE: &str = SESSION_STORE_FILE;
 const MAX_RECORDS: usize = 5000;
@@ -535,6 +538,9 @@ impl TrafficStore {
         // Restore in file order, without rewriting the source session. The
         // spill store must be available before trimming a legacy window.
         store.enforce_retention_limits(RecordOrigin::Session);
+        // collect() can reuse the much larger PersistedRecord allocation.
+        // Leave room for the next insert before eviction, even at the cap.
+        store.hot.shrink_to(MAX_RECORDS + 1);
 
         info!(
             "TrafficStore initialized with {} hot records (~{} bytes retained), body_spill={}",
@@ -600,7 +606,11 @@ impl TrafficStore {
                     records
                 }
                 Err(e) => {
-                    warn!("Failed to parse store {:?}: {}", path, e);
+                    warn!(
+                        line = e.line(),
+                        column = e.column(),
+                        "Failed to parse session store"
+                    );
                     vec![]
                 }
             },
@@ -612,45 +622,66 @@ impl TrafficStore {
     }
 
     pub fn persist(&self) {
-        let records: Vec<PersistedRecord> = self
-            .hot
-            .iter()
-            .filter_map(|r| match r.as_ref() {
-                TrafficRecord::Proxy(record) => Some(PersistedRecord {
-                    id: record.id.clone(),
-                    method: record.request.method.clone(),
-                    host: record.request.host.clone(),
-                    path: record.request.path.clone(),
-                    status_code: record.response.as_ref().map(|res| res.status_code),
-                    tls_enabled: record.metadata.tls_enabled,
-                    start_time: record.timing.start_time,
-                    detail: self.full_persistence.then(|| record.as_ref().clone()),
-                }),
-                _ => None,
-            })
-            .collect();
-
-        if let Err(e) = std::fs::create_dir_all(&self.config_dir) {
-            warn!(
-                "Failed to create store directory {:?}: {}",
-                self.config_dir, e
-            );
-            return;
-        }
-
-        match serde_json::to_string_pretty(&records) {
-            Ok(json) => {
-                if let Err(e) = std::fs::write(self.config_dir.join(STORE_FILE), &json) {
-                    warn!("Failed to persist records: {}", e);
-                }
-            }
-            Err(e) => {
-                warn!("Failed to serialize records: {}", e);
-            }
+        if let Err(error) = self.write_snapshot() {
+            warn!("Failed to persist session: {error:#}");
         }
     }
 
-    pub fn add_traffic_record(&mut self, mut record: TrafficRecord) {
+    fn write_snapshot(&self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(&self.config_dir).context("create session directory")?;
+        // Private by default (0600 on Unix), on the same filesystem as the target.
+        let temporary = tempfile::NamedTempFile::new_in(&self.config_dir)
+            .context("create temporary session file")?;
+        let records = self
+            .hot
+            .iter()
+            .filter_map(|row| row.as_proxy())
+            .map(|record| PersistedRecord {
+                id: record.id.as_str(),
+                method: record.request.method.as_str(),
+                host: record.request.host.as_deref(),
+                path: record.request.path.as_str(),
+                status_code: record.response.as_ref().map(|res| res.status_code),
+                tls_enabled: record.metadata.tls_enabled,
+                start_time: record.timing.start_time,
+                detail: self.full_persistence.then_some(record),
+            });
+
+        {
+            let mut writer = BufWriter::with_capacity(SNAPSHOT_BUFFER_BYTES, temporary.as_file());
+            serde_json::Serializer::pretty(&mut writer)
+                .collect_seq(records)
+                // A serde error message can include session content.
+                .map_err(|error| match error.io_error_kind() {
+                    Some(kind) => anyhow::anyhow!("write session: {kind}"),
+                    None => anyhow::anyhow!("serialize session"),
+                })?;
+            writer.flush().context("flush session")?;
+        }
+        temporary
+            .persist(self.config_dir.join(STORE_FILE))
+            .map_err(|error| error.error)
+            .context("replace session")?;
+        Ok(())
+    }
+
+    pub fn add_traffic_record(&mut self, record: TrafficRecord) {
+        self.add_traffic_records([record]);
+    }
+
+    /// Apply a validated batch in arrival order, enforcing retention per row.
+    /// Publish only the final hot window while the caller still holds the lock.
+    pub(crate) fn add_traffic_records(&mut self, records: impl IntoIterator<Item = TrafficRecord>) {
+        let mut changed = false;
+        for record in records {
+            changed |= self.insert_record(record);
+        }
+        if changed && self.full_persistence {
+            self.persist();
+        }
+    }
+
+    fn insert_record(&mut self, mut record: TrafficRecord) -> bool {
         // Each packet arrival is distinct, even when a timestamp, payload or
         // previously assigned id is repeated. Assign before byte accounting.
         if let TrafficRecord::Capture(raw) = &mut record {
@@ -691,7 +722,7 @@ impl TrafficStore {
                     None
                 };
                 let Some(previous) = previous else {
-                    return;
+                    return false;
                 };
                 next.metadata.tags.clone_from(&previous.metadata.tags);
                 if incomplete {
@@ -722,10 +753,6 @@ impl TrafficStore {
         self.hot_bytes = self.hot_bytes.saturating_add(record_bytes);
         self.enforce_retention_limits(RecordOrigin::Live);
 
-        if self.full_persistence {
-            self.persist();
-        }
-
         if tracing::enabled!(tracing::Level::DEBUG) && self.hot.len() % 256 == 0 {
             debug!(
                 "TrafficStore: {} hot / {} cold records (~{} hot bytes retained)",
@@ -734,6 +761,7 @@ impl TrafficStore {
                 self.hot_bytes
             );
         }
+        true
     }
 
     // A late replay may arrive after its first copy spilled. Only retire a

@@ -12,6 +12,8 @@ All notable changes to Qianlier are documented here. Format follows
 - Group Proxy list and tree controls, streamline detail tabs and give response bodies more space.
 - Align Capture counters and packet columns and highlight matching protocol fields and bytes across the split view.
 - Keep rule actions and editors accessible in compact windows and clarify breakpoint, script, device, VPN and settings controls.
+- Reduce memory use when saving and reopening large sessions and preserve the previous snapshot if saving fails.
+- Save one session snapshot per HAR import when full persistence is enabled. Live records still save immediately.
 
 - Deduplicate explicit HAR selections and reject missing records instead of exporting incomplete results.
 - Bound WebSocket frame previews and identify continuation frames.

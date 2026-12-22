@@ -66,7 +66,10 @@ a handful of responses are multi-megabyte.
    On restore, keep the first full entry for each ID in newest-first file
    order and apply limits after configuring spill. Reuse an existing cold
    copy on repeat restore to preserve newer annotations. A fresh arrival of
-   a cold ID removes its old session summary and becomes hot.
+   a cold ID removes its old session summary and becomes hot. After restore
+   and eviction, shrink excess hot vector capacity toward `MAX_RECORDS + 1`.
+   This releases oversized storage reused from the deserialized rows and
+   leaves room for insertion before eviction at the count limit.
 2. Track a rolling approximate byte size of hot records, including packet allocations (computed **before**
    moving the record into its `Arc`).
 3. While the hot tier exceeds the byte budget **or** the count cap, pop from
@@ -181,9 +184,17 @@ invalidates both pending refresh and detail work.
   conflated.
 - Detail open of a cold record does exactly one primary-key read from the spill
   cache; lists, filtering, and tree building never touch disk.
-- When `full_persistence` is on, persisting must be incremental/debounced.
-  The current full-snapshot writer still rewrites hot Proxy records on inserts.
-  Track this gap separately when profiling persistence-enabled runs.
+- Session snapshots serialize borrowed hot Proxy rows in order through a
+  128 KiB write buffer. The writer flushes a private temporary file in the
+  session directory before atomically replacing `session_store.json`. A write,
+  flush or replacement failure leaves the previous snapshot in place.
+  This does not guarantee durability after power loss.
+- With `full_persistence` enabled, each nonempty validated HAR import writes
+  one snapshot under the store lock. Count and byte limits and spill still
+  apply after each entry. Individual live inserts, hot annotations and clears
+  still write a full snapshot synchronously. Incremental persistence for live
+  traffic remains a separate goal. Measure bytes rewritten and lock time
+  separately from peak memory.
 
 ## 6. What must not regress
 
