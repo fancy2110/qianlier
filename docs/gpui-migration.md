@@ -36,7 +36,9 @@ The host initializes GPUI Kit once, creates a multi-thread Tokio runtime,
 constructs one `Arc<qianlier::Backend>` inside the runtime and reads the initial
 `DaoSettings`. Call `qianlier_desktop::mount(backend, handle, settings, window, cx)`
 inside a Kit Root (or the builder of `gpui_kit::open_window`). It returns
-`Entity<Workspace>`. The library never starts an application loop or terminates
+`Entity<Workspace>`. The standalone host awaits the Kit window task on the
+GPUI foreground executor before installing native adapters. An open failure
+requests app quit. The library never starts an application loop or terminates
 a host on unmount. Preview windows must reuse that backend. Only the application
 owner calls `Backend::shutdown` on global exit. The standalone host uses one
 shared Once across AppKit termination and the return-from-run fallback.

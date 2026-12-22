@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Upgrade the native desktop to GPUI Kit 1.1.0 and GPUI 0.3.0, await window creation before installing system integrations and pin Rust/Cargo 1.100.1 for builds and CI.
+
 - Deduplicate explicit HAR selections and reject missing records instead of exporting incomplete results.
 - Bound WebSocket frame previews and identify continuation frames.
 - Show upstream dial failures separately from TLS rejection after CONNECT.

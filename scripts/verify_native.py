@@ -10,6 +10,7 @@ import sys
 
 DESKTOP = "qianlier-desktop"
 BACKEND = "qianlier"
+KIT_VERSION = "1.1.0"
 
 
 def require(condition, message):
@@ -31,7 +32,7 @@ def graph():
     for tool in ("rustc", "cargo"):
         version = subprocess.check_output([tool, "-V"], text=True).strip()
         print(version)
-        require(version.split()[1] == "1.99.1", "expected Rust/Cargo 1.99.1")
+        require(version.split()[1] == "1.100.1", "expected Rust/Cargo 1.100.1")
     meta = json.loads(cargo("metadata", "--format-version", "1", "--no-deps"))
     packages = {p["name"]: p for p in meta["packages"] if p["id"] in meta["workspace_members"]}
     for name, directory in [(DESKTOP, "desktop"), (BACKEND, "backend")]:
@@ -43,15 +44,25 @@ def graph():
     require(app["id"] in meta["workspace_default_members"], "unexpected default workspace member")
     require(any(t["name"] == DESKTOP and "bin" in t["kind"] for t in app["targets"]),
             "missing desktop binary")
-    require(any(d["name"] == "gpui-kit" and d["kind"] == "dev" and "test-support" in d["features"]
-                for d in app["dependencies"]), "missing Kit test-support dev dependency")
+    kit_deps = [d for d in app["dependencies"] if d["name"] == "gpui-kit"]
+    require({d["kind"] for d in kit_deps} == {None, "dev"}, "expected normal and dev Kit dependencies")
+    for dep in kit_deps:
+        require(dep["req"] == f"={KIT_VERSION}" and dep["uses_default_features"],
+                f"expected Kit ={KIT_VERSION} with defaults")
+        require(("test-support" in dep["features"]) == (dep["kind"] == "dev"),
+                "Kit test-support must be dev-only")
     require(not any(d["name"] == "ts-rs" for p in packages.values() for d in p["dependencies"]),
             "live ts-rs dependency requires the generation gate")
-    for name in (DESKTOP, BACKEND):
-        output = cargo("tree", "-p", name, "--target", "all", "--prefix", "none")
+    for name, edges in [(DESKTOP, "normal,build"), (DESKTOP, "normal,build,dev"),
+                        (BACKEND, "normal,build,dev")]:
+        output = cargo("tree", "-p", name, "--target", "all", "--prefix", "none",
+                       "--edges", edges, "--format", "{p}|{f}")
         versions = collections.defaultdict(set)
+        features = collections.defaultdict(set)
         for line in output.splitlines():
-            package, version, *_ = line.split()
+            identity, enabled = line.removesuffix(" (*)").split("|", 1)
+            package, version, *_ = identity.split()
+            features[package].update(enabled.split(","))
             versions[package].add(version)
         require(name in versions, f"empty tree for {name}")
         for package in versions:
@@ -64,8 +75,15 @@ def graph():
             if name == BACKEND:
                 require(not package.startswith("gpui"), f"backend depends on {package}")
         if name == DESKTOP:
-            for package, version in [("gpui-kit", "v0.10.0"), ("gpui-pre", "v0.3.12"),
-                                     ("gpui-pre-wgpu", "v0.3.12")]:
+            require("gpui-pre" in features["gpui-kit"], "expected Kit default GPUI backend")
+            require(not any(p in ("gpui-pre", "gpui-pre-wgpu") or p.startswith("gpui-fast")
+                            for p in versions), "unexpected GPUI backend")
+            for package in ("gpui-kit", "gpui", BACKEND):
+                require(("test-support" in features[package]) == ("dev" in edges),
+                        f"unexpected {package} test-support for {edges}")
+            for package, version in [("gpui-kit", f"v{KIT_VERSION}"), ("gpui", "v0.3.0"),
+                                     ("gpui_platform", "v0.3.0"), ("gpui_renderer_wgpu", "v0.3.0"),
+                                     ("gpui_renderer_d3d11", "v0.3.0")]:
                 print(package, sorted(versions[package]))
                 require(versions[package] == {version}, f"expected only {package} {version}")
 

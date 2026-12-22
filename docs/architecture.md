@@ -3,7 +3,8 @@
 ## Runtime shape
 
 The default workspace member is `desktop/` (package `qianlier-desktop`).
-Its executable starts GPUI Kit, one multi-thread Tokio runtime and one shared
+Its executable starts GPUI Kit 1.1.0 with its default GPUI 0.3.0 backend,
+one multi-thread Tokio runtime and one shared
 `Arc<qianlier::Backend>`. The library mounts an inspector into a Kit Root
 using an existing backend, runtime handle and settings snapshot. See the
 [mount contract](gpui-migration.md). The host owns shutdown and invokes

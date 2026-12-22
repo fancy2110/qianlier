@@ -1,6 +1,6 @@
 # Verification workflow
 
-Install Rust/Cargo 1.99.1 with rustfmt and Clippy, Python 3.9+, platform
+Install Rust/Cargo 1.100.1 with rustfmt and Clippy, Python 3.9+, platform
 dependencies and the retained frontend toolchain in the [README](../README.md).
 Cache dependencies with `cargo fetch --locked` and `pnpm install --frozen-lockfile`
 before offline work. All-target dependency inspection may need additional
@@ -35,8 +35,11 @@ integration targets or trafficgen.
 ## Native and compatibility gates
 
 - `python3 scripts/verify_native.py graph` checks package paths and binary,
-  Kit dev test support and all-target locked dependency trees. Only Kit
-  0.10.0 and pre/pre-wgpu 0.3.12 are accepted. Neither tree may embed Tauri,
+  exact Kit 1.1.0 pins and locked dependency trees across all targets. Both
+  production and test trees must select the default `gpui-pre` feature, which
+  resolves to `gpui`, `gpui_platform`, `gpui_renderer_wgpu` and
+  `gpui_renderer_d3d11` 0.3.0. Only the test tree enables `test-support` on
+  Kit, GPUI and the backend. Neither desktop nor backend may embed Tauri,
   Wry or WebView. The backend cannot depend on GPUI.
 - `python3 scripts/verify_native.py kit` compares source-level Kit test
   declarations with listed and actually passed tests. It uses `--show-output`

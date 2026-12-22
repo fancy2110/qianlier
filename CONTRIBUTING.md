@@ -4,7 +4,7 @@ Qianlier uses GPUI Kit and a shared Rust backend. See the [README](README.md) fo
 
 ## Setup
 
-Use Rust/Cargo 1.99.1, Xcode with the macOS SDK and libpcap. The native app starts independently of Node and the historical WebView.
+Use Rust/Cargo 1.100.1, Xcode with the macOS SDK and libpcap. The native app starts independently of Node and the historical WebView.
 
 ```bash
 export MACOSX_DEPLOYMENT_TARGET=15.0

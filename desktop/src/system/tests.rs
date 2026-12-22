@@ -117,7 +117,7 @@ fn ten_shortcuts_dispatch_once_each(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn workspace_dialog_cancellation_clipboard_and_window_lifetime(cx: &mut TestAppContext) {
+async fn workspace_dialog_cancellation_clipboard_and_window_lifetime(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bounds.json");
     // Keep Tokio completions on the GPUI test scheduler's thread.
@@ -126,19 +126,17 @@ fn workspace_dialog_cancellation_clipboard_and_window_lifetime(cx: &mut TestAppC
         .build()
         .unwrap();
     let backend = runtime.block_on(async { Arc::new(Backend::for_ui_tests()) });
-    let (window, view) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::init(cx);
         let opts = placement::restore(path.clone(), WindowOptions::default(), cx);
-        let (window, view) = gpui_kit::open_window(opts, cx, |w, cx| {
-            qianlier_desktop::mount(
-                backend.clone(),
-                runtime.handle().clone(),
-                DaoSettings::default(),
-                w,
-                cx,
-            )
+        let owner = backend.clone();
+        let handle = runtime.handle().clone();
+        gpui_kit::open_window(opts, cx, move |w, cx| {
+            qianlier_desktop::mount(owner, handle, DaoSettings::default(), w, cx)
         })
-        .unwrap();
+    });
+    let (window, view) = opening.await.unwrap();
+    cx.update(|cx| {
         install(
             window,
             view.clone(),
@@ -146,7 +144,6 @@ fn workspace_dialog_cancellation_clipboard_and_window_lifetime(cx: &mut TestAppC
             runtime.handle().clone(),
             cx,
         );
-        (window, view)
     });
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
@@ -261,7 +258,7 @@ fn workspace_dialog_cancellation_clipboard_and_window_lifetime(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn input_composition_keeps_focus_and_does_not_dispatch(cx: &mut TestAppContext) {
+async fn input_composition_keeps_focus_and_does_not_dispatch(cx: &mut TestAppContext) {
     use gpui_kit::{
         App, Context, ElementInputHandler, IntoElement, Render, Window,
         component::input::{Input, InputState},
@@ -273,7 +270,7 @@ fn input_composition_keeps_focus_and_does_not_dispatch(cx: &mut TestAppContext) 
             Input::new(&self.0).id("ime")
         }
     }
-    let (window, field) = cx.update(|cx| {
+    let opening = cx.update(|cx| {
         gpui_kit::init(cx);
         menu::bind(cx);
         cx.on_action(|_: &Intent, _: &mut App| panic!("command during composition"));
@@ -281,8 +278,8 @@ fn input_composition_keeps_focus_and_does_not_dispatch(cx: &mut TestAppContext) 
             let input = cx.new(|cx| InputState::new(w, cx));
             cx.new(|_| Field(input))
         })
-        .unwrap()
     });
+    let (window, field) = opening.await.unwrap();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         w.click("ime", cx);

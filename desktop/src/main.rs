@@ -91,20 +91,26 @@ fn main() -> std::io::Result<()> {
             ..gpui_kit::component::TitleBar::window_options()
         };
         let options = system::window_options(options, cx);
-        match gpui_kit::open_window(options, cx, |window, cx| {
+        let workspace_backend = backend.clone();
+        let workspace_handle = handle.clone();
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title("Qianlier — Traffic Inspector");
             cx.activate(true);
             let view =
-                qianlier_desktop::mount(backend.clone(), handle.clone(), settings, window, cx);
+                qianlier_desktop::mount(workspace_backend, workspace_handle, settings, window, cx);
             view.update(cx, |s, cx| s.restore_appearance(window, cx));
             view
-        }) {
-            Ok((window, view)) => system::install(window, view, backend, handle, cx),
+        });
+        cx.spawn(async move |cx| match opening.await {
+            Ok((window, view)) => {
+                cx.update(|cx| system::install(window, view, backend, handle, cx))
+            }
             Err(error) => {
                 eprintln!("Window failed: {error}");
-                cx.quit();
+                cx.update(|cx| cx.quit());
             }
-        }
+        })
+        .detach();
     });
     shutdown_once(&shutdown, runtime.handle(), core.shutdown());
     Ok(())

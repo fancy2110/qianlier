@@ -81,8 +81,9 @@ on the primary work area with room for the title bar. An undersized frame
 grows to the main window minimum when the screen can accommodate it.
 
 The quit observer and event-loop fallback share one synchronous shutdown.
-GPUI pre 0.3.12 collects quit observers before it applies a 200 ms budget to
-their returned futures. The observer blocks on Tokio before returning its
+On native targets, GPUI 0.3.0 invokes each quit observer synchronously,
+clears windows and flushes effects, then waits up to 200 ms for the returned
+futures together. The host observer blocks on Tokio before returning its
 ready future because AppKit can terminate without returning from the event
 loop. Backend shutdown waits for the service lock, system proxy manager
 and any required restoration before disconnecting. Delayed restoration
