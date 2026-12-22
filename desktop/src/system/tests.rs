@@ -48,10 +48,13 @@ fn running_allows_stop_even_on_capture_and_transitions_disable_both() {
         ("Stopping", false, false),
         ("Failed(\"device\")", true, false),
     ] {
-        let state = menu::State::new(Locale::ZhCn, Route::Capture, status, false);
+        let state = menu::State::new(Locale::ZhCn, Route::Capture, status, true, false);
         assert_eq!(state.enabled(Intent::Dispatch(Start)), start);
         assert_eq!(state.enabled(Intent::Dispatch(Stop)), stop);
         assert!(!state.enabled(Intent::RevealExport));
+        let blocked = menu::State::new(Locale::ZhCn, Route::Capture, status, false, false);
+        assert!(!blocked.enabled(Intent::Dispatch(Start)));
+        assert!(!blocked.enabled(Intent::Dispatch(Stop)));
     }
 }
 

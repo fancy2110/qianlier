@@ -151,6 +151,7 @@ enum Event {
     ProxyNotice(proxy::ProxyNotice),
     Dropped(u64),
     Status(String, Option<Running>),
+    ToggleFinished,
     Tick,
 }
 
@@ -187,6 +188,7 @@ impl Workspace {
                 s.apply_event(status, w, cx);
                 s.apply_event(Event::Dropped(telemetry.count()), w, cx);
                 let service = s.backend.state.service.clone();
+                let toggle_finished = s.toggle_finished.clone();
                 s.subscriptions.push(cx.spawn_in(w,async move |this,cx| {
                     use tokio::sync::broadcast::error::RecvError;
                     let mut tick = cx.background_executor().timer(Duration::from_secs(1));
@@ -201,6 +203,10 @@ impl Workspace {
                                 }
                                 other => receive(other,|v|Event::Status(format!("{v:?}"),None)),
                             },
+                            // Commands publish status before returning. Both the completion
+                            // callback and this biased select run on the GPUI thread, so
+                            // drain queued changes before unlocking, even for a no-op.
+                            _=toggle_finished.notified()=>Some(Event::ToggleFinished),
                             item=hits.recv()=>receive(item,|hit|Event::Hit(Box::new(hit))),
                             item=notices.recv()=>receive(item,Event::ProxyNotice),
                             // Counts are cumulative. A lagged or delayed update must not
@@ -314,6 +320,11 @@ impl Workspace {
                     self.pending.queue.clear();
                     self.pending.sync(w, cx);
                 }
+            }
+            Event::ToggleFinished => {
+                self.proxy_pending = false;
+                self.pages.capture.finish_start();
+                cx.notify();
             }
             Event::Tick => {
                 if !self.pending.queue.is_empty() {

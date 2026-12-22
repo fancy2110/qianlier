@@ -2,10 +2,11 @@
 
 The binary owns `mod system`. Install it once on the main window after Kit
 initialization and registration of the host's close and quit actions. Use
-`system::window_options(defaults, cx)` before opening the window, then pass
-the returned window handle and workspace to
-`system::install(window, view, backend, handle, cx)`. The adapter retains a
-weak workspace handle. It never starts another runtime or backend.
+`system::window_options(defaults, cx)` before opening the window. Only after
+`gpui_kit::open_window` resolves successfully can the host call
+`system::install(window, view, backend, handle, cx)` with the returned handle
+and workspace. The adapter retains a weak workspace handle. It never starts
+another runtime or backend.
 
 The optional `system::acquire()?` returns an advisory file lock held by an
 `Instance` or `None` on contention. If enabled by the host, obtain it before
@@ -36,11 +37,22 @@ application shortcuts. The modifier is Command on macOS and Control on
 other desktop platforms. The ten keys L, S, Return, period, 1, 2, F, T, K
 and R clear sessions, export HAR, start, stop, navigate to Proxy, navigate to
 Capture, focus search, toggle tree/list, clear search and replay respectively.
+
+Bind shortcuts before installing the menu bar. On macOS, after each rebuild
+the host replaces a literal `enter` on the localized Capture → Start item
+with AppKit's Return character (`\r`). The GPUI binding, modifier mask and
+action stay unchanged. File, Capture and View keep their workspace-defined
+enabled states during AppKit validation. Edit retains native validation
+for the focused input. While a focused Kit text field, text area or editor
+has marked text, the host ignores Start from the application menu or keyboard.
+The next Start after composition ends works normally. An explicit tray click
+still follows the service state.
+
 In Proxy, Shift plus the application modifier and F dispatches `FindBody`.
 It searches the current Request or Response body and opens Response from
 other detail tabs. Escape in the search input returns focus to the find button.
-The host binds CloseInspector and QuitInspector. Edit targets the focused
-Kit input. HAR dialogs, file contents, traffic copies and command validation
+The host binds CloseInspector and QuitInspector.
+HAR dialogs, file contents, traffic copies and command validation
 belong to the workspace. Canceled or failed exports cannot grant a new
 reveal target. Only a successful HarExported event enables the explicit
 reveal action. Its path is kept in memory and checked again at use. The only
@@ -49,7 +61,15 @@ directory opener uses the backend's existing logs directory.
 On macOS, left-click the tray icon to show the main window. Right-click for
 visibility, start, stop, settings and quit. With other windows open, hiding
 minimizes only the main window. Start and stop use separate workspace commands
-and follow service status. Device validation remains in Capture. The tray
+and share the toolbar's eligibility check with the application menu and
+shortcuts. On Capture, Start requires a loaded, available selection. Stop
+remains available for a running service even without a selected device.
+A start or stop blocks both commands across routes until the command returns
+and the workspace processes its queued service events. The status receiver
+takes priority over the completion signal. A failed or redundant request
+without a status change releases the controls using the current state.
+The host rebuilds menus only when the locale, route, command availability
+or export availability changes. It checks eligibility again before dispatch. The tray
 uses the existing Qianlier template image and the platform's tint. Its
 process-wide event callbacks forward only known menu IDs or the registered
 icon's left mouse release. Only the standalone binary should install them.

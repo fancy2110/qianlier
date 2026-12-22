@@ -6,6 +6,7 @@ All notable changes to Qianlier are documented here. Format follows
 ## [Unreleased]
 
 - Upgrade the native desktop to GPUI Kit 1.1.0 and GPUI 0.3.0, await window creation before installing system integrations and pin Rust/Cargo 1.100.1 for builds and CI.
+- Fix the macOS Start shortcut (⌘Return), prevent it from starting capture during text composition and keep menu commands disabled when unavailable.
 
 - Keep desktop navigation and title bars aligned across routes, with clearer focus, selection and switch states in both themes.
 - Group Proxy list and tree controls, streamline detail tabs and give response bodies more space.

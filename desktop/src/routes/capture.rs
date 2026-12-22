@@ -64,8 +64,7 @@ struct Controls {
 pub(crate) struct State {
     controls: Option<Controls>,
     loading: bool,
-    // Workspace::toggle takes &self. Close the gap before the first service
-    // event, including the potentially long macOS authorization step.
+    // Includes authorization and delivery of the resulting service events.
     starting: Cell<bool>,
     error: Option<String>,
     enumeration_warning: Option<String>,
@@ -117,6 +116,14 @@ impl State {
         } else {
             s.t("No packets", "暂无数据包")
         }
+    }
+
+    pub(crate) fn is_starting(&self) -> bool {
+        self.starting.get()
+    }
+
+    pub(crate) fn finish_start(&self) {
+        self.starting.set(false);
     }
 
     pub(crate) fn can_start(&self, cx: &App) -> bool {
@@ -474,7 +481,7 @@ pub(crate) fn start(s: &Workspace, w: &mut Window, cx: &mut Cx) {
         },
         move |s, (result, settings), w, cx| {
             let page = &mut s.pages.capture;
-            page.starting.set(false);
+            s.toggle_finished.notify_one();
             page.error = result.err();
             s.settings = settings;
             if let Some(error) = &page.error {

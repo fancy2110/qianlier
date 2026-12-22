@@ -51,27 +51,44 @@ struct System {
     window: AnyWindowHandle,
     view: WeakEntity<Workspace>,
     export: Option<PathBuf>,
+    menu: Option<menu::State>,
     notification: Option<Task<()>>,
     _events: Subscription,
+    _workspace: Subscription,
     #[cfg(target_os = "macos")]
     tray: Option<tray::Tray>,
 }
 impl Global for System {}
 
-fn sync(cx: &App) {
+impl System {
+    fn menu_state(&self, workspace: &Workspace, cx: &App) -> menu::State {
+        menu::State::new(
+            workspace.locale(),
+            workspace.route(),
+            workspace.status(),
+            workspace.can_toggle(cx),
+            self.export.is_some(),
+        )
+    }
+}
+
+fn sync(cx: &mut App) {
     let Some(system) = cx.try_global::<System>() else {
         return;
     };
     let Some(view) = system.view.upgrade() else {
         return;
     };
-    let s = view.read(cx);
-    let state = menu::State::new(s.locale(), s.route(), s.status(), system.export.is_some());
-    cx.set_menus(state.menus());
+    let state = system.menu_state(view.read(cx), cx);
+    if system.menu == Some(state) {
+        return;
+    }
+    state.set_menus(cx);
     #[cfg(target_os = "macos")]
     if let Some(tray) = &system.tray {
         tray.sync(state);
     }
+    cx.global_mut::<System>().menu = Some(state);
 }
 
 fn feedback(window: AnyWindowHandle, message: &'static str, cx: &mut App) {
@@ -124,7 +141,13 @@ fn valid_target(path: &Path, directory: bool) -> bool {
             .is_ok_and(|m| if directory { m.is_dir() } else { m.is_file() })
 }
 
-fn perform(intent: Intent, cx: &mut App) {
+enum Source {
+    App,
+    #[cfg(target_os = "macos")]
+    Tray,
+}
+
+fn perform(intent: Intent, source: Source, cx: &mut App) {
     let Some(system) = cx.try_global::<System>() else {
         return;
     };
@@ -134,13 +157,21 @@ fn perform(intent: Intent, cx: &mut App) {
     let window = system.window;
     let s = view.read(cx);
     let locale = s.locale();
-    if !menu::State::new(locale, s.route(), s.status(), system.export.is_some()).enabled(intent) {
+    if !system.menu_state(s, cx).enabled(intent) {
         return;
     }
     match intent {
         Intent::Dispatch(command) => {
             if window
                 .update(cx, |_, w, cx| {
+                    // AppKit can match Command-Return before the input client
+                    // gets the key. Leave marked text with its focused owner.
+                    if matches!(source, Source::App)
+                        && command == qianlier_desktop::DesktopCommand::Start
+                        && menu::is_composing(w, cx)
+                    {
+                        return;
+                    }
                     view.update(cx, |s, cx| s.dispatch(command, w, cx))
                 })
                 .is_err()
@@ -226,11 +257,10 @@ pub(crate) fn install(
             cx.global_mut::<System>().export = valid_target(path, false).then(|| path.clone());
             sync(cx);
         }
-        WorkspaceEvent::ServiceChanged(_)
-        | WorkspaceEvent::LocaleChanged(_)
-        | WorkspaceEvent::Navigated(_) => sync(cx),
         _ => {}
     });
+    // Device selection and pending operations can change without a service event.
+    let workspace = cx.observe(&view, |_, cx| sync(cx));
     if window
         .update(cx, |_, w, cx| {
             placement::remember(w, cx);
@@ -264,15 +294,17 @@ pub(crate) fn install(
         window,
         view: view.downgrade(),
         export: None,
+        menu: None,
         notification: None,
         _events: events,
+        _workspace: workspace,
         #[cfg(target_os = "macos")]
         tray,
     });
     menu::bind(cx);
     cx.on_action(|intent: &Intent, cx| {
         let action = *intent;
-        cx.defer(move |cx| perform(action, cx));
+        cx.defer(move |cx| perform(action, Source::App, cx));
     });
     cx.on_window_closed(|cx, id| finish(Some(id), cx)).detach();
     cx.on_app_quit(|cx| {

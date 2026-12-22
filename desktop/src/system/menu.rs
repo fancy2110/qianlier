@@ -43,7 +43,7 @@ pub(super) fn bind(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct State {
     pub(super) locale: Locale,
     pub(super) route: Route,
@@ -53,12 +53,18 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn new(locale: Locale, route: Route, status: &str, exported: bool) -> Self {
+    pub(super) fn new(
+        locale: Locale,
+        route: Route,
+        status: &str,
+        can_toggle: bool,
+        exported: bool,
+    ) -> Self {
         Self {
             locale,
             route,
-            start: status == "Idle" || status.starts_with("Failed"),
-            stop: status == "Running",
+            start: can_toggle && (status == "Idle" || status.starts_with("Failed")),
+            stop: can_toggle && status == "Running",
             exported,
         }
     }
@@ -67,24 +73,29 @@ impl State {
         match intent {
             Dispatch(Start) => self.start,
             Dispatch(Stop) => self.stop,
+            Dispatch(FindBody) => self.route == Route::Proxy,
             RevealExport => self.exported,
             _ => true,
         }
     }
 
-    pub(super) fn menus(self) -> [Menu; 6] {
+    pub(super) fn set_menus(self, cx: &App) {
         let t = |en, zh| self.locale.text(en, zh);
+        let file = t("File", "文件");
+        let capture = t("Capture", "抓包");
+        let view = t("View", "显示");
+        let start = t("Start", "开始");
         let item = |en, zh, cmd| {
             let intent = Dispatch(cmd);
             MenuItem::action(t(en, zh), intent).disabled(!self.enabled(intent))
         };
-        [
+        cx.set_menus([
             Menu::new("Qianlier").items([
                 item("Settings", "设置", Navigate(Route::Settings)),
                 MenuItem::separator(),
                 MenuItem::action(t("Quit Qianlier", "退出 Qianlier"), QuitInspector),
             ]),
-            Menu::new(t("File", "文件")).items([
+            Menu::new(file).items([
                 item("Clear Sessions", "清空会话", Clear),
                 MenuItem::separator(),
                 item("Import HAR…", "导入 HAR…", ImportHar),
@@ -110,17 +121,17 @@ impl State {
                     OsAction::SelectAll,
                 ),
             ]),
-            Menu::new(t("Capture", "抓包")).items([
-                item("Start", "开始", Start),
+            Menu::new(capture).items([
+                MenuItem::action(start, Dispatch(Start)).disabled(!self.start),
                 item("Stop", "停止", Stop),
                 MenuItem::separator(),
                 item("Proxy", "代理", Navigate(Route::Proxy)).checked(self.route == Route::Proxy),
                 item("Capture", "抓包", Navigate(Route::Capture))
                     .checked(self.route == Route::Capture),
             ]),
-            Menu::new(t("View", "显示")).items([
+            Menu::new(view).items([
                 item("Search", "搜索", Search),
-                item("Find in Body", "查找正文", FindBody).disabled(self.route != Route::Proxy),
+                item("Find in Body", "查找正文", FindBody),
                 item("Toggle Tree/List", "切换树形与列表", ToggleTree),
                 item("Clear Search", "清空搜索", ClearSearch),
                 item("Replay Selected", "重放所选请求", ReplaySelected),
@@ -129,6 +140,53 @@ impl State {
                 item("Certificate Guide", "证书指南", CertificateGuide),
                 MenuItem::action(t("Open Logs Folder", "打开日志文件夹"), OpenLogs),
             ]),
-        ]
+        ]);
+        #[cfg(target_os = "macos")]
+        if !cx.is_test() {
+            configure_appkit(file, capture, view, start);
+        }
+    }
+}
+
+pub(super) fn is_composing(window: &mut gpui_kit::Window, cx: &mut App) -> bool {
+    use gpui_kit::component::{WindowExt, input::AnyInputState};
+
+    match window.focused_input(cx) {
+        Some(AnyInputState::Input(field)) => field.read(cx).is_composing(),
+        Some(AnyInputState::Textarea(field)) => field.read(cx).is_composing(),
+        Some(AnyInputState::Editor(field)) => field.read(cx).is_composing(),
+        Some(AnyInputState::Otp(_)) | None => false,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn configure_appkit(file: &str, capture: &str, view: &str, start: &str) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::{NSString, ns_string};
+
+    let Some(bar) =
+        MainThreadMarker::new().and_then(|main| NSApplication::sharedApplication(main).mainMenu())
+    else {
+        return;
+    };
+    // AppKit revalidates the shared Intent handler, losing per-command disabled
+    // states. Keep the workspace's flags on these menus and leave Edit to AppKit.
+    for title in [file, capture, view] {
+        let Some(menu) = bar
+            .itemWithTitle(&NSString::from_str(title))
+            .and_then(|item| item.submenu())
+        else {
+            continue;
+        };
+        menu.setAutoenablesItems(false);
+        // GPUI 0.3.0 passes its key name through literally. Change only the
+        // native equivalent on each rebuild, keeping the GPUI action and mask.
+        if title == capture
+            && let Some(item) = menu.itemWithTitle(&NSString::from_str(start))
+            && item.keyEquivalent().isEqualToString(ns_string!("enter"))
+        {
+            item.setKeyEquivalent(ns_string!("\r"));
+        }
     }
 }
