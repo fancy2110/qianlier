@@ -7,6 +7,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 - Keep listening status visible across workspaces, free space for packet inspection on small windows and align device traffic totals and certificate actions.
 - Group rule creation commands and keep breakpoint decisions available when the intercepted message is collapsed.
+- Separate device authorization from live tunnel status, show one QR code at a time, and keep the current pairing draft and deadline while viewing the public certificate.
+- Ask before stopping the tunnel gateway and make expired pairings, offline devices and unsaved revocations easier to act on.
 - Give common desktop actions larger icon buttons, keep list and tree views directly selectable, and use short labels for actions that need more context.
 - Skip routine save confirmations for settings, rules, tags and notes while keeping errors and restart guidance.
 - Upgrade the native desktop to GPUI Kit 1.1.0 and GPUI 0.3.0, await window creation before installing system integrations and pin Rust/Cargo 1.100.1 for builds and CI.
