@@ -120,6 +120,12 @@ impl TryFrom<&DaoSettings> for ProxyLaunchConfig {
         }
 
         let policy = proxy::ProxyPolicyConfig {
+            request_scripts: settings
+                .request_scripts
+                .iter()
+                .filter(|s| s.automatic)
+                .cloned()
+                .collect(),
             rewrite_rules: settings
                 .rewrite_rules
                 .iter()

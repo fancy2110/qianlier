@@ -238,3 +238,16 @@ done > rss-kib.log
 
 Compare the roughly 512 MB steady target and the under-1 GB multi-day limit
 separately. A short sample cannot establish long-run stability.
+
+## Request scripts
+
+At most four executions including dry runs may be active. Each uses a
+fresh QuickJS runtime on a blocking worker with a 12 MiB heap limit,
+256 KiB stack limit and 100 ms interrupt budget. The caller stops waiting
+after 200 ms. The permit stays with the worker until it exits. Execution
+is synchronous and creating promises invalidates the result.
+Limits are 16 KiB of source, 8 KiB per URL, 256 headers totaling 32 KiB,
+64 KiB of editable body and 384 KiB of serialized output. Body access also
+respects the configured capture limit for incoming buffered data. Streaming
+uploads are never collected just for scripts. A preview displays up to
+1,024 characters per side including at most 256 characters of body text.

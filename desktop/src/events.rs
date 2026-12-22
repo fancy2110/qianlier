@@ -47,6 +47,9 @@ pub struct Pending {
     confirming_abort: bool,
     cancel_focus: FocusHandle,
     abort_focus: FocusHandle,
+    script: Option<proxy::request_script::RequestScript>,
+    script_trigger: FocusHandle,
+    script_cancel: FocusHandle,
     pub(super) last_timeout: Option<Instant>,
 }
 
@@ -59,6 +62,9 @@ impl Pending {
             confirming_abort: false,
             cancel_focus: cx.focus_handle().tab_stop(true),
             abort_focus: cx.focus_handle().tab_stop(true),
+            script: None,
+            script_trigger: cx.focus_handle().tab_stop(true),
+            script_cancel: cx.focus_handle().tab_stop(true),
             last_timeout: None,
             recent: VecDeque::new(),
             message: cx.new(|cx| TextareaState::new(w, cx)),
@@ -82,6 +88,7 @@ impl Pending {
         self.validating = false;
         self.collapsed = false;
         self.confirming_abort = false;
+        self.script = None;
         // A new head must never inherit another hit's draft or undo history.
         self.message = cx.new(|cx| TextareaState::new(w, cx).default_value(text));
         cx.notify()
@@ -138,12 +145,7 @@ impl Pending {
 
     fn validated(&mut self, id: &str, accepted: bool, w: &mut Window, cx: &mut Cx) {
         self.prune(w, cx);
-        if self.validating
-            && self
-                .queue
-                .front()
-                .is_some_and(|e| e.hit.id == id && e.hit.phase == BreakpointPhase::Response)
-        {
+        if self.validating && self.queue.front().is_some_and(|e| e.hit.id == id) {
             self.validating = false;
             if accepted {
                 self.queue.pop_front();
@@ -366,6 +368,103 @@ impl Workspace {
         );
     }
 
+    fn cancel_script(&mut self, w: &mut Window, cx: &mut Cx) {
+        if !self.pending.validating && self.pending.script.take().is_some() {
+            w.focus(&self.pending.script_trigger, cx);
+            cx.notify();
+        }
+    }
+
+    fn script_actions(&self, hit: &BreakpointHit, mut buttons: Div, cx: &mut Cx) -> Div {
+        let expected = hit.id.clone();
+        if let Some(script) = &self.pending.script {
+            let script = script.clone();
+            let busy = self.pending.validating;
+            return buttons
+                .child(
+                    button("cancel-script", self.t("Cancel", "取消"))
+                        .track_focus(&self.pending.script_cancel)
+                        .disabled(busy)
+                        .on_click(cx.listener(|s, _, w, cx| s.cancel_script(w, cx))),
+                )
+                .child(
+                    Button::new("send-script")
+                        .small()
+                        .danger()
+                        .label(self.t("Run and forward", "执行并放行"))
+                        .disabled(busy)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.pending.prune(w, cx);
+                            if !s.pending.validating
+                                && s.pending
+                                    .queue
+                                    .front()
+                                    .is_some_and(|e| e.hit.id == expected)
+                                && s.pending.script.as_ref() == Some(&script)
+                            {
+                                s.pending.validating = true;
+                                s.respond(
+                                    expected.clone(),
+                                    BreakpointDecision::Script {
+                                        script: Box::new(script.clone()),
+                                    },
+                                    w,
+                                    cx,
+                                );
+                                cx.notify();
+                            }
+                        })),
+                );
+        }
+        let matches: Vec<_> = self
+            .settings
+            .request_scripts
+            .iter()
+            .filter(|s| s.matches(&hit.message.method, &hit.message.url))
+            .cloned()
+            .collect();
+        if !matches.is_empty() {
+            let owner = cx.weak_entity();
+            buttons = buttons.child(ui::dropdown(
+                button("choose-script", self.t("Script…", "脚本…"))
+                    .disabled(self.pending.validating),
+                &self.pending.script_trigger,
+                move |mut menu, w, _| {
+                    menu = menu
+                        .scrollable(true)
+                        .max_h(w.viewport_size().height - w.rem_size() * 4.);
+                    for script in &matches {
+                        let owner = owner.clone();
+                        let expected = expected.clone();
+                        let script = script.clone();
+                        menu = menu.item(PopupMenuItem::new(script.name.clone()).on_click(
+                            move |_, w, cx| {
+                                if let Some(owner) = owner.upgrade() {
+                                    owner.update(cx, |s, cx| {
+                                        if s.pending
+                                            .queue
+                                            .front()
+                                            .is_some_and(|e| e.hit.id == expected && live(e))
+                                            && !s.pending.validating
+                                        {
+                                            s.pending.script = Some(script.clone());
+                                            let focus = s.pending.script_cancel.clone();
+                                            w.defer(cx, move |w, cx| w.focus(&focus, cx));
+                                            s.pending.confirming_abort = false;
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            },
+                        ));
+                    }
+                    menu
+                },
+            ));
+        }
+        buttons
+    }
+
     /// The displayed hit remains at the head until a decision consumes it.
     pub(crate) fn pending_breakpoint_count(&self) -> usize {
         self.pending.queue.len()
@@ -373,7 +472,7 @@ impl Workspace {
 
     pub(super) fn hit_fills_view(&self, w: &Window) -> bool {
         !self.pending.queue.is_empty()
-            && !self.pending.collapsed
+            && (!self.pending.collapsed || self.pending.script.is_some())
             && w.viewport_size().height < w.rem_size() * 26.
     }
 
@@ -463,6 +562,7 @@ impl Workspace {
                     }
                     s.pending.collapsed = !s.pending.collapsed;
                     s.pending.confirming_abort = false;
+                    s.pending.script = None;
                     cx.notify();
                 })),
             );
@@ -503,12 +603,15 @@ impl Workspace {
                         })),
                 )
             });
+        if !confirming && phase == BreakpointPhase::Request {
+            buttons = self.script_actions(hit, buttons, cx);
+        }
         for (action, en, zh) in [
             (Action::Forward, "Forward", "放行"),
             (Action::Replace, "Replace and forward", "修改后放行"),
             (Action::Abort, "Abort", "中止"),
         ] {
-            if confirming && !matches!(action, Action::Abort) {
+            if self.pending.script.is_some() || (confirming && !matches!(action, Action::Abort)) {
                 continue;
             }
             let expected = hit.id.clone();
@@ -537,22 +640,56 @@ impl Workspace {
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if matches!(action, Action::Abort) && !confirming {
-                            if s.pending.queue.front().is_some_and(|e| {
-                                e.hit.id == expected && e.hit.phase == phase && live(e)
-                            }) {
+                            if s.pending.script.is_none()
+                                && s.pending.queue.front().is_some_and(|e| {
+                                    e.hit.id == expected && e.hit.phase == phase && live(e)
+                                })
+                            {
                                 s.pending.confirming_abort = true;
                                 w.focus(&s.pending.cancel_focus, cx);
                                 cx.notify();
                             }
                             return;
                         }
-                        if s.pending.confirming_abort != confirming {
+                        if s.pending.confirming_abort != confirming || s.pending.script.is_some() {
                             return;
                         }
                         if let Some(decision) = s.pending.take((&expected, phase), action, w, cx) {
                             s.respond(expected.clone(), decision, w, cx);
                         }
                     })),
+            );
+        }
+        if let Some(script) = &self.pending.script {
+            let note = format!(
+                "{} · {}",
+                hit.message.method,
+                self.t(
+                    "Run on the original request and forward? The JSON draft will be ignored.",
+                    "在原请求上执行并放行？将忽略当前 JSON 草稿。"
+                )
+            );
+            let review = v_flex()
+                .gap_1()
+                .py_1()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(note))
+                .child(self.script_summary(script, true, cx));
+            let body = div()
+                .id(("script-hit-review", self.pending.message.entity_id()))
+                .when(full, |v| v.flex_1().min_h_0())
+                .when(!full, |v| v.max_h_40())
+                .overflow_y_scrollbar()
+                .child(review);
+            return Some(
+                pane.child(body)
+                    .child(buttons)
+                    .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                        if e.keystroke.key == "escape" {
+                            s.cancel_script(w, cx);
+                            cx.stop_propagation()
+                        }
+                    }))
+                    .into_any_element(),
             );
         }
         Some(

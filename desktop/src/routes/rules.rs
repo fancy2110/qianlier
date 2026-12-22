@@ -38,7 +38,7 @@ pub(crate) struct State {
     breakpoints: Page,
     policies: Page,
     filter: Filter,
-    scripts: scripts::Examples,
+    scripts: scripts::Library,
 }
 
 impl Page {

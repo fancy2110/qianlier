@@ -15,6 +15,7 @@ use crate::no_cache::apply_no_caching;
 use crate::record::{
     BodyRecord, RequestRecord, ResponseRecord, TrafficRecord, current_timestamp_millis,
 };
+use crate::request_script::{Failure, Message, RequestScript};
 use crate::rewrite::RewriteEngine;
 use crate::source_app::SourceApp;
 use crate::throttle::ThrottleEngine;
@@ -42,6 +43,7 @@ pub struct HttpMessageHandler {
     notice_sender: Option<mpsc::UnboundedSender<crate::notice::ProxyNotice>>,
     cert_cache: Option<Arc<CertCache>>,
     mitm_policy: crate::mitm_policy::SharedMitmPolicy,
+    request_scripts: Arc<[RequestScript]>,
     breakpoint_engine: Arc<std::sync::Mutex<BreakpointEngine>>,
     breakpoint_coordinator: Arc<BreakpointCoordinator>,
     rewrite_engine: Arc<std::sync::Mutex<RewriteEngine>>,
@@ -64,6 +66,7 @@ impl HttpMessageHandler {
             notice_sender: None,
             cert_cache: None,
             mitm_policy: crate::mitm_policy::SharedMitmPolicy::new(false, Vec::new()),
+            request_scripts: Arc::default(),
             breakpoint_engine: Arc::new(std::sync::Mutex::new(BreakpointEngine::new())),
             breakpoint_coordinator: Arc::new(BreakpointCoordinator::new(
                 std::time::Duration::from_secs(60),
@@ -127,7 +130,6 @@ impl HttpMessageHandler {
         debug!(
             target: "qianlier_proxy",
             method = %req.method(),
-            uri = %req.uri(),
             client = %client_addr,
             server = %server_addr,
             tls_enabled = tls_enabled,
@@ -259,7 +261,6 @@ impl HttpMessageHandler {
                     target: "qianlier_proxy",
                     record_id = %traffic_record.id,
                     method = %traffic_record.request.method,
-                    uri = %traffic_record.request.uri,
                     status = traffic_record.response.as_ref().map(|r| r.status_code).unwrap_or(0),
                     tls_enabled = tls_enabled,
                     elapsed_ms = started_at.elapsed().as_millis(),
@@ -272,7 +273,6 @@ impl HttpMessageHandler {
                     target: "qianlier_proxy",
                     record_id = %traffic_record.id,
                     method = %traffic_record.request.method,
-                    uri = %traffic_record.request.uri,
                     error = %e,
                     elapsed_ms = started_at.elapsed().as_millis(),
                     "proxy.request.failed"
@@ -449,6 +449,7 @@ impl HttpMessageHandler {
             notice_sender: self.notice_sender.clone(),
             cert_cache: self.cert_cache.clone(),
             mitm_policy: self.mitm_policy.clone(),
+            request_scripts: self.request_scripts.clone(),
             breakpoint_engine: self.breakpoint_engine.clone(),
             breakpoint_coordinator: self.breakpoint_coordinator.clone(),
             rewrite_engine: self.rewrite_engine.clone(),
@@ -473,6 +474,20 @@ impl HttpMessageHandler {
         let version = req.version();
         let mut headers = req.headers().clone();
         let mut breakpoint_body = None;
+        // Leave the normal forwarding path alone when no script or pause
+        // needs the original absolute target.
+        let original_target = || {
+            self.build_target_uri(
+                req.uri(),
+                tls_enabled,
+                req.headers()
+                    .get(http::header::HOST)
+                    .and_then(|v| v.to_str().ok()),
+            )
+        };
+        let mut selected = None;
+        let mut paused = false;
+        let upload_empty = req.body().is_end_stream();
 
         // === BREAKPOINT REQUEST ===
         {
@@ -483,12 +498,13 @@ impl HttpMessageHandler {
                     .map(|rule| rule.id.clone())
             };
             if let Some(rule_id) = rule_id {
+                paused = true;
+                let original = original_target()?;
                 traffic_record.add_tag("breakpoint-request".to_string());
                 info!(
                     target: "qianlier_proxy",
                     rule_id = %rule_id,
                     method = %method_str,
-                    uri = %uri_str,
                     "proxy.breakpoint.request_hit"
                 );
                 let decision = self
@@ -499,7 +515,7 @@ impl HttpMessageHandler {
                         phase: BreakpointPhase::Request,
                         message: BreakpointMessage {
                             method: method_str.clone(),
-                            url: uri_str.clone(),
+                            url: original.to_string(),
                             status: None,
                             headers: header_map_to_values(&headers),
                             body: None,
@@ -508,6 +524,7 @@ impl HttpMessageHandler {
                     .await;
                 match decision {
                     BreakpointDecision::Forward => {}
+                    BreakpointDecision::Script { script } => selected = Some((*script, original)),
                     BreakpointDecision::ReplaceAndForward { message } => {
                         method = message.method.parse().map_err(|error| {
                             ProxyError::FailedToGenerateUpstreamRequest(format!(
@@ -538,6 +555,17 @@ impl HttpMessageHandler {
             }
         }
 
+        // A request pause owns the decision, including explicit unmodified forward.
+        if !paused && !self.request_scripts.is_empty() {
+            let original = original_target()?;
+            let absolute = original.to_string();
+            selected = self
+                .request_scripts
+                .iter()
+                .find(|s| s.matches(&method_str, &absolute))
+                .map(|s| (s.clone(), original));
+        }
+
         // === MAP REMOTE ===
         let host_hdr = headers
             .get(http::header::HOST)
@@ -550,8 +578,6 @@ impl HttpMessageHandler {
                     target: "qianlier_proxy",
                     rule_id = %remote_rule.id,
                     rule_name = %remote_rule.name,
-                    from = %uri_str,
-                    to = %remote_rule.target_url,
                     "proxy.map_remote.applied"
                 );
                 remote_rule.target_url.parse::<Uri>().unwrap_or_else(|_| {
@@ -573,7 +599,6 @@ impl HttpMessageHandler {
                     target: "qianlier_proxy",
                     rule_id = %local_rule.id,
                     rule_name = %local_rule.name,
-                    uri = %target_uri_str,
                     local_path = %local_rule.local_path,
                     "proxy.map_local.applied"
                 );
@@ -648,8 +673,6 @@ impl HttpMessageHandler {
         debug!(
             target: "qianlier_proxy",
             method = %method,
-            uri = %uri,
-            target_uri = %target_uri,
             "proxy.forward.start"
         );
 
@@ -709,7 +732,6 @@ impl HttpMessageHandler {
                 info!(
                     target: "qianlier_proxy",
                     method = %method_str,
-                    uri = %uri_str,
                     rules = matched.len(),
                     "proxy.rewrite.request_applied"
                 );
@@ -730,17 +752,6 @@ impl HttpMessageHandler {
             }
         }
 
-        let request_body = if let Some(modified_body) = body_data {
-            RequestBody::from(modified_body)
-        } else {
-            request_body
-        };
-
-        let mut forward_req = Request::builder()
-            .method(&method)
-            .uri(&target_uri)
-            .version(version);
-
         if self.no_cache_enabled {
             apply_no_caching(&method_str, &mut headers);
         }
@@ -751,6 +762,89 @@ impl HttpMessageHandler {
                 http::HeaderValue::from_static("identity"),
             );
         }
+
+        if let Some((script, original)) = selected {
+            let slot = self.request_scripts.iter().position(|s| s == &script);
+            let blocked = |failure: Failure, record: &mut TrafficRecord| {
+                let id = slot
+                    .map(|i| (i + 1).to_string())
+                    .unwrap_or_else(|| "manual".into());
+                record.add_tag(format!("script-{id}-{failure:?}"));
+                let mut response = Response::new(ResponseBody::from_string(format!(
+                    "Request script {id} · {failure:?}"
+                )));
+                *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+                Ok(response)
+            };
+            // Never run on a different origin selected by Map/Rewrite/DNS, or
+            // on a handshake or a raw absolute HTTPS URI outside the MITM gate.
+            if target_uri != original
+                || headers.contains_key(http::header::UPGRADE)
+                || (original.scheme_str() == Some("https")
+                    && (!tls_enabled
+                        || !original
+                            .host()
+                            .is_some_and(|h| self.mitm_policy.should_decrypt(h))))
+            {
+                return blocked(Failure::Unsupported, traffic_record);
+            }
+            if body_data.is_none() && upload_empty {
+                body_data = Some(Vec::new());
+            }
+            // A script may still edit the envelope of an opaque upload.
+            let opaque = if body_data
+                .as_ref()
+                .is_some_and(|data| data.len() > self.config.max_body_capture_size)
+                && script.destination.is_empty()
+            {
+                body_data.take()
+            } else {
+                None
+            };
+            let message = Message {
+                method,
+                uri: target_uri,
+                headers,
+                body: body_data,
+            };
+            let next = match message.apply(script).await {
+                Ok(next) => next,
+                Err(failure) => return blocked(failure, traffic_record),
+            };
+            let port = next
+                .uri
+                .port_u16()
+                .unwrap_or(if next.uri.scheme_str() == Some("https") {
+                    443
+                } else {
+                    80
+                });
+            if (self.config.http_port == Some(port) || self.config.https_port == Some(port))
+                || self
+                    .config
+                    .listen_sockets
+                    .iter()
+                    .any(|addr| addr.port() == port)
+            {
+                return blocked(Failure::Destination, traffic_record);
+            }
+            method = next.method;
+            target_uri = next.uri;
+            headers = next.headers;
+            body_data = next.body.or(opaque);
+            traffic_record.add_tag("request-script".into());
+        }
+
+        let request_body = if let Some(modified_body) = body_data {
+            RequestBody::from(modified_body)
+        } else {
+            request_body
+        };
+
+        let mut forward_req = Request::builder()
+            .method(&method)
+            .uri(&target_uri)
+            .version(version);
 
         let websocket = upgrade_key
             .filter(|(key, offered)| {
@@ -922,7 +1016,7 @@ impl HttpMessageHandler {
                         payload =
                             ForwardBody::Buffered(message.body.unwrap_or_default().into_bytes());
                     }
-                    BreakpointDecision::Abort => {
+                    BreakpointDecision::Abort | BreakpointDecision::Script { .. } => {
                         parts.status = StatusCode::BAD_GATEWAY;
                         parts.headers.clear();
                         payload = ForwardBody::Buffered(b"Response aborted by breakpoint".to_vec());
@@ -1019,6 +1113,7 @@ impl HttpMessageHandler {
 
         Some(match target.path() {
             "/cert" => {
+                debug!(target: "qianlier_proxy", route = "/cert", "proxy.local.certificate");
                 let mut response = match &self.config.local_cert_page {
                     Some(page) => cert_download_response(page),
                     None => missing_cert_response(),
@@ -1150,7 +1245,7 @@ fn resolve_target_uri(
         .map_err(|e| ProxyError::InvalidUri(e.to_string()))
 }
 
-fn is_hop_by_hop_header(name: &str) -> bool {
+pub(crate) fn is_hop_by_hop_header(name: &str) -> bool {
     matches!(
         name.to_lowercase().as_str(),
         "connection"
@@ -1323,6 +1418,13 @@ impl HttpMessageHandlerBuilder {
             .traffic_sender
             .ok_or_else(|| ProxyError::ConfigError("traffic_sender is required".to_string()))?;
 
+        let request_scripts = self
+            .policy
+            .request_scripts
+            .iter()
+            .filter(|s| s.automatic)
+            .cloned()
+            .collect();
         let PolicyRuntime {
             breakpoint,
             rewrite,
@@ -1344,6 +1446,7 @@ impl HttpMessageHandlerBuilder {
             mitm_policy: self
                 .mitm_policy
                 .unwrap_or_else(|| crate::mitm_policy::SharedMitmPolicy::new(false, Vec::new())),
+            request_scripts,
             breakpoint_engine: Arc::new(std::sync::Mutex::new(breakpoint)),
             breakpoint_coordinator: Arc::new(BreakpointCoordinator::new(
                 std::time::Duration::from_secs(60),
@@ -1451,6 +1554,100 @@ fn cert_download_response(page: &crate::config::LocalCertPage) -> Response<Respo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn script_permissions_body_formats_and_origin_boundaries() {
+        let mut script = RequestScript {
+            name: "local".into(),
+            url_pattern: "https://example.test/v1/*".into(),
+            source: r#"
+                if (request.hasBodyAccess || request.headers.get("Authorization") ||
+                    typeof fetch !== "undefined" || typeof require !== "undefined" ||
+                    typeof process !== "undefined" || typeof std !== "undefined") throw Error();
+                request.headers = [["X-List","1"],["x-list","2"]];
+                request.query.set("page","你好");
+            "#
+            .into(),
+            ..Default::default()
+        };
+        let message = || Message {
+            method: http::Method::POST,
+            uri: "https://example.test/v1/item?a=%20&page=1&page=2"
+                .parse()
+                .unwrap(),
+            headers: [
+                (
+                    http::header::AUTHORIZATION,
+                    http::HeaderValue::from_static("private"),
+                ),
+                (
+                    http::header::CONTENT_LENGTH,
+                    http::HeaderValue::from_static("7"),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            body: Some(br#"{"a":1}"#.to_vec()),
+        };
+        let out = message().apply(script.clone()).await.unwrap();
+        assert_eq!(out.headers["authorization"], "private");
+        assert_eq!(out.headers.get_all("x-list").iter().count(), 2);
+        assert_eq!(out.uri.query(), Some("a=%20&page=%E4%BD%A0%E5%A5%BD"));
+        assert_eq!(out.body, message().body);
+        for source in [
+            "request.headers.set('Authorization','new')",
+            "request.query.set('token','new')",
+            "request.text='changed'",
+            "request.method='CONNECT'",
+            "request.path='bad'",
+            "request.headers.append('x','a\\r\\nInjected: yes')",
+            "request.query=[['a',false]]",
+            "Promise.reject('private')",
+            "return {bad:true}",
+            "request.headers.set('x','a'.repeat(40000))",
+            "new ArrayBuffer(20*1024*1024)",
+            "request.url='http://example.test/v1/'",
+        ] {
+            script.source = source.into();
+            assert!(message().apply(script.clone()).await.is_err(), "{source}");
+        }
+        script.source = "request.path='/ok';\nthrow Error('hidden')".into();
+        assert_eq!(
+            message().apply(script.clone()).await.err(),
+            Some(Failure::Line(2))
+        );
+        script.sensitive = true;
+        script.source = "request.json={...request.json,b:2}".into();
+        let out = message().apply(script.clone()).await.unwrap();
+        assert_eq!(out.headers["content-length"], "13");
+        assert_eq!(out.body.unwrap(), br#"{"a":1,"b":2}"#);
+        script.source = "request.form=[['a','1'],['a','2']]; request.form.append('a','3 4')".into();
+        assert_eq!(
+            message().apply(script.clone()).await.unwrap().body.unwrap(),
+            b"a=1&a=2&a=3+4"
+        );
+        script.source = "request.bytes=new Uint8Array([0,255,128])".into();
+        assert_eq!(
+            message().apply(script.clone()).await.unwrap().body.unwrap(),
+            [0, 255, 128]
+        );
+        let mut encoded = message();
+        encoded.headers.insert(
+            http::header::CONTENT_ENCODING,
+            http::HeaderValue::from_static("gzip"),
+        );
+        assert!(encoded.apply(script.clone()).await.is_err());
+        let mut stream = message();
+        stream.body = None;
+        assert!(stream.apply(script.clone()).await.is_err());
+        script.destination = "https://staging.test:8443".into();
+        assert_eq!(script.validate(), Err(Failure::Destination));
+        script.sensitive = false;
+        script.source = "request.path='/debug'".into();
+        let out = message().apply(script).await.unwrap();
+        assert_eq!(out.uri, "https://staging.test:8443/debug");
+        assert!(out.headers.is_empty() && out.body.unwrap().is_empty());
+    }
 
     #[test]
     fn test_is_hop_by_hop_header() {

@@ -41,6 +41,7 @@ to pick up a different launch configuration.
 | Use the proxy database | `storage_enabled` | Next start. Requires `full_persistence` as well. |
 | Database retention in days | `storage_retention_days` | Next start. Used by database cleanup after listeners finish. |
 | Breakpoints | `breakpoints_enabled`, `breakpoint_rules` | Rules route. Next start combines the global and individual enabled states. |
+| Scripts | `request_scripts` | Manual use reads the saved revision. Automatic changes, including disabling and deletion, apply on the next start. See [request scripts](ipc-protocol.md#native-request-scripts). |
 | Rewrite, Map and DNS | `rewrite_rules`, `map_rules`, `dns_spoof_rules` | Rules route. Next start builds the rewrite, mapping and outbound DNS policies. |
 | Throttle and cache controls | `throttle_enabled`, `throttle_profile`, `no_cache_enabled` | Rules route. Next start builds handler policy. An enabled profile must be recognized. |
 

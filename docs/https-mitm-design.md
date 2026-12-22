@@ -2,6 +2,12 @@
 
 Status: implemented and covered by proxy integration tests.
 
+[Native request scripts](ipc-protocol.md#native-request-scripts) cannot
+select hosts for decryption or act on CONNECT. HTTPS source scripts require
+a decrypted request and recheck the live host list before execution. If
+the host was removed since CONNECT, a selected script rejects the request.
+A different destination uses a new empty request and cannot downgrade TLS.
+
 ## Flow
 
 1. The client sends `CONNECT host:port` to the HTTP proxy listener.

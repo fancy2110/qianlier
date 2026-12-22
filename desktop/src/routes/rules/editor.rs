@@ -16,11 +16,16 @@ pub(super) struct Editor {
     keep_focus: FocusHandle,
 }
 
-fn input(value: &str, w: &mut Window, cx: &mut Cx) -> Entity<InputState> {
+pub(super) fn input(value: &str, w: &mut Window, cx: &mut Cx) -> Entity<InputState> {
     cx.new(|cx| InputState::new(w, cx).default_value(value.to_owned()))
 }
 
-fn field(id: &'static str, label: &'static str, input: &Entity<InputState>, busy: bool) -> Div {
+pub(super) fn field(
+    id: &'static str,
+    label: &'static str,
+    input: &Entity<InputState>,
+    busy: bool,
+) -> Div {
     use gpui_kit::component::form::{field, v_form};
     div().flex_1().min_w_32().child(
         v_form().small().label_text_size(rems(0.75)).child(

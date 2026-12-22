@@ -110,3 +110,14 @@ Check the following separately in an isolated application account.
 1. With persistence disabled, capture traffic, restart, and verify no prior detail is restored.
 2. Enable full persistence, capture a text response, restart, and verify headers and body remain visible.
 3. Clear traffic while persistence is enabled, restart, and verify the session stays empty.
+
+## Native request scripts
+
+`DaoSettings.request_scripts` defaults to an empty list. The Scripts editor
+writes up to 64 definitions through the atomic settings patch path. Each
+stores id, name, optional method filter, URL pattern, source, automatic and
+sensitive flags and optional destination origin. Source is plain text.
+Never put credentials in source code, labels or paths. The editor never
+copies a paused request, runtime output or fixture into settings. Previews
+and drafts are window-local. Ordinary proxy recording and retention still
+apply to traffic that triggers scripts.

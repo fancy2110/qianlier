@@ -8,6 +8,12 @@ replay diagnostics only. Other proxy logs, persisted traffic, copied cURL
 and edited requests can still contain secrets. Review the
 [credential exclusions](ipc-protocol.md#native-replay) before sharing.
 
+[Request script](ipc-protocol.md#native-request-scripts) failures expose
+only a script position or manual marker, a failure category and an optional
+numeric line. The request handler omits URLs from forwarding and policy
+traces. Its local certificate handler logs the fixed route `/cert` without
+the query, file path or certificate contents.
+
 ## Console vs File
 
 Two tracing layers run side by side with independent level filters:

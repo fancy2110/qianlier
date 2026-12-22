@@ -76,7 +76,14 @@ pub struct BreakpointHit {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum BreakpointDecision {
     Forward,
-    ReplaceAndForward { message: BreakpointMessage },
+    ReplaceAndForward {
+        message: BreakpointMessage,
+    },
+    /// Native only. Authorize against the saved revision before resolving.
+    #[serde(skip)]
+    Script {
+        script: Box<crate::request_script::RequestScript>,
+    },
     Abort,
 }
 
@@ -136,6 +143,14 @@ impl BreakpointCoordinator {
             .pending
             .lock()
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        if matches!(decision, BreakpointDecision::Script { .. }) {
+            anyhow::ensure!(
+                pending
+                    .get(id)
+                    .is_some_and(|entry| entry.response_editable.is_none()),
+                "Expected a pending request"
+            );
+        }
         if let (BreakpointDecision::ReplaceAndForward { message }, Some(editable)) = (
             &decision,
             pending.get(id).and_then(|entry| entry.response_editable),

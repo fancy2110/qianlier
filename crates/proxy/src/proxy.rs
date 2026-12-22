@@ -32,6 +32,7 @@ mod protocol;
 pub mod query;
 mod record;
 mod repeat;
+pub mod request_script;
 mod reverse_proxy;
 mod rewrite;
 mod server;
@@ -118,6 +119,7 @@ pub struct ProxyOptions {
 
 #[derive(Debug, Clone, Default)]
 pub struct ProxyPolicyConfig {
+    pub request_scripts: Vec<request_script::RequestScript>,
     pub rewrite_rules: Vec<RewriteRule>,
     pub breakpoint_rules: Vec<breakpoint::BreakpointRule>,
     pub map_local_rules: Vec<MapLocalRule>,

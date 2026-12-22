@@ -11,6 +11,8 @@ All notable changes to Qianlier are documented here. Format follows
 - Ask before stopping the tunnel gateway and make expired pairings, offline devices and unsaved revocations easier to act on.
 - Give common desktop actions larger icon buttons, keep list and tree views directly selectable, and use short labels for actions that need more context.
 - Skip routine save confirmations for settings, rules, tags and notes while keeping errors and restart guidance.
+- Save scoped JavaScript request edits in the native Scripts page, preview them offline, apply one at a request breakpoint or opt into automatic execution on proxy restart. Credential access and alternate destinations require confirmation. Compare changes alongside the editor or switch to preview in short windows. Review the script revision and permissions before allowing access or forwarding a paused request.
+
 - Upgrade the native desktop to GPUI Kit 1.1.0 and GPUI 0.3.0, await window creation before installing system integrations and pin Rust/Cargo 1.100.1 for builds and CI.
 - Fix the macOS Start shortcut (⌘Return), prevent it from starting capture during text composition and keep menu commands disabled when unavailable.
 

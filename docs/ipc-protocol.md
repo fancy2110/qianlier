@@ -73,6 +73,80 @@ actual read. The string and file paths validate the entire document before
 adding Proxy records and returning the imported count. Neither resolves
 external references. See [HAR limits](memory-budget.md#har-replay-and-connection-buffers).
 
+### Native request scripts
+
+Open **Scripts → New script…**. Set an absolute HTTP(S) source URL with an
+exact authority and path, e.g. `https://api.example.test/v1/*`. Only a final
+`*` is a wildcard. A blank method matches all methods. The path match ignores
+the query. Omit credentials, fragments and query strings from the saved scope.
+
+Write the body of a synchronous function that receives `request`. Change the
+object in place and leave the return value undefined. **Dry run** uses the
+configured scope and a synthetic fixture with `page=1`. It shows bounded
+before/after text without network I/O. **Save** makes the script available
+for matching request breakpoints. Select **Script…**, choose a script and
+confirm **Run and forward**. This uses the original request and ignores the
+JSON draft. The script executes in the proxy after the hit is resolved.
+The deadline and one-shot semantics of the hit still apply.
+
+```js
+request.path = "/v1/users";
+request.query.set("page", "2");
+request.query.append("tag", "local test");
+request.headers.set("X-Debug", "local");
+```
+
+| Field | Contract |
+|---|---|
+| `method` | HTTP token up to 32 bytes. CONNECT and TRACE are rejected. |
+| `url` | Absolute URL or use `scheme`, `host` (hostname or bracketed IPv6), `port` (empty for default), `path` and raw `search`. Use URL-encoded paths. The final origin must equal the authorized origin including explicit port. |
+| `query`, `headers`, `cookies`, `form` | Use `get`, `getAll`, `set`, `append`, `delete`, `entries`. Names and values are strings. Header names ignore case. Assign an object or ordered array of string pairs for complete replacement. Untouched query/form pairs retain their raw representation during edits. Cookie edits reserialize the Cookie header. |
+| `hasBodyAccess` | True for a complete editable buffer. Check it before accessing body properties. |
+| `text`, `json`, `bytes` | Assign UTF-8 text, JSON, or an array of bytes / Uint8Array. JSON and byte getters return copies. Assign changes back. JSON and form writes set Content-Type. Set it explicitly for text or raw bytes if needed. |
+
+With **Body, cookies and credentials** authorized, a JSON endpoint can use
+
+```js
+request.method = "POST";
+request.cookies.set("view", "compact");
+if (request.hasBodyAccess) {
+  request.json = { ...request.json, page: 2 };
+}
+```
+
+For a form use `request.form = [["tag", "a"], ["tag", "b"]]`.
+For binary data use `request.bytes = [0, 255, 128]`.
+Without permission known credential headers (including cookies) are hidden
+and retained by the proxy even on header replacement. Adding them or using
+credential-like query keys fails. This name filter cannot recognize arbitrary
+secrets in custom fields or paths. Review all code before granting access.
+A script can move visible data anywhere within its authorized origin.
+
+**Alternate origin** fixes a different destination such as
+`https://staging.example.test:8443`. This mode supplies a fresh GET to the
+destination root with empty headers, query and body. Explicitly set the
+desired path, method and payload in code. It cannot be combined with access
+to original credentials or downgrade HTTPS to HTTP. Keep the field empty for
+ordinary same-origin edits. Scripts cannot enable HTTPS inspection.
+
+The native-only `BreakpointDecision::Script` carries a saved revision. The
+backend verifies equality with the current settings and the coordinator
+requires a pending request hit. The command has no legacy serialized variant.
+Automatic operation is opt-in. Start or restart the proxy after enabling,
+editing or disabling automatic scripts. A pause overrides all automatic
+scripts. Otherwise the first match wins. Local routes, opaque tunnels and
+Map Local responses bypass execution. Destination changes by earlier policies
+and upgrades are unsupported. The proxy owns Host, length, content encoding,
+Expect and transport headers. Compressed, unbuffered or oversized uploads
+allow envelope edits only. Body edits remove stale digest fields.
+
+The handler records the original inspection data under the ordinary capture
+policy and tags success with `request-script`. Script errors stop forwarding
+with HTTP 422 and a `script-<automatic position or manual>-<failure>` tag.
+A numeric source line is included when available. No exception text, source,
+header value or body is included in the diagnostic. A dry run previews only
+the script, independent of live maps, TLS, compression and transport state.
+
 ### Native system proxy
 
 `system_proxy_snapshot` reads diagnostics and the listener port under the
