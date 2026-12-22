@@ -52,15 +52,25 @@ impl Examples {
             cx.new(|cx| TextareaState::new(w, cx).default_value(EXAMPLES[self.selected].code))
         });
     }
-    pub(super) fn render(&self, s: &Workspace, cx: &mut Cx) -> AnyElement {
-        let mut choices = command_bar(cx);
+    pub(super) fn render(&self, s: &Workspace, w: &Window, cx: &mut Cx) -> AnyElement {
+        let mut tabs = choices("examples", w);
+        let narrow = w.viewport_size().width < w.rem_size() * 35.;
         for (ix, example) in EXAMPLES.iter().enumerate() {
-            choices = choices.child(
+            let label = s.t(example.name.0, example.name.1);
+            tabs = tabs.child(
                 Button::new(example.id)
-                    .small()
-                    .ghost()
                     .selected(self.selected == ix)
-                    .label(s.t(example.name.0, example.name.1))
+                    .label(if narrow {
+                        match example.id {
+                            "auth" => s.t("Auth header", "鉴权头"),
+                            "graphql" => s.t("GraphQL errors", "GraphQL 脱敏"),
+                            _ => s.t("Mock pricing", "定价 Mock"),
+                        }
+                    } else {
+                        label
+                    })
+                    .accessibility_label(label)
+                    .when(narrow, |b| b.tooltip(label))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         let examples = &mut s.pages.rules.scripts;
                         examples.selected = ix;
@@ -75,7 +85,7 @@ impl Examples {
         v_flex()
             .size_full()
             .min_h_0()
-            .child(choices)
+            .child(command_bar(w, cx).child(tabs))
             .child(
                 div()
                     .flex_1()
@@ -84,29 +94,44 @@ impl Examples {
                     .id(("scripts-content", self.selected))
                     .child(
                         v_flex()
-                            .gap_3()
+                            .gap_2()
                             .p_3()
                             .max_w(rems(56.))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(phase_label(example.phase, s.locale())),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(cx.theme().mono_font_family.clone())
+                                            .child(example.scope),
+                                    ),
+                            )
                             .child(caption(
                                 s.t(
-                                    "Readonly examples · No saving or execution",
+                                    "Read-only example · Cannot save or run",
                                     "只读示例 · 不可保存或执行",
                                 ),
                                 cx,
                             ))
-                            .child(format!(
-                                "{}   {}",
-                                phase_label(example.phase, s.locale()),
-                                example.scope
-                            ))
                             .when_some(self.code.as_ref(), |pane, code| {
-                                pane.child(Textarea::new(code).readonly(true).aria_label(label).h(
-                                    rems(if example.code.lines().count() > 2 {
-                                        10.
-                                    } else {
-                                        6.
-                                    }),
-                                ))
+                                pane.child(
+                                    Textarea::new(code)
+                                        .small()
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .readonly(true)
+                                        .aria_label(label)
+                                        .h(rems(if example.code.lines().count() > 2 {
+                                            9.
+                                        } else {
+                                            5.
+                                        })),
+                                )
                             })
                             .child(
                                 section(cx).child(
@@ -115,13 +140,19 @@ impl Examples {
                                         .child(s.t("Example log", "示例日志")),
                                 ),
                             )
-                            .child(div().text_color(cx.theme().muted_foreground).child(
-                                if example.logs.is_empty() {
-                                    s.t("No example entries", "暂无示例日志")
-                                } else {
-                                    example.logs
-                                },
-                            )),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .when(!example.logs.is_empty(), |v| {
+                                        v.font_family(cx.theme().mono_font_family.clone())
+                                    })
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(if example.logs.is_empty() {
+                                        s.t("No example entries", "暂无示例日志")
+                                    } else {
+                                        example.logs
+                                    }),
+                            ),
                     ),
             )
             .into_any_element()

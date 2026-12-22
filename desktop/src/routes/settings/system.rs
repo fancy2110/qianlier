@@ -248,6 +248,7 @@ impl System {
     pub(super) fn render(&self, s: &Workspace, cx: &mut Cx) -> Div {
         let busy = self.pending.is_some() || self.confirming || s.proxy_pending;
         let refresh = button("system-refresh", s.t("Refresh", "刷新"))
+            .icon(crate::ui::icon(crate::ui::Glyph::RefreshCw))
             .disabled(busy)
             .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx)));
         let header = h_flex()
@@ -315,15 +316,28 @@ impl System {
             ));
         }
         if snapshot.port != 0 {
-            content = content.child(format!(
-                "127.0.0.1:{}  ·  {}",
-                snapshot.port,
-                if running && snapshot.ready {
-                    s.t("Listening", "正在监听")
-                } else {
-                    s.t("Not ready", "尚未就绪")
-                }
-            ));
+            let listening = running && snapshot.ready;
+            content = content.child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(format!("127.0.0.1:{}", snapshot.port)),
+                    )
+                    .child(
+                        caption(
+                            if listening {
+                                s.t("Listening", "正在监听")
+                            } else {
+                                s.t("Not ready", "尚未就绪")
+                            },
+                            cx,
+                        )
+                        .when(listening, |v| v.text_color(cx.theme().success)),
+                    ),
+            );
         }
         if let Some(service) = snapshot
             .managed
@@ -398,6 +412,7 @@ impl System {
                     )
                     .child(
                         Button::new("system-restore")
+                            .ghost()
                             .small()
                             .label(s.t("Restore settings", "恢复原设置"))
                             .disabled(busy || (snapshot.managed.is_none() && !snapshot.stale))

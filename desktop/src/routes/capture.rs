@@ -1,7 +1,7 @@
 //! Device options belong to the window. The shared Inspector owns display
 //! filtering, record identity, stop and clear.
 use super::*;
-use crate::ui::{Glyph, icon_button, toolbar, unit};
+use crate::ui::{Glyph, icon, icon_button, toolbar, unit};
 use gpui_kit::component::{
     label::Label,
     select::{Select, SelectEvent, SelectItem, SelectState},
@@ -105,6 +105,20 @@ impl State {
         self.loading = true;
     }
 
+    pub(crate) fn empty_hint(&self, s: &Workspace, cx: &App) -> &'static str {
+        if self.loading {
+            s.t("Loading interfaces…", "正在加载接口…")
+        } else if self.starting.get() || busy(&s.status) || s.running.is_some() {
+            s.t("Waiting for packets", "等待数据包")
+        } else if self.can_start(cx) {
+            s.t("Start capture to see packets", "开始抓包后显示数据包")
+        } else if self.controls.as_ref().is_some_and(|c| c.interfaces > 0) {
+            s.t("Choose an interface to start", "选择接口后开始抓包")
+        } else {
+            s.t("No packets", "暂无数据包")
+        }
+    }
+
     pub(crate) fn can_start(&self, cx: &App) -> bool {
         !self.loading
             && !self.starting.get()
@@ -199,6 +213,7 @@ impl State {
                     .child(
                         Select::new(&c.device)
                             .id("capture-interface")
+                            .icon(icon(Glyph::ChevronDown))
                             .small()
                             .h_7()
                             .bg(cx.theme().sidebar)
@@ -240,11 +255,10 @@ impl State {
                 )
                 .when(wide, |b| {
                     b.w_auto()
-                        .h(unit(26.))
+                        .h_7()
                         .px_2()
-                        .bg(cx.theme().sidebar)
-                        .border_1()
-                        .border_color(cx.theme().border)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
                         .label(if self.loading {
                             s.t("Loading…", "加载中…").to_owned()
                         } else if s.chinese {
@@ -297,12 +311,11 @@ impl State {
                             .into_any_element()
                     }),
             )
-            .when(wide, |bar| bar.child(div().w(unit(6.))))
             .child(s.run_button(cx).when(
                 !locked && c.interfaces > 0 && c.selected(cx).is_none(),
                 |b| b.tooltip(s.t("Choose an interface first", "请先选择抓包接口")),
             ));
-        let mut messages = v_flex().text_xs().px_2();
+        let mut messages = v_flex().text_xs().px_3();
         if s.system_writing() || s.proxy_pending {
             messages = messages.child(caption(
                 s.t("Waiting for proxy changes…", "正在等待代理变更完成…"),
@@ -383,7 +396,7 @@ impl Panel for State {
             .when(self.starting.get() && !s.transitioning(), |v| {
                 v.child(
                     div()
-                        .px_2()
+                        .px_3()
                         .text_xs()
                         .child(s.t("Starting capture…", "正在启动抓包…")),
                 )
@@ -393,7 +406,7 @@ impl Panel for State {
                 |v, error| {
                     v.child(
                         div()
-                            .px_2()
+                            .px_3()
                             .text_xs()
                             .id("capture-start-error")
                             .text_color(cx.theme().danger)
@@ -540,13 +553,10 @@ pub(crate) fn metrics(s: &Workspace, compact: bool, cx: &App) -> impl IntoElemen
             .min_w_0()
             .justify_center()
             .gap_0()
-            .px(unit(if compact { 6. } else { 12. }))
-            .when(ix < 4, |v| {
-                v.border_r_1().border_color(cx.theme().border.opacity(0.55))
-            })
+            .px(if compact { unit(6.) } else { unit(12.) })
             .child(
                 div()
-                    .text_size(unit(10.5))
+                    .text_size(unit(11.))
                     .line_height(unit(15.))
                     .text_color(cx.theme().muted_foreground)
                     .truncate()
@@ -554,9 +564,13 @@ pub(crate) fn metrics(s: &Workspace, compact: bool, cx: &App) -> impl IntoElemen
             )
             .child(
                 div()
-                    .text_size(unit(12.))
+                    .text_xs()
                     .line_height(unit(17.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .when(value == "—", |v| {
+                        v.text_color(cx.theme().muted_foreground)
+                    })
+                    .when(ix == 0, |v| v.font_weight(FontWeight::SEMIBOLD))
                     .when(ix == 2 && s.dropped > 0, |v| {
                         v.text_color(cx.theme().warning)
                     })

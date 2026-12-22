@@ -1,35 +1,68 @@
 use super::*;
+use crate::ui::{Glyph, icon};
+use gpui_kit::component::{
+    empty::Empty,
+    form::{field as input_field, v_form},
+    toolbar::Toolbar,
+};
 
 fn title(text: &'static str) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(text)
 }
 fn field(id: &'static str, label: &'static str, value: &Entity<InputState>, busy: bool) -> Div {
-    v_flex()
-        .gap_1()
-        .min_w_0()
-        .child(div().text_xs().child(label))
-        .child(
-            Input::new(value)
-                .id(id)
-                .aria_label(label)
-                .small()
-                .disabled(busy),
-        )
+    div().min_w_0().child(
+        v_form().small().label_text_size(rems(0.75)).child(
+            input_field().gap_0().label(label).child(
+                Input::new(value)
+                    .id(id)
+                    .aria_label(label)
+                    .small()
+                    .disabled(busy),
+            ),
+        ),
+    )
 }
 
 impl State {
-    pub(super) fn page(&self, s: &Workspace, cx: &mut Cx) -> AnyElement {
-        let tools = command_bar(cx)
+    pub(super) fn page(&self, s: &Workspace, w: &Window, cx: &mut Cx) -> AnyElement {
+        let tools = command_bar(w, cx)
             .child(title(s.t("Gateway", "网关")))
+            .when_some(self.snapshot.as_ref(), |bar, snapshot| {
+                let status = &snapshot.status;
+                let label = match status.state.as_str() {
+                    "listening" => s.t("Listening", "监听中"),
+                    "connected" => s.t("Connected", "已连接"),
+                    "pairing" => s.t("Pairing", "配对中"),
+                    "failed" => s.t("Start failed", "启动失败"),
+                    "starting" => s.t("Starting…", "正在启动…"),
+                    "stopping" => s.t("Stopping…", "正在停止…"),
+                    _ => s.t("Stopped", "已停止"),
+                };
+                bar.child(
+                    caption(label, cx)
+                        .when(snapshot.listening(), |v| v.text_color(cx.theme().success))
+                        .when(status.state == "failed", |v| {
+                            v.text_color(cx.theme().danger)
+                        }),
+                )
+            })
             .child(div().flex_1())
             .child(
-                button("vpn-diagnostics", s.t("VPN diagnostics", "VPN 诊断"))
-                    .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::Vpn, w, cx))),
-            )
-            .child(
-                button("devices-refresh", s.t("Refresh", "刷新"))
-                    .disabled(self.busy || self.read.is_some())
-                    .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx))),
+                Toolbar::new("gateway-tools")
+                    .small()
+                    .p_0()
+                    .min_h_0()
+                    .child(
+                        button("vpn-diagnostics", s.t("VPN diagnostics", "VPN 诊断"))
+                            .icon(icon(Glyph::Shield))
+                            .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::Vpn, w, cx))),
+                    )
+                    .child(
+                        button("devices-refresh", s.t("Refresh", "刷新"))
+                            .icon(icon(Glyph::RefreshCw))
+                            .disabled(self.busy || self.read.is_some())
+                            .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx))),
+                    ),
             );
         let mut content = v_flex().gap_3().p_3().w_full().max_w(rems(58.));
         if let (Some(snapshot), Some(bind)) = (&self.snapshot, &self.bind) {
@@ -91,15 +124,6 @@ impl State {
 
     fn gateway(&self, s: &Workspace, snapshot: &Snapshot, bind: &Bind, cx: &mut Cx) -> Div {
         let status = &snapshot.status;
-        let label = match status.state.as_str() {
-            "listening" => s.t("Listening", "监听中"),
-            "connected" => s.t("Connected", "已连接"),
-            "pairing" => s.t("Pairing", "配对中"),
-            "failed" => s.t("Start failed", "启动失败"),
-            "starting" => s.t("Starting…", "正在启动…"),
-            "stopping" => s.t("Stopping…", "正在停止…"),
-            _ => s.t("Stopped", "已停止"),
-        };
         let disabled = self.busy || matches!(status.state.as_str(), "starting" | "stopping");
         let mut section = v_flex().gap_2();
         if snapshot.listening() {
@@ -110,11 +134,13 @@ impl State {
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(format!("{label} · {}:{}", status.host, status.port)),
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(format!("{}:{}", status.host, status.port)),
                     )
                     .child(div().flex_1())
                     .child(
                         Button::new("gateway-stop")
+                            .ghost()
                             .small()
                             .disabled(disabled)
                             .label(s.t("Stop", "停止网关"))
@@ -125,6 +151,7 @@ impl State {
                     .when(self.pair.is_none(), |row| {
                         row.child(
                             Button::new("pair-start")
+                                .icon(icon(Glyph::Smartphone))
                                 .small()
                                 .disabled(disabled)
                                 .label(s.t("Pair device…", "配对设备…"))
@@ -147,6 +174,7 @@ impl State {
             );
         } else {
             let start = Button::new("gateway-start")
+                .icon(icon(Glyph::Play))
                 .small()
                 .disabled(disabled)
                 .label(s.t("Start", "启动网关"))
@@ -165,8 +193,7 @@ impl State {
                     .w_40(),
                 )
                 .child(field("gateway-port", s.t("Port", "端口"), &bind.port, disabled).w_24())
-                .child(start)
-                .child(label);
+                .child(start);
             let hint = s.t(
                 "127.0.0.1 is local only. Use LAN addresses only on trusted test networks.",
                 "127.0.0.1 仅限本机连接。仅在可信的测试网络上使用局域网地址。",
@@ -245,6 +272,7 @@ impl State {
                     )
                     .child(
                         Button::new("pair-confirm")
+                            .primary()
                             .small()
                             .disabled(disabled)
                             .label(s.t("Authorize", "确认授权"))
@@ -291,15 +319,20 @@ impl State {
     fn devices(&self, s: &Workspace, snapshot: &Snapshot, cx: &mut Cx) -> Div {
         let mut section = section(cx).child(title(s.t("Authorized devices", "已授权设备")));
         if snapshot.status.devices.is_empty() {
-            section = section.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(s.t(
-                        "No devices yet. Pair while the gateway is listening.",
-                        "暂无设备。网关监听时可配对。",
-                    )),
-            );
+            section = section.child(Empty::new().p_0().items_start().text_left().child(caption(
+                if snapshot.listening() {
+                    s.t(
+                        "No devices yet. Choose Pair device to authorize one.",
+                        "暂无设备。选择「配对设备」开始授权。",
+                    )
+                } else {
+                    s.t(
+                        "Start the gateway to pair your first device.",
+                        "启动网关后即可配对首台设备。",
+                    )
+                },
+                cx,
+            )));
         }
         for device in &snapshot.status.devices {
             let id = device.device_id.clone();
@@ -339,15 +372,25 @@ impl State {
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(name.clone()),
                         )
-                        .child(caption(id.clone(), cx).min_w_0().truncate()),
+                        .child(
+                            caption(id.clone(), cx)
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .min_w_0()
+                                .truncate(),
+                        ),
                 )
-                .child(caption(status, cx))
+                .child(
+                    caption(status, cx)
+                        .when(device.connected, |v| v.text_color(cx.theme().foreground)),
+                )
                 .tooltip(move |w, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx)
                 });
             let revoke = Button::new(SharedString::from(format!("revoke-{id}")))
                 .small()
+                .ghost()
                 .label(s.t("Revoke…", "撤销授权…"))
+                .accessibility_label(format!("{} {name}", s.t("Revoke access for", "撤销授权")))
                 .disabled(self.busy)
                 .on_click(cx.listener(move |s, _, w, cx| {
                     if s.pages.devices.visit == visit {
@@ -425,6 +468,8 @@ impl State {
                     .into()
                 });
                 let export = Button::new("cert-export")
+                    .ghost()
+                    .icon(icon(Glyph::Download))
                     .small()
                     .label(s.t("Export PEM…", "导出 PEM…"))
                     .on_click(
@@ -439,7 +484,13 @@ impl State {
                     .min_w_56()
                     .items_start()
                     .gap_2()
-                    .child(hint)
+                    .child(
+                        div()
+                            .when(url.is_some(), |row| {
+                                row.font_family(cx.theme().mono_font_family.clone())
+                            })
+                            .child(hint),
+                    )
                     .child(export)
                     .child(caption(guidance, cx));
                 section.child(

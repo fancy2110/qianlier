@@ -1273,6 +1273,10 @@ impl Workspace {
     }
 
     fn details(&self, w: &Window, cx: &mut Cx) -> AnyElement {
+        use gpui_kit::component::{
+            empty::Empty,
+            tab::{Tab, TabBar},
+        };
         use ui::{Glyph, icon, icon_button, unit};
         let rem = w.rem_size();
         let compact = w.viewport_size().width <= rem * 50.;
@@ -1287,23 +1291,28 @@ impl Workspace {
         let wide = width >= rem * 43.;
 
         let Some(record) = &self.ins.record else {
-            return v_flex()
+            let loading = !self.ins.selected.is_empty();
+            let message = if loading {
+                self.t("Loading…", "正在加载…")
+            } else if self.route == Route::Capture {
+                self.t(
+                    "Select a packet to inspect its bytes",
+                    "选择数据包查看协议和字节",
+                )
+            } else {
+                self.t(
+                    "Select a session to inspect the request and response",
+                    "选择会话查看请求和响应",
+                )
+            };
+            return Empty::new()
                 .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .bg(cx.theme().sidebar)
+                .p_3()
+                .gap_2()
+                .text_size(unit(13.))
                 .text_color(cx.theme().muted_foreground)
-                .child(icon(Glyph::ScanSearch).size_6())
-                .child(if self.ins.selected.is_empty() {
-                    if self.route == Route::Capture {
-                        self.t("Select a packet", "选择数据包查看详情")
-                    } else {
-                        self.t("Select a session", "选择会话查看详情")
-                    }
-                } else {
-                    self.t("Loading…", "正在加载…")
-                })
+                .when(!loading, |d| d.child(icon(Glyph::ScanSearch).size_6()))
+                .child(message)
                 .into_any_element();
         };
         if self.route == Route::Capture
@@ -1333,54 +1342,30 @@ impl Workspace {
                 < rem
                     * (if self.chinese { 23. } else { 26. }
                         + if extra.is_some() { 5. } else { 0. });
-            let mut tabs = h_flex()
-                .px(if wide { unit(12.) } else { unit(6.) })
+            // The fifth slot represents a different domain tab for each request.
+            // Kit keys its tabs by position, so keep the stable IDs on their labels.
+            let tabs = TabBar::new("detail-tabs")
+                .underline()
+                .when(short || condensed, |tabs| tabs.small())
+                .w_full()
+                .px_3()
                 .flex_shrink_0()
-                .border_b_1()
-                .border_color(cx.theme().border);
-            for ix in (0..4).chain(extra) {
-                let (en, zh) = TABS[ix];
-                tabs = tabs.child(
-                    v_flex()
-                        .h(unit(if short { 35. } else { 43. }))
-                        .justify_center()
-                        .relative()
-                        .child(
-                            button(en, self.t(en, zh))
-                                .text_size(unit(if !self.chinese && !wide { 12. } else { 14. }))
-                                .h(unit(if short { 24. } else { 28. }))
-                                .px(if wide {
-                                    unit(10.)
-                                } else if condensed {
-                                    unit(3.)
-                                } else {
-                                    unit(6.)
-                                })
-                                .text_color(if self.ins.tab == ix {
-                                    cx.theme().foreground
-                                } else {
-                                    cx.theme().muted_foreground
-                                })
-                                .when(self.ins.tab == ix, |b| b.font_weight(FontWeight::SEMIBOLD))
-                                .toggled(self.ins.tab == ix)
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    s.select_detail_tab(ix, w, cx);
-                                })),
-                        )
-                        .when(self.ins.tab == ix, |v| {
-                            v.child(
-                                div()
-                                    .absolute()
-                                    .left_2()
-                                    .right_2()
-                                    .bottom_0()
-                                    .h(unit(2.))
-                                    .rounded_t_sm()
-                                    .bg(cx.theme().primary),
-                            )
-                        }),
-                );
-            }
+                .selected_index(active.min(4))
+                .children((0..4).chain(extra).map(|ix| {
+                    let (id, zh) = TABS[ix];
+                    let title = self.t(id, zh);
+                    let label = div()
+                        .id(id)
+                        .text_size(unit(if wide { 14. } else { 12. }))
+                        .when(active == ix, |v| v.font_weight(FontWeight::SEMIBOLD))
+                        .child(title);
+                    #[cfg(test)]
+                    let label = label.test_support();
+                    Tab::new()
+                        .aria_label(title)
+                        .child(label)
+                        .on_click(cx.listener(move |s, _, w, cx| s.select_detail_tab(ix, w, cx)))
+                }));
             if self.ins.selected_ix.is_none() {
                 pane = pane.child(
                     div()
@@ -1550,7 +1535,7 @@ impl Workspace {
                     )
                 })
                 .child(more);
-            tabs = tabs.child(div().flex_1()).child(tools);
+            let tabs = tabs.suffix(tools);
             if compact || self.ins.selected_ix.is_none() {
                 let status = r.response.as_ref().map(|v| v.status_code);
                 let method = list::method_color(&r.request.method, cx);

@@ -219,7 +219,8 @@ impl Decoder {
         let layer = &raw.layers[node.layer];
         let state = self.cursor.read(cx);
         let compact = self.tree_width < 460.;
-        let inset = if compact { 6. } else { 16. };
+        let inset = if compact { 6. } else { 12. };
+        let layer_width = if compact { 42. } else { 65. };
         let (id, name, value) = if let Some(ix) = node.field {
             let f = &layer.fields[ix];
             (format!("field-{}-{ix}", node.layer), &f.name, &f.value)
@@ -238,10 +239,10 @@ impl Decoder {
                 row.child(
                     div()
                         .flex_shrink_0()
-                        .w(unit(if compact { 42. } else { 65. }))
+                        .w(unit(layer_width))
                         .font_family(cx.theme().mono_font_family.clone())
                         .font_weight(FontWeight::BOLD)
-                        .text_size(unit(10.))
+                        .text_size(unit(11.5))
                         .text_color(cx.theme().primary)
                         .truncate()
                         .child(name.clone()),
@@ -258,7 +259,12 @@ impl Decoder {
                         })
                         .truncate()
                         .text_size(unit(11.5))
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(if selected {
+                            cx.theme().info
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
                         .child(name.clone()),
                 )
             })
@@ -296,7 +302,8 @@ impl Decoder {
             } else if compact {
                 16.
             } else {
-                88.
+                // Align field names with the layer summary after gap_2.
+                inset + layer_width + 8.
             }))
             .when(node.field.is_none() && node.layer > 0, |row| {
                 row.border_t_1()
@@ -311,7 +318,7 @@ impl Decoder {
                     .tab_stop(false)
                     .selected(selected)
                     .toggled(selected)
-                    .when(selected, |b| b.bg(cx.theme().warning.opacity(0.18)))
+                    .when(selected, |b| b.bg(cx.theme().accent))
                     .accessibility_label(label.clone())
                     .tooltip(label)
                     .child(body)
@@ -381,12 +388,13 @@ impl Decoder {
                         .h(unit(19.))
                         .flex_shrink_0()
                         .text_size(unit(11.))
+                        .text_center()
+                        .when(!ascii, |b| b.text_color(cx.theme().foreground))
                         .line_height(unit(19.))
                         .tab_stop(false)
                         .pressed(selected)
                         .when(selected, |b| {
-                            b.bg(cx.theme().warning.opacity(0.26))
-                                .text_color(cx.theme().foreground)
+                            b.bg(cx.theme().accent).text_color(cx.theme().foreground)
                         })
                         .when(focus && state.offset == Some(offset), |b| {
                             b.bg(cx.theme().primary)
@@ -467,10 +475,7 @@ impl Decoder {
             .min_w_0()
             .min_h_0()
             .role(Role::Group)
-            .aria_label(label)
-            .border_color(cx.theme().border)
-            .when(tree, |v| v.border_r(unit(2.5)))
-            .when(!tree, |v| v.border_l(unit(2.5)));
+            .aria_label(label);
         #[cfg(test)]
         let pane = pane.test_support();
         pane.track_focus(focus)
@@ -514,7 +519,7 @@ impl Decoder {
             .child(
                 div()
                     .size_full()
-                    .pt(unit(if tree { 8. } else { 10. }))
+                    .pt_2()
                     .child(list.track_scroll(scroll).size_full()),
             )
             .child(Scrollbar::vertical(scroll))
@@ -552,7 +557,7 @@ impl Packet {
             .track_focus(&action_target)
             .flex_shrink_0()
             .h(unit(32.))
-            .pl(unit(if wide { 14. } else { 6. }))
+            .pl(unit(if wide { 12. } else { 8. }))
             .pr_2()
             .gap_2()
             .font_family(cx.theme().mono_font_family.clone())
@@ -609,7 +614,7 @@ impl Packet {
                 div()
                     .flex_shrink_0()
                     .text_size(unit(10.5))
-                    .text_color(cx.theme().warning)
+                    .text_color(cx.theme().info)
                     .child(format!("0x{:04x} +{}", selected.start, selected.len())),
             )
         })

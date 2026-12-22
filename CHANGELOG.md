@@ -7,6 +7,11 @@ All notable changes to Qianlier are documented here. Format follows
 
 - Upgrade the native desktop to GPUI Kit 1.1.0 and GPUI 0.3.0, await window creation before installing system integrations and pin Rust/Cargo 1.100.1 for builds and CI.
 
+- Keep desktop navigation and title bars aligned across routes, with clearer focus, selection and switch states in both themes.
+- Group Proxy list and tree controls, streamline detail tabs and give response bodies more space.
+- Align Capture counters and packet columns and highlight matching protocol fields and bytes across the split view.
+- Keep rule actions and editors accessible in compact windows and clarify breakpoint, script, device, VPN and settings controls.
+
 - Deduplicate explicit HAR selections and reject missing records instead of exporting incomplete results.
 - Bound WebSocket frame previews and identify continuation frames.
 - Show upstream dial failures separately from TLS rejection after CONNECT.

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::form::{field, h_form};
 
 /// A field's reader and writer are paired at declaration. A stale form must
 /// never replace a newer rule, mode, host, hidden value or another field.
@@ -296,52 +297,59 @@ impl Form {
         cx.notify();
     }
 
-    fn rows(&self, range: std::ops::Range<usize>, s: &Workspace, cx: &mut Cx) -> Div {
-        let mut list = v_flex().gap_2();
+    fn rows(
+        &self,
+        range: std::ops::Range<usize>,
+        s: &Workspace,
+        w: &Window,
+        cx: &mut Cx,
+    ) -> impl IntoElement {
+        let mut list = h_form().small().label_width(w.rem_size() * 12.).gap_y_1();
         for row in &self.rows[range] {
             let id = row.field.id;
             let label = s.t(row.field.en, row.field.zh);
             let busy = self.saving;
             match &row.control {
                 Control::Input(input) => {
+                    let row_invalid = row.value(cx).is_none();
                     list = list.child(
-                        h_flex()
-                            .gap_2()
-                            .child(
+                        field()
+                            .items_center()
+                            .label_fn(move |_, cx| {
                                 div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .when(row.value(cx).is_none(), |v| {
-                                        v.text_color(cx.theme().danger)
-                                    })
-                                    .child(label),
-                            )
+                                    .when(row_invalid, |v| v.text_color(cx.theme().danger))
+                                    .child(label)
+                            })
                             .child(
                                 Input::new(input)
                                     .small()
                                     .aria_label(label)
                                     .id(id)
-                                    .w_32()
+                                    .w_full()
+                                    .max_w_40()
+                                    .font_family(cx.theme().mono_font_family.clone())
                                     .disabled(busy),
                             ),
                     );
                 }
                 Control::Check(checked) => {
                     list = list.child(
-                        Checkbox::new(id)
-                            .label(label)
-                            .checked(*checked)
-                            .disabled(busy)
-                            .on_change(cx.listener(move |s, value: &bool, _, cx| {
-                                if let Some(form) = &mut s.pages.settings.form
-                                    && let Some(row) =
-                                        form.rows.iter_mut().find(|r| r.field.id == id)
-                                {
-                                    row.control = Control::Check(*value);
-                                    form.error = None;
-                                    cx.notify();
-                                }
-                            })),
+                        field().label_indent(false).child(
+                            Checkbox::new(id)
+                                .label(label)
+                                .checked(*checked)
+                                .disabled(busy)
+                                .on_change(cx.listener(move |s, value: &bool, _, cx| {
+                                    if let Some(form) = &mut s.pages.settings.form
+                                        && let Some(row) =
+                                            form.rows.iter_mut().find(|r| r.field.id == id)
+                                    {
+                                        row.control = Control::Check(*value);
+                                        form.error = None;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
                     );
                 }
             }
@@ -349,7 +357,7 @@ impl Form {
         list
     }
 
-    pub(super) fn connection(&self, s: &Workspace, cx: &mut Cx) -> Div {
+    pub(super) fn connection(&self, s: &Workspace, w: &Window, cx: &mut Cx) -> Div {
         let mut rules = h_flex().gap_2().flex_wrap();
         for (route, id, label, count) in [
             (
@@ -369,21 +377,23 @@ impl Form {
         ] {
             rules = rules.child(
                 Button::new(id)
+                    .ghost()
                     .small()
+                    .icon(crate::ui::icon(crate::ui::Glyph::ChevronRight))
                     .label(format!("{label}  ·  {count}"))
                     .on_click(cx.listener(move |s, _, w, cx| s.navigate(route, w, cx))),
             );
         }
         let hosts = &s.settings.ssl_proxying_hosts;
         let label = s.t("HTTPS inspection", "HTTPS 监听");
-        let help = s.t("Only listed hosts with matching SNI are inspected. An empty list, missing SNI or a mismatch means pass-through. Changes are saved immediately for new connections.",
-            "仅解密名单内且 SNI 一致的主机。空名单、缺少 SNI 或名称冲突时直通。更改立即保存，仅影响新连接。");
+        let help = s.t("Inspect listed hosts only when SNI matches. Missing or mismatched SNI passes through. Changes save immediately for new connections.",
+            "仅解密名单内且 SNI 一致的主机，缺少 SNI 或名称冲突时直通。更改立即保存，仅影响新连接。");
         let mut allowlist = v_flex().gap_2()
             .child(heading(format!("{label} · {}", hosts.len())))
             .child(hint(help,cx))
             .child(h_flex().gap_2()
                 .child(div().flex_1().min_w_0().child(Input::new(&self.host).id("https-host").aria_label(s.t("Exact host","精确主机名")).small()))
-                .child(Button::new("add-https-host").small().label(s.t("Add host","添加主机"))
+                .child(Button::new("add-https-host").small().ghost().label(s.t("Add host","添加主机"))
                     .disabled(s.ssl_busy || self.saving)
                     .on_click(cx.listener(|s,_,w,cx| {
                         let Some(form) = s.pages.settings.form.as_ref() else {return;};
@@ -412,7 +422,13 @@ impl Form {
             allowlist = allowlist.child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(host.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(host.clone()),
+                    )
                     .child(
                         Button::new(format!("remove-host-{host}"))
                             .small()
@@ -426,14 +442,20 @@ impl Form {
                     ),
             );
         }
-        section(cx)
-            .child(allowlist)
-            .child(heading(s.t("Next proxy start", "下次启动代理时生效")))
-            .child(self.rows(0..CONNECTION.len(), s, cx))
-            .child(rules)
+        v_flex()
+            .gap_3()
+            .child(section(cx).child(allowlist))
+            .child(
+                section(cx)
+                    .child(heading(
+                        s.t("Save for next proxy start", "保存后下次启动代理时生效"),
+                    ))
+                    .child(self.rows(0..CONNECTION.len(), s, w, cx)),
+            )
+            .child(section(cx).child(rules))
     }
 
-    pub(super) fn storage(&self, s: &Workspace, cx: &mut Cx) -> Div {
+    pub(super) fn storage(&self, s: &Workspace, w: &Window, cx: &mut Cx) -> Div {
         let first = CONNECTION.len();
         let privacy = s.t(
             "Traffic may contain secrets. Disabling the cache clears evicted records.",
@@ -441,9 +463,11 @@ impl Form {
         );
         v_flex()
             .gap_3()
-            .child(heading(s.t("Next proxy start", "下次启动代理时生效")))
-            .child(self.rows(first..first + 2, s, cx))
-            .child(self.rows(first + 4..self.rows.len(), s, cx))
+            .child(heading(
+                s.t("Save for next proxy start", "保存后下次启动代理时生效"),
+            ))
+            .child(self.rows(first..first + 2, s, w, cx))
+            .child(self.rows(first + 4..self.rows.len(), s, w, cx))
             .child(hint(
                 s.t("No database row limit.", "数据库不限记录条数。"),
                 cx,
@@ -451,7 +475,7 @@ impl Form {
             .child(
                 section(cx)
                     .child(heading(s.t("On save", "保存后立即生效")))
-                    .child(self.rows(first + 2..first + 4, s, cx))
+                    .child(self.rows(first + 2..first + 4, s, w, cx))
                     .child(hint(privacy, cx)),
             )
     }
@@ -466,7 +490,7 @@ impl Form {
         } else if invalid.is_some() {
             ""
         } else if !unchanged {
-            s.t("Unsaved changes", "尚未保存")
+            s.t("Unsaved changes", "有未保存的更改")
         } else {
             ""
         };
@@ -492,7 +516,16 @@ impl Form {
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .when(!status.is_empty(), |v| v.child(hint(status, cx)))
+                    .when(!status.is_empty(), |v| {
+                        v.child(
+                            div()
+                                .id("settings-change-status")
+                                .role(Role::Status)
+                                .aria_label(status)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(status),
+                        )
+                    })
                     .when(s.restart_required && s.running.is_none(), |v| {
                         v.child(
                             div()

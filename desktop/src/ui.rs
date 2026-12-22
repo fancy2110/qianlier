@@ -11,8 +11,8 @@ pub(crate) fn unit(n: f32) -> Rems {
 
 pub(crate) fn toolbar(cx: &App) -> Div {
     h_flex()
-        .h(unit(46.))
-        .px(unit(14.))
+        .h_11()
+        .px_3()
         .gap_2()
         .flex_shrink_0()
         .bg(cx.theme().background)
@@ -40,6 +40,11 @@ gpui_kit::assets::icon_assets!(
         Trash,
         Upload,
         Download,
+        Activity,
+        ArrowLeftRight,
+        CirclePause,
+        CodeXml,
+        Network,
         ListTree,
         ListFilter,
         ChevronRight,
@@ -95,8 +100,7 @@ pub(crate) fn icon_button(
         .tooltip(label)
 }
 
-// sRGB projection of src/lib/styles/tokens.css. Install both modes together,
-// so system appearance, saved preferences and user toggles share the same roles.
+// Install both palettes together so appearance changes share the same roles.
 pub(super) fn install(cx: &mut App) {
     Theme::update(cx, |theme| {
         for config in [&mut theme.light_theme, &mut theme.dark_theme] {
@@ -109,24 +113,37 @@ pub(super) fn install(cx: &mut App) {
             let color = |light: &'static str, night: &'static str| {
                 Some(SharedString::from(if dark { night } else { light }))
             };
-            c.sidebar = color("#f6f8fa", "#0c0e10");
-            c.background = color("#ffffff", "#121417");
-            c.muted = color("#eff1f4", "#191c1f");
-            c.foreground = color("#14181d", "#e8eaec");
-            c.muted_foreground = color("#53595f", "#9399a0");
-            c.border = color("#dcdfe2", "#262a2e");
-            c.primary = color("#1a7fd3", "#449bee");
-            c.primary_foreground = color("#fcfcfe", "#f6f9fc");
+            c.sidebar = color("#f4f7fb", "#10151d");
+            c.background = color("#ffffff", "#151b24");
+            c.muted = color("#eaf0f6", "#202935");
+            c.foreground = color("#192435", "#e9eff7");
+            c.muted_foreground = color("#536479", "#a6b6ca");
+            c.border = color("#d9e1eb", "#303b49");
+            c.primary = color("#1667bc", "#75b7ff");
+            c.primary_foreground = color("#ffffff", "#0b2037");
+            // Kit halves the track opacity when disabled, leaving the thumb opaque.
+            c.switch = color("#68788e", "#8190a4");
+            c.switch_thumb = color("#ffffff", "#ffffff");
             c.success = color("#137d41", "#56c37a");
             c.warning = color("#9d6810", "#eaaf49");
             c.danger = color("#be292d", "#f6635e");
-            c.info = color("#0073af", "#38b0e5");
+            c.info = color("#155eaa", "#91caff");
             c.chart_5 = color("#764eaf", "#b191ea");
             // Kit clamps active row backgrounds to 20% alpha. Use the full tint.
             c.list_active = c.primary.clone();
             c.list_hover = c.muted.clone();
-            c.accent = color("#dcecf9", "#18283a");
+            c.accent = color("#dcecff", "#203d5c");
             c.accent_foreground = c.foreground.clone();
+            c.secondary_foreground = c.foreground.clone();
+            c.secondary_active = c.accent.clone();
+            c.sidebar_foreground = c.muted_foreground.clone();
+            c.sidebar_accent = c.accent.clone();
+            c.sidebar_accent_foreground = c.info.clone();
+            c.popover = c.background.clone();
+            c.popover_foreground = c.foreground.clone();
+            c.tab_bar = c.background.clone();
+            c.tab_foreground = c.muted_foreground.clone();
+            c.tab_active_foreground = c.foreground.clone();
             c.ring = c.primary.clone();
             c.drag_border = c.primary.clone();
             c.input = c.border.clone();
@@ -135,6 +152,8 @@ pub(super) fn install(cx: &mut App) {
             c.button_hover = c.muted.clone();
             c.button_active = c.accent.clone();
             c.button_primary = c.primary.clone();
+            c.button_primary_hover = color("#1259a4", "#9bccff");
+            c.button_primary_active = color("#104987", "#5aa4f4");
             c.button_primary_foreground = c.primary_foreground.clone();
         }
         let config = if theme.is_dark() {
@@ -156,17 +175,18 @@ impl Workspace {
             "Running" => self.t("Stop", "停止"),
             _ => self.t("Start", "开始"),
         };
-        let tint = if stop {
-            cx.theme().danger
-        } else {
-            cx.theme().primary
-        };
+        let stopping = self.status == "Stopping";
+        let tint = cx.theme().danger;
         button("run", label)
-            .icon(icon(if stop { Glyph::Square } else { Glyph::Play }))
+            .icon(icon(if stop || stopping {
+                Glyph::Square
+            } else {
+                Glyph::Play
+            }))
             .h_7()
             .min_w(unit(84.))
             .text_xs()
-            .when(!stop, |b| b.primary())
+            .when(!stop && !stopping, |b| b.primary())
             .when(stop, |b| {
                 b.text_color(tint)
                     .bg(tint.opacity(0.12))
@@ -183,24 +203,22 @@ impl Workspace {
         let route = ROUTES
             .iter()
             .find(|(route, ..)| *route == self.route)
-            .map(|(route, en, zh)| {
-                if *route == Route::Proxy {
-                    "Proxy"
-                } else {
-                    self.t(en, zh)
-                }
+            .map(|(route, en, zh)| match route {
+                Route::Proxy => self.t(en, "代理"),
+                Route::Capture => self.t(en, "抓包"),
+                _ => self.t(en, zh),
             })
             .unwrap_or("VPN");
         let lang = self.t("切换到中文", "Switch to English");
         TitleBar::new()
-            .h(unit(if proxy { 44. } else { 38. }))
+            .h(unit(if short_window(w) { 38. } else { 44. }))
             .pr_3()
             .bg(cx.theme().sidebar)
             .border_color(cx.theme().border)
             .child(
                 h_flex()
                     .gap_1()
-                    .text_size(unit(12.5))
+                    .text_size(unit(13.))
                     .min_w_0()
                     .when(
                         !compact
@@ -250,7 +268,8 @@ impl Workspace {
                         button("locale", self.t("中", "EN"))
                             .w_7()
                             .px_0()
-                            .text_size(unit(11.))
+                            .text_xs()
+                            .accessibility_label(lang)
                             .tooltip(lang)
                             .on_click(cx.listener(|s, _, w, cx| {
                                 s.chinese = !s.chinese;
@@ -291,16 +310,12 @@ impl Workspace {
     }
 
     pub(super) fn rail(&self, w: &Window, cx: &Cx) -> Div {
-        let short = w.viewport_size().height < w.rem_size() * 22.;
+        let short = short_window(w);
         let mut rail = v_flex()
-            .w(unit(if self.route == Route::Proxy {
-                if short { 40. } else { 44. }
-            } else {
-                54.
-            }))
+            .w(unit(if short { 40. } else { 44. }))
             .flex_shrink_0()
             .items_center()
-            .py(if short { unit(4.) } else { unit(10.) })
+            .py(if short { unit(4.) } else { unit(8.) })
             .gap_0p5()
             .bg(cx.theme().sidebar)
             .border_r_1()
@@ -315,14 +330,18 @@ impl Workspace {
                 Button::new(id)
                     .ghost()
                     .small()
-                    .child(nav_icon(route))
+                    .child(icon(nav_glyph(route)).size(unit(18.)))
                     .accessibility_label(label)
                     .tooltip(label)
                     .selected(active)
-                    .size(if short { unit(30.) } else { unit(36.) })
-                    .rounded(cx.theme().radius_lg)
-                    .text_color(cx.theme().muted_foreground)
-                    .when(active, |b| b.bg(cx.theme().muted))
+                    .toggled(active)
+                    .size(if short { unit(30.) } else { unit(34.) })
+                    .rounded(cx.theme().radius)
+                    .text_color(cx.theme().sidebar_foreground)
+                    .when(active, |b| {
+                        b.bg(cx.theme().sidebar_accent)
+                            .text_color(cx.theme().sidebar_accent_foreground)
+                    })
                     .on_click(cx.listener(move |s, _, w, cx| s.navigate(route, w, cx))),
             );
         }
@@ -390,29 +409,19 @@ impl Workspace {
     }
 }
 
-// Retain the original navigation silhouettes and 1.7-unit stroke at 24×24.
-fn nav_icon(route: Route) -> Icon {
-    macro_rules! svg_icon {
-        ($body:literal) => {Icon::default().data(concat!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7">"#,$body,"</svg>").as_bytes()).size(unit(18.))};
-    }
+fn short_window(w: &Window) -> bool {
+    w.viewport_size().height < w.rem_size() * 22.
+}
+
+fn nav_glyph(route: Route) -> Glyph {
     match route {
-        Route::Vpn => icon(Glyph::Shield),
-        Route::Proxy => svg_icon!(r#"<path d="M3 12h18M3 6h18M3 18h12"/>"#),
-        Route::Capture => svg_icon!(
-            r#"<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/><circle cx="8.5" cy="11" r="1.6"/><path d="M12 9.4h3.5M12 12.6h3.5"/>"#
-        ),
-        Route::Breakpoints => svg_icon!(
-            r#"<circle cx="12" cy="7" r="4.2"/><path d="M12 11.2V21M8.5 16.5 12 20l3.5-3.5"/>"#
-        ),
-        Route::Rewrite => svg_icon!(
-            r#"<path d="M4 7h13M4 12h9M4 17h13"/><path d="M18 4l3 3-3 3M16 14l-3 3 3 3"/>"#
-        ),
-        Route::Scripts => svg_icon!(r#"<path d="M8 9 4 12l4 3M16 9l4 3-4 3M13.5 6l-3 12"/>"#),
-        Route::Devices => svg_icon!(
-            r#"<rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2"/>"#
-        ),
-        Route::Settings => svg_icon!(
-            r#"<path d="M4 7h10M18 7h2M4 12h2M10 12h10M4 17h12M20 17h0"/><circle cx="16" cy="7" r="2.2"/><circle cx="8" cy="12" r="2.2"/><circle cx="18" cy="17" r="2.2"/>"#
-        ),
+        Route::Vpn => Glyph::Shield,
+        Route::Proxy => Glyph::Network,
+        Route::Capture => Glyph::Activity,
+        Route::Breakpoints => Glyph::CirclePause,
+        Route::Rewrite => Glyph::ArrowLeftRight,
+        Route::Scripts => Glyph::CodeXml,
+        Route::Devices => Glyph::Smartphone,
+        Route::Settings => Glyph::Settings,
     }
 }

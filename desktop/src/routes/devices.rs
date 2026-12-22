@@ -174,8 +174,8 @@ impl Panel for State {
         Self::refresh(s, w, cx);
     }
 
-    fn render(&self, s: &Workspace, _: &mut Window, cx: &mut Cx) -> AnyElement {
-        self.page(s, cx)
+    fn render(&self, s: &Workspace, w: &mut Window, cx: &mut Cx) -> AnyElement {
+        self.page(s, w, cx)
     }
 }
 

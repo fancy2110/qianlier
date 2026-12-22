@@ -375,14 +375,23 @@ impl Workspace {
         let title = h_flex()
             .gap_2()
             .flex_shrink_0()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                "{phase_name} · {} {}",
-                self.pending_breakpoint_count(),
-                self.t("pending", "待处理")
-            )))
+            .child(crate::ui::icon(crate::ui::Glyph::CirclePause).text_color(cx.theme().warning))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!(
+                        "{phase_name} · {} {}",
+                        self.pending_breakpoint_count(),
+                        self.t("pending", "待处理")
+                    )),
+            )
             .child(
                 div()
                     .id("hit-rule")
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_color(cx.theme().muted_foreground)
+                    .text_xs()
                     .flex_1()
                     .min_w_0()
                     .truncate()
@@ -393,13 +402,18 @@ impl Workspace {
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_xs()
+                    .font_family(cx.theme().mono_font_family.clone())
                     .text_color(if remaining <= 10 {
                         cx.theme().danger
                     } else {
                         cx.theme().warning
                     })
-                    .child(format!("{} {remaining} s", self.t("Abort in", "自动中止"))),
+                    .child(format!(
+                        "{} {remaining:02} s",
+                        self.t("Abort in", "自动中止")
+                    )),
             )
             .child(
                 button(
@@ -410,6 +424,11 @@ impl Workspace {
                         self.t("Collapse", "收起")
                     },
                 )
+                .icon(crate::ui::icon(if collapsed {
+                    crate::ui::Glyph::ChevronDown
+                } else {
+                    crate::ui::Glyph::ChevronUp
+                }))
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.pending.collapsed = !s.pending.collapsed;
                     s.pending.confirming_abort = false;
@@ -437,7 +456,11 @@ impl Workspace {
             .flex_shrink_0()
             .flex_wrap()
             .when(confirming, |v| {
-                v.child(self.t("Abort this exchange?", "中止当前会话？"))
+                v.child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.t("Abort this exchange?", "中止当前会话？")),
+                )
             })
             .when(self.pending.validating, |v| {
                 v.child(self.t("Validating…", "校验中…"))
@@ -470,6 +493,7 @@ impl Workspace {
                     } else {
                         self.t(en, zh)
                     })
+                    .when(matches!(action, Action::Forward), |b| b.primary())
                     .when(matches!(action, Action::Abort), |b| {
                         if confirming {
                             b.danger()
@@ -519,10 +543,18 @@ impl Workspace {
             })
             .child(
                 Textarea::new(&self.pending.message)
+                    .small()
+                    .font_family(cx.theme().mono_font_family.clone())
                     .readonly(readonly || self.pending.validating)
                     .aria_label(self.t("Intercepted message (JSON)", "拦截消息（JSON）"))
                     .when(full, |v| v.flex_1().min_h_0())
-                    .when(!full, |v| v.h(rems(7.))),
+                    .when(!full, |v| {
+                        v.h(if w.viewport_size().height >= w.rem_size() * 40. {
+                            rems(10.)
+                        } else {
+                            rems(7.)
+                        })
+                    }),
             )
             .child(buttons)
             .into_any_element(),

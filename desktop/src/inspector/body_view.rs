@@ -401,6 +401,7 @@ impl Workspace {
                     } else {
                         Glyph::ChevronDown
                     }))
+                    .selected(open)
                     .toggled(open)
                     .on_click(cx.listener(|s, _, w, cx| {
                         if s.ins.show_find {
@@ -460,7 +461,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .px_2()
                     .gap_1()
-                    .h(unit(if short { 38. } else { 40. }))
+                    .h(unit(if short { 32. } else { 36. }))
                     .bg(cx.theme().sidebar)
                     .child(toggle);
                 let mut copies = h_flex().gap_1();
@@ -568,6 +569,8 @@ impl Workspace {
                             .min_w_0()
                             .truncate()
                             .text_color(cx.theme().muted_foreground)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_xs()
                             .children(size.map(str::to_owned)),
                     )
                     .child(format)

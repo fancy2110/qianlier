@@ -3,15 +3,28 @@
 use super::*;
 
 // Route-level controls stay outside the scrolling document.
-fn command_bar(cx: &App) -> Div {
+fn command_bar(w: &Window, cx: &App) -> Div {
     h_flex()
         .flex_shrink_0()
         .flex_wrap()
-        .gap_1()
+        .gap_2()
         .px_3()
-        .py_2()
+        .py_1()
+        .when(w.viewport_size().height >= w.rem_size() * 22., |bar| {
+            bar.min_h_11()
+        })
         .border_b_1()
         .border_color(cx.theme().border)
+}
+
+// TabBar assigns positional tab IDs. Keep the stable command IDs and
+// the individual keyboard handlers when grouping route choices.
+fn choices(id: &'static str, w: &Window) -> ButtonGroup {
+    ButtonGroup::new(id)
+        .small()
+        .when(w.viewport_size().width < w.rem_size() * 43., |group| {
+            group.compact()
+        })
 }
 
 fn section(cx: &App) -> Div {

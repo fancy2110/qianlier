@@ -86,8 +86,8 @@ impl Panel for State {
         }
         Self::refresh(s, w, cx);
     }
-    fn render(&self, s: &Workspace, _: &mut Window, cx: &mut Cx) -> AnyElement {
-        let tools = command_bar(cx)
+    fn render(&self, s: &Workspace, w: &mut Window, cx: &mut Cx) -> AnyElement {
+        let tools = command_bar(w, cx)
             .child(
                 button("vpn-back", s.t("Devices", "设备"))
                     .icon(crate::ui::icon(crate::ui::Glyph::ArrowLeft))
@@ -96,6 +96,8 @@ impl Panel for State {
             .child(div().flex_1())
             .child(
                 Button::new("vpn-refresh")
+                    .ghost()
+                    .icon(crate::ui::icon(crate::ui::Glyph::RefreshCw))
                     .small()
                     .disabled(self.refreshing)
                     .label(if self.refreshing {
@@ -124,28 +126,61 @@ impl Panel for State {
                 )))
             }
             Some(Ok(rows)) if rows.is_empty() => {
-                body = body.child(s.t(
-                    "No active services or addressed tunnel interfaces found.",
-                    "未发现已连接的 VPN 服务或已分配地址的隧道接口。",
-                ))
+                body = body.child(
+                    gpui_kit::component::empty::Empty::new()
+                        .p_3()
+                        .gap_1()
+                        .child(s.t(
+                            "No connected VPN services or addressed tunnels.",
+                            "未发现已连接的 VPN 服务或已分配地址的隧道接口。",
+                        ))
+                        .child(caption(
+                            s.t("Connect a VPN, then refresh.", "连接 VPN 后刷新。"),
+                            cx,
+                        )),
+                )
             }
             Some(Ok(rows)) => {
+                let mut list = gpui_kit::component::description_list::DescriptionList::horizontal()
+                    .small()
+                    .bordered(false)
+                    .columns(1)
+                    .label_width(rems(10.));
                 for row in rows {
                     let service = row.protocol == "System VPN";
-                    body = body.child(
+                    let kind = if service {
+                        s.t("VPN service", "VPN 服务")
+                    } else {
+                        s.t("Tunnel interface", "隧道接口")
+                    };
+                    let state = if service {
+                        s.t("Connected", "已连接")
+                    } else {
+                        s.t("Detected", "已检测到")
+                    };
+                    list = list.item(
+                        kind,
                         h_flex()
-                            .gap_3()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(cx.theme().border)
-                            .child(div().flex_1().min_w_0().child(row.name.clone()))
-                            .child(div().flex_shrink_0().text_xs().child(if service {
-                                s.t("VPN service · Connected", "VPN 服务 · 已连接")
-                            } else {
-                                s.t("Tunnel interface · Detected", "隧道接口 · 已检测到")
-                            })),
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when(!service, |v| {
+                                        v.font_family(cx.theme().mono_font_family.clone())
+                                    })
+                                    .child(row.name.clone()),
+                            )
+                            .child(
+                                caption(state, cx)
+                                    .when(service, |v| v.text_color(cx.theme().success)),
+                            )
+                            .into_any_element(),
+                        1,
                     );
                 }
+                body = body.child(section(cx).child(list));
             }
         }
         v_flex()

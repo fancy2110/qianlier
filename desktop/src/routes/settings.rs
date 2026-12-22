@@ -55,8 +55,8 @@ impl Panel for State {
         Self::select(s, s.pages.settings.page, w, cx);
     }
 
-    fn render(&self, s: &Workspace, _: &mut Window, cx: &mut Cx) -> AnyElement {
-        let mut navigation = command_bar(cx);
+    fn render(&self, s: &Workspace, w: &mut Window, cx: &mut Cx) -> AnyElement {
+        let mut pages = choices("settings-pages", w);
         for (page, id, en, zh) in [
             (Page::Proxy, "settings-proxy", "Connection", "连接"),
             (
@@ -68,12 +68,14 @@ impl Panel for State {
             (Page::Certificate, "settings-ca", "CA", "证书"),
             (Page::System, "settings-system", "System proxy", "系统代理"),
         ] {
-            navigation = navigation.child(
-                button(id, s.t(en, zh))
+            pages = pages.child(
+                Button::new(id)
+                    .label(s.t(en, zh))
                     .selected(page == self.page)
                     .on_click(cx.listener(move |s, _, w, cx| Self::select(s, page, w, cx))),
             );
         }
+        let navigation = command_bar(w, cx).child(pages);
         let Some(form) = &self.form else {
             return navigation.into_any_element();
         };
@@ -81,12 +83,13 @@ impl Panel for State {
             .w_full()
             .max_w(rems(46.))
             .gap_3()
-            .px_3()
-            .py_3()
+            .p_3()
             .flex_shrink_0();
         body = match self.page {
-            Page::Proxy => body.child(self.mode(s, cx)).child(form.connection(s, cx)),
-            Page::Storage => body.child(form.storage(s, cx)),
+            Page::Proxy => body
+                .child(self.mode(s, cx))
+                .child(form.connection(s, w, cx)),
+            Page::Storage => body.child(form.storage(s, w, cx)),
             Page::Certificate => body.child(self.certificate.render(s, cx)),
             Page::System => body.child(self.system.render(s, cx)),
         };
@@ -161,7 +164,7 @@ impl State {
                     })),
             );
         }
-        v_flex().gap_1().child(row).child(hint(
+        let mut help = h_flex().flex_wrap().gap_1().child(hint(
             if self.changing_mode {
                 s.t("Saving mode…", "正在保存模式…")
             } else if locked {
@@ -171,12 +174,31 @@ impl State {
                 )
             } else {
                 s.t(
-                    "Saved immediately. Start from the sidebar.",
+                    "Saved immediately. Start in the selected view.",
                     "切换即保存，从侧栏对应页面启动。",
                 )
             },
             cx,
-        ))
+        ));
+        // The menu's route shortcuts navigate without editing the draft.
+        if !self.changing_mode && !s.transitioning() {
+            let (label, key) = if locked {
+                (s.t("Stop", "停止"), "secondary-.")
+            } else if s.settings.network_mode == NetworkMode::Proxy {
+                (s.t("Open Proxy", "前往代理"), "secondary-1")
+            } else {
+                (s.t("Open Capture", "前往抓包"), "secondary-2")
+            };
+            if let Ok(stroke) = Keystroke::parse_with_os(key, cx.platform_info().os) {
+                help = help.child(
+                    h_flex()
+                        .gap_1()
+                        .child(caption(label, cx))
+                        .child(gpui_kit::component::kbd::Kbd::new(stroke)),
+                );
+            }
+        }
+        v_flex().gap_1().child(row).child(help)
     }
 }
 

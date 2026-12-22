@@ -1,7 +1,9 @@
 //! Rules persist through the workspace settings lock. Breakpoint hits and
 //! decisions stay in the window's single cross-route queue (events.rs).
 use super::*;
-use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::{
+    checkbox::Checkbox, empty::Empty, separator::Separator, toolbar::Toolbar,
+};
 use qianlier::settings::{
     BreakpointPhase, BreakpointRule, DnsSpoofRule, MapRule, MapType, RewriteAction, RewriteRule,
 };
@@ -97,7 +99,7 @@ impl Panel for State {
 
     fn render(&self, s: &Workspace, w: &mut Window, cx: &mut Cx) -> AnyElement {
         if s.route == Route::Scripts {
-            return self.scripts.render(s, cx);
+            return self.scripts.render(s, w, cx);
         }
         let bp = s.route == Route::Breakpoints;
         let page = self.page(bp);
@@ -135,10 +137,10 @@ impl Panel for State {
         }
         if let Some(editor) = &page.editor {
             return pane
-                .child(editor.render(s, page.saving, cx))
+                .child(editor.render(s, page.saving, w, cx))
                 .into_any_element();
         }
-        let mut tools = command_bar(cx).gap_2();
+        let mut tools = command_bar(w, cx).gap_2();
         if bp {
             tools = tools.child(
                 Checkbox::new("bp-global")
@@ -153,7 +155,7 @@ impl Panel for State {
                     })),
             );
         } else {
-            pane = pane.child(self.filters(s, cx));
+            pane = pane.child(self.filters(s, w, cx));
             if self.filter == Filter::Network {
                 return pane
                     .child(
@@ -161,12 +163,12 @@ impl Panel for State {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scrollbar()
-                            .child(network(s, cx)),
+                            .child(network(s, w, cx)),
                     )
                     .into_any_element();
             }
             if self.filter == Filter::All && !compact {
-                pane = pane.child(network(s, cx));
+                pane = pane.child(network(s, w, cx));
             }
         }
         if let Some(input) = &page.search {
@@ -189,19 +191,29 @@ impl Panel for State {
                 _ => Kind::POLICIES.to_vec(),
             }
         };
-        let mut additions = h_flex().gap_1().flex_wrap();
+        let mut additions = Toolbar::new("add-policy")
+            .small()
+            .p_0()
+            .min_h_0()
+            .gap_1()
+            .flex_wrap();
         for kind in kinds {
             additions = additions.child(
                 Button::new(format!("new-{kind:?}"))
                     .small()
-                    .label(format!("+ {}", kind.label(s.locale())))
+                    .ghost()
+                    .label(format!("+ {}…", kind.label(s.locale())))
                     .on_click(cx.listener(move |s, _, w, cx| match Rule::new(kind) {
                         Ok(rule) => open_editor(s, rule, true, w, cx),
                         Err(error) => w.push_notification(error, cx),
                     })),
             );
         }
-        pane = pane.child(tools.child(additions));
+        pane = pane.child(
+            tools
+                .when(!compact, |bar| bar.child(Separator::vertical().h_4()))
+                .child(additions),
+        );
         let query = page
             .search
             .as_ref()
@@ -228,14 +240,21 @@ impl Panel for State {
             .collect();
         if rows.is_empty() {
             return pane
-                .child(div().p_3().text_color(cx.theme().muted_foreground).child(
+                .child(Empty::new().min_h_0().p_3().child(caption(
                     if query.is_empty() {
                         s.t("No rules yet. Use + to add one.", "暂无规则，使用 + 添加。")
                     } else {
-                        s.t("No matching rules.", "没有匹配的规则。")
+                        s.t(
+                            "No matches. Clear the filter to see all rules.",
+                            "没有匹配项，清空筛选可查看全部规则。",
+                        )
                     },
-                ))
+                    cx,
+                )))
                 .into_any_element();
+        }
+        if !compact {
+            pane = pane.child(rule_header(s, bp, cx));
         }
         pane.child(
             uniform_list(
@@ -259,8 +278,9 @@ impl Panel for State {
 }
 
 impl State {
-    fn filters(&self, s: &Workspace, cx: &mut Cx) -> Div {
-        let mut filters = command_bar(cx);
+    fn filters(&self, s: &Workspace, w: &Window, cx: &mut Cx) -> Div {
+        let mut filters = choices("policy-type", w);
+        let narrow = w.viewport_size().width < w.rem_size() * 35.;
         for kind in std::iter::once(Filter::All)
             .chain(Kind::POLICIES.map(Filter::Rules))
             .chain([Filter::Network])
@@ -272,10 +292,19 @@ impl State {
             };
             filters = filters.child(
                 Button::new(format!("filter-{kind:?}"))
-                    .ghost()
-                    .small()
                     .selected(self.filter == kind)
-                    .label(label)
+                    .label(if narrow {
+                        match kind {
+                            Filter::Rules(Kind::Local) => s.t("Local", "本地"),
+                            Filter::Rules(Kind::Remote) => s.t("Remote", "远程"),
+                            Filter::Network => s.t("Network", "网络"),
+                            _ => label,
+                        }
+                    } else {
+                        label
+                    })
+                    .accessibility_label(label)
+                    .when(narrow, |b| b.tooltip(label))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.pages.rules.filter = kind;
                         s.pages
@@ -287,12 +316,12 @@ impl State {
                     })),
             );
         }
-        filters
+        command_bar(w, cx).child(filters)
     }
 }
 
-fn network(s: &Workspace, cx: &mut Cx) -> Div {
-    let row = command_bar(cx)
+fn network(s: &Workspace, w: &Window, cx: &mut Cx) -> Div {
+    let row = command_bar(w, cx)
         .gap_2()
         .child(
             Checkbox::new("no-cache")
@@ -319,14 +348,18 @@ fn network(s: &Workspace, cx: &mut Cx) -> Div {
                 })),
         );
     let dedicated = s.pages.rules.filter == Filter::Network;
-    let mut profiles = h_flex().flex_wrap().gap_1();
+    let mut profiles = choices("speed-profile", w);
     for profile in ["56K Modem", "ISDN", "3G", "4G/LTE", "WiFi", "No Limit"] {
+        let label = match profile {
+            "56K Modem" => s.t("56K Modem", "56K 调制解调器"),
+            "WiFi" => "Wi-Fi",
+            "No Limit" => s.t("No Limit", "不限速"),
+            _ => profile,
+        };
         profiles = profiles.child(
             Button::new(profile)
-                .small()
-                .ghost()
                 .selected(s.settings.throttle_profile == profile)
-                .label(profile)
+                .label(label)
                 .on_click(cx.listener(move |s, _, w, cx| {
                     s.patch_settings(w, cx, move |cfg| {
                         cfg.throttle_profile = profile.into();
@@ -355,8 +388,45 @@ fn network(s: &Workspace, cx: &mut Cx) -> Div {
                 )),
         )
     } else {
-        row.child(profiles)
+        row.child(Separator::vertical().h_4()).child(profiles)
     }
+}
+
+fn rule_header(s: &Workspace, bp: bool, cx: &App) -> Div {
+    h_flex()
+        .px_3()
+        .gap_2()
+        .h_7()
+        .flex_shrink_0()
+        .bg(cx.theme().sidebar)
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(div().w_4())
+        .child(
+            caption(
+                if bp {
+                    s.t("Pause on", "暂停阶段")
+                } else {
+                    s.t("Type", "类型")
+                },
+                cx,
+            )
+            .w_24(),
+        )
+        .child(
+            h_flex()
+                .flex_1()
+                .gap_3()
+                .child(caption(s.t("Name", "名称"), cx).w_48())
+                .child(caption(
+                    if bp {
+                        s.t("Method and URL", "方法与网址")
+                    } else {
+                        s.t("Match and target", "匹配条件与目标")
+                    },
+                    cx,
+                )),
+        )
 }
 
 fn rule_row(s: &Workspace, row: Row<'_>, compact: bool, cx: &mut Cx) -> Div {
@@ -385,6 +455,7 @@ fn rule_row(s: &Workspace, row: Row<'_>, compact: bool, cx: &mut Cx) -> Div {
         .min_w_0()
         .truncate()
         .text_xs()
+        .font_family(cx.theme().mono_font_family.clone())
         .text_color(cx.theme().muted_foreground)
         .child(summary);
     let identity = div()
@@ -405,23 +476,25 @@ fn rule_row(s: &Workspace, row: Row<'_>, compact: bool, cx: &mut Cx) -> Div {
         .min_w_0()
         .px_3()
         .hover(|v| v.bg(cx.theme().list_hover))
-        .h(if compact { rems(3.25) } else { rems(2.5) })
+        .h(if compact { rems(3.) } else { rems(2.25) })
         .gap_2()
         .border_b_1()
         .border_color(cx.theme().border)
         .child(
-            Checkbox::new(format!("toggle-{key}"))
-                .checked(row.enabled())
-                .accessibility_label(label)
-                .on_change(cx.listener(move |s, value: &bool, w, cx| {
-                    let mut after = (*original).clone();
-                    after.set_enabled(*value);
-                    let change = Change {
-                        before: Some((*original).clone()),
-                        after: Some(after),
-                    };
-                    s.patch_settings(w, cx, move |cfg| change.apply(cfg, l));
-                })),
+            div().w_4().flex_shrink_0().child(
+                Checkbox::new(format!("toggle-{key}"))
+                    .checked(row.enabled())
+                    .accessibility_label(label)
+                    .on_change(cx.listener(move |s, value: &bool, w, cx| {
+                        let mut after = (*original).clone();
+                        after.set_enabled(*value);
+                        let change = Change {
+                            before: Some((*original).clone()),
+                            after: Some(after),
+                        };
+                        s.patch_settings(w, cx, move |cfg| change.apply(cfg, l));
+                    })),
+            ),
         )
         .child(div().w_24().flex_shrink_0().text_xs().child(detail))
         .child(identity)
@@ -431,6 +504,7 @@ fn rule_row(s: &Workspace, row: Row<'_>, compact: bool, cx: &mut Cx) -> Div {
                 .ghost()
                 .small()
                 .label(s.t("Edit…", "编辑…"))
+                .accessibility_label(format!("{} {}", s.t("Edit", "编辑"), row.name()))
                 .on_click(
                     cx.listener(move |s, _, w, cx| open_editor(s, (*rule).clone(), false, w, cx)),
                 ),
