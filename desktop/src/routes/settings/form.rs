@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::component::form::{field, h_form};
+use gpui_kit::component::form::{field, h_form, v_form};
 
 /// A field's reader and writer are paired at declaration. A stale form must
 /// never replace a newer rule, mode, host, hidden value or another field.
@@ -304,7 +304,13 @@ impl Form {
         w: &Window,
         cx: &mut Cx,
     ) -> impl IntoElement {
-        let mut list = h_form().small().label_width(w.rem_size() * 12.).gap_y_1();
+        let stacked = w.viewport_size().width < w.rem_size() * 27.;
+        let mut list = if stacked {
+            v_form()
+        } else {
+            h_form().label_width(w.rem_size() * 12.)
+        };
+        list = list.small().gap_y(crate::ui::unit(6.));
         for row in &self.rows[range] {
             let id = row.field.id;
             let label = s.t(row.field.en, row.field.zh);
@@ -314,7 +320,7 @@ impl Form {
                     let row_invalid = row.value(cx).is_none();
                     list = list.child(
                         field()
-                            .items_center()
+                            .when(!stacked, |v| v.items_center())
                             .label_fn(move |_, cx| {
                                 div()
                                     .when(row_invalid, |v| v.text_color(cx.theme().danger))
@@ -369,19 +375,21 @@ impl Form {
             (
                 Route::Rewrite,
                 "open-rewrite",
-                s.t("Rewrite, map & DNS", "改写、映射与 DNS"),
+                s.t("Rewrite rules", "重写规则"),
                 s.settings.rewrite_rules.len()
                     + s.settings.map_rules.len()
                     + s.settings.dns_spoof_rules.len(),
             ),
         ] {
             rules = rules.child(
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .icon(crate::ui::icon(crate::ui::Glyph::ChevronRight))
-                    .label(format!("{label}  ·  {count}"))
-                    .on_click(cx.listener(move |s, _, w, cx| s.navigate(route, w, cx))),
+                h_flex()
+                    .gap_1()
+                    .child(
+                        button(id, label)
+                            .accessibility_label(format!("{label} · {count}"))
+                            .on_click(cx.listener(move |s, _, w, cx| s.navigate(route, w, cx))),
+                    )
+                    .child(caption(count.to_string(), cx)),
             );
         }
         let hosts = &s.settings.ssl_proxying_hosts;
@@ -506,6 +514,8 @@ impl Form {
                 v.child(
                     div()
                         .id("settings-error")
+                        .role(Role::Status)
+                        .aria_label(e.clone())
                         .max_h_12()
                         .overflow_y_scroll()
                         .text_color(cx.theme().danger)

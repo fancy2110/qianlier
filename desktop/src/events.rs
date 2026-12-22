@@ -45,6 +45,8 @@ pub struct Pending {
     validating: bool,
     collapsed: bool,
     confirming_abort: bool,
+    cancel_focus: FocusHandle,
+    abort_focus: FocusHandle,
     pub(super) last_timeout: Option<Instant>,
 }
 
@@ -55,10 +57,18 @@ impl Pending {
             validating: false,
             collapsed: false,
             confirming_abort: false,
+            cancel_focus: cx.focus_handle().tab_stop(true),
+            abort_focus: cx.focus_handle().tab_stop(true),
             last_timeout: None,
             recent: VecDeque::new(),
             message: cx.new(|cx| TextareaState::new(w, cx)),
         }
+    }
+
+    fn cancel_abort(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.confirming_abort = false;
+        w.focus(&self.abort_focus, cx);
+        cx.notify();
     }
 
     fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -383,6 +393,7 @@ impl Workspace {
         };
         let rule = hit.rule_id.clone();
         let collapsed = self.pending.collapsed;
+        let toggle_id = hit.id.clone();
         let title = h_flex()
             .gap_2()
             .flex_shrink_0()
@@ -427,20 +438,29 @@ impl Workspace {
                     )),
             )
             .child(
-                button(
+                ui::icon_button(
                     "toggle-hit",
                     if collapsed {
-                        self.t("Review", "处理")
+                        ui::Glyph::ChevronRight
                     } else {
-                        self.t("Collapse", "收起")
+                        ui::Glyph::ChevronDown
+                    },
+                    if collapsed {
+                        self.t("Expand hit", "展开命中")
+                    } else {
+                        self.t("Collapse hit", "收起命中")
                     },
                 )
-                .icon(crate::ui::icon(if collapsed {
-                    crate::ui::Glyph::ChevronDown
-                } else {
-                    crate::ui::Glyph::ChevronUp
-                }))
-                .on_click(cx.listener(|s, _, _, cx| {
+                .aria_expanded(!collapsed)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if !s
+                        .pending
+                        .queue
+                        .front()
+                        .is_some_and(|e| e.hit.id == toggle_id && e.hit.phase == phase && live(e))
+                    {
+                        return;
+                    }
                     s.pending.collapsed = !s.pending.collapsed;
                     s.pending.confirming_abort = false;
                     cx.notify();
@@ -454,9 +474,6 @@ impl Workspace {
             .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
             .child(title);
-        if collapsed {
-            return Some(pane.flex_shrink_0().into_any_element());
-        }
         let full = self.hit_fills_view(w);
         pane = pane
             .when(full, |v| v.flex_1().min_h_0())
@@ -479,12 +496,11 @@ impl Workspace {
             .child(div().flex_1())
             .when(confirming, |v| {
                 v.child(
-                    button("cancel-abort", self.t("Cancel", "取消")).on_click(cx.listener(
-                        |s, _, _, cx| {
-                            s.pending.confirming_abort = false;
-                            cx.notify();
-                        },
-                    )),
+                    button("cancel-abort", self.t("Cancel", "取消"))
+                        .track_focus(&self.pending.cancel_focus)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.pending.cancel_abort(w, cx);
+                        })),
                 )
             });
         for (action, en, zh) in [
@@ -509,9 +525,11 @@ impl Workspace {
                         if confirming {
                             b.danger()
                         } else {
-                            b.ghost().when(!self.pending.validating, |b| {
-                                b.text_color(cx.theme().danger)
-                            })
+                            b.ghost()
+                                .track_focus(&self.pending.abort_focus)
+                                .when(!self.pending.validating, |b| {
+                                    b.text_color(cx.theme().danger)
+                                })
                         }
                     })
                     .disabled(
@@ -523,6 +541,7 @@ impl Workspace {
                                 e.hit.id == expected && e.hit.phase == phase && live(e)
                             }) {
                                 s.pending.confirming_abort = true;
+                                w.focus(&s.pending.cancel_focus, cx);
                                 cx.notify();
                             }
                             return;
@@ -537,7 +556,16 @@ impl Workspace {
             );
         }
         Some(
-            pane.when(readonly, |pane| {
+            pane.capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape"
+                    && !w.has_active_dialog(cx)
+                    && s.pending.confirming_abort
+                {
+                    s.pending.cancel_abort(w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .when(readonly, |pane| {
                 let reason = self.t(
                     "No text to edit. Forward unchanged or abort.",
                     "无可编辑响应正文，仅可原样放行或中止。",
@@ -552,21 +580,23 @@ impl Workspace {
                 let hint = gpui_kit::test::TestSupportExt::test_support(hint);
                 pane.child(hint)
             })
-            .child(
-                Textarea::new(&self.pending.message)
-                    .small()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .readonly(readonly || self.pending.validating)
-                    .aria_label(self.t("Intercepted message (JSON)", "拦截消息（JSON）"))
-                    .when(full, |v| v.flex_1().min_h_0())
-                    .when(!full, |v| {
-                        v.h(if w.viewport_size().height >= w.rem_size() * 40. {
-                            rems(10.)
-                        } else {
-                            rems(7.)
-                        })
-                    }),
-            )
+            .when(!collapsed, |pane| {
+                pane.child(
+                    Textarea::new(&self.pending.message)
+                        .small()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .readonly(readonly || self.pending.validating)
+                        .aria_label(self.t("Intercepted message (JSON)", "拦截消息（JSON）"))
+                        .when(full, |v| v.flex_1().min_h_0())
+                        .when(!full, |v| {
+                            v.h(if w.viewport_size().height >= w.rem_size() * 40. {
+                                rems(10.)
+                            } else {
+                                rems(7.)
+                            })
+                        }),
+                )
+            })
             .child(buttons)
             .into_any_element(),
         )

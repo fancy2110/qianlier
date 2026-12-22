@@ -272,7 +272,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn matches_bar(&self, short: bool, cx: &mut Cx) -> Div {
+    fn matches_bar(&self, cx: &mut Cx) -> Div {
         let page = &self.ins.formatted;
         let position = if page.hits == 0 {
             0
@@ -283,15 +283,11 @@ impl Workspace {
             .gap_1()
             .flex_wrap()
             .child(
-                if short {
-                    icon_button(
-                        "match-prev",
-                        Glyph::ChevronUp,
-                        self.t("Previous match", "上一处"),
-                    )
-                } else {
-                    button("match-prev", self.t("Previous match", "上一处"))
-                }
+                icon_button(
+                    "match-prev",
+                    Glyph::ChevronUp,
+                    self.t("Previous match", "上一处"),
+                )
                 .disabled(page.hits < 2)
                 .on_click(cx.listener(|s, _, w, cx| s.change_match(false, w, cx))),
             )
@@ -301,15 +297,11 @@ impl Workspace {
                 if page.limited { "+" } else { "" }
             ))
             .child(
-                if short {
-                    icon_button(
-                        "match-next",
-                        Glyph::ChevronDown,
-                        self.t("Next match", "下一处"),
-                    )
-                } else {
-                    button("match-next", self.t("Next match", "下一处"))
-                }
+                icon_button(
+                    "match-next",
+                    Glyph::ChevronDown,
+                    self.t("Next match", "下一处"),
+                )
                 .disabled(page.hits < 2)
                 .on_click(cx.listener(|s, _, w, cx| s.change_match(true, w, cx))),
             )
@@ -373,7 +365,7 @@ impl Workspace {
         };
         let mut extended_caption = false;
         let mut pane = card().flex_1();
-        use gpui_kit::component::menu::DropdownMenu;
+
         use std::sync::LazyLock;
         if let Some(r) = self.ins.record.as_ref().and_then(|r| r.as_proxy()) {
             if matches!(self.ins.tab, 1 | 2) {
@@ -390,17 +382,25 @@ impl Workspace {
                 };
                 let count = self.ins.formatted.headers.len();
                 let open = self.ins.headers_open;
-                let label = format!("{} {count}", self.t("Headers", "头字段"));
+                let label = format!(
+                    "{} ({count})",
+                    if open {
+                        self.t("Hide headers", "收起头字段")
+                    } else {
+                        self.t("Headers", "头字段")
+                    }
+                );
                 let toggle = Button::new("toggle-headers")
                     .small()
                     .ghost()
-                    .px_1()
+                    .h_8()
                     .label(label)
-                    .icon(ui::icon(if open {
-                        Glyph::ChevronUp
+                    .tooltip(if open {
+                        self.t("Hide headers", "收起头字段")
                     } else {
-                        Glyph::ChevronDown
-                    }))
+                        self.t("Show headers", "展开头字段")
+                    })
+                    .aria_expanded(open)
                     .selected(open)
                     .toggled(open)
                     .on_click(cx.listener(|s, _, w, cx| {
@@ -426,11 +426,14 @@ impl Workspace {
                 let json_disabled = body.is_none_or(|b| {
                     b.truncated || b.size > body::LIMIT || body::stored_len(b) > body::LIMIT
                 });
-                let format = button("body-format", MODES[mode])
-                    .icon(ui::icon(Glyph::ChevronDown))
-                    .px_1()
-                    .accessibility_label(self.t("Body format", "正文格式"))
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                let format = Button::new("body-format")
+                    .small()
+                    .h_8()
+                    .label(MODES[mode])
+                    .tooltip(self.t("Choose body format", "选择正文格式"))
+                    .accessibility_label(self.t("Body format", "正文格式"));
+                let format =
+                    ui::dropdown(format, &self.menu_focus.format, move |mut menu, _, _| {
                         for (ix, name) in MODES.iter().enumerate() {
                             let owner = owner.clone();
                             menu = menu.item(
@@ -685,13 +688,13 @@ impl Workspace {
                                 )),
                             )
                             .when(short && self.ins.formatted.searching, |bar| {
-                                bar.child(self.matches_bar(true, cx).text_xs())
+                                bar.child(self.matches_bar(cx).text_xs())
                             }),
                     )
                 });
             }
             if self.ins.formatted.searching && (!short || !self.ins.show_find) {
-                pane = pane.child(self.matches_bar(short, cx));
+                pane = pane.child(self.matches_bar(cx));
             }
             let tree = matches!(self.ins.tab, 1 | 2) && self.ins.mode == 3;
             if (tree && !self.ins.formatted.searching) || self.ins.tab == 5 {

@@ -28,6 +28,11 @@ pub(crate) struct State {
 }
 
 impl Workspace {
+    pub(crate) fn open_certificate_settings(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.pages.settings.page = Page::Certificate;
+        self.navigate(Route::Settings, w, cx);
+    }
+
     /// Open the detailed diagnostics without triggering a write.
     pub(crate) fn open_system_proxy(&mut self, w: &mut Window, cx: &mut Cx) {
         self.pages.settings.page = Page::System;

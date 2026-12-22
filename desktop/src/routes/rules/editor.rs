@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::toolbar::Toolbar;
 
 pub(super) struct Editor {
     original: Rule,
@@ -12,6 +13,7 @@ pub(super) struct Editor {
     scroll: ScrollHandle,
     actions: Vec<ActionFields>,
     deleting: bool,
+    keep_focus: FocusHandle,
 }
 
 fn input(value: &str, w: &mut Window, cx: &mut Cx) -> Entity<InputState> {
@@ -58,6 +60,7 @@ impl Editor {
             },
             original,
             deleting: false,
+            keep_focus: cx.focus_handle().tab_stop(true),
         }
     }
 
@@ -140,6 +143,12 @@ impl Editor {
             return v_flex()
                 .flex_1()
                 .min_h_0()
+                .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
+                    if event.keystroke.key == "escape" && !w.has_active_dialog(cx) {
+                        keep_rule(s, bp, w, cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 .child(
                     div()
                         .id("delete-rule-details")
@@ -164,10 +173,9 @@ impl Editor {
                     bar.child(div().flex_1())
                         .child(
                             button("keep-rule", s.t("Cancel", "取消"))
+                                .track_focus(&self.keep_focus)
                                 .disabled(busy)
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    modify(s, bp, cx, |e| e.deleting = false)
-                                })),
+                                .on_click(cx.listener(move |s, _, w, cx| keep_rule(s, bp, w, cx))),
                         )
                         .child(
                             Button::new("confirm-delete")
@@ -194,12 +202,14 @@ impl Editor {
             )
             .child(div().flex_1());
         if !self.new {
+            let cancel = self.keep_focus.clone();
             bar = bar.child(
                 button("delete-rule", s.t("Delete…", "删除…"))
                     .disabled(busy)
-                    .on_click(
-                        cx.listener(move |s, _, _, cx| modify(s, bp, cx, |e| e.deleting = true)),
-                    ),
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        modify(s, bp, cx, |e| e.deleting = true);
+                        w.focus(&cancel, cx);
+                    })),
             );
         }
         bar = bar
@@ -224,7 +234,7 @@ impl Editor {
             );
         let mut fields = v_flex()
             .w_full()
-            .max_w(rems(54.))
+            .max_w(rems(46.))
             .gap_3()
             .p_3()
             .when(kind == Kind::Rewrite, |v| {
@@ -386,6 +396,17 @@ impl Editor {
                     .child(fields),
             )
             .into_any_element()
+    }
+}
+fn keep_rule(s: &mut Workspace, bp: bool, w: &mut Window, cx: &mut Cx) {
+    let page = s.pages.rules.page_mut(bp);
+    if !page.saving
+        && let Some(e) = page.editor.as_mut()
+        && e.deleting
+    {
+        e.deleting = false;
+        w.focus(&e.name.focus_handle(cx), cx);
+        cx.notify();
     }
 }
 fn modify(s: &mut Workspace, bp: bool, cx: &mut Cx, f: impl FnOnce(&mut Editor)) {

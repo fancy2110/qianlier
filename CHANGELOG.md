@@ -5,6 +5,10 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Keep listening status visible across workspaces, free space for packet inspection on small windows and align device traffic totals and certificate actions.
+- Group rule creation commands and keep breakpoint decisions available when the intercepted message is collapsed.
+- Give common desktop actions larger icon buttons, keep list and tree views directly selectable, and use short labels for actions that need more context.
+- Skip routine save confirmations for settings, rules, tags and notes while keeping errors and restart guidance.
 - Upgrade the native desktop to GPUI Kit 1.1.0 and GPUI 0.3.0, await window creation before installing system integrations and pin Rust/Cargo 1.100.1 for builds and CI.
 - Fix the macOS Start shortcut (⌘Return), prevent it from starting capture during text composition and keep menu commands disabled when unavailable.
 

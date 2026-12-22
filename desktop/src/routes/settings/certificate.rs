@@ -276,9 +276,8 @@ impl Certificate {
         let mut controls = h_flex().gap_2().flex_wrap().child(
             Button::new("ca-export")
                 .ghost()
-                .icon(crate::ui::icon(crate::ui::Glyph::Download))
                 .small()
-                .label(s.t("Export public PEM…", "导出公开 PEM…"))
+                .label(s.t("Export certificate…", "导出证书…"))
                 .disabled(self.busy || !exists)
                 .on_click(cx.listener(|s, _, w, cx| Self::save_public(s, w, cx))),
         );
@@ -337,8 +336,7 @@ impl Certificate {
                     )
                     .child(div().flex_1())
                     .child(
-                        button("ca-check", s.t("Check trust", "验证信任"))
-                            .icon(crate::ui::icon(crate::ui::Glyph::RefreshCw))
+                        button("ca-check", s.t("Verify trust", "验证信任"))
                             .disabled(self.busy)
                             .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx))),
                     ),

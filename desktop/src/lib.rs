@@ -64,6 +64,7 @@ pub struct Workspace {
     appearance_path: Option<std::path::PathBuf>,
     favorites_path: Option<std::path::PathBuf>,
     list_focus: FocusHandle,
+    menu_focus: ui::MenuFocus,
     query: Entity<InputState>,
     scope_name: Entity<InputState>,
 }
@@ -109,6 +110,7 @@ impl Workspace {
             appearance_path: None,
             favorites_path: None,
             list_focus: cx.focus_handle().tab_stop(true),
+            menu_focus: ui::MenuFocus::new(cx),
             query,
             scope_name: cx.new(|cx| InputState::new(window, cx)),
         };
@@ -181,11 +183,14 @@ impl Render for Workspace {
         // Each route owns scrolling within the actual remaining viewport.
         let decisions = self.decisions(window, cx);
         let content = (!self.hit_fills_view(window)).then(|| self.content(window, cx));
-        let footer = (self.route != Route::Proxy).then(|| self.footer(window, cx));
+        let footer = self.footer(window, cx);
         v_flex()
-            .on_action(cx.listener(|s, _: &TogglePacketDetail, _, cx| s.toggle_packet_detail(cx)))
+            .on_action(
+                cx.listener(|s, _: &TogglePacketDetail, w, cx| s.toggle_packet_detail(w, cx)),
+            )
             .size_full()
             .text_size(ui::unit(13.))
+            .line_height(ui::unit(19.))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(bar)
@@ -207,7 +212,7 @@ impl Render for Workspace {
                             }),
                     ),
             )
-            .children(footer)
+            .child(footer)
     }
 }
 actions!(qianlier, [TogglePacketDetail]);

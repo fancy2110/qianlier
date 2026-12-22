@@ -86,7 +86,7 @@ fn packet_grid(values: [String; 7], narrow: bool, header: bool, cx: &App) -> Div
         .when(!header, |line| {
             line.font_family(cx.theme().mono_font_family.clone())
         })
-        .text_size(unit(if header { 11. } else { 11.5 }));
+        .text_size(unit(12.));
     let widths = if narrow {
         [42., 119., 0., 0., 72., 58., 0.]
     } else {
@@ -242,7 +242,7 @@ impl Workspace {
                 cx,
             );
             row = row
-                .h(unit(if narrow { 40. } else { 24. }))
+                .h(unit(if narrow { 44. } else { 30. }))
                 .border_b_1()
                 .border_color(cx.theme().border.opacity(0.45))
                 .aria_label(format!(
@@ -448,6 +448,18 @@ impl Workspace {
                     .as_ref()
                     .filter(|name| !name.is_empty() && Some(*name) != r.device_id.as_ref());
                 let source = device_name.or(r.app_label.as_ref()).or(r.app_id.as_ref());
+                // Leave the host a full line when a device and its ID are present.
+                let tag_above = !grouped && source.is_some();
+                let tag = || {
+                    r.tags.first().map(|tag| {
+                        div()
+                            .min_w_0()
+                            .max_w(relative(0.32))
+                            .text_color(muted)
+                            .truncate()
+                            .child(format!("#{tag}"))
+                    })
+                };
                 row = row
                     .relative()
                     .pl(unit(10. + 14. * r.depth as f32))
@@ -473,15 +485,33 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .child(
-                                div()
-                                    .truncate()
-                                    .text_size(unit(14.))
-                                    .font_weight(if selected {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
+                                h_flex()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(unit(13.))
+                                            .font_weight(if selected {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .child(path.to_owned()),
+                                    )
+                                    .when_some(source, |v, source| {
+                                        v.child(
+                                            div()
+                                                .min_w_0()
+                                                .max_w(relative(0.32))
+                                                .truncate()
+                                                .text_color(muted)
+                                                .child(source.clone()),
+                                        )
                                     })
-                                    .child(path.to_owned()),
+                                    .when(tag_above, |v| v.children(tag())),
                             )
                             .child(
                                 h_flex()
@@ -489,7 +519,13 @@ impl Workspace {
                                     .gap_1()
                                     .text_color(muted)
                                     .when(!grouped, |v| {
-                                        v.child(div().min_w_0().truncate().child(host.to_owned()))
+                                        v.child(
+                                            div()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .truncate()
+                                                .child(host.to_owned()),
+                                        )
                                     })
                                     .when_some(
                                         r.app_label.as_ref().filter(|_| device_name.is_some()),
@@ -511,9 +547,7 @@ impl Workspace {
                                             .size_3(),
                                         )
                                     })
-                                    .when_some(r.tags.first(), |v, tag| {
-                                        v.child(div().min_w_0().truncate().child(format!("#{tag}")))
-                                    })
+                                    .when(!tag_above, |v| v.children(tag()))
                                     .when(r.graphql, |v| v.child("GraphQL"))
                                     .when(r.replay_of.is_some(), |v| {
                                         v.child(icon(Glyph::RotateCw).size_3())
@@ -523,16 +557,12 @@ impl Workspace {
                     .child(
                         v_flex()
                             .items_end()
-                            .max_w(if r.device_hint.is_some() {
-                                unit(124.)
-                            } else {
-                                unit(80.)
-                            })
+                            .max_w(unit(80.))
                             .text_color(muted)
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(unit(11.5))
+                                    .text_size(unit(12.))
                                     .font_family(cx.theme().mono_font_family.clone())
                                     .children(meta),
                             )
@@ -542,9 +572,6 @@ impl Workspace {
                                     .max_w_full()
                                     .gap_0p5()
                                     .when(r.tunnel, |v| v.child(icon(Glyph::Smartphone).size_3()))
-                                    .when_some(source, |v, source| {
-                                        v.child(div().truncate().min_w_0().child(source.clone()))
-                                    })
                                     .when_some(r.device_hint.clone(), |v, hint| {
                                         v.child(
                                             div()
@@ -568,8 +595,8 @@ impl Workspace {
                                                     r.id.clone(),
                                                     cx,
                                                 )
-                                                .size(unit(17.))
-                                                .icon(icon(Glyph::Star).size_3()),
+                                                .xsmall()
+                                                .size_5(),
                                             ),
                                     ),
                             ),
@@ -874,7 +901,7 @@ impl Workspace {
         Input::new(&self.query)
             .id("traffic-query")
             .small()
-            .h_7()
+            .h_8()
             .prefix(icon(Glyph::Search))
             .aria_label(self.t("Filter traffic", "筛选流量"))
             .cleanable(true)
@@ -892,20 +919,19 @@ impl Workspace {
     }
 
     fn toggle_details(&self, details: bool, cx: &Cx) -> Button {
-        button(
+        icon_button(
             "toggle-details",
             if details {
-                self.t("Back", "返回列表")
+                Glyph::ArrowLeft
             } else {
-                self.t("Details", "查看详情")
+                Glyph::ArrowRight
+            },
+            if details {
+                self.t("Back to sessions", "返回会话")
+            } else {
+                self.t("View details", "查看详情")
             },
         )
-        .icon(icon(if details {
-            Glyph::ArrowLeft
-        } else {
-            Glyph::ArrowRight
-        }))
-        .text_xs()
         .disabled(self.ins.selected.is_empty())
         .on_click(cx.listener(move |s, _, _, cx| {
             s.ins.show_details = !details;
@@ -917,11 +943,22 @@ impl Workspace {
         let rem = w.rem_size();
         w.viewport_size().width < rem * 52. || w.viewport_size().height < rem * 26.
     }
+    pub(crate) fn packet_detail_only(&self, w: &Window) -> bool {
+        Self::single_packet_pane(w)
+            && self.ins.show_details
+            && !self.ins.selected.is_empty()
+            && self
+                .ins
+                .record
+                .as_ref()
+                .is_some_and(|r| matches!(r.as_ref(), TrafficRecord::Capture(_)))
+    }
+
     fn packets(&self, w: &Window, cx: &mut Cx) -> AnyElement {
         let rem = w.rem_size();
         let compact = Self::single_packet_pane(w);
         let narrow = w.viewport_size().width < rem * 46.;
-        let details = compact && self.ins.show_details && !self.ins.selected.is_empty();
+        let details = self.packet_detail_only(w);
         let expanded = !compact && self.ins.packet_expanded;
         let headings = packet_grid(
             [
@@ -975,14 +1012,15 @@ impl Workspace {
                 )
                 .child(self.sessions(narrow, cx))
             });
+        if details {
+            return self.details(w, cx);
+        }
         let metrics = routes::capture::metrics(self, compact, cx);
         if compact {
             return v_flex()
                 .size_full()
                 .child(metrics)
-                .child(top.flex_1().min_h_0().when(details, |d| {
-                    d.child(div().flex_1().min_h_0().child(self.details(w, cx)))
-                }))
+                .child(top.flex_1().min_h_0())
                 .into_any_element();
         }
         v_flex()
@@ -1003,7 +1041,7 @@ impl Workspace {
                         .child(
                             resizable_panel()
                                 .visible(!expanded)
-                                .size((w.viewport_size().height - rem * 9.5) * 0.56)
+                                .size((w.viewport_size().height - rem * 9.5) * 0.58)
                                 .size_range(rem * 6.0..Pixels::MAX)
                                 .child(top),
                         )
@@ -1018,54 +1056,102 @@ impl Workspace {
     }
 
     pub(crate) fn listener_status(&self, compact: bool, cx: &Cx) -> impl IntoElement + use<> {
-        let port = self
-            .running
-            .and_then(|v| v.ports)
-            .map(|p| p.0)
-            .or(self.settings.http_port)
-            .unwrap_or(8080);
-        let drops = format!("{} {}", self.t("Dropped", "丢弃记录"), self.dropped);
-        let status = self.service_label();
-        let summary = if self.status == "Idle" || self.status.starts_with("Failed") {
-            format!("127.0.0.1:{port}")
-        } else if let Some((http, https)) = self.running.and_then(|r| r.ports) {
-            format!("HTTP {http} / HTTPS {https}")
-        } else {
-            status.clone()
-        };
-        let bar = h_flex()
-            .id("service-status")
-            .role(Role::Status)
-            .aria_label(format!("{status} · {drops}"))
+        let port = self.settings.http_port.unwrap_or(8080);
+        // Live ports and restart guidance stay in the status bar on every route.
+        div()
+            .id("proxy-listener")
             .min_w_0()
-            .gap_2()
-            .pl_2()
+            .truncate()
+            .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .when(!compact, |v| {
-                v.child(
-                    div()
-                        .id("proxy-listener")
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_xs()
-                        .min_w_0()
-                        .truncate()
-                        .child(summary)
-                        .tooltip(move |w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(status.clone()).build(w, cx)
-                        }),
-                )
-            });
-        #[cfg(test)]
-        let bar = bar.test_support();
-        bar
+            .font_family(cx.theme().mono_font_family.clone())
+            .when(
+                !compact && self.running.is_none() && !self.transitioning(),
+                |v| v.pl_2().child(format!("127.0.0.1:{port}")),
+            )
     }
 
-    pub(crate) fn workbench(&self, w: &Window, cx: &mut Cx) -> AnyElement {
+    pub(super) fn session_width(w: &Window) -> Pixels {
+        let rem = w.rem_size();
+        (w.viewport_size().width * 0.29).clamp(rem * 19., rem * 24.)
+    }
+
+    fn layout_switch(&self, w: &mut Window, cx: &mut Cx) -> Div {
+        let mut tip = None;
+        let group = ButtonGroup::new("session-layout").flex_shrink_0().children(
+            [
+                (
+                    false,
+                    "session-list",
+                    Glyph::List,
+                    self.t("List view", "列表视图"),
+                ),
+                (
+                    true,
+                    "session-tree",
+                    Glyph::ListTree,
+                    self.t("Tree view", "树状视图"),
+                ),
+            ]
+            .map(|(tree, id, glyph, label)| {
+                let selected = self.ins.tree == tree;
+                let focus = w
+                    .use_keyed_state(id, cx, |_, cx| cx.focus_handle().tab_stop(true))
+                    .read(cx)
+                    .clone();
+                let help = format!("{label}  ⌘T");
+                if focus.is_focused(w) && w.last_input_was_keyboard() {
+                    tip =
+                        Some(gpui_kit::component::tooltip::Tooltip::new(help.clone()).build(w, cx));
+                }
+                let mark = div()
+                    .absolute()
+                    .left_0()
+                    .bottom(unit(-7.))
+                    .w_full()
+                    .h(unit(2.))
+                    .bg(cx.theme().info);
+                Button::new(id)
+                    .track_focus(&focus)
+                    .child(
+                        div()
+                            .relative()
+                            .size_4()
+                            .child(icon(glyph).size_4())
+                            .when(selected, |v| v.child(mark)),
+                    )
+                    .h_8()
+                    .w(unit(34.))
+                    .p_0()
+                    .accessibility_label(label)
+                    .tooltip(help)
+                    .tooltip_show_delay(Duration::from_millis(420))
+                    .selected(selected)
+                    .when(selected, |b| {
+                        b.bg(cx.theme().accent).text_color(cx.theme().info)
+                    })
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if tree != s.ins.tree {
+                            s.dispatch(DesktopCommand::ToggleTree, w, cx);
+                        }
+                    }))
+            }),
+        );
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(group)
+            .when_some(tip, |row, tip| {
+                row.child(deferred(div().absolute().left_0().top_6().child(tip)))
+            })
+    }
+
+    pub(crate) fn workbench(&self, w: &mut Window, cx: &mut Cx) -> AnyElement {
         if self.route == Route::Capture {
             return self.packets(w, cx);
         }
         let rem = w.rem_size();
-        let compact = w.viewport_size().width <= rem * 50.;
+        let compact = w.viewport_size().width < rem * 45.;
         let details = compact && self.ins.show_details && !self.ins.selected.is_empty();
         let short = w.viewport_size().height < rem * 26.;
         let (_, download, tunnel) = self.proxy_totals();
@@ -1101,7 +1187,7 @@ impl Workspace {
             .aria_label(totals.clone())
             .min_w_0()
             .truncate()
-            .text_xs()
+            .text_size(unit(13.))
             .font_family(cx.theme().mono_font_family.clone())
             .child(count)
             .tooltip(move |w, cx| {
@@ -1115,13 +1201,13 @@ impl Workspace {
         let oldest = self.ins.filters.oldest_first;
         let has_traffic = self.ins.has_traffic;
         let owner = cx.weak_entity();
-        use gpui_kit::component::menu::DropdownMenu;
+
         let more = icon_button(
             "sessions-more",
             Glyph::Ellipsis,
             self.t("Session actions", "会话操作"),
-        )
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+        );
+        let more = ui::dropdown(more, &self.menu_focus.sessions, move |menu, _, _| {
             let command = |label: &'static str, action: DesktopCommand| {
                 let owner = owner.clone();
                 PopupMenuItem::new(label).on_click(move |_, w, cx| {
@@ -1201,44 +1287,17 @@ impl Workspace {
             )
         });
         let head = h_flex()
-            .h(unit(if short { 34. } else { 36. }))
+            .h_10()
             .px_3()
             .gap_1()
             .flex_shrink_0()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child(
-                ButtonGroup::new("session-layout")
-                    .small()
-                    .flex_shrink_0()
-                    .children(
-                        [
-                            (false, "session-list", self.t("List", "列表")),
-                            (true, "session-tree", self.t("Tree", "树状")),
-                        ]
-                        .map(|(mode, id, label)| {
-                            Button::new(id)
-                                .label(label)
-                                .text_xs()
-                                .px_2()
-                                .selected(mode == tree)
-                                .tooltip(self.t("Toggle list and tree · ⌘T", "切换列表和树状 · ⌘T"))
-                                .when(mode == tree, |b| {
-                                    b.bg(cx.theme().accent)
-                                        .text_color(cx.theme().info)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                })
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    if mode != s.ins.tree {
-                                        s.dispatch(DesktopCommand::ToggleTree, w, cx);
-                                    }
-                                }))
-                        }),
-                    ),
-            )
+            .child(self.layout_switch(w, cx))
             .child(count.ml_1())
             .child(div().flex_1())
             .child(self.device_picker(cx))
+            .children(self.device_count(cx))
             .when(compact, |h| h.child(self.toggle_details(details, cx)))
             .child(
                 icon_button(
@@ -1279,7 +1338,8 @@ impl Workspace {
                                     .gap_1()
                                     .child(div().min_w_0().flex_1().child(self.search(cx)))
                                     .children(self.active_filters(cx))
-                                    .child(self.filter_picker(short, cx)),
+                                    .child(self.filter_picker(short, cx))
+                                    .children(self.filter_count(cx)),
                             ),
                     )
                     .child(self.sessions(short, cx))
@@ -1301,57 +1361,31 @@ impl Workspace {
                 ))
                 .child(
                     resizable_panel()
-                        .size(rem * 19.)
+                        .size(Self::session_width(w))
                         .fixed()
                         .size_range(rem * 17.0..rem * 36.)
                         .child(left),
                 )
                 .child(
                     resizable_panel()
-                        .size_range(rem * 24.0..Pixels::MAX)
+                        .size_range(rem * 22.0..Pixels::MAX)
                         .child(detail),
                 )
                 .into_any_element()
         };
         v_flex()
             .size_full()
-            .when(
-                self.dropped > 0
-                    || self.status.starts_with("Failed")
-                    || self.restart_required && self.running.is_some()
-                    || self.feedback.is_some(),
-                |v| {
-                    v.child(
-                        h_flex()
-                            .gap_2()
-                            .flex_shrink_0()
-                            .px_3()
-                            .text_xs()
-                            .text_color(cx.theme().warning)
-                            .when(self.dropped > 0, |v| {
-                                v.child(format!(
-                                    "{} {}",
-                                    self.t("Dropped", "丢弃记录"),
-                                    self.dropped
-                                ))
-                            })
-                            .when(
-                                self.status.starts_with("Failed")
-                                    || self.restart_required && self.running.is_some(),
-                                |v| v.child(div().min_w_0().truncate().child(self.service_label())),
-                            )
-                            .when_some(self.feedback.as_ref(), |v, msg| {
-                                v.child(
-                                    div()
-                                        .id("proxy-feedback")
-                                        .role(Role::Status)
-                                        .text_color(cx.theme().info)
-                                        .child(msg.clone()),
-                                )
-                            }),
-                    )
-                },
-            )
+            .when_some(self.feedback.as_ref(), |v, msg| {
+                v.child(
+                    div()
+                        .id("proxy-feedback")
+                        .role(Role::Status)
+                        .px_3()
+                        .text_xs()
+                        .text_color(cx.theme().info)
+                        .child(msg.clone()),
+                )
+            })
             .children(self.system_warning(cx))
             .child(div().flex_1().min_h_0().child(panel))
             .into_any_element()

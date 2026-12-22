@@ -1,9 +1,7 @@
 //! Rules persist through the workspace settings lock. Breakpoint hits and
 //! decisions stay in the window's single cross-route queue (events.rs).
 use super::*;
-use gpui_kit::component::{
-    checkbox::Checkbox, empty::Empty, separator::Separator, toolbar::Toolbar,
-};
+use gpui_kit::component::{checkbox::Checkbox, empty::Empty};
 use qianlier::settings::{
     BreakpointPhase, BreakpointRule, DnsSpoofRule, MapRule, MapType, RewriteAction, RewriteRule,
 };
@@ -126,13 +124,19 @@ impl Panel for State {
         }
         if let Some(error) = &page.error {
             pane = pane.child(
-                div().id("rule-error").max_h_16().overflow_y_scroll().child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .text_color(cx.theme().danger)
-                        .child(error.clone()),
-                ),
+                div()
+                    .id("rule-error")
+                    .role(Role::Status)
+                    .aria_label(error.clone())
+                    .max_h_16()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .text_color(cx.theme().danger)
+                            .child(error.clone()),
+                    ),
             );
         }
         if let Some(editor) = &page.editor {
@@ -167,53 +171,64 @@ impl Panel for State {
                     )
                     .into_any_element();
             }
-            if self.filter == Filter::All && !compact {
-                pane = pane.child(network(s, w, cx));
-            }
         }
         if let Some(input) = &page.search {
             tools = tools.child(
                 div().flex_1().min_w_32().child(
                     Input::new(input)
                         .id("rule-search")
-                        .prefix(caption(s.t("Filter", "筛选"), cx))
+                        .prefix(ui::icon(ui::Glyph::Search))
                         .cleanable(true)
                         .small()
                         .aria_label(s.t("Filter rules", "筛选规则")),
                 ),
             );
         }
-        let kinds = if bp {
-            vec![Kind::Breakpoint]
-        } else {
-            match self.filter {
-                Filter::Rules(kind) => vec![kind],
-                _ => Kind::POLICIES.to_vec(),
-            }
+        let kind = match (bp, self.filter) {
+            (true, _) => Kind::Breakpoint,
+            (_, Filter::Rules(kind)) => kind,
+            _ => Kind::Rewrite,
         };
-        let mut additions = Toolbar::new("add-policy")
-            .small()
-            .p_0()
-            .min_h_0()
-            .gap_1()
-            .flex_wrap();
-        for kind in kinds {
-            additions = additions.child(
-                Button::new(format!("new-{kind:?}"))
-                    .small()
-                    .ghost()
-                    .label(format!("+ {}…", kind.label(s.locale())))
-                    .on_click(cx.listener(move |s, _, w, cx| match Rule::new(kind) {
-                        Ok(rule) => open_editor(s, rule, true, w, cx),
-                        Err(error) => w.push_notification(error, cx),
-                    })),
-            );
-        }
-        pane = pane.child(
-            tools
-                .when(!compact, |bar| bar.child(Separator::vertical().h_4()))
-                .child(additions),
+        let locale = s.locale();
+        let label = match kind {
+            Kind::Breakpoint => s.t("New breakpoint…", "新增断点…"),
+            Kind::Rewrite => s.t("New rewrite…", "新增重写…"),
+            Kind::Local => s.t("New local map…", "新增本地映射…"),
+            Kind::Remote => s.t("New remote map…", "新增远程映射…"),
+            Kind::Dns => s.t("New DNS rule…", "新增 DNS 规则…"),
+        };
+        let mut additions = h_flex().gap_1().child(
+            Button::new(format!("new-{kind:?}"))
+                .small()
+                .primary()
+                .label(label)
+                .on_click(cx.listener(move |s, _, w, cx| new_rule(s, kind, w, cx))),
         );
+        if !bp && self.filter == Filter::All {
+            let owner = cx.weak_entity();
+            additions = additions.child(ui::dropdown(
+                ui::icon_button(
+                    "new-policy-menu",
+                    ui::Glyph::ChevronDown,
+                    s.t("More rule types", "更多规则类型"),
+                ),
+                &s.menu_focus.rule,
+                move |mut menu, _, _| {
+                    for other in Kind::POLICIES.into_iter().filter(|k| *k != kind) {
+                        let owner = owner.clone();
+                        menu = menu.item(PopupMenuItem::new(other.label(locale)).on_click(
+                            move |_, w, cx| {
+                                if let Some(owner) = owner.upgrade() {
+                                    owner.update(cx, |s, cx| new_rule(s, other, w, cx));
+                                }
+                            },
+                        ));
+                    }
+                    menu
+                },
+            ));
+        }
+        pane = pane.child(tools.child(additions));
         let query = page
             .search
             .as_ref()
@@ -242,7 +257,10 @@ impl Panel for State {
             return pane
                 .child(Empty::new().min_h_0().p_3().child(caption(
                     if query.is_empty() {
-                        s.t("No rules yet. Use + to add one.", "暂无规则，使用 + 添加。")
+                        s.t(
+                            "No rules yet. Create one above.",
+                            "暂无规则，请在上方新增。",
+                        )
                     } else {
                         s.t(
                             "No matches. Clear the filter to see all rules.",
@@ -320,6 +338,22 @@ impl State {
     }
 }
 
+fn new_rule(s: &mut Workspace, kind: Kind, w: &mut Window, cx: &mut Cx) {
+    let bp = kind == Kind::Breakpoint;
+    let route = if bp {
+        Route::Breakpoints
+    } else {
+        Route::Rewrite
+    };
+    if s.route != route || s.pages.rules.page(bp).editor.is_some() {
+        return;
+    }
+    match Rule::new(kind) {
+        Ok(rule) => open_editor(s, rule, true, w, cx),
+        Err(error) => w.push_notification(error, cx),
+    }
+}
+
 fn network(s: &Workspace, w: &Window, cx: &mut Cx) -> Div {
     let row = command_bar(w, cx)
         .gap_2()
@@ -347,7 +381,6 @@ fn network(s: &Workspace, w: &Window, cx: &mut Cx) -> Div {
                     })
                 })),
         );
-    let dedicated = s.pages.rules.filter == Filter::Network;
     let mut profiles = choices("speed-profile", w);
     for profile in ["56K Modem", "ISDN", "3G", "4G/LTE", "WiFi", "No Limit"] {
         let label = match profile {
@@ -368,35 +401,31 @@ fn network(s: &Workspace, w: &Window, cx: &mut Cx) -> Div {
                 })),
         );
     }
-    if dedicated {
-        v_flex().child(row).child(
-            v_flex()
-                .gap_2()
-                .p_3()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(s.t("Speed profile", "限速预设")),
-                )
-                .child(profiles)
-                .child(caption(
-                    s.t(
-                        "Requires throttling. Changes apply on the next proxy start.",
-                        "开启限速后使用所选预设，下次启动代理时生效。",
-                    ),
-                    cx,
-                )),
-        )
-    } else {
-        row.child(Separator::vertical().h_4()).child(profiles)
-    }
+    v_flex().child(row).child(
+        v_flex()
+            .gap_2()
+            .p_3()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(s.t("Speed profile", "限速预设")),
+            )
+            .child(profiles)
+            .child(caption(
+                s.t(
+                    "Requires throttling. Changes apply on the next proxy start.",
+                    "开启限速后使用所选预设，下次启动代理时生效。",
+                ),
+                cx,
+            )),
+    )
 }
 
 fn rule_header(s: &Workspace, bp: bool, cx: &App) -> Div {
     h_flex()
         .px_3()
         .gap_2()
-        .h_7()
+        .h(rems(1.875))
         .flex_shrink_0()
         .bg(cx.theme().sidebar)
         .border_b_1()
@@ -476,7 +505,7 @@ fn rule_row(s: &Workspace, row: Row<'_>, compact: bool, cx: &mut Cx) -> Div {
         .min_w_0()
         .px_3()
         .hover(|v| v.bg(cx.theme().list_hover))
-        .h(if compact { rems(3.) } else { rems(2.25) })
+        .h(if compact { rems(3.) } else { rems(2.5) })
         .gap_2()
         .border_b_1()
         .border_color(cx.theme().border)

@@ -1127,9 +1127,14 @@ impl Workspace {
             cx.notify();
         }
     }
-    pub(super) fn toggle_packet_detail(&mut self, cx: &mut Cx) {
+    pub(super) fn toggle_packet_detail(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.route == Route::Capture && !self.ins.selected.is_empty() {
-            self.ins.packet_expanded = !self.ins.packet_expanded;
+            if Self::single_packet_pane(w) {
+                self.ins.show_details = false;
+                w.focus(&self.list_focus, cx);
+            } else {
+                self.ins.packet_expanded = !self.ins.packet_expanded;
+            }
             cx.notify();
         }
     }
@@ -1279,14 +1284,16 @@ impl Workspace {
         };
         use ui::{Glyph, icon, icon_button, unit};
         let rem = w.rem_size();
-        let compact = w.viewport_size().width <= rem * 50.;
+        let compact = w.viewport_size().width < rem * 45.;
         let short = w.viewport_size().height < rem * 30.;
         let width = w.viewport_size().width
-            - rem * 2.75
+            - rem * if compact { 2.75 } else { 3.25 }
             - if compact {
                 Pixels::ZERO
             } else {
-                self.ins.sidebar_width.unwrap_or(rem * 19.)
+                self.ins
+                    .sidebar_width
+                    .unwrap_or_else(|| Self::session_width(w))
             };
         let wide = width >= rem * 43.;
 
@@ -1356,7 +1363,7 @@ impl Workspace {
                     let title = self.t(id, zh);
                     let label = div()
                         .id(id)
-                        .text_size(unit(if wide { 14. } else { 12. }))
+                        .text_size(unit(if wide { 13. } else { 12. }))
                         .when(active == ix, |v| v.font_weight(FontWeight::SEMIBOLD))
                         .child(title);
                     #[cfg(test)]
@@ -1376,7 +1383,7 @@ impl Workspace {
                 );
             }
             pane = pane.children(self.replay_thread(r, cx));
-            use gpui_kit::component::menu::DropdownMenu;
+
             let owner = cx.weak_entity();
             let locale = self.locale();
             let selected = self.ins.selected.clone();
@@ -1395,9 +1402,8 @@ impl Workspace {
                 "request-more",
                 Glyph::Ellipsis,
                 self.t("More request actions", "更多请求操作"),
-            )
-            .when(!compact, |b| b.size_7())
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+            );
+            let more = ui::dropdown(more, &self.menu_focus.request, move |menu, window, _| {
                 let item = |label: &'static str, action: list::RowAction| {
                     let owner = owner.clone();
                     let selected = selected.clone();
@@ -1498,18 +1504,13 @@ impl Workspace {
                                 self.t("Local proxy", "本机代理")
                             }
                         ))
-                        .when(!compact, |b| b.size_7())
                         .on_click(cx.listener(|s, _, w, cx| {
                             s.run_row_action(list::RowAction::CopyUrl, w, cx)
                         })),
                 )
                 .when(sending, |tools| {
                     let label = self.t("Cancel replay", "取消重放");
-                    let stop = if wide {
-                        button("cancel-replay", label).icon(icon(Glyph::Square))
-                    } else {
-                        icon_button("cancel-replay", Glyph::Square, label)
-                    };
+                    let stop = button("cancel-replay", label);
                     tools.child(
                         stop.text_color(cx.theme().danger)
                             .disabled(self.ins.replay_cancel.is_none())
@@ -1522,17 +1523,13 @@ impl Workspace {
                 .when(!condensed && !sending, |tools| {
                     tools.child(
                         icon_button("replay", Glyph::RotateCw, self.t("Replay…", "重放…"))
-                            .size_7()
                             .on_click(cx.listener(|s, _, w, cx| {
                                 s.dispatch(DesktopCommand::ReplaySelected, w, cx)
                             })),
                     )
                 })
                 .when(!condensed, |tools| {
-                    tools.child(
-                        self.favorite_button("favorite", self.ins.selected.clone(), cx)
-                            .size_7(),
-                    )
+                    tools.child(self.favorite_button("favorite", self.ins.selected.clone(), cx))
                 })
                 .child(more);
             let tabs = tabs.suffix(tools);
@@ -1713,7 +1710,6 @@ impl Workspace {
                                                     qianlier::model::traffic::is_relay_update,
                                                 )
                                         {
-                                            s.proxy_feedback(s.t("Saved", "已保存"), cx);
                                             return;
                                         }
                                         s.ins.record = record;
@@ -1721,7 +1717,6 @@ impl Workspace {
                                             s.ins.begin_detail(String::new());
                                         }
                                         s.format(w, cx);
-                                        s.proxy_feedback(s.t("Saved", "已保存"), cx);
                                     }
                                 },
                             );

@@ -2,7 +2,10 @@
 //! Kit owns focus, keyboard activation, disabled states and overlay dismissal.
 use super::*;
 pub(crate) use gpui_kit::assets::IconName as Glyph;
-use gpui_kit::component::{Icon, TitleBar};
+use gpui_kit::component::{
+    Icon, TitleBar,
+    menu::{DropdownMenu, PopupMenu},
+};
 use std::rc::Rc;
 
 pub(crate) fn unit(n: f32) -> Rems {
@@ -31,20 +34,18 @@ gpui_kit::assets::icon_assets!(
         Ellipsis,
         Moon,
         Sun,
-        Play,
-        Square,
         RefreshCw,
         Shield,
         Search,
         Copy,
         Trash,
         Upload,
-        Download,
         Activity,
         ArrowLeftRight,
         CirclePause,
         CodeXml,
         Network,
+        List,
         ListTree,
         ListFilter,
         ChevronRight,
@@ -93,19 +94,53 @@ pub(crate) fn icon_button(
     let label = label.into();
     Button::new(id)
         .ghost()
-        .small()
-        .size_6()
-        .icon(icon(glyph))
+        .size_8()
+        .icon(icon(glyph).size_4())
+        .tooltip_show_delay(Duration::from_millis(420))
         .accessibility_label(label.clone())
         .tooltip(label)
 }
 
 // Install both palettes together so appearance changes share the same roles.
+// Keep the trigger in the window's focus chain across menu rebuilds. Kit returns
+// focus to the action context on Escape unless an item already moved it.
+pub(super) struct MenuFocus {
+    pub sessions: FocusHandle,
+    pub request: FocusHandle,
+    pub format: FocusHandle,
+    pub service: FocusHandle,
+    pub rule: FocusHandle,
+}
+impl MenuFocus {
+    pub(super) fn new(cx: &App) -> Self {
+        let trigger = || cx.focus_handle().tab_stop(true);
+        Self {
+            sessions: trigger(),
+            request: trigger(),
+            format: trigger(),
+            service: trigger(),
+            rule: trigger(),
+        }
+    }
+}
+pub(crate) fn dropdown(
+    trigger: Button,
+    focus: &FocusHandle,
+    build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+) -> impl IntoElement + 'static {
+    let target = focus.clone();
+    trigger
+        .track_focus(focus)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, w, cx| {
+            build(menu.action_context(target.clone()), w, cx)
+        })
+}
+
 pub(super) fn install(cx: &mut App) {
     Theme::update(cx, |theme| {
         for config in [&mut theme.light_theme, &mut theme.dark_theme] {
             let config = Rc::make_mut(config);
-            config.radius = Some(5);
+            config.radius = Some(4);
             config.radius_lg = Some(9);
             config.shadow = Some(false);
             let dark = config.mode.is_dark();
@@ -114,25 +149,25 @@ pub(super) fn install(cx: &mut App) {
                 Some(SharedString::from(if dark { night } else { light }))
             };
             c.sidebar = color("#f4f7fb", "#10151d");
-            c.background = color("#ffffff", "#151b24");
+            c.background = color("#ffffff", "#161c24");
             c.muted = color("#eaf0f6", "#202935");
-            c.foreground = color("#192435", "#e9eff7");
-            c.muted_foreground = color("#536479", "#a6b6ca");
-            c.border = color("#d9e1eb", "#303b49");
-            c.primary = color("#1667bc", "#75b7ff");
-            c.primary_foreground = color("#ffffff", "#0b2037");
+            c.foreground = color("#162337", "#ecf2fa");
+            c.muted_foreground = color("#4d617b", "#adc1d9");
+            c.border = color("#d9e2ed", "#303e50");
+            c.primary = color("#1267be", "#79baff");
+            c.primary_foreground = color("#ffffff", "#08213b");
             // Kit halves the track opacity when disabled, leaving the thumb opaque.
             c.switch = color("#68788e", "#8190a4");
             c.switch_thumb = color("#ffffff", "#ffffff");
             c.success = color("#137d41", "#56c37a");
             c.warning = color("#9d6810", "#eaaf49");
             c.danger = color("#be292d", "#f6635e");
-            c.info = color("#155eaa", "#91caff");
+            c.info = color("#0d579e", "#a4d2ff");
             c.chart_5 = color("#764eaf", "#b191ea");
             // Kit clamps active row backgrounds to 20% alpha. Use the full tint.
             c.list_active = c.primary.clone();
             c.list_hover = c.muted.clone();
-            c.accent = color("#dcecff", "#203d5c");
+            c.accent = color("#ddecff", "#203e5f");
             c.accent_foreground = c.foreground.clone();
             c.secondary_foreground = c.foreground.clone();
             c.secondary_active = c.accent.clone();
@@ -146,7 +181,7 @@ pub(super) fn install(cx: &mut App) {
             c.tab_active_foreground = c.foreground.clone();
             c.ring = c.primary.clone();
             c.drag_border = c.primary.clone();
-            c.input = c.border.clone();
+            c.input = color("#8190a2", "#657994");
             c.button = c.sidebar.clone();
             c.button_foreground = c.foreground.clone();
             c.button_hover = c.muted.clone();
@@ -177,15 +212,14 @@ impl Workspace {
         };
         let stopping = self.status == "Stopping";
         let tint = cx.theme().danger;
-        button("run", label)
-            .icon(icon(if stop || stopping {
-                Glyph::Square
-            } else {
-                Glyph::Play
-            }))
-            .h_7()
-            .min_w(unit(84.))
-            .text_xs()
+        let shortcut = if stop { "⌘." } else { "⌘↩" };
+        Button::new("run")
+            .small()
+            .h_8()
+            .label(label)
+            .when(!self.transitioning(), |b| {
+                b.tooltip(format!("{label} · {shortcut}"))
+            })
             .when(!stop && !stopping, |b| b.primary())
             .when(stop, |b| {
                 b.text_color(tint)
@@ -199,7 +233,7 @@ impl Workspace {
     pub(super) fn title(&self, w: &Window, cx: &Cx) -> TitleBar {
         let dark = cx.theme().is_dark();
         let proxy = self.route == Route::Proxy;
-        let compact = w.viewport_size().width < w.rem_size() * 44.;
+        let compact = w.viewport_size().width < w.rem_size() * 45.;
         let route = ROUTES
             .iter()
             .find(|(route, ..)| *route == self.route)
@@ -211,8 +245,15 @@ impl Workspace {
             .unwrap_or("VPN");
         let lang = self.t("切换到中文", "Switch to English");
         TitleBar::new()
-            .h(unit(if short_window(w) { 38. } else { 44. }))
+            .h(unit(
+                if short_window(w) || w.viewport_size().width < w.rem_size() * 45. {
+                    38.
+                } else {
+                    44.
+                },
+            ))
             .pr_3()
+            .when(compact, |v| v.pr_2())
             .bg(cx.theme().sidebar)
             .border_color(cx.theme().border)
             .child(
@@ -220,18 +261,11 @@ impl Workspace {
                     .gap_1()
                     .text_size(unit(13.))
                     .min_w_0()
-                    .when(
-                        !compact
-                            || !proxy
-                            || self.chinese && !self.transitioning() && !self.system_writing(),
-                        |v| {
-                            v.child(
-                                div()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Qianlier"),
-                            )
-                        },
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Qianlier"),
                     )
                     .when(!proxy || !compact, |v| {
                         v.child(
@@ -245,20 +279,20 @@ impl Workspace {
             )
             .child(
                 h_flex()
-                    .gap_0p5()
+                    .gap_1()
+                    .when(compact, |v| v.gap_0p5())
                     .flex_shrink_0()
+                    .when(
+                        self.route == Route::Capture && self.packet_detail_only(w),
+                        |v| v.child(self.run_button(cx)),
+                    )
                     .when(proxy, |v| {
-                        v.gap_1()
-                            .child(self.system_switch(compact, cx))
-                            .child(
-                                self.run_button(cx)
-                                    .min_w(unit(if compact { 64. } else { 78. })),
-                            )
+                        v.child(self.system_switch(compact, cx))
+                            .child(self.run_button(cx))
                             .child(div().w_px().mx_1().h_5().bg(cx.theme().border))
                     })
                     .child(
                         icon_button("github", Glyph::Github, "GitHub · fancy2110/qianlier")
-                            .w_7()
                             .cursor_pointer()
                             .on_click(|_, _, cx| {
                                 cx.open_url("https://github.com/fancy2110/qianlier")
@@ -266,9 +300,8 @@ impl Workspace {
                     )
                     .child(
                         button("locale", self.t("中", "EN"))
-                            .w_7()
+                            .size_8()
                             .px_0()
-                            .text_xs()
                             .accessibility_label(lang)
                             .tooltip(lang)
                             .on_click(cx.listener(|s, _, w, cx| {
@@ -292,7 +325,6 @@ impl Workspace {
                                 self.t("Dark mode", "切换到深色模式")
                             },
                         )
-                        .w_7()
                         .on_click(cx.listener(|s, _, w, cx| {
                             Theme::change(
                                 if cx.theme().is_dark() {
@@ -311,8 +343,9 @@ impl Workspace {
 
     pub(super) fn rail(&self, w: &Window, cx: &Cx) -> Div {
         let short = short_window(w);
+        let narrow = w.viewport_size().width < w.rem_size() * 45.;
         let mut rail = v_flex()
-            .w(unit(if short { 40. } else { 44. }))
+            .w(unit(if narrow { 44. } else { 52. }))
             .flex_shrink_0()
             .items_center()
             .py(if short { unit(4.) } else { unit(8.) })
@@ -322,7 +355,8 @@ impl Workspace {
             .border_color(cx.theme().border);
         for (route, id, zh) in ROUTES {
             let label = self.t(id, zh);
-            let active = route == self.route;
+            let active =
+                route == self.route || (route == Route::Devices && self.route == Route::Vpn);
             if route == Route::Settings {
                 rail = rail.child(div().flex_1());
             }
@@ -335,11 +369,14 @@ impl Workspace {
                     .tooltip(label)
                     .selected(active)
                     .toggled(active)
-                    .size(if short { unit(30.) } else { unit(34.) })
+                    .w(unit(if narrow { 32. } else { 40. }))
+                    .h(unit(if short || narrow { 32. } else { 40. }))
                     .rounded(cx.theme().radius)
                     .text_color(cx.theme().sidebar_foreground)
                     .when(active, |b| {
                         b.bg(cx.theme().sidebar_accent)
+                            .border_l(unit(3.))
+                            .border_color(cx.theme().sidebar_accent_foreground)
                             .text_color(cx.theme().sidebar_accent_foreground)
                     })
                     .on_click(cx.listener(move |s, _, w, cx| s.navigate(route, w, cx))),
@@ -349,6 +386,18 @@ impl Workspace {
     }
 
     pub(super) fn footer(&self, w: &Window, cx: &App) -> impl IntoElement + use<> {
+        use qianlier::settings::NetworkMode;
+        // Idle traffic views start their own mode even if the saved default is different.
+        let mode = self.running.map(|r| r.mode).unwrap_or(match self.route {
+            Route::Proxy => NetworkMode::Proxy,
+            Route::Capture => NetworkMode::Capture,
+            _ => self.settings.network_mode,
+        });
+        let mode_name = match mode {
+            NetworkMode::Proxy => self.t("Proxy", "代理"),
+            NetworkMode::Capture => self.t("Capture", "抓包"),
+            _ => mode.label(),
+        };
         let status = self.service_label();
         let drops = format!("{} {}", self.t("Dropped", "丢弃记录"), self.dropped);
         let tint = if self.status.starts_with("Failed") {
@@ -376,13 +425,39 @@ impl Workspace {
             .border_t_1()
             .border_color(cx.theme().border)
             .px_3()
-            .h(unit(26.))
+            .h(unit(if short_window(w) { 28. } else { 30. }))
             .flex_shrink_0()
             .gap_2()
-            .text_size(unit(11.))
+            .text_size(unit(12.))
             .text_color(cx.theme().muted_foreground)
-            .child(div().size(unit(7.)).flex_shrink_0().rounded_full().bg(tint))
-            .child(div().min_w_0().truncate().text_color(tint).child(status))
+            .when(self.running.is_none_or(|r| r.ports.is_some()), |v| {
+                v.child(div().flex_shrink_0().child(mode_name))
+            })
+            .child(
+                div()
+                    .size(unit(7.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(tint)
+                    .when(
+                        self.running.is_some()
+                            || self.transitioning()
+                            || self.status.starts_with("Failed"),
+                        |v| v.bg(tint),
+                    ),
+            )
+            .child(
+                div()
+                    .id("listener-state")
+                    .min_w_0()
+                    .truncate()
+                    .text_color(tint)
+                    .child(status.clone())
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(status.clone()).build(w, cx)
+                    }),
+            )
             .child(div().flex_1())
             .when_some(timeout, |bar, message| {
                 bar.child(
@@ -395,14 +470,17 @@ impl Workspace {
             .when_some(self.selected_packet_number(w), |bar, n| {
                 bar.child(format!("{} #{n}", self.t("Selected", "已选")))
             })
-            .when(self.dropped > 0 && self.route != Route::Capture, |bar| {
-                bar.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(cx.theme().warning)
-                        .child(drops),
-                )
-            });
+            .when(
+                self.dropped > 0 && (self.route != Route::Capture || self.packet_detail_only(w)),
+                |bar| {
+                    bar.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(cx.theme().warning)
+                            .child(drops),
+                    )
+                },
+            );
         #[cfg(test)]
         let footer = gpui_kit::test::TestSupportExt::test_support(footer);
         footer
@@ -410,7 +488,7 @@ impl Workspace {
 }
 
 fn short_window(w: &Window) -> bool {
-    w.viewport_size().height < w.rem_size() * 22.
+    w.viewport_size().height <= w.rem_size() * 24.
 }
 
 fn nav_glyph(route: Route) -> Glyph {

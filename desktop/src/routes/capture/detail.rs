@@ -242,7 +242,7 @@ impl Decoder {
                         .w(unit(layer_width))
                         .font_family(cx.theme().mono_font_family.clone())
                         .font_weight(FontWeight::BOLD)
-                        .text_size(unit(11.5))
+                        .text_size(unit(12.))
                         .text_color(cx.theme().primary)
                         .truncate()
                         .child(name.clone()),
@@ -258,7 +258,7 @@ impl Decoder {
                             unit(194.).into()
                         })
                         .truncate()
-                        .text_size(unit(11.5))
+                        .text_size(unit(12.))
                         .text_color(if selected {
                             cx.theme().info
                         } else {
@@ -351,7 +351,7 @@ impl Decoder {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(unit(11.))
+                    .text_size(unit(12.))
                     .w(unit(if compact { 42. } else { 60. }))
                     .child(if compact {
                         format!("{start:04x}")
@@ -360,7 +360,7 @@ impl Decoder {
                     }),
             );
         for ascii in [false, true] {
-            let width = if ascii { 7. } else { 18. };
+            let width = if ascii { 8. } else { 18. };
             let mut cells = h_flex()
                 .flex_shrink_0()
                 .w(unit(width * self.columns as f32))
@@ -387,7 +387,7 @@ impl Decoder {
                         .w(unit(width))
                         .h(unit(19.))
                         .flex_shrink_0()
-                        .text_size(unit(11.))
+                        .text_size(unit(12.))
                         .text_center()
                         .when(!ascii, |b| b.text_color(cx.theme().foreground))
                         .line_height(unit(19.))
@@ -565,11 +565,24 @@ impl Packet {
             .border_color(cx.theme().border);
         #[cfg(test)]
         let bar = bar.test_support();
-        bar.when_some(number, |v, n| {
+        bar.when(!wide, |bar| {
+            let target = action_target.clone();
+            bar.child(
+                icon_button(
+                    "toggle-details",
+                    Glyph::ArrowLeft,
+                    locale.text("Back to packets", "返回数据包"),
+                )
+                .on_click(move |_, w, cx| {
+                    target.dispatch_action(&crate::TogglePacketDetail, w, cx)
+                }),
+            )
+        })
+        .when_some(number, |v, n| {
             v.child(
                 div()
                     .flex_shrink_0()
-                    .text_size(unit(11.5))
+                    .text_size(unit(12.))
                     .text_color(cx.theme().primary)
                     .font_weight(FontWeight::BOLD)
                     .child(n),
@@ -581,7 +594,7 @@ impl Packet {
                 .min_w_0()
                 .truncate()
                 .text_color(cx.theme().muted_foreground)
-                .text_size(unit(11.))
+                .text_size(unit(12.))
                 .child(format!(
                     "{} · {} → {}",
                     raw.protocol, raw.source, raw.destination
@@ -596,7 +609,7 @@ impl Packet {
         .child(
             div()
                 .flex_shrink_0()
-                .text_size(unit(10.5))
+                .text_size(unit(12.))
                 .text_color(cx.theme().muted_foreground)
                 .when(clipped, |d| d.text_color(cx.theme().warning))
                 .child(if clipped {
@@ -613,7 +626,7 @@ impl Packet {
             v.child(
                 div()
                     .flex_shrink_0()
-                    .text_size(unit(10.5))
+                    .text_size(unit(12.))
                     .text_color(cx.theme().info)
                     .child(format!("0x{:04x} +{}", selected.start, selected.len())),
             )
@@ -659,8 +672,15 @@ impl RenderOnce for Packet {
         });
         let split = w.use_keyed_state("packet-columns", cx, |_, _| ResizableState::default());
         let rem = w.rem_size();
+        let stacked = w.viewport_size().width < rem * 45. && w.viewport_size().height >= rem * 18.;
         let sizes = split.read(cx).sizes();
-        let width = |ix: usize| sizes.get(ix).map_or(0., |px| *px / rem * 16.);
+        let width = |ix: usize| {
+            if stacked {
+                (w.viewport_size().width / rem - 2.75) * 16.
+            } else {
+                sizes.get(ix).map_or(0., |px| *px / rem * 16.)
+            }
+        };
         let columns = if width(1) >= 510. {
             16
         } else if width(1) >= 270. {
@@ -678,6 +698,36 @@ impl RenderOnce for Packet {
         // A pointer click can arrive with focus outside the decoder.
         let target = w.use_keyed_state("packet-actions", cx, |_, cx| cx.focus_handle());
 
+        let panes = if stacked {
+            gpui_kit::component::v_resizable("packet-rows")
+                .child(
+                    resizable_panel()
+                        .flex_basis(relative(0.56))
+                        .size_range(rem * 4.0..Pixels::MAX)
+                        .child(decoder.pane(true, raw, self.locale, cx)),
+                )
+                .child(
+                    resizable_panel()
+                        .flex_basis(relative(0.44))
+                        .size_range(rem * 3.0..Pixels::MAX)
+                        .child(decoder.pane(false, raw, self.locale, cx)),
+                )
+        } else {
+            h_resizable("packet-split")
+                .with_state(&split)
+                .child(
+                    resizable_panel()
+                        .flex_basis(relative(0.54))
+                        .size_range(rem * 10.5..Pixels::MAX)
+                        .child(decoder.pane(true, raw, self.locale, cx)),
+                )
+                .child(
+                    resizable_panel()
+                        .flex_basis(relative(0.46))
+                        .size_range(rem * 11.25..Pixels::MAX)
+                        .child(decoder.pane(false, raw, self.locale, cx)),
+                )
+        };
         v_flex()
             .size_full()
             .min_w_0()
@@ -690,24 +740,7 @@ impl RenderOnce for Packet {
                 selected,
                 cx,
             ))
-            .child(
-                div().flex_1().min_h_0().min_w_0().child(
-                    h_resizable("packet-split")
-                        .with_state(&split)
-                        .child(
-                            resizable_panel()
-                                .flex_basis(relative(0.54))
-                                .size_range(rem * 10.5..Pixels::MAX)
-                                .child(decoder.pane(true, raw, self.locale, cx)),
-                        )
-                        .child(
-                            resizable_panel()
-                                .flex_basis(relative(0.46))
-                                .size_range(rem * 11.25..Pixels::MAX)
-                                .child(decoder.pane(false, raw, self.locale, cx)),
-                        ),
-                ),
-            )
+            .child(div().flex_1().min_h_0().min_w_0().child(panes))
             .into_any_element()
     }
 }

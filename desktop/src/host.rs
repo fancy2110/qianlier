@@ -178,17 +178,15 @@ impl Workspace {
                     return;
                 }
                 cx.emit(WorkspaceEvent::SettingsSaved { restart_required });
-                w.push_notification(
-                    if restart_required {
+                if restart_required {
+                    w.push_notification(
                         s.t(
                             "Saved. Restart the proxy to apply changes.",
                             "已保存，重启代理后生效。",
-                        )
-                    } else {
-                        s.t("Saved", "已保存")
-                    },
-                    cx,
-                )
+                        ),
+                        cx,
+                    );
+                }
             }) {
                 eprintln!("Window closed: {error}");
             }

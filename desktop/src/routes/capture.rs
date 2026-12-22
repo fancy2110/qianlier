@@ -222,7 +222,7 @@ impl State {
                             .id("capture-interface")
                             .icon(icon(Glyph::ChevronDown))
                             .small()
-                            .h_7()
+                            .h_8()
                             .bg(cx.theme().sidebar)
                             .menu_width(rems(22.))
                             .accessibility_label(s.t("Capture interface", "抓包接口"))
@@ -260,24 +260,20 @@ impl State {
                     Glyph::RefreshCw,
                     s.t("Refresh interfaces", "刷新接口"),
                 )
-                .when(wide, |b| {
-                    b.w_auto()
-                        .h_7()
-                        .px_2()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .label(if self.loading {
-                            s.t("Loading…", "加载中…").to_owned()
-                        } else if s.chinese {
-                            format!("{} 个可用接口", c.interfaces)
-                        } else {
-                            format!("Interfaces · {}", c.interfaces)
-                        })
-                })
                 .loading(self.loading)
                 .disabled(locked)
                 .on_click(cx.listener(|s, _, w, cx| Self::load(s, w, cx))),
             )
+            .when(wide, |bar| {
+                let label = if self.loading {
+                    s.t("Loading…", "加载中…").to_owned()
+                } else if s.chinese {
+                    format!("{} 个可用接口", c.interfaces)
+                } else {
+                    format!("Interfaces · {}", c.interfaces)
+                };
+                bar.child(caption(label, cx).flex_shrink_0())
+            })
             .child(
                 div()
                     .flex_1()
@@ -311,7 +307,7 @@ impl State {
                                             .child("BPF"),
                                     )
                                     .small()
-                                    .h_7()
+                                    .h_8()
                                     .bg(cx.theme().sidebar)
                                     .disabled(locked),
                             )
@@ -397,6 +393,9 @@ impl Panel for State {
     }
 
     fn render(&self, s: &Workspace, w: &mut Window, cx: &mut Cx) -> AnyElement {
+        if s.packet_detail_only(w) {
+            return s.workbench(w, cx);
+        }
         v_flex()
             .size_full()
             .child(self.controls(s, w, cx))
@@ -560,7 +559,7 @@ pub(crate) fn metrics(s: &Workspace, compact: bool, cx: &App) -> impl IntoElemen
             .min_w_0()
             .justify_center()
             .gap_0()
-            .px(if compact { unit(6.) } else { unit(12.) })
+            .px_3()
             .child(
                 div()
                     .text_size(unit(11.))
