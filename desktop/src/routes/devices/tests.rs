@@ -221,6 +221,17 @@ fn exercise(cx: &mut TestAppContext) {
     lab.settle(cx);
     lab.window(cx, |w, _| assert!(w.find("revoke-second").visible()));
     lab.click(cx, "gateway-stop");
+    lab.click(cx, "cancel");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    lab.settle(cx);
+    assert_eq!(gateway.state().as_str(), "listening");
+    lab.click(cx, "gateway-stop");
+    lab.window(cx, |w, cx| w.press("escape", cx));
+    cx.executor().advance_clock(Duration::from_millis(500));
+    lab.settle(cx);
+    assert_eq!(gateway.state().as_str(), "listening");
+    lab.click(cx, "gateway-stop");
+    lab.click(cx, "ok");
     assert_eq!(gateway.state().as_str(), "idle");
     assert_eq!(sessions.authorized_devices().len(), 1);
     assert!(TcpListener::bind(addr).is_ok());

@@ -351,6 +351,11 @@ pub async fn breakpoint_respond(
         hit_id = %id,
         "ipc.command.start"
     );
+    if let ::proxy::breakpoint::BreakpointDecision::Script { script } = &decision
+        && !state.settings.lock().await.request_scripts.contains(script)
+    {
+        return Err("Script changed. Select the saved version again.".into());
+    }
     let service = state.service.lock().await;
     service.respond_breakpoint(&id, decision).map_err(|error| {
         warn!(

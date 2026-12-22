@@ -48,7 +48,15 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
 - Hot notes and tags are persisted with full sessions. Cold edits update
   the individual spill row. Neither makes cold history restorable.
 - Each record retains its complete serialized request, response, timing, and metadata detail.
-- Writes occur when a record is added or the store is cleared.
+- Individual additions and clears write immediately. A HAR import validates
+  the whole document, applies entries in file order and saves the final hot
+  window once before releasing the store lock. Empty or invalid imports do
+  not write a snapshot.
+- If saving fails, the store logs a warning and retains the in-memory changes.
+  The import count reflects accepted entries, including evictions. Restart
+  uses the last successfully replaced snapshot. An interruption before
+  replacement cannot restore a prefix of the batch. Spill writes remain
+  independent of the session snapshot.
 - Startup restores only records with complete detail, preventing summary-only sessions from opening an empty inspector.
 
 Capture and VPN records are not persisted by this store.
@@ -102,3 +110,14 @@ Check the following separately in an isolated application account.
 1. With persistence disabled, capture traffic, restart, and verify no prior detail is restored.
 2. Enable full persistence, capture a text response, restart, and verify headers and body remain visible.
 3. Clear traffic while persistence is enabled, restart, and verify the session stays empty.
+
+## Native request scripts
+
+`DaoSettings.request_scripts` defaults to an empty list. The Scripts editor
+writes up to 64 definitions through the atomic settings patch path. Each
+stores id, name, optional method filter, URL pattern, source, automatic and
+sensitive flags and optional destination origin. Source is plain text.
+Never put credentials in source code, labels or paths. The editor never
+copies a paused request, runtime output or fixture into settings. Previews
+and drafts are window-local. Ordinary proxy recording and retention still
+apply to traffic that triggers scripts.

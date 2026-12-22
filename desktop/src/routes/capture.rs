@@ -1,7 +1,7 @@
 //! Device options belong to the window. The shared Inspector owns display
 //! filtering, record identity, stop and clear.
 use super::*;
-use crate::ui::{Glyph, icon_button, toolbar, unit};
+use crate::ui::{Glyph, icon, icon_button, toolbar, unit};
 use gpui_kit::component::{
     label::Label,
     select::{Select, SelectEvent, SelectItem, SelectState},
@@ -64,8 +64,7 @@ struct Controls {
 pub(crate) struct State {
     controls: Option<Controls>,
     loading: bool,
-    // Workspace::toggle takes &self. Close the gap before the first service
-    // event, including the potentially long macOS authorization step.
+    // Includes authorization and delivery of the resulting service events.
     starting: Cell<bool>,
     error: Option<String>,
     enumeration_warning: Option<String>,
@@ -103,6 +102,28 @@ impl State {
     #[cfg(test)]
     pub(crate) fn hold_enumeration(&mut self) {
         self.loading = true;
+    }
+
+    pub(crate) fn empty_hint(&self, s: &Workspace, cx: &App) -> &'static str {
+        if self.loading {
+            s.t("Loading interfaces…", "正在加载接口…")
+        } else if self.starting.get() || busy(&s.status) || s.running.is_some() {
+            s.t("Waiting for packets", "等待数据包")
+        } else if self.can_start(cx) {
+            s.t("Start capture to see packets", "开始抓包后显示数据包")
+        } else if self.controls.as_ref().is_some_and(|c| c.interfaces > 0) {
+            s.t("Choose an interface to start", "选择接口后开始抓包")
+        } else {
+            s.t("No packets", "暂无数据包")
+        }
+    }
+
+    pub(crate) fn is_starting(&self) -> bool {
+        self.starting.get()
+    }
+
+    pub(crate) fn finish_start(&self) {
+        self.starting.set(false);
     }
 
     pub(crate) fn can_start(&self, cx: &App) -> bool {
@@ -199,8 +220,9 @@ impl State {
                     .child(
                         Select::new(&c.device)
                             .id("capture-interface")
+                            .icon(icon(Glyph::ChevronDown))
                             .small()
-                            .h_7()
+                            .h_8()
                             .bg(cx.theme().sidebar)
                             .menu_width(rems(22.))
                             .accessibility_label(s.t("Capture interface", "抓包接口"))
@@ -238,25 +260,20 @@ impl State {
                     Glyph::RefreshCw,
                     s.t("Refresh interfaces", "刷新接口"),
                 )
-                .when(wide, |b| {
-                    b.w_auto()
-                        .h(unit(26.))
-                        .px_2()
-                        .bg(cx.theme().sidebar)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .label(if self.loading {
-                            s.t("Loading…", "加载中…").to_owned()
-                        } else if s.chinese {
-                            format!("{} 个可用接口", c.interfaces)
-                        } else {
-                            format!("Interfaces · {}", c.interfaces)
-                        })
-                })
                 .loading(self.loading)
                 .disabled(locked)
                 .on_click(cx.listener(|s, _, w, cx| Self::load(s, w, cx))),
             )
+            .when(wide, |bar| {
+                let label = if self.loading {
+                    s.t("Loading…", "加载中…").to_owned()
+                } else if s.chinese {
+                    format!("{} 个可用接口", c.interfaces)
+                } else {
+                    format!("Interfaces · {}", c.interfaces)
+                };
+                bar.child(caption(label, cx).flex_shrink_0())
+            })
             .child(
                 div()
                     .flex_1()
@@ -290,19 +307,18 @@ impl State {
                                             .child("BPF"),
                                     )
                                     .small()
-                                    .h_7()
+                                    .h_8()
                                     .bg(cx.theme().sidebar)
                                     .disabled(locked),
                             )
                             .into_any_element()
                     }),
             )
-            .when(wide, |bar| bar.child(div().w(unit(6.))))
             .child(s.run_button(cx).when(
                 !locked && c.interfaces > 0 && c.selected(cx).is_none(),
                 |b| b.tooltip(s.t("Choose an interface first", "请先选择抓包接口")),
             ));
-        let mut messages = v_flex().text_xs().px_2();
+        let mut messages = v_flex().text_xs().px_3();
         if s.system_writing() || s.proxy_pending {
             messages = messages.child(caption(
                 s.t("Waiting for proxy changes…", "正在等待代理变更完成…"),
@@ -377,13 +393,16 @@ impl Panel for State {
     }
 
     fn render(&self, s: &Workspace, w: &mut Window, cx: &mut Cx) -> AnyElement {
+        if s.packet_detail_only(w) {
+            return s.workbench(w, cx);
+        }
         v_flex()
             .size_full()
             .child(self.controls(s, w, cx))
             .when(self.starting.get() && !s.transitioning(), |v| {
                 v.child(
                     div()
-                        .px_2()
+                        .px_3()
                         .text_xs()
                         .child(s.t("Starting capture…", "正在启动抓包…")),
                 )
@@ -393,7 +412,7 @@ impl Panel for State {
                 |v, error| {
                     v.child(
                         div()
-                            .px_2()
+                            .px_3()
                             .text_xs()
                             .id("capture-start-error")
                             .text_color(cx.theme().danger)
@@ -461,7 +480,7 @@ pub(crate) fn start(s: &Workspace, w: &mut Window, cx: &mut Cx) {
         },
         move |s, (result, settings), w, cx| {
             let page = &mut s.pages.capture;
-            page.starting.set(false);
+            s.toggle_finished.notify_one();
             page.error = result.err();
             s.settings = settings;
             if let Some(error) = &page.error {
@@ -540,13 +559,10 @@ pub(crate) fn metrics(s: &Workspace, compact: bool, cx: &App) -> impl IntoElemen
             .min_w_0()
             .justify_center()
             .gap_0()
-            .px(unit(if compact { 6. } else { 12. }))
-            .when(ix < 4, |v| {
-                v.border_r_1().border_color(cx.theme().border.opacity(0.55))
-            })
+            .px_3()
             .child(
                 div()
-                    .text_size(unit(10.5))
+                    .text_size(unit(11.))
                     .line_height(unit(15.))
                     .text_color(cx.theme().muted_foreground)
                     .truncate()
@@ -554,9 +570,13 @@ pub(crate) fn metrics(s: &Workspace, compact: bool, cx: &App) -> impl IntoElemen
             )
             .child(
                 div()
-                    .text_size(unit(12.))
+                    .text_xs()
                     .line_height(unit(17.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .when(value == "—", |v| {
+                        v.text_color(cx.theme().muted_foreground)
+                    })
+                    .when(ix == 0, |v| v.font_weight(FontWeight::SEMIBOLD))
                     .when(ix == 2 && s.dropped > 0, |v| {
                         v.text_color(cx.theme().warning)
                     })

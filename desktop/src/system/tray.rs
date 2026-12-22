@@ -117,7 +117,7 @@ impl Tray {
                         if matches!(cmd, DesktopCommand::Navigate(_)) {
                             super::show(false, cx);
                         }
-                        super::perform(Intent::Dispatch(cmd), cx);
+                        super::perform(Intent::Dispatch(cmd), super::Source::Tray, cx);
                     }
                     Event::Quit => cx.quit(),
                 });

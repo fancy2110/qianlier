@@ -66,7 +66,10 @@ a handful of responses are multi-megabyte.
    On restore, keep the first full entry for each ID in newest-first file
    order and apply limits after configuring spill. Reuse an existing cold
    copy on repeat restore to preserve newer annotations. A fresh arrival of
-   a cold ID removes its old session summary and becomes hot.
+   a cold ID removes its old session summary and becomes hot. After restore
+   and eviction, shrink excess hot vector capacity toward `MAX_RECORDS + 1`.
+   This releases oversized storage reused from the deserialized rows and
+   leaves room for insertion before eviction at the count limit.
 2. Track a rolling approximate byte size of hot records, including packet allocations (computed **before**
    moving the record into its `Arc`).
 3. While the hot tier exceeds the byte budget **or** the count cap, pop from
@@ -181,9 +184,17 @@ invalidates both pending refresh and detail work.
   conflated.
 - Detail open of a cold record does exactly one primary-key read from the spill
   cache; lists, filtering, and tree building never touch disk.
-- When `full_persistence` is on, persisting must be incremental/debounced.
-  The current full-snapshot writer still rewrites hot Proxy records on inserts.
-  Track this gap separately when profiling persistence-enabled runs.
+- Session snapshots serialize borrowed hot Proxy rows in order through a
+  128 KiB write buffer. The writer flushes a private temporary file in the
+  session directory before atomically replacing `session_store.json`. A write,
+  flush or replacement failure leaves the previous snapshot in place.
+  This does not guarantee durability after power loss.
+- With `full_persistence` enabled, each nonempty validated HAR import writes
+  one snapshot under the store lock. Count and byte limits and spill still
+  apply after each entry. Individual live inserts, hot annotations and clears
+  still write a full snapshot synchronously. Incremental persistence for live
+  traffic remains a separate goal. Measure bytes rewritten and lock time
+  separately from peak memory.
 
 ## 6. What must not regress
 
@@ -227,3 +238,16 @@ done > rss-kib.log
 
 Compare the roughly 512 MB steady target and the under-1 GB multi-day limit
 separately. A short sample cannot establish long-run stability.
+
+## Request scripts
+
+At most four executions including dry runs may be active. Each uses a
+fresh QuickJS runtime on a blocking worker with a 12 MiB heap limit,
+256 KiB stack limit and 100 ms interrupt budget. The caller stops waiting
+after 200 ms. The permit stays with the worker until it exits. Execution
+is synchronous and creating promises invalidates the result.
+Limits are 16 KiB of source, 8 KiB per URL, 256 headers totaling 32 KiB,
+64 KiB of editable body and 384 KiB of serialized output. Body access also
+respects the configured capture limit for incoming buffered data. Streaming
+uploads are never collected just for scripts. A preview displays up to
+1,024 characters per side including at most 256 characters of body text.

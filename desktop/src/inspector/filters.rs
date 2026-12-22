@@ -302,36 +302,56 @@ impl Workspace {
         }
     }
 
+    fn has_offline_selection(&self) -> bool {
+        self.ins.filters.origins.iter().any(
+            |o| matches!(o, Origin::Tunnel(id) if !self.ins.devices.connected.contains_key(id)),
+        )
+    }
+
+    pub(super) fn device_count(&self, cx: &App) -> Option<Div> {
+        let origins = &self.ins.filters.origins;
+        let offline = self.has_offline_selection();
+        (!origins.is_empty()).then(|| {
+            div()
+                .text_color(if offline {
+                    cx.theme().warning
+                } else {
+                    cx.theme().info
+                })
+                .child(if offline {
+                    format!("{} {}", origins.len(), self.t("incl. offline", "含离线"))
+                } else {
+                    origins.len().to_string()
+                })
+        })
+    }
+
     pub(super) fn device_picker(&self, cx: &mut Cx) -> Popover {
         let origins = &self.ins.filters.origins;
         let count = origins.len();
-        let offline = origins.iter().any(
-            |o| matches!(o, Origin::Tunnel(id) if !self.ins.devices.connected.contains_key(id)),
-        );
-        let label = if count == 0 {
-            self.t("Devices", "设备").to_owned()
-        } else if self.chinese {
-            format!("{count} 台设备")
-        } else {
-            format!("{count} devices")
-        };
-        let trigger = Button::new("device-link")
-            .small()
-            .ghost()
-            .icon(ui::icon(ui::Glyph::ChevronDown))
-            .label(label)
-            .px_1()
-            .text_xs()
-            .toggled(count > 0)
+        let offline = self.has_offline_selection();
+        let title = self.t("Filter devices", "筛选设备");
+        let trigger = ui::icon_button("device-link", ui::Glyph::Smartphone, title)
             .when(count > 0, |b| {
-                b.bg(cx.theme().accent).text_color(cx.theme().info)
+                let message = format!(
+                    "{title} · {count}{}",
+                    if offline {
+                        self.t(" · Includes disconnected devices", " · 含已断开的设备")
+                    } else {
+                        ""
+                    }
+                );
+                b.accessibility_label(message.clone())
+                    .tooltip(message)
+                    .bg(cx.theme().accent)
+                    .text_color(if offline {
+                        cx.theme().warning
+                    } else {
+                        cx.theme().info
+                    })
             })
-            .when(offline, |b| {
-                b.icon(ui::icon(ui::Glyph::Smartphone))
-                    .text_color(cx.theme().warning)
-                    .bg(cx.theme().warning.opacity(0.12))
-                    .tooltip(self.t("Selection includes disconnected devices", "含已断开的设备"))
-            });
+            .toggled(count > 0)
+            .selected(self.ins.devices.open);
         let picker = Popover::new("device-picker")
             .anchor(Anchor::TopCenter)
             .trigger(trigger)
@@ -447,36 +467,29 @@ impl Workspace {
         )
     }
 
+    pub(super) fn filter_count(&self, cx: &App) -> Option<Div> {
+        let count = self
+            .ins
+            .filters
+            .selected
+            .values()
+            .map(BTreeSet::len)
+            .sum::<usize>();
+        (count > 0).then(|| div().text_color(cx.theme().info).child(count.to_string()))
+    }
+
     pub(super) fn filter_picker(&self, short: bool, cx: &mut Cx) -> Popover {
         let filters = &self.ins.filters;
         let count = filters.selected.values().map(BTreeSet::len).sum::<usize>();
-        let trigger = ui::icon_button(
-            "filters",
-            ui::Glyph::ListFilter,
-            self.t("Filter sessions", "筛选会话"),
-        )
-        .toggled(count > 0)
-        .when(count > 0, |b| {
-            b.bg(cx.theme().accent)
-                .text_color(cx.theme().info)
-                .w_auto()
-                .px_1()
-                .label(if count == 1 && filters.open.is_none() {
-                    filters
-                        .selected
-                        .iter()
-                        .find_map(|(field, values)| {
-                            matches!(field, Field::Method | Field::Protocol | Field::Status)
-                                .then(|| values.first())
-                                .flatten()
-                                .filter(|v| !v.is_empty() && v.len() <= 8)
-                                .cloned()
-                        })
-                        .unwrap_or_else(|| count.to_string())
-                } else {
-                    count.to_string()
-                })
-        });
+        let title = self.t("Filter sessions", "筛选会话");
+        let trigger = ui::icon_button("filters", ui::Glyph::ListFilter, title)
+            .when(count > 0, |b| {
+                b.accessibility_label(format!("{title} · {count}"))
+                    .bg(cx.theme().accent)
+                    .text_color(cx.theme().info)
+            })
+            .toggled(count > 0)
+            .selected(filters.open.is_some());
         let picker = Popover::new("session-filters")
             .anchor(Anchor::TopRight)
             .trigger(trigger)
@@ -500,22 +513,20 @@ impl Workspace {
     }
 
     fn clear_filters(&self, cx: &Cx) -> Button {
-        ui::icon_button(
-            "clear-filters",
-            ui::Glyph::X,
-            self.t("Clear search and filters", "清除全部筛选"),
-        )
-        .text_color(cx.theme().info)
-        .on_click(cx.listener(|s, _, w, cx| {
-            let filters = &mut s.ins.filters;
-            filters.selected.clear();
-            filters.origins.clear();
-            filters.favorites_only = false;
-            s.query.update(cx, |q, cx| q.set_value("", w, cx));
-            s.ins.scroll.scroll_to_item(0, ScrollStrategy::Top);
-            s.refresh(w, cx);
-            cx.notify();
-        }))
+        button("clear-filters", self.t("Clear filters", "清除筛选"))
+            .h_8()
+            .tooltip(self.t("Clear search and filters", "清除搜索与筛选"))
+            .text_color(cx.theme().info)
+            .on_click(cx.listener(|s, _, w, cx| {
+                let filters = &mut s.ins.filters;
+                filters.selected.clear();
+                filters.origins.clear();
+                filters.favorites_only = false;
+                s.query.update(cx, |q, cx| q.set_value("", w, cx));
+                s.ins.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                s.refresh(w, cx);
+                cx.notify();
+            }))
     }
 
     pub(super) fn active_filters(&self, cx: &Cx) -> Option<Button> {
@@ -523,9 +534,7 @@ impl Workspace {
         if !f.active() && !f.favorites_only && self.query.read(cx).value().is_empty() {
             return None;
         }
-        Some(self.clear_filters(cx).when(self.ins.rows.is_empty(), |b| {
-            b.w_auto().px_1().label(self.t("Clear", "清除"))
-        }))
+        Some(self.clear_filters(cx))
     }
 
     fn scopes(&self, cx: &mut Cx) -> impl IntoElement + use<> {

@@ -275,8 +275,9 @@ impl Certificate {
         };
         let mut controls = h_flex().gap_2().flex_wrap().child(
             Button::new("ca-export")
+                .ghost()
                 .small()
-                .label(s.t("Export public PEM…", "导出公开 PEM…"))
+                .label(s.t("Export certificate…", "导出证书…"))
                 .disabled(self.busy || !exists)
                 .on_click(cx.listener(|s, _, w, cx| Self::save_public(s, w, cx))),
         );
@@ -304,6 +305,7 @@ impl Certificate {
                 controls = controls.child(
                     Button::new(id)
                         .small()
+                        .when(action != Action::Install, |b| b.ghost())
                         .label(label)
                         .disabled(self.busy || disabled)
                         .on_click(cx.listener(move |s, _, w, cx| Self::confirm(s, action, w, cx))),
@@ -334,7 +336,7 @@ impl Certificate {
                     )
                     .child(div().flex_1())
                     .child(
-                        button("ca-check", s.t("Check trust", "验证信任"))
+                        button("ca-check", s.t("Verify trust", "验证信任"))
                             .disabled(self.busy)
                             .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx))),
                     ),
@@ -343,7 +345,9 @@ impl Certificate {
                 v.child(div().text_color(cx.theme().danger).child(e.clone()))
             })
             .when_some(status.filter(|v| v.exists), |v, cert| {
-                v.child(hint(cert.path.clone(), cx))
+                v.child(
+                    hint(cert.path.clone(), cx).font_family(cx.theme().mono_font_family.clone()),
+                )
             })
             .child(controls)
             .when(active, |v| {

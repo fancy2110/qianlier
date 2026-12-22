@@ -3,7 +3,8 @@
 ## Runtime shape
 
 The default workspace member is `desktop/` (package `qianlier-desktop`).
-Its executable starts GPUI Kit, one multi-thread Tokio runtime and one shared
+Its executable starts GPUI Kit 1.1.0 with its default GPUI 0.3.0 backend,
+one multi-thread Tokio runtime and one shared
 `Arc<qianlier::Backend>`. The library mounts an inspector into a Kit Root
 using an existing backend, runtime handle and settings snapshot. See the
 [mount contract](gpui-migration.md). The host owns shutdown and invokes
@@ -61,6 +62,7 @@ credential filtering, direct responses and clipboard boundary.
   - `capture` and `proxy` implement capture agents. VPN status inspection uses dedicated commands.
   - `ProxyLaunchConfig::try_from(&DaoSettings)` is the single mapping point for active proxy connection, capacity, body-capture, timeout, TLS mode, storage, and policy settings.
   - Rewrite, Breakpoint, Map, Throttle, and No-Cache are converted into one immutable `ProxyPolicyConfig` snapshot when the proxy starts. Policy edits require a proxy restart.
+  - [Request scripts](ipc-protocol.md#native-request-scripts) use the same startup snapshot for automatic rules. A matching manual decision instead supplies the saved revision. The handler selects on the original absolute target, then runs a single script after ordinary request policies and before upstream construction. Each invocation uses a disposable QuickJS realm without a module loader, host bindings, file, process or network APIs. Only a validated result reaches the forwarder. Response policy matching retains its original inputs.
   - Breakpoint hits are coordinated by unique IDs. Pending decisions are isolated per request, expire after 60 seconds, and are aborted when the proxy runtime shuts down.
   - `service/system_proxy/` owns conflict detection, endpoint readiness and recovery. The macOS writer applies Web and Secure Web proxy settings and merges managed bypass entries with existing domains. A Proxy stop or transition out of Proxy mode first restores any managed settings under the service lock. Failed restoration blocks that operation. Host shutdown attempts restoration before disconnecting. Startup recovery only acts on a snapshot present at launch.
 - `backend/src/model/traffic.rs` owns traffic DTOs, filtering, bounded session storage, list-summary projection, and optional full-detail persistence. The native inspector requests complete Proxy headers and bodies on demand.

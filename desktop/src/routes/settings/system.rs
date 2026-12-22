@@ -1,6 +1,6 @@
 use super::*;
 use commands::system_proxy as api;
-use gpui_kit::component::{menu::DropdownMenu, switch::Switch};
+use gpui_kit::component::switch::Switch;
 use qianlier::service::system_proxy::SystemProxyStatus;
 
 #[derive(Clone, Default)]
@@ -247,9 +247,13 @@ impl System {
 
     pub(super) fn render(&self, s: &Workspace, cx: &mut Cx) -> Div {
         let busy = self.pending.is_some() || self.confirming || s.proxy_pending;
-        let refresh = button("system-refresh", s.t("Refresh", "刷新"))
-            .disabled(busy)
-            .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx)));
+        let refresh = ui::icon_button(
+            "system-refresh",
+            ui::Glyph::RefreshCw,
+            s.t("Refresh network services", "刷新网络服务"),
+        )
+        .disabled(busy)
+        .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx)));
         let header = h_flex()
             .gap_3()
             .flex_wrap()
@@ -315,15 +319,28 @@ impl System {
             ));
         }
         if snapshot.port != 0 {
-            content = content.child(format!(
-                "127.0.0.1:{}  ·  {}",
-                snapshot.port,
-                if running && snapshot.ready {
-                    s.t("Listening", "正在监听")
-                } else {
-                    s.t("Not ready", "尚未就绪")
-                }
-            ));
+            let listening = running && snapshot.ready;
+            content = content.child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(format!("127.0.0.1:{}", snapshot.port)),
+                    )
+                    .child(
+                        caption(
+                            if listening {
+                                s.t("Listening", "正在监听")
+                            } else {
+                                s.t("Not ready", "尚未就绪")
+                            },
+                            cx,
+                        )
+                        .when(listening, |v| v.text_color(cx.theme().success)),
+                    ),
+            );
         }
         if let Some(service) = snapshot
             .managed
@@ -398,6 +415,7 @@ impl System {
                     )
                     .child(
                         Button::new("system-restore")
+                            .ghost()
                             .small()
                             .label(s.t("Restore settings", "恢复原设置"))
                             .disabled(busy || (snapshot.managed.is_none() && !snapshot.stale))
@@ -483,6 +501,8 @@ impl Workspace {
         };
         let switch_label = if (panel.writing() || panel.confirming) && compact {
             self.t("Working…", "处理中…")
+        } else if compact {
+            self.t("Proxy", "系统代理")
         } else {
             title
         };
@@ -514,52 +534,68 @@ impl Workspace {
             self.settings.http_port.unwrap_or(8080),
             self.settings.https_port.unwrap_or(8443)
         );
-        let selector = ui::icon_button(
-            "system-service",
-            ui::Glyph::ChevronDown,
-            format!("{} {name}", self.t("Network service", "网络服务")),
-        )
-        .disabled(busy)
-        .when(!compact && !label.is_empty(), |b| {
-            b.w_auto().max_w_32().label(label.to_owned())
-        })
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, _| {
-            menu = menu
-                .scrollable(true)
-                .max_h(window.viewport_size().height - window.rem_size() * 4.)
-                .item(PopupMenuItem::new(status.clone()).disabled(true));
-            if port.is_none() {
-                menu = menu.item(PopupMenuItem::new(ports.clone()).disabled(true));
+        let service_name = format!(
+            "{} {name}{}",
+            self.t("Network service", "网络服务"),
+            if busy {
+                self.t(" · Working…", " · 处理中…")
+            } else {
+                ""
             }
-            menu = menu.separator();
-            for name in &services {
+        );
+        let selector = if compact || label.is_empty() {
+            ui::icon_button("system-service", ui::Glyph::ChevronDown, service_name)
+        } else {
+            Button::new("system-service")
+                .small()
+                .h_8()
+                .max_w_32()
+                .label(label.to_owned())
+                .accessibility_label(service_name.clone())
+                .tooltip(service_name)
+        }
+        .disabled(busy);
+        let selector = ui::dropdown(
+            selector,
+            &self.menu_focus.service,
+            move |mut menu, window, _| {
+                menu = menu
+                    .scrollable(true)
+                    .max_h(window.viewport_size().height - window.rem_size() * 4.)
+                    .item(PopupMenuItem::new(status.clone()).disabled(true));
+                if port.is_none() {
+                    menu = menu.item(PopupMenuItem::new(ports.clone()).disabled(true));
+                }
+                menu = menu.separator();
+                for name in &services {
+                    let owner = owner.clone();
+                    let key = name.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(service.as_ref() == Some(name))
+                            .disabled(locked)
+                            .on_click(move |_, w, cx| {
+                                if let Some(owner) = owner.upgrade() {
+                                    owner.update(cx, |s, cx| {
+                                        if s.system_writing() {
+                                            return;
+                                        }
+                                        s.pages.settings.system.selection = Some(key.clone());
+                                        System::refresh(s, w, cx);
+                                    });
+                                }
+                            }),
+                    );
+                }
                 let owner = owner.clone();
-                let key = name.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(name.clone())
-                        .checked(service.as_ref() == Some(name))
-                        .disabled(locked)
-                        .on_click(move |_, w, cx| {
-                            if let Some(owner) = owner.upgrade() {
-                                owner.update(cx, |s, cx| {
-                                    if s.system_writing() {
-                                        return;
-                                    }
-                                    s.pages.settings.system.selection = Some(key.clone());
-                                    System::refresh(s, w, cx);
-                                });
-                            }
-                        }),
-                );
-            }
-            let owner = owner.clone();
-            menu.separator()
-                .item(PopupMenuItem::new(diagnostics).on_click(move |_, w, cx| {
-                    if let Some(owner) = owner.upgrade() {
-                        owner.update(cx, |s, cx| s.open_system_proxy(w, cx));
-                    }
-                }))
-        });
+                menu.separator()
+                    .item(PopupMenuItem::new(diagnostics).on_click(move |_, w, cx| {
+                        if let Some(owner) = owner.upgrade() {
+                            owner.update(cx, |s, cx| s.open_system_proxy(w, cx));
+                        }
+                    }))
+            },
+        );
         h_flex()
             .gap_1()
             .flex_shrink_0()

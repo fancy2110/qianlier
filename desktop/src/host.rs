@@ -155,6 +155,17 @@ impl Workspace {
         edit: impl FnOnce(&mut DaoSettings) -> Job<()> + Send + 'static,
         complete: impl FnOnce(&mut Self, Job<DaoSettings>, &mut Window, &mut Cx) + 'static,
     ) {
+        self.write_settings(w, cx, true, edit, complete);
+    }
+
+    pub(super) fn write_settings(
+        &self,
+        w: &Window,
+        cx: &Context<Self>,
+        notify_restart: bool,
+        edit: impl FnOnce(&mut DaoSettings) -> Job<()> + Send + 'static,
+        complete: impl FnOnce(&mut Self, Job<DaoSettings>, &mut Window, &mut Cx) + 'static,
+    ) {
         let backend = self.backend.clone();
         let write = self.runtime.spawn(async move {
             commands::settings::commit_settings_patch(&backend.state, edit).await
@@ -178,17 +189,15 @@ impl Workspace {
                     return;
                 }
                 cx.emit(WorkspaceEvent::SettingsSaved { restart_required });
-                w.push_notification(
-                    if restart_required {
+                if notify_restart && restart_required {
+                    w.push_notification(
                         s.t(
                             "Saved. Restart the proxy to apply changes.",
                             "已保存，重启代理后生效。",
-                        )
-                    } else {
-                        s.t("Saved", "已保存")
-                    },
-                    cx,
-                )
+                        ),
+                        cx,
+                    );
+                }
             }) {
                 eprintln!("Window closed: {error}");
             }

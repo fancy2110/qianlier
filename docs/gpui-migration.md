@@ -8,7 +8,7 @@
 | Body Worker, JSON search, formatters | Rust background tasks with bounded pages |
 | HAR, replay, annotations, SSL and breakpoint decisions | typed core calls from desktop actions |
 | Devices, pairing, CA guidance and VPN | tunnel and CA commands, QR rendering, readonly VPN diagnostics |
-| Rules, settings and scripts | capability-filtered editors and readonly preview |
+| Rules, settings and scripts | policy editors and offline request script previews |
 | Tray, menus, dialogs and window state | native desktop adapters |
 | Mobile shell | outside this desktop branch |
 
@@ -26,7 +26,7 @@ them and approving a new deployment target are release decisions.
 | Window and preferences | 480×320 minimum, window state plugin, browser-local language and theme. | Same minimum, compact navigation and list/detail toggle, separate placement and appearance files. No localStorage migration. Verify real displays, scale changes, IME and focus. |
 | Service status | WebView status bar and Capture report drops. | Live listener pair and cumulative losses across pages. Both system proxy slots still use HTTP/CONNECT. Live system proxy recovery needs dedicated OS validation. |
 | Session work | Device and app pickers, saved scopes, chips, favorites, tags, replay threads and body views. | [Structured filters and source metadata](#proxy-session-filters) use stored IDs. Named scopes last for the window. No import of browser-local marks. [Replay threads](ipc-protocol.md#native-replay) allow root and sibling navigation while filtered. [Body inspection](#body-inspection) includes bounded previews and GraphQL. Favorites, combined mark filters and foreground equivalence need further review. |
-| Rules and transport | Proxy policy and breakpoint controls, script examples. | Kit edits and loopback restarts can be exercised together. Scripts are read-only. Authorized HTTP/1.1 upgrades support bounded frame capture. See [WebSocket records](#websocket-records). |
+| Rules and transport | Proxy policy and breakpoint controls, script examples. | Kit edits and loopback restarts can be exercised together. Saved scripts support scoped request edits. Legacy examples remain read-only. Authorized HTTP/1.1 upgrades support bounded frame capture. See [WebSocket records](#websocket-records). |
 | Shortcuts and lifecycle | Foreground shortcuts, global shortcut plugin present, window plugin. | Only app-local shortcuts. No default instance lock or second-launch focus. [Shutdown](gpui-system.md) waits for restoration once and can delay exit. Global chords, arbitrating instances and real crash recovery remain open. |
 | Distribution and recovery | Separate WebView bundle, Tauri packaging scripts, mobile and extension tooling. | Unsigned validation app without NE. Signing, installation, real devices and CI artifacts need independent evidence. Follow the [release guide](release.md). Roll back only to a separately built and verified host after quitting and checking proxy state and backups. |
 
@@ -36,7 +36,9 @@ The host initializes GPUI Kit once, creates a multi-thread Tokio runtime,
 constructs one `Arc<qianlier::Backend>` inside the runtime and reads the initial
 `DaoSettings`. Call `qianlier_desktop::mount(backend, handle, settings, window, cx)`
 inside a Kit Root (or the builder of `gpui_kit::open_window`). It returns
-`Entity<Workspace>`. The library never starts an application loop or terminates
+`Entity<Workspace>`. The standalone host awaits the Kit window task on the
+GPUI foreground executor before installing native adapters. An open failure
+requests app quit. The library never starts an application loop or terminates
 a host on unmount. Preview windows must reuse that backend. Only the application
 owner calls `Backend::shutdown` on global exit. The standalone host uses one
 shared Once across AppKit termination and the return-from-run fallback.
@@ -64,7 +66,7 @@ unambiguous.
   tiers. It reads the store ID via `record_id` and never clones the full DTO,
   packet metadata or frame payloads during filtering and grouping.
 - `desktop/src/routes/rules.rs` and its submodules own Breakpoints, Rewrite
-  and readonly Scripts. Editors retain drafts across pages. The shared event
+  and Scripts. Editors retain drafts across pages. The shared event
   layer owns the sole breakpoint queue, including during rule edits.
 - `desktop/src/routes/devices.rs`, `settings.rs` and `vpn.rs` own their respective
   routes. Settings uses dedicated CA and system proxy commands. [Devices and VPN](gpui-devices.md)
@@ -137,7 +139,7 @@ bar reports timeouts for five seconds without covering the next decision.
 Breakpoints and Rewrite retain independent filters, list scroll positions
 and drafts. Narrow windows keep the method or target on the second line.
 Throttle and cache controls remain available through their filter at any width.
-Script previews show only the bundled code and example logs.
+The [script editor](ipc-protocol.md#native-request-scripts) uses synthetic data for local previews. The original example viewer remains inert.
 
 Capture shows the wire and captured lengths in separate columns. Display
 search filters the retained list and metrics. BPF applies to the next

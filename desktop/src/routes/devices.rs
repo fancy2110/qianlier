@@ -13,6 +13,8 @@ mod view;
 struct Bind {
     host: Entity<InputState>,
     port: Entity<InputState>,
+    pair_start: FocusHandle,
+    stop: FocusHandle,
 }
 struct Pairing {
     lease: Lease,
@@ -20,6 +22,10 @@ struct Pairing {
     name: Entity<InputState>,
     code: Entity<InputState>,
     image: Option<Arc<RenderImage>>,
+    // Switching the displayed QR must never replace the lease or the draft.
+    validation: Option<String>,
+    show_certificate: bool,
+    switch_focus: FocusHandle,
 }
 
 /// Even if a start result arrives after navigation, its code is retired.
@@ -104,7 +110,14 @@ pub(crate) struct State {
     pair: Option<Pairing>,
     cert_image: Option<Arc<RenderImage>>,
     error: Option<String>,
-    busy: bool,
+    busy: Option<Operation>,
+    cert_open: bool,
+    expired: bool,
+    refresh_failed: bool,
+    save_failed: bool,
+    authorized: Option<(String, FocusHandle)>,
+    scroll: ScrollHandle,
+    vpn_focus: Option<FocusHandle>,
     visit: u64,
     request: u64,
     read: Option<tokio::task::AbortHandle>,
@@ -112,6 +125,9 @@ pub(crate) struct State {
 
 impl Panel for State {
     fn enter(s: &mut Workspace, w: &mut Window, cx: &mut Cx) {
+        if s.pages.devices.vpn_focus.is_none() {
+            s.pages.devices.vpn_focus = Some(cx.focus_handle().tab_stop(true));
+        }
         if s.pages.devices.navigation.is_none() {
             s.pages.devices.navigation = Some(cx.subscribe_in(
                 &cx.entity(),
@@ -142,24 +158,11 @@ impl Panel for State {
                                 return false;
                             }
                             let state = &mut s.pages.devices;
-                            if let Some(pair) = &state.pair {
-                                if !pair.lease.active() {
-                                    if pair.lease.deadline <= Instant::now() {
-                                        state.error = Some(
-                                            if s.chinese {
-                                                "配对码已过期，请重新配对。"
-                                            } else {
-                                                "Code expired. Start pairing again."
-                                            }
-                                            .into(),
-                                        );
-                                    }
-                                    state.cancel_pair(w, cx);
-                                } else {
-                                    cx.notify();
-                                }
+                            if state.pair.is_some() {
+                                state.check_pair(w, cx);
+                                cx.notify();
                             }
-                            if state.read.is_none() && !state.busy {
+                            if state.read.is_none() && state.busy.is_none() {
                                 Self::refresh(s, w, cx);
                             }
                             true
@@ -174,12 +177,71 @@ impl Panel for State {
         Self::refresh(s, w, cx);
     }
 
-    fn render(&self, s: &Workspace, _: &mut Window, cx: &mut Cx) -> AnyElement {
-        self.page(s, cx)
+    fn render(&self, s: &Workspace, w: &mut Window, cx: &mut Cx) -> AnyElement {
+        self.page(s, w, cx)
     }
 }
 
 impl State {
+    pub(super) fn return_from_vpn(s: &mut Workspace, w: &mut Window, cx: &mut Cx) {
+        s.navigate(Route::Devices, w, cx);
+        if let Some(focus) = &s.pages.devices.vpn_focus {
+            w.focus(focus, cx);
+        }
+    }
+
+    fn check_pair(&mut self, w: &mut Window, cx: &mut Cx) {
+        if let Some(pair) = &self.pair
+            && !pair.lease.active()
+        {
+            self.expired = pair.lease.deadline <= Instant::now();
+            let focus = self.expired && !w.has_active_dialog(cx);
+            self.cancel_pair(w, cx);
+            if focus {
+                self.focus_start(w, cx);
+            }
+        }
+    }
+
+    fn focus_start(&self, w: &mut Window, cx: &mut Cx) {
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        if let Some(bind) = &self.bind {
+            w.focus(&bind.pair_start, cx);
+        }
+    }
+
+    fn dismiss(s: &mut Workspace, w: &mut Window, cx: &mut Cx) {
+        let state = &mut s.pages.devices;
+        if state.busy.is_some() {
+            return;
+        }
+        state.cancel_pair(w, cx);
+        state.expired = false;
+        state.error = None;
+        state.focus_start(w, cx);
+        Self::refresh(s, w, cx);
+    }
+
+    // This only switches the view. The same lease, inputs and timer remain mounted in State.
+    fn toggle_certificate(&mut self, w: &mut Window, cx: &mut Cx) {
+        if let Some(pair) = &mut self.pair {
+            if !pair.lease.active() {
+                self.check_pair(w, cx);
+                return;
+            }
+            pair.show_certificate = !pair.show_certificate;
+            self.scroll.set_offset(point(px(0.), px(0.)));
+            if pair.show_certificate {
+                w.focus(&pair.switch_focus, cx);
+            } else {
+                w.focus(&pair.id.focus_handle(cx), cx);
+            }
+        } else {
+            self.cert_open = !self.cert_open && self.cert_image.is_some();
+        }
+        cx.notify();
+    }
+
     fn invalidate(&mut self) {
         self.request = self.request.wrapping_add(1);
         if let Some(job) = self.read.take() {
@@ -188,6 +250,7 @@ impl State {
     }
 
     fn clear_certificate(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.cert_open = false;
         if let Some(image) = self.cert_image.take() {
             cx.drop_image(image, Some(w));
         }
@@ -207,6 +270,11 @@ impl State {
         self.visit = self.visit.wrapping_add(1);
         self.invalidate();
         self.timer = None;
+        self.expired = false;
+        self.authorized = None;
+        self.refresh_failed = false;
+        self.save_failed = false;
+        self.scroll = ScrollHandle::new();
         self.cancel_pair(w, cx);
         self.clear_certificate(w, cx);
         self.snapshot = None;
@@ -246,6 +314,7 @@ impl State {
         state.read = None;
         match result {
             Ok(snapshot) => {
+                state.refresh_failed = false;
                 if let Some(Certificate::Ready { pem: previous, .. }) =
                     state.snapshot.as_ref().map(|old| &old.certificate)
                     && !matches!(&snapshot.certificate, Certificate::Ready{pem,..} if previous==pem)
@@ -262,12 +331,8 @@ impl State {
             }
             Err(_) => {
                 state.clear_certificate(w, cx);
-                state.snapshot = None;
-                state.error = Some(
-                    locale
-                        .text("Device refresh failed.", "设备刷新失败。")
-                        .into(),
-                );
+                // Last known rows are useful for diagnosis, never for destructive actions.
+                state.refresh_failed = true;
             }
         }
         cx.notify();
@@ -281,6 +346,8 @@ impl State {
                 snapshot.status.host.clone()
             };
             self.bind = Some(Bind {
+                stop: cx.focus_handle().tab_stop(true),
+                pair_start: cx.focus_handle().tab_stop(true),
                 host: cx.new(|cx| InputState::new(w, cx).default_value(host)),
                 port: cx.new(|cx| {
                     InputState::new(w, cx).default_value(snapshot.status.port.to_string())
@@ -296,29 +363,62 @@ impl State {
                 self.cert_image = qr::encode(url);
             }
         }
-        if self
-            .pair
-            .as_ref()
-            .is_some_and(|pair| !pair.lease.active() || !snapshot.listening())
-        {
-            self.cancel_pair(w, cx);
+        self.check_pair(w, cx);
+        if !snapshot.listening() {
+            self.expired = false;
+            if self.pair.is_some() {
+                self.cancel_pair(w, cx);
+            }
         } else if endpoint_changed && let Some(pair) = &mut self.pair {
             if let Some(image) = pair.image.take() {
                 cx.drop_image(image, Some(w));
             }
             pair.image = qr::pair(snapshot.endpoint(), &pair.lease.code);
         }
+        if self
+            .authorized
+            .as_ref()
+            .is_some_and(|(id, _)| !snapshot.status.devices.iter().any(|d| &d.device_id == id))
+        {
+            self.authorized = None;
+        }
         self.snapshot = Some(snapshot);
     }
 
     fn perform(s: &mut Workspace, w: &Window, cx: &mut Cx, action: Action) {
-        if s.route != Route::Devices || s.pages.devices.busy {
+        if s.route != Route::Devices
+            || s.pages.devices.busy.is_some()
+            || s.pages.devices.refresh_failed
+        {
             return;
         }
         let state = &mut s.pages.devices;
         let visit = state.visit;
+        let operation = match &action {
+            Action::Pair => {
+                if state.pair.is_some() || !state.snapshot.as_ref().is_some_and(Snapshot::listening)
+                {
+                    return;
+                }
+                state.cert_open = false;
+                state.expired = false;
+                state.authorized = None;
+                Operation::Pair
+            }
+            Action::Confirm(_) => Operation::Confirm,
+            Action::Stop => Operation::Stop,
+            Action::Start(_) => Operation::Start,
+            Action::Revoke(..) => Operation::Revoke,
+            Action::RetrySave => Operation::RetrySave,
+        };
+        let confirmed = if let Action::Confirm(input) = &action {
+            Some(input.device_id.clone())
+        } else {
+            None
+        };
         state.invalidate();
-        state.busy = true;
+        state.busy = Some(operation);
+        state.save_failed = false;
         state.error = None;
         let b = s.backend.clone();
         let locale = s.locale();
@@ -329,7 +429,7 @@ impl State {
             async move { Ok(action.execute(b, locale).await) },
             move |s, result, w, cx| {
                 let state = &mut s.pages.devices;
-                state.busy = false;
+                state.busy = None;
                 if s.route != Route::Devices || state.visit != visit {
                     if s.route == Route::Devices {
                         Self::refresh(s, w, cx);
@@ -338,6 +438,7 @@ impl State {
                 }
                 match result {
                     Ok(Some(lease)) if lease.active() => {
+                        state.scroll.set_offset(point(px(0.), px(0.)));
                         let endpoint = state.snapshot.as_ref().and_then(Snapshot::endpoint);
                         let id = cx.new(|cx| InputState::new(w, cx));
                         w.focus(&id.focus_handle(cx), cx);
@@ -346,15 +447,41 @@ impl State {
                             lease,
                             id,
                             name: cx.new(|cx| InputState::new(w, cx)),
-                            code: cx.new(|cx| InputState::new(w, cx).masked(true)),
+                            code: cx.new(|cx| {
+                                InputState::new(w, cx).masked(true).validate(|text, _| {
+                                    text.len() <= 6 && text.bytes().all(|v| v.is_ascii_digit())
+                                })
+                            }),
+                            validation: None,
+                            show_certificate: false,
+                            switch_focus: cx.focus_handle().tab_stop(true),
                         });
                     }
-                    Ok(_) => {}
-                    Err(message) => state.error = Some(message),
+                    Ok(Some(_)) => state.expired = true,
+                    Ok(None) => {
+                        if let Some(id) = confirmed {
+                            state.cancel_pair(w, cx);
+                            state.expired = false;
+                            let focus = cx.focus_handle();
+                            w.focus(&focus, cx);
+                            state.authorized = Some((id, focus));
+                        }
+                    }
+                    Err(message) => {
+                        state.save_failed =
+                            matches!(operation, Operation::Revoke | Operation::RetrySave)
+                                && s.backend.gateway.session_manager().has_unsaved_devices();
+                        if confirmed.is_some()
+                            && let Some(pair) = &mut state.pair
+                        {
+                            w.focus(&pair.id.focus_handle(cx), cx);
+                            pair.validation = Some(message);
+                        } else {
+                            state.error = Some(message);
+                        }
+                    }
                 }
-                if state.pair.as_ref().is_some_and(|p| !p.lease.active()) {
-                    state.cancel_pair(w, cx);
-                }
+                state.check_pair(w, cx);
                 Self::refresh(s, w, cx);
             },
         );
@@ -394,40 +521,65 @@ impl State {
         }
     }
 
-    fn confirm(s: &mut Workspace, w: &Window, cx: &mut Cx) {
-        let Some(pair) = &s.pages.devices.pair else {
+    fn confirm(s: &mut Workspace, w: &mut Window, cx: &mut Cx) {
+        let locale = s.locale();
+        let Some(pair) = &mut s.pages.devices.pair else {
             return;
         };
+        if pair.show_certificate || s.pages.devices.busy.is_some() || s.pages.devices.refresh_failed
+        {
+            return;
+        }
         let input = ConfirmPairingInput {
             code: pair.code.read(cx).value().to_string(),
             device_id: pair.id.read(cx).value().trim().to_owned(),
             device_name: pair.name.read(cx).value().trim().to_owned(),
             public_key_hex: None,
         };
+        let invalid = |v: &str| v.is_empty() || v.len() > 256 || v.chars().any(char::is_control);
         if input.code != pair.lease.code || !pair.lease.active() {
-            s.pages.devices.error = Some(
-                s.t(
-                    "Check the six-digit code or start a new pairing.",
-                    "请核对六位配对码，或重新配对。",
-                )
-                .into(),
+            w.focus(&pair.code.focus_handle(cx), cx);
+            pair.validation = Some(
+                locale
+                    .text("Check the six-digit code.", "请核对六位配对码。")
+                    .into(),
             );
-        } else if [&input.device_id, &input.device_name]
-            .iter()
-            .any(|v| v.is_empty() || v.len() > 256 || v.chars().any(char::is_control))
-        {
-            s.pages.devices.error = Some(
-                s.t(
-                    "Enter a device ID and name (up to 256 bytes each).",
-                    "请输入设备 ID 和名称，每项最多 256 字节。",
+        } else if invalid(&input.device_id) || invalid(&input.device_name) {
+            let (field, error) = if invalid(&input.device_id) {
+                (
+                    &pair.id,
+                    locale.text(
+                        "Enter a device ID (1–256 bytes).",
+                        "请输入设备 ID（1–256 字节）。",
+                    ),
                 )
-                .into(),
-            );
+            } else {
+                (
+                    &pair.name,
+                    locale.text(
+                        "Enter a device name (1–256 bytes).",
+                        "请输入设备名称（1–256 字节）。",
+                    ),
+                )
+            };
+            w.focus(&field.focus_handle(cx), cx);
+            pair.validation = Some(error.into());
         } else {
+            pair.validation = None;
             Self::perform(s, w, cx, Action::Confirm(input));
         }
         cx.notify();
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Start,
+    Stop,
+    Pair,
+    Confirm,
+    Revoke,
+    RetrySave,
 }
 
 enum Action {

@@ -414,7 +414,10 @@ fn scripts(app: &Harness, cx: &mut TestAppContext) {
     let before = std::fs::read(settings_file()).unwrap();
     let settings = app.owner.state.settings.blocking_lock().clone();
     let revision = *app.owner.revision.borrow();
-    app.ui(cx, |w, cx| w.click("Scripts", cx));
+    app.ui(cx, |w, cx| {
+        w.click("Scripts", cx);
+        w.click("legacy-scripts", cx);
+    });
     for (id, sample) in [
         ("graphql", "redacted"),
         ("pricing", "ctx.mock"),
@@ -590,10 +593,26 @@ fn verify_breakpoints(app: &Harness, cx: &mut TestAppContext, cfg: &DaoSettings)
         )
     });
     assert!(app.transfer("/skip").1.ends_with("real"));
-    assert!(events.try_recv().is_err());
     assert_eq!(app.ids.borrow().len(), 5);
     app.ui(cx, |w, _| assert!(w.try_find("Forward").is_none()));
     println!("R1 request 403 origin accepts=0; GET bypassed POST rule");
+    let manual = send("/js/req");
+    let hit = next(cx, 0, Request);
+    app.ui(cx, |w, cx| w.click("choose-script", cx));
+    app.ui(cx, |w, cx| {
+        w.press("down", cx);
+        w.press("enter", cx);
+    });
+    app.ui(cx, |w, cx| w.click("send-script", cx));
+    let raw = app.run(reply(&app.origin));
+    assert!(
+        raw.starts_with("get /js/req?page=2 ") && raw.matches("x-debug: local").count() == 1,
+        "{raw}"
+    );
+    assert!(app.run(manual).unwrap().ends_with("real"));
+    app.stale(&hit);
+    assert!(events.try_recv().is_err());
+    app.wait(cx, |s| s.pending_breakpoint_count() == 0);
 }
 
 fn verify_policies(app: &Harness) {
@@ -632,6 +651,15 @@ fn verify_policies(app: &Harness) {
 }
 
 fn disable_and_restart(app: &Harness, cx: &mut TestAppContext, saved: &DaoSettings) {
+    app.ui(cx, |w, cx| {
+        w.click("Scripts", cx);
+        w.click(format!("script-edit-{}", saved.request_scripts[0].id), cx);
+        w.click("script-auto", cx);
+        w.click("script-save", cx);
+    });
+    app.wait(cx, |s| {
+        !s.settings.request_scripts[0].automatic && s.restart_required
+    });
     let id = &saved.rewrite_rules[0].id;
     let bytes = std::fs::read(settings_file()).unwrap();
     app.ui(cx, |w, cx| {
@@ -703,6 +731,8 @@ fn disable_and_restart(app: &Harness, cx: &mut TestAppContext, saved: &DaoSettin
     let disk = app.launch(cx);
     assert!(!disk.breakpoints_enabled && !disk.rewrite_rules[0].enabled);
     assert_eq!(disk.breakpoint_rules, saved.breakpoint_rules);
+    assert!(!disk.request_scripts[0].automatic);
+    assert!(app.transfer("/js/users").0.starts_with("get /js/users "));
     for path in ["/req", "/rewrite"] {
         let (raw, response) = app.transfer(path);
         assert!(
@@ -728,6 +758,45 @@ fn saved_rules_on_live_service(cx: &mut TestAppContext) {
     app.ui(cx, |w, cx| w.click("locale", cx));
     app.launch(cx);
     scripts(&app, cx);
+    app.ui(cx, |w, cx| {
+        w.click("legacy-scripts", cx);
+        w.click("script-new", cx);
+        w.click("script-scope", cx);
+        w.press("secondary-a", cx);
+        w.input(&format!("http://{}/js/*", app.addr()), cx);
+        w.click("script-auto", cx);
+        w.click("script-preview", cx);
+    });
+    app.wait(cx, |s| {
+        s.pages
+            .rules
+            .scripts
+            .editor
+            .as_ref()
+            .is_some_and(|d| d.preview.is_some())
+    });
+    assert!(
+        app.owner
+            .state
+            .settings
+            .blocking_lock()
+            .request_scripts
+            .is_empty()
+    );
+    app.ui(cx, |w, cx| {
+        assert!(
+            w.find_by_label("Before and after")
+                .value()
+                .unwrap()
+                .contains("page=2")
+        );
+        w.click("script-save", cx);
+        w.click("script-confirm", cx);
+    });
+    app.wait(cx, |s| {
+        s.settings.request_scripts.len() == 1 && s.pages.rules.scripts.editor.is_none()
+    });
+    assert!(app.transfer("/js/users").0.starts_with("get /js/users "));
     save_breakpoints(&app, cx);
     save_policies(&app, cx, &home);
     for path in ["/both", "/rewrite"] {
@@ -747,6 +816,14 @@ fn saved_rules_on_live_service(cx: &mut TestAppContext) {
     let disk = app.launch(cx);
     assert_eq!(disk, before);
     assert_eq!(disk.max_clients, 73);
+    assert!(disk.request_scripts[0].automatic);
+    let raw = app.transfer("/js/users").0;
+    assert!(
+        raw.starts_with("get /js/users?page=2 ")
+            && raw.contains("x-debug: local")
+            && raw.ends_with("seed"),
+        "{raw}"
+    );
     verify_breakpoints(&app, cx, &disk);
     transport::binary_breakpoints(&app, cx);
     verify_policies(&app);

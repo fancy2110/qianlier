@@ -22,6 +22,17 @@ pub enum CaptureContext {
     Offline(Offline),
 }
 
+fn apply_filter<T: pcap::Activated>(
+    cap: &mut Capture<T>,
+    bpf_filter: Option<&str>,
+) -> Result<(), Error> {
+    if let Some(filter) = bpf_filter {
+        cap.filter(filter, true)
+            .with_context(|| format!("Invalid BPF filter: {filter}"))?;
+    }
+    Ok(())
+}
+
 impl CaptureContext {
     pub(super) fn datalink(&self) -> pcap::Linktype {
         match self {
@@ -50,16 +61,14 @@ impl CaptureContext {
                     .immediate_mode(false)
                     .timeout(150)
                     .open()?;
-                if let Some(filter) = bpf_filter {
-                    cap.filter(filter, true)
-                        .with_context(|| format!("Invalid BPF filter: {filter}"))?;
-                }
+                apply_filter(&mut cap, bpf_filter)?;
                 Ok(CaptureContext::Live(Live { cap }))
             }
             CaptureSource::File(file_source) => {
-                let cap = Capture::from_file(&file_source.path).with_context(|| {
+                let mut cap = Capture::from_file(&file_source.path).with_context(|| {
                     format!("Failed to open capture file: {}", file_source.path)
                 })?;
+                apply_filter(&mut cap, bpf_filter)?;
                 Ok(CaptureContext::Offline(Offline { cap }))
             }
             CaptureSource::None => {

@@ -4,7 +4,7 @@ Qianlier 的默认桌面应用使用 GPUI Kit，优先支持 macOS。入口为 `
 
 ## 开发、构建和运行
 
-使用 Rust/Cargo 1.99.1 和带 macOS SDK 的 Xcode。验证构建以 macOS 15.0 为目标，尚未确认最低可运行系统及 Intel 支持。Kit 0.10.0、pre 和 pre-wgpu 0.3.12 由仓库锁定。原生启动无需 Node、Vite 或 WebView。
+使用 Rust/Cargo 1.100.1 和带 macOS SDK 的 Xcode。验证构建以 macOS 15.0 为目标，尚未确认最低可运行系统及 Intel 支持。仓库锁定 GPUI Kit 1.1.0，默认后端为 gpui 0.3.0。原生启动无需 Node、Vite 或 WebView。
 
 ```bash
 export MACOSX_DEPLOYMENT_TARGET=15.0

@@ -311,6 +311,7 @@ pub struct DaoSettings {
     pub throttle_profile: String,
     pub no_cache_enabled: bool,
     pub full_persistence: bool,
+    pub request_scripts: Vec<proxy::request_script::RequestScript>,
     pub rewrite_rules: Vec<RewriteRule>,
     pub breakpoint_rules: Vec<BreakpointRule>,
     pub map_rules: Vec<MapRule>,
@@ -361,6 +362,7 @@ impl Default for DaoSettings {
             throttle_profile: "No Limit".to_string(),
             no_cache_enabled: false,
             full_persistence: false,
+            request_scripts: Vec::new(),
             rewrite_rules: Vec::new(),
             breakpoint_rules: Vec::new(),
             map_rules: Vec::new(),
@@ -397,6 +399,11 @@ impl DaoSettings {
             || self.throttle_enabled != other.throttle_enabled
             || self.throttle_profile != other.throttle_profile
             || self.no_cache_enabled != other.no_cache_enabled
+            || self
+                .request_scripts
+                .iter()
+                .filter(|s| s.automatic)
+                .ne(other.request_scripts.iter().filter(|s| s.automatic))
             || self.rewrite_rules != other.rewrite_rules
             || self.breakpoint_rules != other.breakpoint_rules
             || self.map_rules != other.map_rules
@@ -561,6 +568,7 @@ mod tests {
             "map_rules": [{"pattern":"/api/*","type":"local","target":"/tmp/api.json","enabled":true}]
         }"#;
         let mut value = serde_json::to_value(DaoSettings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("request_scripts");
         let legacy_value: serde_json::Value = serde_json::from_str(legacy).unwrap();
         for key in ["rewrite_rules", "breakpoint_rules", "map_rules"] {
             value[key] = legacy_value[key].clone();
@@ -569,6 +577,7 @@ mod tests {
         let mut settings: DaoSettings = serde_json::from_value(value).unwrap();
         settings.migrate_legacy_rules();
 
+        assert!(settings.request_scripts.is_empty());
         assert_eq!(settings.rewrite_rules.len(), 1);
         assert!(!settings.rewrite_rules[0].enabled);
         assert!(settings.rewrite_rules[0].name.contains("rewrite"));

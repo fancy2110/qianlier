@@ -45,6 +45,11 @@ pub struct Pending {
     validating: bool,
     collapsed: bool,
     confirming_abort: bool,
+    cancel_focus: FocusHandle,
+    abort_focus: FocusHandle,
+    script: Option<proxy::request_script::RequestScript>,
+    script_trigger: FocusHandle,
+    script_cancel: FocusHandle,
     pub(super) last_timeout: Option<Instant>,
 }
 
@@ -55,10 +60,21 @@ impl Pending {
             validating: false,
             collapsed: false,
             confirming_abort: false,
+            cancel_focus: cx.focus_handle().tab_stop(true),
+            abort_focus: cx.focus_handle().tab_stop(true),
+            script: None,
+            script_trigger: cx.focus_handle().tab_stop(true),
+            script_cancel: cx.focus_handle().tab_stop(true),
             last_timeout: None,
             recent: VecDeque::new(),
             message: cx.new(|cx| TextareaState::new(w, cx)),
         }
+    }
+
+    fn cancel_abort(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.confirming_abort = false;
+        w.focus(&self.abort_focus, cx);
+        cx.notify();
     }
 
     fn sync(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -72,6 +88,7 @@ impl Pending {
         self.validating = false;
         self.collapsed = false;
         self.confirming_abort = false;
+        self.script = None;
         // A new head must never inherit another hit's draft or undo history.
         self.message = cx.new(|cx| TextareaState::new(w, cx).default_value(text));
         cx.notify()
@@ -128,12 +145,7 @@ impl Pending {
 
     fn validated(&mut self, id: &str, accepted: bool, w: &mut Window, cx: &mut Cx) {
         self.prune(w, cx);
-        if self.validating
-            && self
-                .queue
-                .front()
-                .is_some_and(|e| e.hit.id == id && e.hit.phase == BreakpointPhase::Response)
-        {
+        if self.validating && self.queue.front().is_some_and(|e| e.hit.id == id) {
             self.validating = false;
             if accepted {
                 self.queue.pop_front();
@@ -151,6 +163,7 @@ enum Event {
     ProxyNotice(proxy::ProxyNotice),
     Dropped(u64),
     Status(String, Option<Running>),
+    ToggleFinished,
     Tick,
 }
 
@@ -187,6 +200,7 @@ impl Workspace {
                 s.apply_event(status, w, cx);
                 s.apply_event(Event::Dropped(telemetry.count()), w, cx);
                 let service = s.backend.state.service.clone();
+                let toggle_finished = s.toggle_finished.clone();
                 s.subscriptions.push(cx.spawn_in(w,async move |this,cx| {
                     use tokio::sync::broadcast::error::RecvError;
                     let mut tick = cx.background_executor().timer(Duration::from_secs(1));
@@ -201,6 +215,10 @@ impl Workspace {
                                 }
                                 other => receive(other,|v|Event::Status(format!("{v:?}"),None)),
                             },
+                            // Commands publish status before returning. Both the completion
+                            // callback and this biased select run on the GPUI thread, so
+                            // drain queued changes before unlocking, even for a no-op.
+                            _=toggle_finished.notified()=>Some(Event::ToggleFinished),
                             item=hits.recv()=>receive(item,|hit|Event::Hit(Box::new(hit))),
                             item=notices.recv()=>receive(item,Event::ProxyNotice),
                             // Counts are cumulative. A lagged or delayed update must not
@@ -315,6 +333,11 @@ impl Workspace {
                     self.pending.sync(w, cx);
                 }
             }
+            Event::ToggleFinished => {
+                self.proxy_pending = false;
+                self.pages.capture.finish_start();
+                cx.notify();
+            }
             Event::Tick => {
                 if !self.pending.queue.is_empty() {
                     cx.notify();
@@ -345,6 +368,103 @@ impl Workspace {
         );
     }
 
+    fn cancel_script(&mut self, w: &mut Window, cx: &mut Cx) {
+        if !self.pending.validating && self.pending.script.take().is_some() {
+            w.focus(&self.pending.script_trigger, cx);
+            cx.notify();
+        }
+    }
+
+    fn script_actions(&self, hit: &BreakpointHit, mut buttons: Div, cx: &mut Cx) -> Div {
+        let expected = hit.id.clone();
+        if let Some(script) = &self.pending.script {
+            let script = script.clone();
+            let busy = self.pending.validating;
+            return buttons
+                .child(
+                    button("cancel-script", self.t("Cancel", "取消"))
+                        .track_focus(&self.pending.script_cancel)
+                        .disabled(busy)
+                        .on_click(cx.listener(|s, _, w, cx| s.cancel_script(w, cx))),
+                )
+                .child(
+                    Button::new("send-script")
+                        .small()
+                        .danger()
+                        .label(self.t("Run and forward", "执行并放行"))
+                        .disabled(busy)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.pending.prune(w, cx);
+                            if !s.pending.validating
+                                && s.pending
+                                    .queue
+                                    .front()
+                                    .is_some_and(|e| e.hit.id == expected)
+                                && s.pending.script.as_ref() == Some(&script)
+                            {
+                                s.pending.validating = true;
+                                s.respond(
+                                    expected.clone(),
+                                    BreakpointDecision::Script {
+                                        script: Box::new(script.clone()),
+                                    },
+                                    w,
+                                    cx,
+                                );
+                                cx.notify();
+                            }
+                        })),
+                );
+        }
+        let matches: Vec<_> = self
+            .settings
+            .request_scripts
+            .iter()
+            .filter(|s| s.matches(&hit.message.method, &hit.message.url))
+            .cloned()
+            .collect();
+        if !matches.is_empty() {
+            let owner = cx.weak_entity();
+            buttons = buttons.child(ui::dropdown(
+                button("choose-script", self.t("Script…", "脚本…"))
+                    .disabled(self.pending.validating),
+                &self.pending.script_trigger,
+                move |mut menu, w, _| {
+                    menu = menu
+                        .scrollable(true)
+                        .max_h(w.viewport_size().height - w.rem_size() * 4.);
+                    for script in &matches {
+                        let owner = owner.clone();
+                        let expected = expected.clone();
+                        let script = script.clone();
+                        menu = menu.item(PopupMenuItem::new(script.name.clone()).on_click(
+                            move |_, w, cx| {
+                                if let Some(owner) = owner.upgrade() {
+                                    owner.update(cx, |s, cx| {
+                                        if s.pending
+                                            .queue
+                                            .front()
+                                            .is_some_and(|e| e.hit.id == expected && live(e))
+                                            && !s.pending.validating
+                                        {
+                                            s.pending.script = Some(script.clone());
+                                            let focus = s.pending.script_cancel.clone();
+                                            w.defer(cx, move |w, cx| w.focus(&focus, cx));
+                                            s.pending.confirming_abort = false;
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            },
+                        ));
+                    }
+                    menu
+                },
+            ));
+        }
+        buttons
+    }
+
     /// The displayed hit remains at the head until a decision consumes it.
     pub(crate) fn pending_breakpoint_count(&self) -> usize {
         self.pending.queue.len()
@@ -352,7 +472,7 @@ impl Workspace {
 
     pub(super) fn hit_fills_view(&self, w: &Window) -> bool {
         !self.pending.queue.is_empty()
-            && !self.pending.collapsed
+            && (!self.pending.collapsed || self.pending.script.is_some())
             && w.viewport_size().height < w.rem_size() * 26.
     }
 
@@ -372,17 +492,27 @@ impl Workspace {
         };
         let rule = hit.rule_id.clone();
         let collapsed = self.pending.collapsed;
+        let toggle_id = hit.id.clone();
         let title = h_flex()
             .gap_2()
             .flex_shrink_0()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                "{phase_name} · {} {}",
-                self.pending_breakpoint_count(),
-                self.t("pending", "待处理")
-            )))
+            .child(crate::ui::icon(crate::ui::Glyph::CirclePause).text_color(cx.theme().warning))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!(
+                        "{phase_name} · {} {}",
+                        self.pending_breakpoint_count(),
+                        self.t("pending", "待处理")
+                    )),
+            )
             .child(
                 div()
                     .id("hit-rule")
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_color(cx.theme().muted_foreground)
+                    .text_xs()
                     .flex_1()
                     .min_w_0()
                     .truncate()
@@ -393,26 +523,46 @@ impl Workspace {
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_xs()
+                    .font_family(cx.theme().mono_font_family.clone())
                     .text_color(if remaining <= 10 {
                         cx.theme().danger
                     } else {
                         cx.theme().warning
                     })
-                    .child(format!("{} {remaining} s", self.t("Abort in", "自动中止"))),
+                    .child(format!(
+                        "{} {remaining:02} s",
+                        self.t("Abort in", "自动中止")
+                    )),
             )
             .child(
-                button(
+                ui::icon_button(
                     "toggle-hit",
                     if collapsed {
-                        self.t("Review", "处理")
+                        ui::Glyph::ChevronRight
                     } else {
-                        self.t("Collapse", "收起")
+                        ui::Glyph::ChevronDown
+                    },
+                    if collapsed {
+                        self.t("Expand hit", "展开命中")
+                    } else {
+                        self.t("Collapse hit", "收起命中")
                     },
                 )
-                .on_click(cx.listener(|s, _, _, cx| {
+                .aria_expanded(!collapsed)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if !s
+                        .pending
+                        .queue
+                        .front()
+                        .is_some_and(|e| e.hit.id == toggle_id && e.hit.phase == phase && live(e))
+                    {
+                        return;
+                    }
                     s.pending.collapsed = !s.pending.collapsed;
                     s.pending.confirming_abort = false;
+                    s.pending.script = None;
                     cx.notify();
                 })),
             );
@@ -424,9 +574,6 @@ impl Workspace {
             .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
             .child(title);
-        if collapsed {
-            return Some(pane.flex_shrink_0().into_any_element());
-        }
         let full = self.hit_fills_view(w);
         pane = pane
             .when(full, |v| v.flex_1().min_h_0())
@@ -437,7 +584,11 @@ impl Workspace {
             .flex_shrink_0()
             .flex_wrap()
             .when(confirming, |v| {
-                v.child(self.t("Abort this exchange?", "中止当前会话？"))
+                v.child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.t("Abort this exchange?", "中止当前会话？")),
+                )
             })
             .when(self.pending.validating, |v| {
                 v.child(self.t("Validating…", "校验中…"))
@@ -445,20 +596,22 @@ impl Workspace {
             .child(div().flex_1())
             .when(confirming, |v| {
                 v.child(
-                    button("cancel-abort", self.t("Cancel", "取消")).on_click(cx.listener(
-                        |s, _, _, cx| {
-                            s.pending.confirming_abort = false;
-                            cx.notify();
-                        },
-                    )),
+                    button("cancel-abort", self.t("Cancel", "取消"))
+                        .track_focus(&self.pending.cancel_focus)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.pending.cancel_abort(w, cx);
+                        })),
                 )
             });
+        if !confirming && phase == BreakpointPhase::Request {
+            buttons = self.script_actions(hit, buttons, cx);
+        }
         for (action, en, zh) in [
             (Action::Forward, "Forward", "放行"),
             (Action::Replace, "Replace and forward", "修改后放行"),
             (Action::Abort, "Abort", "中止"),
         ] {
-            if confirming && !matches!(action, Action::Abort) {
+            if self.pending.script.is_some() || (confirming && !matches!(action, Action::Abort)) {
                 continue;
             }
             let expected = hit.id.clone();
@@ -470,13 +623,16 @@ impl Workspace {
                     } else {
                         self.t(en, zh)
                     })
+                    .when(matches!(action, Action::Forward), |b| b.primary())
                     .when(matches!(action, Action::Abort), |b| {
                         if confirming {
                             b.danger()
                         } else {
-                            b.ghost().when(!self.pending.validating, |b| {
-                                b.text_color(cx.theme().danger)
-                            })
+                            b.ghost()
+                                .track_focus(&self.pending.abort_focus)
+                                .when(!self.pending.validating, |b| {
+                                    b.text_color(cx.theme().danger)
+                                })
                         }
                     })
                     .disabled(
@@ -484,15 +640,18 @@ impl Workspace {
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if matches!(action, Action::Abort) && !confirming {
-                            if s.pending.queue.front().is_some_and(|e| {
-                                e.hit.id == expected && e.hit.phase == phase && live(e)
-                            }) {
+                            if s.pending.script.is_none()
+                                && s.pending.queue.front().is_some_and(|e| {
+                                    e.hit.id == expected && e.hit.phase == phase && live(e)
+                                })
+                            {
                                 s.pending.confirming_abort = true;
+                                w.focus(&s.pending.cancel_focus, cx);
                                 cx.notify();
                             }
                             return;
                         }
-                        if s.pending.confirming_abort != confirming {
+                        if s.pending.confirming_abort != confirming || s.pending.script.is_some() {
                             return;
                         }
                         if let Some(decision) = s.pending.take((&expected, phase), action, w, cx) {
@@ -501,8 +660,49 @@ impl Workspace {
                     })),
             );
         }
+        if let Some(script) = &self.pending.script {
+            let note = format!(
+                "{} · {}",
+                hit.message.method,
+                self.t(
+                    "Run on the original request and forward? The JSON draft will be ignored.",
+                    "在原请求上执行并放行？将忽略当前 JSON 草稿。"
+                )
+            );
+            let review = v_flex()
+                .gap_1()
+                .py_1()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(note))
+                .child(self.script_summary(script, true, cx));
+            let body = div()
+                .id(("script-hit-review", self.pending.message.entity_id()))
+                .when(full, |v| v.flex_1().min_h_0())
+                .when(!full, |v| v.max_h_40())
+                .overflow_y_scrollbar()
+                .child(review);
+            return Some(
+                pane.child(body)
+                    .child(buttons)
+                    .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                        if e.keystroke.key == "escape" {
+                            s.cancel_script(w, cx);
+                            cx.stop_propagation()
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
         Some(
-            pane.when(readonly, |pane| {
+            pane.capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape"
+                    && !w.has_active_dialog(cx)
+                    && s.pending.confirming_abort
+                {
+                    s.pending.cancel_abort(w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .when(readonly, |pane| {
                 let reason = self.t(
                     "No text to edit. Forward unchanged or abort.",
                     "无可编辑响应正文，仅可原样放行或中止。",
@@ -517,13 +717,23 @@ impl Workspace {
                 let hint = gpui_kit::test::TestSupportExt::test_support(hint);
                 pane.child(hint)
             })
-            .child(
-                Textarea::new(&self.pending.message)
-                    .readonly(readonly || self.pending.validating)
-                    .aria_label(self.t("Intercepted message (JSON)", "拦截消息（JSON）"))
-                    .when(full, |v| v.flex_1().min_h_0())
-                    .when(!full, |v| v.h(rems(7.))),
-            )
+            .when(!collapsed, |pane| {
+                pane.child(
+                    Textarea::new(&self.pending.message)
+                        .small()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .readonly(readonly || self.pending.validating)
+                        .aria_label(self.t("Intercepted message (JSON)", "拦截消息（JSON）"))
+                        .when(full, |v| v.flex_1().min_h_0())
+                        .when(!full, |v| {
+                            v.h(if w.viewport_size().height >= w.rem_size() * 40. {
+                                rems(10.)
+                            } else {
+                                rems(7.)
+                            })
+                        }),
+                )
+            })
             .child(buttons)
             .into_any_element(),
         )

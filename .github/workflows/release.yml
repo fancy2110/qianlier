@@ -22,7 +22,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2
       - name: Check native package boundary
         run: python3 scripts/verify_native.py graph

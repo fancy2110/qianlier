@@ -65,6 +65,10 @@ serde_json.workspace = true
 # Storage
 rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }
 
+# Request scripts
+form_urlencoded = "1.2"
+rquickjs = "0.15.0"
+
 # Utils
 base64.workspace = true
 regex.workspace = true

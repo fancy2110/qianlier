@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::toolbar::Toolbar;
 
 pub(super) struct Editor {
     original: Rule,
@@ -12,19 +13,30 @@ pub(super) struct Editor {
     scroll: ScrollHandle,
     actions: Vec<ActionFields>,
     deleting: bool,
+    keep_focus: FocusHandle,
 }
 
-fn input(value: &str, w: &mut Window, cx: &mut Cx) -> Entity<InputState> {
+pub(super) fn input(value: &str, w: &mut Window, cx: &mut Cx) -> Entity<InputState> {
     cx.new(|cx| InputState::new(w, cx).default_value(value.to_owned()))
 }
 
-fn field(id: &'static str, label: &'static str, input: &Entity<InputState>, busy: bool) -> Div {
-    v_flex().flex_1().min_w_32().gap_1().child(label).child(
-        Input::new(input)
-            .small()
-            .id(id)
-            .aria_label(label)
-            .disabled(busy),
+pub(super) fn field(
+    id: &'static str,
+    label: &'static str,
+    input: &Entity<InputState>,
+    busy: bool,
+) -> Div {
+    use gpui_kit::component::form::{field, v_form};
+    div().flex_1().min_w_32().child(
+        v_form().small().label_text_size(rems(0.75)).child(
+            field().label(label).child(
+                Input::new(input)
+                    .small()
+                    .id(id)
+                    .aria_label(label)
+                    .disabled(busy),
+            ),
+        ),
     )
 }
 
@@ -53,6 +65,7 @@ impl Editor {
             },
             original,
             deleting: false,
+            keep_focus: cx.focus_handle().tab_stop(true),
         }
     }
 
@@ -105,36 +118,69 @@ impl Editor {
         })
     }
 
-    pub(super) fn render(&self, s: &Workspace, busy: bool, cx: &mut Cx) -> AnyElement {
+    pub(super) fn render(&self, s: &Workspace, busy: bool, w: &Window, cx: &mut Cx) -> AnyElement {
         let row = self.original.row();
         let kind = row.kind();
         let l = s.locale();
         let bp = kind == Kind::Breakpoint;
-        let mut bar = command_bar(cx)
-            .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(kind.label(l)));
+        let compact_edit = !self.new
+            && w.viewport_size().width < w.rem_size() * 35.
+            && (busy || matches!(kind, Kind::Local | Kind::Remote));
+        let title = if self.deleting || compact_edit {
+            kind.label(l)
+        } else {
+            match (kind, self.new) {
+                (Kind::Breakpoint, true) => s.t("New breakpoint", "新增断点"),
+                (Kind::Breakpoint, false) => s.t("Edit breakpoint", "编辑断点"),
+                (Kind::Rewrite, true) => s.t("New rewrite", "新增重写规则"),
+                (Kind::Rewrite, false) => s.t("Edit rewrite", "编辑重写规则"),
+                (Kind::Local, true) => s.t("New local mapping", "新增本地映射"),
+                (Kind::Local, false) => s.t("Edit local mapping", "编辑本地映射"),
+                (Kind::Remote, true) => s.t("New remote mapping", "新增远程映射"),
+                (Kind::Remote, false) => s.t("Edit remote mapping", "编辑远程映射"),
+                (Kind::Dns, true) => s.t("New DNS rule", "新增 DNS 规则"),
+                (Kind::Dns, false) => s.t("Edit DNS rule", "编辑 DNS 规则"),
+            }
+        };
+        let mut bar =
+            command_bar(w, cx).child(div().font_weight(FontWeight::SEMIBOLD).child(title));
         if self.deleting {
             return v_flex()
                 .flex_1()
                 .min_h_0()
+                .capture_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
+                    if event.keystroke.key == "escape" && !w.has_active_dialog(cx) {
+                        keep_rule(s, bp, w, cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 .child(
                     div()
-                        .max_h_32()
+                        .id("delete-rule-details")
+                        .max_h_24()
                         .min_h_0()
-                        .overflow_y_scrollbar()
-                        .child(div().p_3().child(match l {
-                            Locale::En => format!("Delete “{}”?", row.name()),
-                            Locale::ZhCn => format!("删除「{}」？", row.name()),
-                        })),
+                        .overflow_y_scroll()
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .p_3()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(match l {
+                                    Locale::En => format!("Delete “{}”?", row.name()),
+                                    Locale::ZhCn => format!("删除「{}」？", row.name()),
+                                }))
+                                .child(
+                                    caption(row.pattern().to_owned(), cx)
+                                        .font_family(cx.theme().mono_font_family.clone()),
+                                ),
+                        ),
                 )
                 .child(
                     bar.child(div().flex_1())
                         .child(
                             button("keep-rule", s.t("Cancel", "取消"))
+                                .track_focus(&self.keep_focus)
                                 .disabled(busy)
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    modify(s, bp, cx, |e| e.deleting = false)
-                                })),
+                                .on_click(cx.listener(move |s, _, w, cx| keep_rule(s, bp, w, cx))),
                         )
                         .child(
                             Button::new("confirm-delete")
@@ -161,12 +207,14 @@ impl Editor {
             )
             .child(div().flex_1());
         if !self.new {
+            let cancel = self.keep_focus.clone();
             bar = bar.child(
                 button("delete-rule", s.t("Delete…", "删除…"))
                     .disabled(busy)
-                    .on_click(
-                        cx.listener(move |s, _, _, cx| modify(s, bp, cx, |e| e.deleting = true)),
-                    ),
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        modify(s, bp, cx, |e| e.deleting = true);
+                        w.focus(&cancel, cx);
+                    })),
             );
         }
         bar = bar
@@ -191,9 +239,13 @@ impl Editor {
             );
         let mut fields = v_flex()
             .w_full()
-            .max_w(rems(54.))
+            .max_w(rems(46.))
             .gap_3()
             .p_3()
+            .when(kind == Kind::Rewrite, |v| {
+                v.gap_2()
+                    .when(w.viewport_size().height < w.rem_size() * 22., |v| v.pt_1())
+            })
             .child(
                 h_flex()
                     .gap_3()
@@ -232,10 +284,7 @@ impl Editor {
             );
         match kind {
             Kind::Breakpoint => {
-                let mut phases = h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(s.t("Pause on", "暂停阶段"));
+                let mut phases = choices("breakpoint-phase", w).disabled(busy);
                 for phase in [
                     BreakpointPhase::Request,
                     BreakpointPhase::Response,
@@ -252,25 +301,38 @@ impl Editor {
                             })),
                     );
                 }
-                fields = fields.child(phases).child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(s.t(
-                            "Requires global breakpoints. Unanswered hits abort after 60 s.",
-                            "需启用全局断点。60 秒未处理将中止。",
-                        )),
-                );
+                fields = fields
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(s.t("Pause on", "暂停阶段"))
+                            .child(phases),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(s.t(
+                                "Requires global breakpoints. Unanswered hits abort after 60 s.",
+                                "需启用全局断点。60 秒未处理将中止。",
+                            )),
+                    );
             }
             Kind::Rewrite => {
-                let mut controls = h_flex()
+                let mut controls = Toolbar::new("rewrite-actions")
+                    .p_0()
+                    .min_h_0()
+                    .w_full()
                     .gap_1()
-                    .flex_wrap()
-                    .child(s.t("Add action", "添加动作"));
+                    .flex_wrap();
                 for action in Action::ALL {
-                    controls = controls.child(
+                    // Toolbar::child forces the ghost variant. Preserve the button frame.
+                    controls = controls.content(
                         Button::new(format!("add-{action:?}"))
                             .small()
+                            .compact()
+                            .outline()
                             .disabled(busy)
                             .label(action.label(l))
                             .on_click(cx.listener(move |s, _, w, cx| {
@@ -294,13 +356,21 @@ impl Editor {
                             })),
                     );
                 }
-                fields = fields.child(controls).child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(s.t(
-                            "Request · URL, query   Response · status   Both · headers, body",
-                            "请求 · 网址、查询参数　响应 · 状态码　两者 · 标头、正文",
+                fields = fields.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(s.t("Add action", "添加动作")),
+                        )
+                        .child(controls)
+                        .child(caption(
+                            s.t(
+                                "Request · URL, query   Response · status   Both · headers, body",
+                                "请求 · 网址、查询参数　响应 · 状态码　两者 · 标头、正文",
+                            ),
+                            cx,
                         )),
                 );
                 for action in &self.actions {
@@ -331,6 +401,17 @@ impl Editor {
                     .child(fields),
             )
             .into_any_element()
+    }
+}
+fn keep_rule(s: &mut Workspace, bp: bool, w: &mut Window, cx: &mut Cx) {
+    let page = s.pages.rules.page_mut(bp);
+    if !page.saving
+        && let Some(e) = page.editor.as_mut()
+        && e.deleting
+    {
+        e.deleting = false;
+        w.focus(&e.name.focus_handle(cx), cx);
+        cx.notify();
     }
 }
 fn modify(s: &mut Workspace, bp: bool, cx: &mut Cx, f: impl FnOnce(&mut Editor)) {
@@ -453,6 +534,7 @@ impl ActionFields {
             row = row.child(
                 div().flex_1().min_w_0().child(
                     Textarea::new(body)
+                        .font_family(cx.theme().mono_font_family.clone())
                         .disabled(busy)
                         .aria_label(self.kind.label(l))
                         .h(rems(6.)),

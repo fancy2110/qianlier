@@ -9,7 +9,10 @@
 //! `/dev/bpf` (which needs root and fails with "Permission denied").
 
 use super::capture::CaptureExit;
-use std::path::PathBuf;
+use std::fs::{self, Metadata};
+use std::io;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::Path;
 use std::sync::mpsc::{self, SyncSender};
 use std::thread::{self, JoinHandle};
 
@@ -111,6 +114,45 @@ pub(crate) fn factory_system_extension(exit: CaptureExit) -> Box<dyn NetAgent> {
     })
 }
 
+fn remove_same_socket(path: &Path, socket: &Metadata) -> io::Result<()> {
+    let current = fs::symlink_metadata(path)?;
+    if !current.file_type().is_socket()
+        || current.dev() != socket.dev()
+        || current.ino() != socket.ino()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "packet socket was replaced",
+        ));
+    }
+    fs::remove_file(path)
+}
+
+async fn bind_listener(path: &Path) -> io::Result<(UnixListener, Metadata)> {
+    let listener = match UnixListener::bind(path) {
+        Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+            let existing = fs::symlink_metadata(path)?;
+            if !existing.file_type().is_socket() {
+                return Err(error);
+            }
+            // Only a refused connection indicates a stale socket. A busy or
+            // inaccessible listener may still belong to a running inspector.
+            let probe = tokio::time::timeout(
+                std::time::Duration::from_millis(250),
+                UnixStream::connect(path),
+            )
+            .await;
+            if !matches!(probe, Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused) {
+                return Err(error);
+            }
+            remove_same_socket(path, &existing)?;
+            UnixListener::bind(path)?
+        }
+        result => result?,
+    };
+    Ok((listener, fs::symlink_metadata(path)?))
+}
+
 fn run(
     traffic_tx: broadcast::Sender<TrafficRecord>,
     cancel: CancellationToken,
@@ -131,14 +173,9 @@ fn run(
     };
 
     runtime.block_on(async move {
-        let socket_path = PathBuf::from(SOCKET_PATH);
-        // Remove a stale socket left behind by a previous run.
-        if let Err(error) = std::fs::remove_file(&socket_path) {
-            debug!(target: "qianlier_nepacket", path = %socket_path.display(), %error, "nepacket.stale_socket_remove_failed");
-        }
-
-        let listener = match UnixListener::bind(&socket_path) {
-            Ok(listener) => listener,
+        let socket_path = Path::new(SOCKET_PATH);
+        let (listener, socket) = match bind_listener(socket_path).await {
+            Ok(bound) => bound,
             Err(e) => {
                 let msg = format!(
                     "Failed to bind packet socket {}: {e}",
@@ -177,10 +214,10 @@ fn run(
             }
         };
 
-        drop(listener);
-        if let Err(error) = std::fs::remove_file(&socket_path) {
+        if let Err(error) = remove_same_socket(socket_path, &socket) {
             debug!(target: "qianlier_nepacket", path = %socket_path.display(), %error, "nepacket.socket_remove_failed_on_close");
         }
+        drop(listener);
         debug!(target: "qianlier_nepacket", "nepacket.listener.closed");
         result
     })
@@ -251,9 +288,6 @@ async fn read_frame<R: tokio::io::AsyncRead + Unpin>(stream: &mut R) -> Result<O
             .try_into()
             .map_err(|error: std::array::TryFromSliceError| anyhow::anyhow!(error))?,
     );
-    let interface_name = String::from_utf8_lossy(&header[interface_start..captured_length_start])
-        .trim_end_matches('\0')
-        .to_string();
     let captured_length = u32::from_be_bytes(
         header[captured_length_start..original_length_start]
             .try_into()
@@ -264,12 +298,17 @@ async fn read_frame<R: tokio::io::AsyncRead + Unpin>(stream: &mut R) -> Result<O
             .try_into()
             .map_err(|error: std::array::TryFromSliceError| anyhow::anyhow!(error))?,
     );
+    if captured_length as usize > MAX_PACKET_BYTES {
+        anyhow::bail!("NE frame captured length exceeds {MAX_PACKET_BYTES} bytes");
+    }
     if original_length < captured_length {
         anyhow::bail!("NE frame original length is shorter than captured length");
     }
-    let capped = captured_length.min(MAX_PACKET_BYTES as u32) as usize;
 
-    let mut payload = vec![0u8; capped];
+    let interface_name = String::from_utf8_lossy(&header[interface_start..captured_length_start])
+        .trim_end_matches('\0')
+        .to_string();
+    let mut payload = vec![0u8; captured_length as usize];
     stream.read_exact(&mut payload).await?;
 
     Ok(Some(Frame {
@@ -327,18 +366,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_length_is_capped_before_read() {
-        let mut buf = Vec::new();
-        buf.push(DIRECTION_OUTBOUND);
-        buf.extend_from_slice(&1_i64.to_be_bytes());
-        let mut name = [0u8; INTERFACE_NAME_LEN];
-        name[..3].copy_from_slice(b"en0");
-        buf.extend_from_slice(&name);
-        // Claim 1 MiB but provide only a few bytes; read must fail rather than
-        // allocate 1 MiB of zeros. We assert it errors on the short read.
-        buf.extend_from_slice(&(1024 * 1024u32).to_be_bytes());
-        buf.extend_from_slice(&(1024 * 1024u32).to_be_bytes());
-        buf.extend_from_slice(&[1, 2, 3]);
-        assert!(read_frame(&mut Cursor::new(buf)).await.is_err());
+    async fn oversized_length_is_rejected_before_reading_payload() {
+        let payload = vec![0; MAX_PACKET_BYTES + 1];
+        let mut stream = Cursor::new(frame(&payload, "en0", payload.len() as u32));
+        assert!(read_frame(&mut stream).await.is_err());
+        assert_eq!(stream.position(), FRAME_HEADER_LEN as u64);
     }
 }

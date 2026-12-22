@@ -61,6 +61,7 @@ fn kit_scripts_are_readonly_and_restart_hint_tracks_events(cx: &mut TestAppConte
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
         w.click("Scripts", cx);
+        w.click("legacy-scripts", cx);
         for (id, sample) in [
             ("graphql", "redacted"),
             ("pricing", "ctx.mock"),

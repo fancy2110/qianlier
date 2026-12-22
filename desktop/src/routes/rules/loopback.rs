@@ -276,3 +276,149 @@ async fn seven_actions_maps_dns_no_cache_and_throttle() {
     .await
     .expect("loopback policy request timed out");
 }
+
+#[tokio::test]
+async fn saved_script_runs_once_on_the_wire_or_rejects_the_entire_edit() {
+    use proxy::request_script::RequestScript;
+    timeout(Duration::from_secs(10), async {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = origin.local_addr().unwrap();
+        let script = RequestScript {
+            name: "dev".into(),
+            method: "GET".into(),
+            url_pattern: format!("http://{addr}/api/*"),
+            automatic: true,
+            sensitive: true,
+            source: r#"
+                request.method="POST";
+                request.query.append("tag","a b");
+                request.headers.delete("X-Delete");
+                request.headers.append("X-List","one");
+                request.headers.append("X-List","two");
+                request.cookies.set("mode","dev");
+                request.text=request.text.toUpperCase().replace("SEED","next");
+            "#
+            .into(),
+            ..Default::default()
+        };
+        let saved = serde_json::to_string(&script).unwrap();
+        let (runtime, proxy) = start(ProxyPolicyConfig {
+            request_scripts: vec![serde_json::from_str(&saved).unwrap()],
+            breakpoint_rules: vec![BreakpointRule::new(
+                "stop".into(),
+                "/manual".into(),
+                Phase::Request,
+            )],
+            ..Default::default()
+        })
+        .await;
+        let mut hits = runtime.subscribe_breakpoints();
+        for path in ["/api/auto?tag=a%20b", "/api/manual?tag=a%20b", "/other"] {
+            let client = tokio::spawn(request(proxy, addr, path));
+            if path.contains("manual") {
+                let req = hits.recv().await.unwrap();
+                runtime
+                    .respond_breakpoint(
+                        &req.id,
+                        Decision::Script {
+                            script: Box::new(script.clone()),
+                        },
+                    )
+                    .unwrap();
+            }
+            let raw = reply(&origin).await;
+            assert!(client.await.unwrap().starts_with("HTTP/1.1 200"));
+            if path == "/other" {
+                assert!(raw.ends_with("seed") && raw.contains("x-delete: old"));
+            } else {
+                assert!(
+                    raw.starts_with("post /api/")
+                        && raw.contains("?tag=a%20b&tag=a+b ")
+                        && raw.ends_with("next"),
+                    "{raw}"
+                );
+                assert!(raw.contains("cookie: mode=dev") && !raw.contains("x-delete"));
+                assert_eq!(raw.matches("x-list:").count(), 2);
+                assert!(raw.contains(&format!("host: {addr}")));
+            }
+        }
+        // The alternate receiver must see a new authority, fresh headers
+        // and a binary payload with its own length, even on a paused request.
+        let alternate = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dest = alternate.local_addr().unwrap();
+        let client = tokio::spawn(request(proxy, addr, "/api/manual?token=private"));
+        let req = hits.recv().await.unwrap();
+        let fresh = RequestScript {
+            sensitive: false,
+            destination: format!("http://{dest}"),
+            source: "request.method='PUT'; request.path='/binary'; request.bytes=[0,255,65]".into(),
+            ..script.clone()
+        };
+        runtime
+            .respond_breakpoint(
+                &req.id,
+                Decision::Script {
+                    script: Box::new(fresh),
+                },
+            )
+            .unwrap();
+        let (mut socket, _) = alternate.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(socket.read_u8().await.unwrap());
+        }
+        let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+        assert!(
+            head.starts_with("put /binary ")
+                && head.contains(&format!("host: {dest}"))
+                && head.contains("content-length: 3")
+        );
+        assert!(
+            !head.contains("private")
+                && !head.contains("if-none-match")
+                && !head.contains("x-delete")
+        );
+        let mut bytes = [0; 3];
+        socket.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(bytes, [0, 255, 65]);
+        socket
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(client.await.unwrap().starts_with("HTTP/1.1 204"));
+
+        for source in [
+            "throw Error('private')",
+            "while(true){}",
+            "request.url='http://elsewhere.test/'",
+            "request.bytes=[256]",
+            "request.headers.set('Host','bad')",
+        ] {
+            let client = tokio::spawn(request(proxy, addr, "/api/manual"));
+            let req = hits.recv().await.unwrap();
+            let mut invalid = script.clone();
+            invalid.source = format!("request.path='/partial'; {source}");
+            runtime
+                .respond_breakpoint(
+                    &req.id,
+                    Decision::Script {
+                        script: Box::new(invalid),
+                    },
+                )
+                .unwrap();
+            let response = client.await.unwrap();
+            assert!(
+                response.starts_with("HTTP/1.1 422") && !response.contains("private"),
+                "{response}"
+            );
+        }
+        assert!(
+            timeout(Duration::from_millis(80), origin.accept())
+                .await
+                .is_err()
+        );
+        runtime.shutdown();
+    })
+    .await
+    .unwrap();
+}

@@ -83,7 +83,7 @@ ahash = "0.8.12"
 base64 = "0.22.1"
 derive_builder = "0.20.2"
 dirs = "4.0"
-git2 = { version = "0.21.0", default-features = false }
+git2 = { version = "0.22.0", default-features = false }
 globset = "0.4"
 ignore = "0.4.22"
 indexmap = { version = "2.7.0", features = ["serde"] }

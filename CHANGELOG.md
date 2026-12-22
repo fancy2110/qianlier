@@ -5,6 +5,30 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Update the git2 test dependency to 0.22.0 to address RUSTSEC-2026-0706.
+- Keep listening status visible across workspaces, free space for packet inspection on small windows and align device traffic totals and certificate actions.
+- Group rule creation commands and keep breakpoint decisions available when the intercepted message is collapsed.
+- Separate device authorization from live tunnel status, show one QR code at a time, and keep the current pairing draft and deadline while viewing the public certificate.
+- Ask before stopping the tunnel gateway and make expired pairings, offline devices and unsaved revocations easier to act on.
+- Give common desktop actions larger icon buttons, keep list and tree views directly selectable, and use short labels for actions that need more context.
+- Skip routine save confirmations for settings, rules, tags and notes while keeping errors and restart guidance.
+- Save scoped JavaScript request edits in the native Scripts page, preview them offline, apply one at a request breakpoint or opt into automatic execution on proxy restart. Credential access and alternate destinations require confirmation. Compare changes alongside the editor or switch to preview in short windows. Review the script revision and permissions before allowing access or forwarding a paused request.
+
+- Upgrade the native desktop to GPUI Kit 1.1.0 and GPUI 0.3.0, await window creation before installing system integrations and pin Rust/Cargo 1.100.1 for builds and CI.
+- Fix the macOS Start shortcut (⌘Return), prevent it from starting capture during text composition and keep menu commands disabled when unavailable.
+
+- Keep desktop navigation and title bars aligned across routes, with clearer focus, selection and switch states in both themes.
+- Group Proxy list and tree controls, streamline detail tabs and give response bodies more space.
+- Align Capture counters and packet columns and highlight matching protocol fields and bytes across the split view.
+- Keep rule actions and editors accessible in compact windows and clarify breakpoint, script, device, VPN and settings controls.
+- Reduce memory use when saving and reopening large sessions and preserve the previous snapshot if saving fails.
+- Save one session snapshot per HAR import when full persistence is enabled. Live records still save immediately.
+- Reject oversized Network Extension frames before reading the payload and keep accepting new connections.
+- Apply BPF filters to offline captures and skip transport decoding for noninitial IPv4 fragments.
+- Link the macOS NetworkExtension framework, check the configured packet provider and report when activation requires a restart.
+- Preserve occupied capture sockets and reconnect the Swift packet sender without replaying packets from stopped sessions. Raise the standalone extension’s default build number to 4.
+- Request XML entitlements when verifying signed macOS apps and their Network Extensions.
+
 - Deduplicate explicit HAR selections and reject missing records instead of exporting incomplete results.
 - Bound WebSocket frame previews and identify continuation frames.
 - Show upstream dial failures separately from TLS rejection after CONNECT.

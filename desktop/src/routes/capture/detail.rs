@@ -219,7 +219,8 @@ impl Decoder {
         let layer = &raw.layers[node.layer];
         let state = self.cursor.read(cx);
         let compact = self.tree_width < 460.;
-        let inset = if compact { 6. } else { 16. };
+        let inset = if compact { 6. } else { 12. };
+        let layer_width = if compact { 42. } else { 65. };
         let (id, name, value) = if let Some(ix) = node.field {
             let f = &layer.fields[ix];
             (format!("field-{}-{ix}", node.layer), &f.name, &f.value)
@@ -238,10 +239,10 @@ impl Decoder {
                 row.child(
                     div()
                         .flex_shrink_0()
-                        .w(unit(if compact { 42. } else { 65. }))
+                        .w(unit(layer_width))
                         .font_family(cx.theme().mono_font_family.clone())
                         .font_weight(FontWeight::BOLD)
-                        .text_size(unit(10.))
+                        .text_size(unit(12.))
                         .text_color(cx.theme().primary)
                         .truncate()
                         .child(name.clone()),
@@ -257,8 +258,13 @@ impl Decoder {
                             unit(194.).into()
                         })
                         .truncate()
-                        .text_size(unit(11.5))
-                        .text_color(cx.theme().muted_foreground)
+                        .text_size(unit(12.))
+                        .text_color(if selected {
+                            cx.theme().info
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .when(selected, |name| name.font_weight(FontWeight::SEMIBOLD))
                         .child(name.clone()),
                 )
             })
@@ -296,7 +302,8 @@ impl Decoder {
             } else if compact {
                 16.
             } else {
-                88.
+                // Align field names with the layer summary after gap_2.
+                inset + layer_width + 8.
             }))
             .when(node.field.is_none() && node.layer > 0, |row| {
                 row.border_t_1()
@@ -311,7 +318,7 @@ impl Decoder {
                     .tab_stop(false)
                     .selected(selected)
                     .toggled(selected)
-                    .when(selected, |b| b.bg(cx.theme().warning.opacity(0.18)))
+                    .when(selected, |b| b.bg(cx.theme().accent))
                     .accessibility_label(label.clone())
                     .tooltip(label)
                     .child(body)
@@ -344,7 +351,7 @@ impl Decoder {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(unit(11.))
+                    .text_size(unit(12.))
                     .w(unit(if compact { 42. } else { 60. }))
                     .child(if compact {
                         format!("{start:04x}")
@@ -353,7 +360,7 @@ impl Decoder {
                     }),
             );
         for ascii in [false, true] {
-            let width = if ascii { 7. } else { 18. };
+            let width = if ascii { 8. } else { 18. };
             let mut cells = h_flex()
                 .flex_shrink_0()
                 .w(unit(width * self.columns as f32))
@@ -380,13 +387,14 @@ impl Decoder {
                         .w(unit(width))
                         .h(unit(19.))
                         .flex_shrink_0()
-                        .text_size(unit(11.))
+                        .text_size(unit(12.))
+                        .text_center()
+                        .when(!ascii, |b| b.text_color(cx.theme().foreground))
                         .line_height(unit(19.))
                         .tab_stop(false)
                         .pressed(selected)
                         .when(selected, |b| {
-                            b.bg(cx.theme().warning.opacity(0.26))
-                                .text_color(cx.theme().foreground)
+                            b.bg(cx.theme().accent).text_color(cx.theme().foreground)
                         })
                         .when(focus && state.offset == Some(offset), |b| {
                             b.bg(cx.theme().primary)
@@ -467,10 +475,7 @@ impl Decoder {
             .min_w_0()
             .min_h_0()
             .role(Role::Group)
-            .aria_label(label)
-            .border_color(cx.theme().border)
-            .when(tree, |v| v.border_r(unit(2.5)))
-            .when(!tree, |v| v.border_l(unit(2.5)));
+            .aria_label(label);
         #[cfg(test)]
         let pane = pane.test_support();
         pane.track_focus(focus)
@@ -514,7 +519,7 @@ impl Decoder {
             .child(
                 div()
                     .size_full()
-                    .pt(unit(if tree { 8. } else { 10. }))
+                    .pt_2()
                     .child(list.track_scroll(scroll).size_full()),
             )
             .child(Scrollbar::vertical(scroll))
@@ -552,7 +557,7 @@ impl Packet {
             .track_focus(&action_target)
             .flex_shrink_0()
             .h(unit(32.))
-            .pl(unit(if wide { 14. } else { 6. }))
+            .pl(unit(if wide { 12. } else { 8. }))
             .pr_2()
             .gap_2()
             .font_family(cx.theme().mono_font_family.clone())
@@ -560,11 +565,24 @@ impl Packet {
             .border_color(cx.theme().border);
         #[cfg(test)]
         let bar = bar.test_support();
-        bar.when_some(number, |v, n| {
+        bar.when(!wide, |bar| {
+            let target = action_target.clone();
+            bar.child(
+                icon_button(
+                    "toggle-details",
+                    Glyph::ArrowLeft,
+                    locale.text("Back to packets", "返回数据包"),
+                )
+                .on_click(move |_, w, cx| {
+                    target.dispatch_action(&crate::TogglePacketDetail, w, cx)
+                }),
+            )
+        })
+        .when_some(number, |v, n| {
             v.child(
                 div()
                     .flex_shrink_0()
-                    .text_size(unit(11.5))
+                    .text_size(unit(12.))
                     .text_color(cx.theme().primary)
                     .font_weight(FontWeight::BOLD)
                     .child(n),
@@ -576,7 +594,7 @@ impl Packet {
                 .min_w_0()
                 .truncate()
                 .text_color(cx.theme().muted_foreground)
-                .text_size(unit(11.))
+                .text_size(unit(12.))
                 .child(format!(
                     "{} · {} → {}",
                     raw.protocol, raw.source, raw.destination
@@ -591,7 +609,7 @@ impl Packet {
         .child(
             div()
                 .flex_shrink_0()
-                .text_size(unit(10.5))
+                .text_size(unit(12.))
                 .text_color(cx.theme().muted_foreground)
                 .when(clipped, |d| d.text_color(cx.theme().warning))
                 .child(if clipped {
@@ -608,8 +626,8 @@ impl Packet {
             v.child(
                 div()
                     .flex_shrink_0()
-                    .text_size(unit(10.5))
-                    .text_color(cx.theme().warning)
+                    .text_size(unit(12.))
+                    .text_color(cx.theme().info)
                     .child(format!("0x{:04x} +{}", selected.start, selected.len())),
             )
         })
@@ -654,8 +672,15 @@ impl RenderOnce for Packet {
         });
         let split = w.use_keyed_state("packet-columns", cx, |_, _| ResizableState::default());
         let rem = w.rem_size();
+        let stacked = w.viewport_size().width < rem * 45. && w.viewport_size().height >= rem * 18.;
         let sizes = split.read(cx).sizes();
-        let width = |ix: usize| sizes.get(ix).map_or(0., |px| *px / rem * 16.);
+        let width = |ix: usize| {
+            if stacked {
+                (w.viewport_size().width / rem - 2.75) * 16.
+            } else {
+                sizes.get(ix).map_or(0., |px| *px / rem * 16.)
+            }
+        };
         let columns = if width(1) >= 510. {
             16
         } else if width(1) >= 270. {
@@ -673,6 +698,36 @@ impl RenderOnce for Packet {
         // A pointer click can arrive with focus outside the decoder.
         let target = w.use_keyed_state("packet-actions", cx, |_, cx| cx.focus_handle());
 
+        let panes = if stacked {
+            gpui_kit::component::v_resizable("packet-rows")
+                .child(
+                    resizable_panel()
+                        .flex_basis(relative(0.56))
+                        .size_range(rem * 4.0..Pixels::MAX)
+                        .child(decoder.pane(true, raw, self.locale, cx)),
+                )
+                .child(
+                    resizable_panel()
+                        .flex_basis(relative(0.44))
+                        .size_range(rem * 3.0..Pixels::MAX)
+                        .child(decoder.pane(false, raw, self.locale, cx)),
+                )
+        } else {
+            h_resizable("packet-split")
+                .with_state(&split)
+                .child(
+                    resizable_panel()
+                        .flex_basis(relative(0.54))
+                        .size_range(rem * 10.5..Pixels::MAX)
+                        .child(decoder.pane(true, raw, self.locale, cx)),
+                )
+                .child(
+                    resizable_panel()
+                        .flex_basis(relative(0.46))
+                        .size_range(rem * 11.25..Pixels::MAX)
+                        .child(decoder.pane(false, raw, self.locale, cx)),
+                )
+        };
         v_flex()
             .size_full()
             .min_w_0()
@@ -685,24 +740,7 @@ impl RenderOnce for Packet {
                 selected,
                 cx,
             ))
-            .child(
-                div().flex_1().min_h_0().min_w_0().child(
-                    h_resizable("packet-split")
-                        .with_state(&split)
-                        .child(
-                            resizable_panel()
-                                .flex_basis(relative(0.54))
-                                .size_range(rem * 10.5..Pixels::MAX)
-                                .child(decoder.pane(true, raw, self.locale, cx)),
-                        )
-                        .child(
-                            resizable_panel()
-                                .flex_basis(relative(0.46))
-                                .size_range(rem * 11.25..Pixels::MAX)
-                                .child(decoder.pane(false, raw, self.locale, cx)),
-                        ),
-                ),
-            )
+            .child(div().flex_1().min_h_0().min_w_0().child(panes))
             .into_any_element()
     }
 }

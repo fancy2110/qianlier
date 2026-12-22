@@ -181,6 +181,12 @@ fn parse_ipv4(bytes: &[u8], link_offset: usize, traffic: &mut RawTraffic) {
             },
         ],
     });
+    // Only the first fragment starts with a transport header.
+    let fragment = u16::from_be_bytes([bytes[offset + 6], bytes[offset + 7]]);
+    if fragment & 0x1fff != 0 {
+        traffic.protocol = "IPv4 fragment".to_string();
+        return;
+    }
     parse_transport(bytes, offset + header_len, protocol, traffic);
 }
 

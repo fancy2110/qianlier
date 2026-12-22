@@ -25,7 +25,7 @@ establish that Windows linking or runtime dependencies work.
 
 ## macOS build
 
-With Xcode and Rust 1.99.1 installed, choose a fresh destination for each run.
+With Xcode and Rust 1.100.1 installed, choose a fresh destination for each run.
 
 ```bash
 python3 -B scripts/verify_macos.py target/Qianlier.app

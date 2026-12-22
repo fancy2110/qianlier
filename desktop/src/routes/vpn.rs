@@ -5,6 +5,7 @@ use qianlier::commands::vpn::VpnInterface;
 #[derive(Default)]
 pub(crate) struct State {
     result: Option<Job<Vec<VpnInterface>>>,
+    back: Option<FocusHandle>,
     polling: Option<Task<()>>,
     navigation: Option<Subscription>,
     generation: u64,
@@ -84,36 +85,53 @@ impl Panel for State {
                 }
             }));
         }
+        let back = cx.focus_handle().tab_stop(true);
+        w.focus(&back, cx);
+        s.pages.vpn.back = Some(back);
         Self::refresh(s, w, cx);
     }
-    fn render(&self, s: &Workspace, _: &mut Window, cx: &mut Cx) -> AnyElement {
-        let tools = command_bar(cx)
+    fn render(&self, s: &Workspace, w: &mut Window, cx: &mut Cx) -> AnyElement {
+        let narrow = w.viewport_size().width < w.rem_size() * 45.;
+        let note = s.t(
+            "Read-only · Every 3 s · No VPN controls or capture",
+            "每 3 秒刷新 · 只读，不支持启停或抓包",
+        );
+        let tools = command_bar(w, cx)
             .child(
-                button("vpn-back", s.t("Devices", "设备"))
-                    .icon(crate::ui::icon(crate::ui::Glyph::ArrowLeft))
-                    .on_click(cx.listener(|s, _, w, cx| s.navigate(Route::Devices, w, cx))),
+                button("vpn-back", s.t("Back to devices", "返回设备"))
+                    .h_8()
+                    .when_some(self.back.as_ref(), |b, f| b.track_focus(f))
+                    .on_click(cx.listener(|s, _, w, cx| devices::State::return_from_vpn(s, w, cx))),
             )
+            .when(!narrow, |row| row.child(caption(note, cx)))
             .child(div().flex_1())
             .child(
-                Button::new("vpn-refresh")
-                    .small()
-                    .disabled(self.refreshing)
-                    .label(if self.refreshing {
+                crate::ui::icon_button(
+                    "vpn-refresh",
+                    crate::ui::Glyph::RefreshCw,
+                    if self.refreshing {
                         s.t("Checking…", "检查中…")
                     } else {
-                        s.t("Refresh", "刷新")
-                    })
-                    .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx))),
+                        s.t("Refresh diagnostics", "刷新诊断")
+                    },
+                )
+                .loading(self.refreshing)
+                .disabled(self.refreshing)
+                .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx))),
             );
-        let mut body = v_flex().p_3().gap_2().max_w(rems(52.)).child(caption(
-            s.t(
-                "Readonly · Every 3 s · No VPN controls or capture",
-                "每 3 秒刷新 · 只读，不支持启停或抓包",
-            ),
-            cx,
-        ));
+        let mut body = v_flex()
+            .w_full()
+            .p_3()
+            .gap_2()
+            .max_w(rems(46.))
+            .when(narrow, |v| v.child(caption(note, cx)));
         match &self.result {
-            None => {}
+            None => {
+                body = body.child(caption(
+                    s.t("Checking VPN interfaces…", "正在检查 VPN 接口…"),
+                    cx,
+                ))
+            }
             Some(Err(error)) => {
                 body = body.child(div().text_color(cx.theme().danger).child(format!(
                     "{} {error}",
@@ -124,33 +142,72 @@ impl Panel for State {
                 )))
             }
             Some(Ok(rows)) if rows.is_empty() => {
-                body = body.child(s.t(
-                    "No active services or addressed tunnel interfaces found.",
-                    "未发现已连接的 VPN 服务或已分配地址的隧道接口。",
-                ))
+                body = body.child(
+                    gpui_kit::component::empty::Empty::new()
+                        .p_3()
+                        .gap_1()
+                        .child(s.t(
+                            "No connected VPN services or addressed tunnels.",
+                            "未发现已连接的 VPN 服务或已分配地址的隧道接口。",
+                        ))
+                        .child(caption(
+                            s.t("Connect a VPN, then refresh.", "连接 VPN 后刷新。"),
+                            cx,
+                        )),
+                )
             }
             Some(Ok(rows)) => {
+                let mut list = gpui_kit::component::description_list::DescriptionList::horizontal()
+                    .small()
+                    .bordered(false)
+                    .columns(1)
+                    .label_width(if narrow { rems(8.) } else { rems(12.) });
                 for row in rows {
                     let service = row.protocol == "System VPN";
-                    body = body.child(
+                    let kind = if service {
+                        s.t("VPN service", "VPN 服务")
+                    } else {
+                        s.t("Tunnel interface", "隧道接口")
+                    };
+                    let state = if service {
+                        s.t("Connected", "已连接")
+                    } else {
+                        s.t("Detected", "已检测到")
+                    };
+                    list = list.item(
+                        kind,
                         h_flex()
-                            .gap_3()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(cx.theme().border)
-                            .child(div().flex_1().min_w_0().child(row.name.clone()))
-                            .child(div().flex_shrink_0().text_xs().child(if service {
-                                s.t("VPN service · Connected", "VPN 服务 · 已连接")
-                            } else {
-                                s.t("Tunnel interface · Detected", "隧道接口 · 已检测到")
-                            })),
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when(!service, |v| {
+                                        v.font_family(cx.theme().mono_font_family.clone())
+                                    })
+                                    .child(row.name.clone()),
+                            )
+                            .child(
+                                caption(state, cx)
+                                    .when(service, |v| v.text_color(cx.theme().success)),
+                            )
+                            .into_any_element(),
+                        1,
                     );
                 }
+                body = body.child(section(cx).child(list));
             }
         }
         v_flex()
             .size_full()
             .min_h_0()
+            .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape" && !w.has_active_dialog(cx) {
+                    devices::State::return_from_vpn(s, w, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(tools)
             .child(
                 div()

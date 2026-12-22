@@ -32,7 +32,7 @@ type ActivationReply = Arc<Mutex<Option<Result<(), String>>>>;
 
 /// Bundle identifier of the packet-capture system extension. Must match
 /// `QIANLIER_NE_BUNDLE_ID` in `build-nepacket-extension.sh`, the extension's
-/// `CFBundleIdentifier`, and `NEFilterProviderConfiguration.bundleIdentifier`.
+/// `CFBundleIdentifier`, and `NEFilterProviderConfiguration.filterPacketProviderBundleIdentifier`.
 pub(crate) const EXTENSION_BUNDLE_ID: &str = "com.fancy2110.qianlier.ProxyProvider";
 
 #[cfg(target_os = "macos")]
@@ -49,6 +49,11 @@ mod imp {
         OSSystemExtensionRequest, OSSystemExtensionRequestDelegate, OSSystemExtensionRequestResult,
     };
     use tracing::{debug, error, info};
+
+    // The two NE classes below are looked up by name. Without this framework
+    // the standalone host has no symbol reference that loads them.
+    #[link(name = "NetworkExtension", kind = "framework")]
+    unsafe extern "C" {}
 
     /// Holds the most recent activation delegate for the process lifetime. The
     /// request's `delegate` is a weak property, so it must be retained here.
@@ -91,8 +96,19 @@ mod imp {
             fn did_finish(
                 &self,
                 _request: &OSSystemExtensionRequest,
-                _result: OSSystemExtensionRequestResult,
+                result: OSSystemExtensionRequestResult,
             ) {
+                if result != OSSystemExtensionRequestResult::Completed {
+                    let reason = if result
+                        == OSSystemExtensionRequestResult::WillCompleteAfterReboot
+                    {
+                        "Restart your Mac to finish activating the system extension, then start Capture again."
+                    } else {
+                        "System extension activation did not complete."
+                    };
+                    fail(&self.ivars().slot, reason);
+                    return;
+                }
                 info!(target: "qianlier_nepacket", "sysext.activation.succeeded");
                 let slot = self.ivars().slot.clone();
                 submit_nefilter_activation(slot);
@@ -264,6 +280,25 @@ mod imp {
             debug!(target: "qianlier_nepacket","nepacket.status_channel_closed");
         }
     }
+    fn packet_filter_enabled(manager: &AnyObject) -> bool {
+        // SAFETY: called on the main queue after loading NEFilterManager.
+        // Both providerConfiguration and its packet provider ID are nullable.
+        unsafe {
+            let enabled: bool = msg_send![manager, isEnabled];
+            if !enabled {
+                return false;
+            }
+            let config: Option<Retained<AnyObject>> = msg_send![manager, providerConfiguration];
+            let Some(config) = config else {
+                return false;
+            };
+            let packets: bool = msg_send![&config, filterPackets];
+            let identifier: Option<Retained<NSString>> =
+                msg_send![&config, filterPacketProviderBundleIdentifier];
+            packets && identifier.is_some_and(|id| id.to_string() == EXTENSION_BUNDLE_ID)
+        }
+    }
+
     fn load_status(manager: Option<Retained<AnyObject>>, result: StatusReply) {
         let Some(manager) = manager else {
             complete(&result, FilterStatus::Unavailable);
@@ -273,14 +308,10 @@ mod imp {
         let block = RcBlock::new(move |error: *mut AnyObject| {
             let status = if !error.is_null() {
                 FilterStatus::Unknown
+            } else if packet_filter_enabled(&retained) {
+                FilterStatus::Enabled
             } else {
-                // SAFETY: retained is the live NEFilterManager for this read.
-                let enabled: bool = unsafe { msg_send![&retained, isEnabled] };
-                if enabled {
-                    FilterStatus::Enabled
-                } else {
-                    FilterStatus::Disabled
-                }
+                FilterStatus::Disabled
             };
             complete(&result, status);
         });

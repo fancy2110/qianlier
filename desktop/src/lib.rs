@@ -47,6 +47,7 @@ pub struct Workspace {
     feedback: Option<String>,
     feedback_timer: Option<Task<()>>,
     proxy_pending: bool,
+    toggle_finished: Arc<tokio::sync::Notify>,
     ssl_busy: bool,
     ins: inspector::Inspector,
     pending: events::Pending,
@@ -63,6 +64,7 @@ pub struct Workspace {
     appearance_path: Option<std::path::PathBuf>,
     favorites_path: Option<std::path::PathBuf>,
     list_focus: FocusHandle,
+    menu_focus: ui::MenuFocus,
     query: Entity<InputState>,
     scope_name: Entity<InputState>,
 }
@@ -91,6 +93,7 @@ impl Workspace {
             feedback: None,
             feedback_timer: None,
             proxy_pending: false,
+            toggle_finished: Default::default(),
             ssl_busy: false,
             ins: inspector::Inspector::proxy(),
             pending: events::Pending::new(window, cx),
@@ -107,6 +110,7 @@ impl Workspace {
             appearance_path: None,
             favorites_path: None,
             list_focus: cx.focus_handle().tab_stop(true),
+            menu_focus: ui::MenuFocus::new(cx),
             query,
             scope_name: cx.new(|cx| InputState::new(window, cx)),
         };
@@ -179,11 +183,14 @@ impl Render for Workspace {
         // Each route owns scrolling within the actual remaining viewport.
         let decisions = self.decisions(window, cx);
         let content = (!self.hit_fills_view(window)).then(|| self.content(window, cx));
-        let footer = (self.route != Route::Proxy).then(|| self.footer(window, cx));
+        let footer = self.footer(window, cx);
         v_flex()
-            .on_action(cx.listener(|s, _: &TogglePacketDetail, _, cx| s.toggle_packet_detail(cx)))
+            .on_action(
+                cx.listener(|s, _: &TogglePacketDetail, w, cx| s.toggle_packet_detail(w, cx)),
+            )
             .size_full()
             .text_size(ui::unit(13.))
+            .line_height(ui::unit(19.))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(bar)
@@ -205,7 +212,7 @@ impl Render for Workspace {
                             }),
                     ),
             )
-            .children(footer)
+            .child(footer)
     }
 }
 actions!(qianlier, [TogglePacketDetail]);
@@ -381,9 +388,10 @@ impl Workspace {
     fn transitioning(&self) -> bool {
         matches!(self.status.as_str(), "Starting" | "Stopping")
     }
-    fn can_toggle(&self, cx: &App) -> bool {
+    pub fn can_toggle(&self, cx: &App) -> bool {
         !self.transitioning()
             && !self.proxy_pending
+            && !self.pages.capture.is_starting()
             && !self.system_writing()
             && (self.status == "Running"
                 || self.route != Route::Capture
@@ -393,9 +401,12 @@ impl Workspace {
         if !self.can_toggle(cx) {
             return;
         }
-        let b = self.backend.clone();
-        if self.route == Route::Proxy {
-            let stop = self.status == "Running";
+        let stop = self.status == "Running";
+        if !stop && self.route == Route::Capture {
+            routes::capture::start(self, w, cx);
+        } else {
+            let b = self.backend.clone();
+            let proxy = self.route == Route::Proxy;
             self.proxy_pending = true;
             cx.notify();
             self.run(
@@ -410,12 +421,17 @@ impl Workspace {
                     Ok((result, commands::settings::get_settings(&b.state).await))
                 },
                 move |s, (result, settings), w, cx| {
-                    s.proxy_pending = false;
+                    s.toggle_finished.notify_one();
                     match (result, settings) {
-                        (Ok(()), Ok(settings)) => s.settings = settings,
+                        (Ok(()), Ok(settings)) => {
+                            s.settings = settings;
+                            if !proxy {
+                                w.push_notification(s.t("Done", "操作完成"), cx);
+                            }
+                        }
                         (Err(error), _) | (_, Err(error)) => {
                             cx.emit(WorkspaceEvent::Notice(error.clone()));
-                            if stop {
+                            if proxy && stop {
                                 s.system_failure(error, w, cx);
                             } else {
                                 w.push_notification(error, cx);
@@ -425,18 +441,6 @@ impl Workspace {
                     s.refresh(w, cx);
                 },
             );
-        } else if self.status == "Running" {
-            self.command(
-                w,
-                cx,
-                async move { commands::proxy::stop_proxy(&b.state).await },
-            )
-        } else if self.route == Route::Capture {
-            routes::capture::start(self, w, cx)
-        } else {
-            self.command(w, cx, async move {
-                commands::proxy::start_proxy(&b.state).await
-            })
         }
     }
 }

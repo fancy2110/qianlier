@@ -39,10 +39,18 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 - `direction`: `0`=outbound, `1`=inbound, `2`=unknown
 - `interface_name`: 例如 `en0`；未知时为全 0
 - `captured_length`: 本帧实际携带的 payload 长度，上限 16 KiB
-- `original_length`: provider 给出的原始 IP 包长度，超过 16 KiB 时用于标记截断
+- `original_length`: provider 给出的原始 IP 包长度，大于 `captured_length` 时标记截断
 - `payload`: `NEFilterPacketProvider` 提供的原始 **L3 IP 包**（IPv4/IPv6），
   不是 libpcap 的 L2 Ethernet 帧；Rust 端必须走 `parse_ip_packet`，不能走
   `parse_packet` 的 Ethernet 解析路径
+
+若 `captured_length` 超过 16 KiB 或大于 `original_length`，接收端在读取载荷前
+关闭该连接，丢弃同一连接上的后续帧。其他连接不受影响，监听器继续接受重连。
+
+宿主停止抓包时会关闭监听器，系统过滤器可继续运行。扩展只在连接期间排队，断线后
+丢弃该连接的剩余帧并重连，避免把停机期间的包带到下一次抓包。连接建立前的包不会补发。
+若监听路径被其他监听器、文件或符号链接占用，启动失败。只有原套接字拒绝连接且
+路径仍指向同一套接字时才清理残留。停止时也会核对路径，避免删除替换后的文件。
 
 ### 数据源选择
 
@@ -58,7 +66,7 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 
 - libpcap 采用包头时间戳，按实际链路类型解析 Ethernet、NULL、LOOP 或 RAW。
   未识别的类型保留 DLT 和原始字节。扩展沿用帧中毫秒时间。两条路径每包最多保留
-  16 KiB，界面区分原长和实际保留长度。
+  16 KiB，界面区分原长和实际保留长度。IPv4 非首片只解码到 IP 层，不推断端口。
 - 服务先订阅再启动。工作线程退出时核对本次中继任务，避免旧事件影响后续启动。
   正常 EOF 或手动停止会结束生产、排空中继，再等待下游接收队列清空，成功后回到
   `Idle`。读取、监听或排空失败进入 `Failed`，可重新启动。下游等待最多 2 秒，
@@ -69,9 +77,10 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
   均不足以确定加密状态。
 - 普通接口可设置混杂模式和 libpcap 抓包过滤器（BPF，例如 `tcp port 443`）。
   启动时去掉表达式两端空白，留空表示不设过滤器。无效表达式或权限不足时，
-  可修正后重新启动。系统扩展不支持这两项，切换到它后隐藏控件并省略这两个参数。
+  可修正后重新启动。后端离线 pcap 文件源也应用传入的 BPF。系统扩展不支持
+  这两项，切换到它后隐藏控件并省略这两个参数。
 - 显示过滤在 Inspector 中作用于已有摘要，不改变抓包范围。停止代理或抓包后才能重新配置。
-  扩展的 `active` 只表示系统过滤器启用，服务是否运行由后端状态决定。
+  扩展的 `active` 表示已启用目标包过滤器。后端 `Running` 表示监听成功，仍需核实实际收帧。
 - 若系统没有提供过滤器管理器，后端保留扩展项，返回 `available: false` 和
   `active: false`。界面禁用该项、清除失效的选择并提示检查应用签名与扩展。
   普通接口仍可手动选择。仅有 `active: false` 或缺少 `available` 时仍允许尝试授权。
@@ -86,11 +95,13 @@ Qianlier 使用 macOS 的 **Network Extension**（`NEFilterPacketProvider`）实
 |---|---|---|
 | `list_devices_with_warning` | app → backend | 返回设备列表与可选警示。macOS 首位为 `system-extension` 虚拟设备（带 `system`、`active` 及可选的 `available`）。仅宿主明确不支持时返回 `available: false`。未激活、查询超时或字段缺省时仍允许尝试授权。 |
 | `activate_system_capture` | app → backend | 两步激活系统扩展；首次会弹系统授权，主线程执行 |
-| `get_system_capture_status` | app → backend | 先在主线程 `loadFromPreferences`，再返回 `NEFilterManager.isEnabled` |
+| `get_system_capture_status` | app → backend | 主线程加载偏好，核对启用状态、包过滤开关及 provider ID |
 | `start_capture { device: "system-extension" }` | app → backend | 必要时执行两步激活，然后绑定 `/tmp` UDS 接收扩展帧 |
 
-GPUI 仅在用户选择系统扩展并启动时调用 `start_capture`。加载偏好后若
-`NEFilterManager.isEnabled == false`，后端执行两步激活。授权被拒或超时时，
+GPUI 独立宿主显式链接 `NetworkExtension.framework`，供运行时按名称查找过滤器类。
+仅在用户选择系统扩展并启动时调用 `start_capture`。加载偏好后，只有
+`isEnabled`、`filterPackets` 均为真且 `filterPacketProviderBundleIdentifier` 为
+`com.fancy2110.qianlier.ProxyProvider` 时才跳过激活。授权被拒或超时时，
 查看页面错误提示，在系统设置中检查授权后重试。
 
 ## 激活流程（两步）
@@ -99,6 +110,7 @@ System Extension 激活必须分两步，缺一不可：
 
 1. **`OSSystemExtensionRequest`** —— 注册 `.systemextension` bundle，首次激活弹出系统授权对话框；
    版本升级触发替换回调 `request:actionForReplacingExtension:withExtension:`。
+   只有 `Completed` 才进入第二步。若返回 `WillCompleteAfterReboot`，须重启后再开始抓包。
 2. **`NEFilterManager`** —— `loadFromPreferences` → `enabled=true` + `filterPackets=true`
    + `filterPacketProviderBundleIdentifier` → `saveToPreferences`，系统才会启动 provider。
 
@@ -121,7 +133,7 @@ System Extension 激活必须分两步，缺一不可：
    扩展为 `com.fancy2110.qianlier.ProxyProvider`。
 5. **改扩展必须 bump 版本号**：sysextd 用 `CFBundleVersion` / `CFBundleShortVersionString`
    决定是否替换；二进制变了但版本不变不会重新加载。改 `build-nepacket-extension.sh` 的
-   `QIANLIER_VERSION` / `QIANLIER_BUILD_NUMBER`（本帧格式变更已将默认 build 提升到 2）。
+   `QIANLIER_VERSION` / `QIANLIER_BUILD_NUMBER`（独立扩展脚本默认 build 4）。
 6. **delegate 必须实现全部 4 个回调**：`didFinishWithResult`、`didFailWithError`、
    `requestNeedsUserApproval`、`actionForReplacingExtension`。缺后两个会在授权/替换时
    `unrecognized selector` 崩溃。
