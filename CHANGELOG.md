@@ -5,6 +5,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Update the git2 test dependency to 0.22.0 to address RUSTSEC-2026-0706.
 - Keep listening status visible across workspaces, free space for packet inspection on small windows and align device traffic totals and certificate actions.
 - Group rule creation commands and keep breakpoint decisions available when the intercepted message is collapsed.
 - Separate device authorization from live tunnel status, show one QR code at a time, and keep the current pairing draft and deadline while viewing the public certificate.
