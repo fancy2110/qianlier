@@ -72,7 +72,8 @@ def inspect(app, ne):
         profile = path / "Contents/embedded.provisionprofile"
         require(profile.is_file() and profile.stat().st_size, f"missing profile for {identifier}")
         subprocess.run(["codesign", "--verify", "--strict", "--deep", path], check=True)
-        rights = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", "-", path]))
+        rights = plistlib.loads(subprocess.check_output(
+            ["codesign", "-d", "--entitlements", "-", "--xml", path]))
         actual = rights["com.apple.developer.team-identifier"]
         require(actual and (team is None or team == actual), "team mismatch")
         team = actual

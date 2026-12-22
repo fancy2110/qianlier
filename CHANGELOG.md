@@ -18,6 +18,7 @@ All notable changes to Qianlier are documented here. Format follows
 - Apply BPF filters to offline captures and skip transport decoding for noninitial IPv4 fragments.
 - Link the macOS NetworkExtension framework, check the configured packet provider and report when activation requires a restart.
 - Preserve occupied capture sockets and reconnect the Swift packet sender without replaying packets from stopped sessions. Raise the standalone extension’s default build number to 4.
+- Request XML entitlements when verifying signed macOS apps and their Network Extensions.
 
 - Deduplicate explicit HAR selections and reject missing records instead of exporting incomplete results.
 - Bound WebSocket frame previews and identify continuation frames.
