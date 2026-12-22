@@ -35,6 +35,7 @@ final class PacketSender: @unchecked Sendable {
     // reported synchronously (the data-plane handler must never block).
     private let lock = NSLock()
     private var queue: [Data] = []
+    private var connection: UUID?
     private var droppedCount: UInt64 = 0
 
     // `running` and `droppedCount` are guarded by `lock`.
@@ -53,6 +54,9 @@ final class PacketSender: @unchecked Sendable {
         direction: NETrafficDirection,
         interface: nw_interface_t?
     ) {
+        // Capture belongs to one listener session. Avoid copying packets while
+        // disconnected and discard an in-flight copy if the host reconnects.
+        guard let session = lock.withLock({ connection }) else { return }
         let capped = min(length, Self.maxPacketBytes)
 
         var frame = Data(capacity: Self.headerSize + capped)
@@ -88,7 +92,7 @@ final class PacketSender: @unchecked Sendable {
         frame.append(bytes.assumingMemoryBound(to: UInt8.self), count: capped)
 
         lock.lock()
-        if queue.count < Self.maxQueueDepth {
+        if connection == session && queue.count < Self.maxQueueDepth {
             queue.append(frame)
         } else {
             droppedCount += 1
@@ -115,6 +119,7 @@ final class PacketSender: @unchecked Sendable {
     func stop() {
         lock.lock()
         running = false
+        connection = nil
         let dropped = droppedCount
         let queued = queue.count
         queue.removeAll()
@@ -141,9 +146,16 @@ final class PacketSender: @unchecked Sendable {
                 continue
             }
 
+            lock.withLock {
+                if running { connection = UUID() }
+            }
+            var peer = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             while isRunning() {
                 guard let frame = dequeue() else {
-                    Thread.sleep(forTimeInterval: 0.001)
+                    // This stream is send-only. Notice EOF even on an idle
+                    // network so the next capture can connect before traffic.
+                    let ready = poll(&peer, 1, 1)
+                    if ready > 0 || (ready < 0 && errno != EINTR) { break }
                     continue
                 }
                 if !writeAll(fd: fd, data: frame) {
@@ -151,6 +163,11 @@ final class PacketSender: @unchecked Sendable {
                 }
             }
 
+            lock.withLock {
+                connection = nil
+                droppedCount += UInt64(queue.count)
+                queue.removeAll()
+            }
             close(fd)
         }
     }
@@ -184,6 +201,15 @@ final class PacketSender: @unchecked Sendable {
     static func connect(_ path: String) -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return -1 }
+
+        // The host can stop listening while the filter stays enabled. Let
+        // write return EPIPE so the sender can reconnect without SIGPIPE.
+        var enabled: Int32 = 1
+        let size = socklen_t(MemoryLayout<Int32>.size)
+        guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, size) == 0 else {
+            close(fd)
+            return -1
+        }
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)

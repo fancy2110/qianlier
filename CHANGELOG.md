@@ -14,7 +14,10 @@ All notable changes to Qianlier are documented here. Format follows
 - Keep rule actions and editors accessible in compact windows and clarify breakpoint, script, device, VPN and settings controls.
 - Reduce memory use when saving and reopening large sessions and preserve the previous snapshot if saving fails.
 - Save one session snapshot per HAR import when full persistence is enabled. Live records still save immediately.
+- Reject oversized Network Extension frames before reading the payload and keep accepting new connections.
 - Apply BPF filters to offline captures and skip transport decoding for noninitial IPv4 fragments.
+- Link the macOS NetworkExtension framework, check the configured packet provider and report when activation requires a restart.
+- Preserve occupied capture sockets and reconnect the Swift packet sender without replaying packets from stopped sessions. Raise the standalone extension’s default build number to 4.
 
 - Deduplicate explicit HAR selections and reject missing records instead of exporting incomplete results.
 - Bound WebSocket frame previews and identify continuation frames.
