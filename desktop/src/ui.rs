@@ -31,6 +31,11 @@ gpui_kit::assets::icon_assets!(
     [
         X,
         Github,
+        Pencil,
+        Plus,
+        Undo2,
+        Clock,
+        Check,
         Ellipsis,
         Moon,
         Sun,
@@ -109,6 +114,12 @@ pub(super) struct MenuFocus {
     pub request: FocusHandle,
     pub format: FocusHandle,
     pub service: FocusHandle,
+    pub clear: FocusHandle,
+    pub cancel: FocusHandle,
+    pub dialog: FocusHandle,
+    pub filter: FocusHandle,
+    pub device: FocusHandle,
+    pub edit_plan: FocusHandle,
     pub rule: FocusHandle,
 }
 impl MenuFocus {
@@ -119,6 +130,12 @@ impl MenuFocus {
             request: trigger(),
             format: trigger(),
             service: trigger(),
+            clear: trigger(),
+            cancel: trigger(),
+            dialog: cx.focus_handle(),
+            filter: trigger(),
+            device: trigger(),
+            edit_plan: trigger(),
             rule: trigger(),
         }
     }

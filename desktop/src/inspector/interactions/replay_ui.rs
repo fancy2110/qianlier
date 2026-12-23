@@ -209,11 +209,10 @@ fn edit_echo_replay_child_and_navigate_differences(cx: &mut TestAppContext) {
     // Both descendants match PATCH. Navigation must still find the hidden WS root.
     app.click(cx, "filters");
     app.click(cx, "advanced");
-    app.click(cx, "methods");
-    app.wait(cx, |s| s.ins.choices.iter().any(|v| v.0 == "PATCH"));
+    app.wait(cx, |s| s.ins.library.results.counts.contains_key(&0));
     app.click(cx, "filter-Method-PATCH");
+    app.click(cx, "apply-once");
     app.wait(cx, |s| s.ins.matched == 2);
-    app.click(cx, "filters");
     replace(&app, cx, "traffic-query", "hide-this-thread");
     app.wait(cx, |s| s.ins.rows.is_empty());
     app.click(cx, "replay-prev");
@@ -228,11 +227,8 @@ fn edit_echo_replay_child_and_navigate_differences(cx: &mut TestAppContext) {
     app.wait(cx, |s| s.ins.selected == root && s.ins.record.is_some());
     app.dispatch(cx, DesktopCommand::ClearSearch);
     app.wait(cx, |s| s.ins.matched == 2 && s.ins.selected == root);
-    app.click(cx, "filters");
-    app.click(cx, "advanced");
     app.click(cx, "reset-filters");
     app.wait(cx, |s| s.ins.rows.len() == 3 && s.ins.selected == root);
-    app.click(cx, "filters");
     app.click(cx, "replay");
     app.click(cx, "replay-original");
     app.wait(cx, |s| s.ins.rows.len() == 4 && s.ins.difference.is_some());

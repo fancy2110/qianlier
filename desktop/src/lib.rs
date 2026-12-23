@@ -55,7 +55,7 @@ pub struct Workspace {
     subscriptions: Vec<Task<()>>,
     find: Entity<InputState>,
     find_button: FocusHandle,
-    filter_panel_focus: FocusHandle,
+    _inspector_keys: Subscription,
     notes: Entity<TextareaState>,
     tags: Entity<InputState>,
     route: Route,
@@ -76,9 +76,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("筛选主机、路径或状态…"));
+        let query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("主机、路径、状态或 #标签"));
         cx.subscribe_in(&query, window, |s, _, e, w, cx| {
             if matches!(e, InputEvent::Change) {
+                s.close_recent(cx);
                 s.refresh(w, cx)
             }
         })
@@ -100,7 +102,7 @@ impl Workspace {
             restart_required: false,
             subscriptions: vec![],
             find_button: cx.focus_handle().tab_stop(true),
-            filter_panel_focus: cx.focus_handle(),
+            _inspector_keys: Self::inspector_keys(window, cx),
             find: cx.new(|cx| InputState::new(window, cx).placeholder("搜索正文…")),
             notes: cx.new(|cx| TextareaState::new(window, cx)),
             tags: cx.new(|cx| InputState::new(window, cx).placeholder("tag, tag")),
@@ -213,6 +215,7 @@ impl Render for Workspace {
                     ),
             )
             .child(footer)
+            .children(self.inspector_dialog(window, cx))
     }
 }
 actions!(qianlier, [TogglePacketDetail]);
@@ -362,6 +365,7 @@ impl Workspace {
             }
         }
         if self.route != ix {
+            self.dismiss_pickers();
             self.ins.reset();
             self.feedback = None;
             self.feedback_timer = None;
@@ -376,8 +380,10 @@ impl Workspace {
     fn sync_query_hint(&self, w: &mut Window, cx: &mut Cx) {
         let hint = if self.route == Route::Capture {
             self.t("Protocol / Source / Destination", "协议 / 源 / 目标")
+        } else if self.has_plan() {
+            self.t("Search results", "在结果中搜索")
         } else {
-            self.t("Filter host, path or status…", "筛选主机、路径或状态…")
+            self.t("Host, path, status or #tag", "主机、路径、状态或 #标签")
         };
         self.find.update(cx, |q, cx| {
             q.set_placeholder(self.t("Search body…", "搜索正文…"), w, cx)

@@ -157,6 +157,18 @@ fn perform(intent: Intent, source: Source, cx: &mut App) {
     let window = system.window;
     let s = view.read(cx);
     let locale = s.locale();
+    // AppKit may resolve an equivalent before the GPUI input sees it.
+    if s.inspector_modal() {
+        if matches!(source, Source::App)
+            && let Intent::Dispatch(command) = intent
+            && let Err(error) = window.update(cx, |_, w, cx| {
+                view.update(cx, |s, cx| s.modal_command(command, w, cx))
+            })
+        {
+            eprintln!("Dialog command unavailable: {error}");
+        }
+        return;
+    }
     if !system.menu_state(s, cx).enabled(intent) {
         return;
     }

@@ -33,6 +33,8 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
   - Windows: `%APPDATA%/qianlier` (`dirs::config_dir()`)
   Treat unresolved platform directories as a deployment error. The current fallback to `.` risks writing to the working directory.
 - The standalone window writes `desktop-appearance.json` in the same directory on a language or theme click. Only the English and dark mode flags are recorded. Changes take effect even if the write fails. Missing preferences leave Chinese and the Kit theme default in place. No WebView local storage is imported.
+- The standalone window stores up to 100 explicitly saved Proxy filters and the five most recently used IDs in `desktop-filters.json`. The file is plaintext and can contain sensitive search text, names, tags and attribute values. No preview rows, unsaved drafts, undo state, device picker scope or favorites-only switch are persisted there. Updates use the same bounded temporary-file replacement as appearance preferences, with a 1 MiB limit. Missing files start empty. Unreadable files are protected from overwrite. Failed saves keep the editor open. Embedded workspaces keep plans in memory.
+- `desktop-favorites.json` stores standalone favorite IDs separately (4 MiB limit). Clearing the shared traffic store leaves these preferences and saved filters intact. IDs cannot recover deleted records.
 - `SessionManager::with_data_dir` stores paired devices in `devices.json`.
 - macOS migration moves missing files from `~/.config/qianlier` without
   overwriting existing ones. Zed session lookup checks the native config

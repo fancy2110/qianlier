@@ -24,7 +24,10 @@ impl Appearance {
 // file. A damaged or oversized marks file must not prevent theme restoration.
 const FAVORITE_BYTES: u64 = 4 * 1024 * 1024;
 
-fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path, limit: u64) -> io::Result<T> {
+pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(
+    path: &Path,
+    limit: u64,
+) -> io::Result<T> {
     let file = match fs::File::open(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
         result => result?,
@@ -35,7 +38,7 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path, limit: u64) 
     Ok(serde_json::from_reader(file.take(limit))?)
 }
 
-fn write_json(path: &Path, value: &impl serde::Serialize, limit: u64) -> io::Result<()> {
+pub(crate) fn write_json(path: &Path, value: &impl serde::Serialize, limit: u64) -> io::Result<()> {
     let bytes = serde_json::to_vec(value)?;
     if bytes.len() as u64 > limit {
         return Err(io::ErrorKind::InvalidData.into());
@@ -71,6 +74,7 @@ impl Workspace {
 
     fn load_appearance(&mut self, path: PathBuf, w: &mut Window, cx: &mut Cx) {
         self.appearance_path = Some(path.clone());
+        self.restore_plans(path.with_file_name("desktop-filters.json"));
         let marks = path.with_file_name("desktop-favorites.json");
         self.favorites_path = match read_json::<HashSet<String>>(&marks, FAVORITE_BYTES) {
             Ok(ids) => {

@@ -5,6 +5,9 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Build and preview Proxy filters with independent AND/OR keyword groups, reuse saved filters after restarting, and undo a filter change without losing the selected request’s draft.
+- Keep devices, favorites and a confirmed, library-wide clear action visible in both session layouts. Clearing includes hidden records and packets and leaves collection running.
+
 - Update the git2 test dependency to 0.22.0 to address RUSTSEC-2026-0706.
 - Keep listening status visible across workspaces, free space for packet inspection on small windows and align device traffic totals and certificate actions.
 - Group rule creation commands and keep breakpoint decisions available when the intercepted message is collapsed.

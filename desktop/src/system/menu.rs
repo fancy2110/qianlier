@@ -96,7 +96,7 @@ impl State {
                 MenuItem::action(t("Quit Qianlier", "退出 Qianlier"), QuitInspector),
             ]),
             Menu::new(file).items([
-                item("Clear Sessions", "清空会话", Clear),
+                item("Clear sessions and packets…", "清空会话与数据包…", Clear),
                 MenuItem::separator(),
                 item("Import HAR…", "导入 HAR…", ImportHar),
                 item("Export HAR…", "导出 HAR…", ExportHar),
