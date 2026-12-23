@@ -347,7 +347,7 @@ impl Workspace {
                 } else if plain
                     && s.route == Route::Proxy
                     && !w.has_active_dialog(cx)
-                    && s.query_key(key, w, cx)
+                    && (s.service_key(key, w, cx) || s.query_key(key, w, cx))
                 {
                     cx.stop_propagation();
                     w.prevent_default();

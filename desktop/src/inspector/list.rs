@@ -1059,22 +1059,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    pub(crate) fn listener_status(&self, compact: bool, cx: &Cx) -> impl IntoElement + use<> {
-        let port = self.settings.http_port.unwrap_or(8080);
-        // Live ports and restart guidance stay in the status bar on every route.
-        div()
-            .id("proxy-listener")
-            .min_w_0()
-            .truncate()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .font_family(cx.theme().mono_font_family.clone())
-            .when(
-                !compact && self.running.is_none() && !self.transitioning(),
-                |v| v.pl_2().child(format!("127.0.0.1:{port}")),
-            )
-    }
-
     pub(super) fn session_width(w: &Window) -> Pixels {
         let rem = w.rem_size();
         (w.viewport_size().width * 0.29).clamp(rem * 19., rem * 24.)

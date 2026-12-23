@@ -51,7 +51,11 @@ to the dedicated editors. Settings never rewrites those lists.
 
 ## macOS system proxy
 
-The Proxy toolbar and Settings share one controller. A network service
+The Proxy toolbar switch, bottom-right service picker and Settings share
+one controller. The picker opens upward. Selecting an alternative reads
+diagnostics without enabling it. The checked row is read-only. While a service is managed or a recovery
+snapshot is stale, both selectors stay locked.
+External conflicts prevent takeover but allow choosing a different service. A network service
 selection takes precedence, then the recovery service, then the enabled
 primary IPv4 or IPv6 service. If no primary service is available the manager
 suggests an enabled adapter. Confirm the named service and port on the
@@ -67,6 +71,9 @@ checks the journal and current settings again before writing.
 
 Both Web and Secure Web point at `127.0.0.1:http_port`. HTTPS clients send
 CONNECT to that plaintext listener. Only that endpoint must be reachable.
+The bottom-left address is for local clients. The default listener binds
+to `0.0.0.0`. While stopped, the footer shows the configured HTTP port.
+While running, it uses the launch port and marks pending changes separately.
 Enabling does not start the proxy. The command holds the service lock through the native write and requires
 the running proxy’s own HTTP port to match the selected snapshot. A saved
 port change takes effect on restart. A reachable unrelated port, a stopped
@@ -82,7 +89,9 @@ with no usable read-back requires a refresh before another write.
 
 Explicit restore, stopping Proxy, leaving Proxy mode, startup recovery
 and host shutdown use the same manager. A failed restore blocks manual stop
-or mode change and preserves the snapshot. Only the host owns shutdown.
+or mode change and preserves the snapshot. A stale snapshot alone does
+not block the first stop attempt. After a failed restore, the toolbar,
+menu and tray withhold Stop until read-back confirms recovery. Only the host owns shutdown.
 It attempts restoration even if the UI has closed. A successful restore
 clears the journal so subsequent calls skip OS writes. A delayed startup
 recovery cannot undo a new takeover. Restore verifies the service, both slots and

@@ -23,12 +23,16 @@ the list and the selected detail. The detail includes a back button. Wide editor
 own viewport. The standalone host calls `Workspace::restore_appearance` once
 after mounting. See the [persistence policy](persistence-policy.md).
 
-Proxy shows the listener in the title bar and reports dropped records above
-the session list. Other routes use the footer. The network service menu
-shows the live port pair while Proxy runs and configured ports while idle.
-Editing saved ports leaves the running labels unchanged until restart.
-The count survives navigation and stopping. Starting or changing mode resets
-it. Receivers read the current total on subscription and after lag.
+The title bar uses one fixed-size play or stop button with a localized
+accessible name, shortcut hint and pending indicator. The Proxy switch stays
+in the title bar. The footer shows the loopback client endpoint on the left
+and the shared network service picker on the right. Open the endpoint for
+the listener pair and pending configuration. Saving ports leaves the running
+address unchanged until restart. See [system proxy](settings-capabilities.md#macos-system-proxy).
+
+Proxy reports dropped records in the footer alongside the listener.
+Loss counts survive navigation and stopping. Starting or changing mode
+resets them. Receivers read the current total on subscription and after lag.
 
 ## Commands
 

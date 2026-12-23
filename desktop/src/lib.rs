@@ -399,6 +399,7 @@ impl Workspace {
             && !self.proxy_pending
             && !self.pages.capture.is_starting()
             && !self.system_writing()
+            && !self.stop_blocked()
             && (self.status == "Running"
                 || self.route != Route::Capture
                 || self.pages.capture.can_start(cx))
@@ -428,6 +429,7 @@ impl Workspace {
                 },
                 move |s, (result, settings), w, cx| {
                     s.toggle_finished.notify_one();
+                    let stop_failed = stop && result.is_err();
                     match (result, settings) {
                         (Ok(()), Ok(settings)) => {
                             s.settings = settings;
@@ -437,9 +439,10 @@ impl Workspace {
                         }
                         (Err(error), _) | (_, Err(error)) => {
                             cx.emit(WorkspaceEvent::Notice(error.clone()));
-                            if proxy && stop {
-                                s.system_failure(error, w, cx);
-                            } else {
+                            if stop_failed {
+                                s.system_failure(error.clone(), w, cx);
+                            }
+                            if !proxy || !stop_failed {
                                 w.push_notification(error, cx);
                             }
                         }

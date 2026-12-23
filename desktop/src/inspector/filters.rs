@@ -283,6 +283,7 @@ impl Workspace {
             .on_open_change(cx.listener(|s, open, _, cx| {
                 s.ins.devices.open = *open;
                 if *open {
+                    s.close_service_menu();
                     s.ins.filters.open = false;
                     s.ins.library.dismiss();
                     s.refresh_devices(cx);
@@ -418,6 +419,7 @@ impl Workspace {
             .on_open_change(cx.listener(|s, open: &bool, _, cx| {
                 s.ins.filters.open = *open;
                 if *open {
+                    s.close_service_menu();
                     s.ins.library.dismiss();
                     s.ins.devices.open = false;
                 }
