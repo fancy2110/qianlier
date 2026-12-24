@@ -162,8 +162,12 @@ nothing, errors produce a notice. Reveal the file only on explicit request.
 Embedded windows use their own host's lifecycle.
 
 Proxy uses selection, control state or brief toolbar text for routine success.
-The session menu groups host grouping, HAR import and export, and confirmed
-clearing of all sessions and packets. The request menu opens the full URL,
+The session menu groups host grouping and HAR import and export. The
+always-visible trash button, Capture and File share the same cancel-first
+clear confirmation. It includes hidden and favorite sessions, notes, tags
+and all packets in the shared store, including arrivals before the clear.
+Only a known empty store disables the button. A filtered count cannot
+predict deletions. Collection continues after clearing. The request menu opens the full URL,
 cURL, selected HAR, SSL actions, protocol views, tags and notes. Replay and
 favorite move there when the tab row runs out of room. Keyboard commands
 and the row context menu remain available.
@@ -268,23 +272,36 @@ a union. All devices clears that restriction. Disconnected IDs remain
 selected and can still match historical records. The selection is part of
 a named scope and combines with the other dimensions below.
 
-Open **Filters** beside search for status families, GET, POST, DELETE and
-HTTPS. **Advanced** replaces the shortcuts with source scope, historical
-device, application, tag, method, status and protocol choices. Both views share
-the same selection. Tab reaches each choice on the current page. Use the
-page arrows for long lists and Escape to dismiss either view. A record
-must match every active dimension and the search text. Multiple choices
-in a dimension form a union except tags, which all must match. Trailing
-`#prefix` terms refine the search by case-insensitive tag prefix. Tag counts
-use the free text and other structured choices across hot and cold records. Advanced filter choices come from the whole
-available Proxy history, including cold summaries. Device IDs and app bundle IDs (or PID fallback) distinguish
-duplicate names. Unknown values remain selectable. **Save scope** retains
-the selected source, device, application IDs and tags by name for this window.
-Applying a scope preserves method, status, protocol and text. **Reset**
-clears structured choices. The quick **All** chip in **Filters** preserves source, device,
-application, tags, favorites and text. Clear all removes every restriction,
-including text, device selection and favorites-only, while preserving the
-saved stars themselves. Search matches substrings, a leading or
+Click the search input or arrow, or press Down, for Recent and Saved
+within one panel. Typing dismisses it and searches directly. Use arrows
+and Return to apply a plan, or Tab to reach its edit button. Selecting a
+plan replaces the current query, groups and attributes while preserving
+the device union and favorites-only switch. Reset clears all restrictions.
+One undo restores the previous filter and available selection. Hidden
+notes and tags stay with their request ID. Return to draft clears the
+restrictions and opens that request’s editor. Clearing the library
+invalidates old details and the undo selection.
+
+**Filters** shows quick status, method and protocol choices. **Advanced**,
+new and edit close the picker and open a window-level dialog. Keyword
+groups combine independently by AND or OR, both within and across groups.
+Additional query text and structured dimensions intersect that result.
+Values in each dimension are alternatives except tags, which must all
+match. Trailing `#prefix` terms match case-insensitive tag prefixes.
+Previews use the same matcher across hot records and cold summaries
+before grouping or display limits. Only the current revision can update
+the count and up to 32 examples. Tag counts omit the tag dimension.
+On small screens preview and editing share the same dialog viewport.
+
+Temporary application leaves the saved library and recent order unchanged.
+Saving or selecting updates a five-entry recent list by ID. See the
+[persistence policy](persistence-policy.md). The device picker retains
+window-local **Save scope** for source, device, application and tags.
+Applying a scope preserves method, status, protocol, groups and text.
+Application bundle IDs (or PID fallback) and device IDs distinguish
+duplicate names. Unknown values remain selectable.
+
+Search matches substrings, a leading or
 trailing wildcard, or an anchored regular expression, including app and
 device IDs. With both panes open, the selected row stays at the
 nearest list edge as it scrolls out of view. A selection hidden by a filter,

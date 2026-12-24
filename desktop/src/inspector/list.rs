@@ -145,7 +145,7 @@ impl Workspace {
             w.push_notification(self.t("Session no longer in list", "会话已移出列表"), cx);
             return;
         }
-        self.ins.filters.open = None;
+        self.ins.filters.open = false;
         self.select_detail(id.to_owned(), w, cx);
         if self.ins.record.is_some() {
             self.run_row_action(action, w, cx);
@@ -914,8 +914,12 @@ impl Workspace {
             Glyph::Trash,
             self.t("Clear sessions and packets…", "清空会话与数据包…"),
         )
-        .disabled(self.route == Route::Proxy && !self.ins.has_traffic)
-        .on_click(cx.listener(|s, _, w, cx| s.clear_sessions(w, cx)))
+        .track_focus(&self.menu_focus.clear)
+        .disabled(self.clear_unavailable())
+        .on_click(cx.listener(|s, _, w, cx| {
+            w.focus(&s.menu_focus.clear, cx);
+            s.clear_sessions(w, cx)
+        }))
     }
 
     fn toggle_details(&self, details: bool, cx: &Cx) -> Button {
@@ -1055,22 +1059,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    pub(crate) fn listener_status(&self, compact: bool, cx: &Cx) -> impl IntoElement + use<> {
-        let port = self.settings.http_port.unwrap_or(8080);
-        // Live ports and restart guidance stay in the status bar on every route.
-        div()
-            .id("proxy-listener")
-            .min_w_0()
-            .truncate()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .font_family(cx.theme().mono_font_family.clone())
-            .when(
-                !compact && self.running.is_none() && !self.transitioning(),
-                |v| v.pl_2().child(format!("127.0.0.1:{port}")),
-            )
-    }
-
     pub(super) fn session_width(w: &Window) -> Pixels {
         let rem = w.rem_size();
         (w.viewport_size().width * 0.29).clamp(rem * 19., rem * 24.)
@@ -1151,7 +1139,7 @@ impl Workspace {
             return self.packets(w, cx);
         }
         let rem = w.rem_size();
-        let compact = w.viewport_size().width < rem * 45.;
+        let compact = w.viewport_size().width <= rem * 45.;
         let details = compact && self.ins.show_details && !self.ins.selected.is_empty();
         let short = w.viewport_size().height < rem * 26.;
         let (_, download, tunnel) = self.proxy_totals();
@@ -1199,7 +1187,7 @@ impl Workspace {
         let tree = self.ins.tree;
         let paths = self.ins.groups.paths;
         let oldest = self.ins.filters.oldest_first;
-        let has_traffic = self.ins.has_traffic;
+
         let owner = cx.weak_entity();
 
         let more = icon_button(
@@ -1277,14 +1265,6 @@ impl Workspace {
                 locale.text("Export HAR…", "导出 HAR…"),
                 DesktopCommand::ExportHar,
             ))
-            .separator()
-            .item(
-                command(
-                    locale.text("Clear sessions and packets…", "清空会话与数据包…"),
-                    DesktopCommand::Clear,
-                )
-                .disabled(!has_traffic),
-            )
         });
         let head = h_flex()
             .h_10()
@@ -1296,9 +1276,8 @@ impl Workspace {
             .child(self.layout_switch(w, cx))
             .child(count.ml_1())
             .child(div().flex_1())
-            .child(self.device_picker(cx))
-            .children(self.device_count(cx))
             .when(compact, |h| h.child(self.toggle_details(details, cx)))
+            .child(self.device_picker(cx))
             .child(
                 icon_button(
                     "favorites-only",
@@ -1319,6 +1298,7 @@ impl Workspace {
                     cx.notify();
                 })),
             )
+            .child(self.clear_button(cx))
             .child(more);
         let left = v_flex()
             .size_full()
@@ -1333,14 +1313,8 @@ impl Workspace {
                             .flex_shrink_0()
                             .border_b_1()
                             .border_color(cx.theme().border)
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .child(div().min_w_0().flex_1().child(self.search(cx)))
-                                    .children(self.active_filters(cx))
-                                    .child(self.filter_picker(short, cx))
-                                    .children(self.filter_count(cx)),
-                            ),
+                            .child(self.query_picker(w, cx))
+                            .children(self.filter_summary(cx)),
                     )
                     .child(self.sessions(short, cx))
             });
@@ -1363,7 +1337,7 @@ impl Workspace {
                     resizable_panel()
                         .size(Self::session_width(w))
                         .fixed()
-                        .size_range(rem * 17.0..rem * 36.)
+                        .size_range(rem * 19.0..rem * 36.)
                         .child(left),
                 )
                 .child(

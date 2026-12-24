@@ -18,17 +18,21 @@ exit. This does not activate the first process. The standalone binary only enabl
 ## Workspace
 
 The main window opens at 1220×790 and allows 480×320 logical pixels. At
-50 rem wide or less, Proxy keeps the navigation rail and switches between
+45 rem wide or less, Proxy keeps the navigation rail and switches between
 the list and the selected detail. The detail includes a back button. Wide editors scroll inside their
 own viewport. The standalone host calls `Workspace::restore_appearance` once
 after mounting. See the [persistence policy](persistence-policy.md).
 
-Proxy shows the listener in the title bar and reports dropped records above
-the session list. Other routes use the footer. The network service menu
-shows the live port pair while Proxy runs and configured ports while idle.
-Editing saved ports leaves the running labels unchanged until restart.
-The count survives navigation and stopping. Starting or changing mode resets
-it. Receivers read the current total on subscription and after lag.
+The title bar uses one fixed-size play or stop button with a localized
+accessible name, shortcut hint and pending indicator. The Proxy switch stays
+in the title bar. The footer shows the loopback client endpoint on the left
+and the shared network service picker on the right. Open the endpoint for
+the listener pair and pending configuration. Saving ports leaves the running
+address unchanged until restart. See [system proxy](settings-capabilities.md#macos-system-proxy).
+
+Proxy reports dropped records in the footer alongside the listener.
+Loss counts survive navigation and stopping. Starting or changing mode
+resets them. Receivers read the current total on subscription and after lag.
 
 ## Commands
 
@@ -47,6 +51,13 @@ for the focused input. While a focused Kit text field, text area or editor
 has marked text, the host ignores Start from the application menu or keyboard.
 The next Start after composition ends works normally. An explicit tray click
 still follows the service state.
+
+The filter editor and clear confirmation own input in their window.
+Suppress workspace commands from application menus, shortcuts and the
+tray while either is open. The editor handles Command-S for save and
+Command-Return for temporary application locally, respecting marked text.
+Escape discards the edit or cancels clearing. Initial focus in the clear
+confirmation is Cancel. Return focus to the invoking control when possible.
 
 In Proxy, Shift plus the application modifier and F dispatches `FindBody`.
 It searches the current Request or Response body and opens Response from

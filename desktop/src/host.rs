@@ -73,6 +73,9 @@ impl Workspace {
         &self.settings
     }
     pub fn dispatch(&mut self, action: DesktopCommand, w: &mut Window, cx: &mut Context<Self>) {
+        if self.inspector_modal() || w.has_active_dialog(cx) || self.system_confirming() {
+            return;
+        }
         match action {
             DesktopCommand::Navigate(route) => self.navigate(route, w, cx),
             DesktopCommand::Toggle => self.toggle(w, cx),

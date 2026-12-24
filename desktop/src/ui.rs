@@ -31,6 +31,16 @@ gpui_kit::assets::icon_assets!(
     [
         X,
         Github,
+        Play,
+        Square,
+        Wifi,
+        EthernetPort,
+        Plug,
+        Pencil,
+        Plus,
+        Undo2,
+        Clock,
+        Check,
         Ellipsis,
         Moon,
         Sun,
@@ -109,6 +119,13 @@ pub(super) struct MenuFocus {
     pub request: FocusHandle,
     pub format: FocusHandle,
     pub service: FocusHandle,
+    pub clear: FocusHandle,
+    pub cancel: FocusHandle,
+    pub dialog: FocusHandle,
+    pub filter: FocusHandle,
+    pub device: FocusHandle,
+    pub edit_plan: FocusHandle,
+    pub service_list: FocusHandle,
     pub rule: FocusHandle,
 }
 impl MenuFocus {
@@ -119,6 +136,13 @@ impl MenuFocus {
             request: trigger(),
             format: trigger(),
             service: trigger(),
+            clear: trigger(),
+            cancel: trigger(),
+            dialog: cx.focus_handle(),
+            filter: trigger(),
+            device: trigger(),
+            edit_plan: trigger(),
+            service_list: cx.focus_handle(),
             rule: trigger(),
         }
     }
@@ -203,24 +227,46 @@ pub(super) fn install(cx: &mut App) {
 
 impl Workspace {
     pub(crate) fn run_button(&self, cx: &Cx) -> Button {
-        let stop = self.status == "Running";
-        let label = match self.status.as_str() {
-            "Starting" => self.t("Starting…", "正在启动…"),
-            "Stopping" => self.t("Stopping…", "正在停止…"),
-            "Running" => self.t("Stop", "停止"),
-            _ => self.t("Start", "开始"),
+        let stop = matches!(self.status.as_str(), "Running" | "Stopping");
+        let busy = self.transitioning() || self.proxy_pending || self.pages.capture.is_starting();
+        let label = match (stop, busy) {
+            (false, true) => self.t("Starting…", "正在启动…"),
+            (true, true) => self.t("Stopping…", "正在停止…"),
+            (true, false) => self.t("Stop", "停止"),
+            (false, false) => self.t("Start", "开始"),
         };
-        let stopping = self.status == "Stopping";
         let tint = cx.theme().danger;
         let shortcut = if stop { "⌘." } else { "⌘↩" };
+        let hint = if self.stop_blocked() {
+            self.t(
+                "Restore system proxy settings before stopping",
+                "停止前请先恢复系统代理设置",
+            )
+        } else {
+            label
+        };
         Button::new("run")
-            .small()
-            .h_8()
-            .label(label)
-            .when(!self.transitioning(), |b| {
-                b.tooltip(format!("{label} · {shortcut}"))
-            })
-            .when(!stop && !stopping, |b| b.primary())
+            .size_8()
+            .px_0()
+            .child(
+                h_flex()
+                    .relative()
+                    .size_6()
+                    .justify_center()
+                    .child(icon(if stop { Glyph::Square } else { Glyph::Play }).size_4())
+                    .when(busy, |v| {
+                        v.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .right_0()
+                                .child(gpui_kit::component::spinner::Spinner::new().xsmall()),
+                        )
+                    }),
+            )
+            .accessibility_label(label)
+            .tooltip(format!("{hint} · {shortcut}"))
+            .when(!stop, |b| b.primary())
             .when(stop, |b| {
                 b.text_color(tint)
                     .bg(tint.opacity(0.12))
@@ -267,15 +313,14 @@ impl Workspace {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Qianlier"),
                     )
-                    .when(!proxy || !compact, |v| {
+                    .when(!proxy, |v| {
                         v.child(
                             div()
                                 .truncate()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(format!("· {route}")),
                         )
-                    })
-                    .when(proxy, |v| v.child(self.listener_status(compact, cx))),
+                    }),
             )
             .child(
                 h_flex()
@@ -385,7 +430,86 @@ impl Workspace {
         rail
     }
 
-    pub(super) fn footer(&self, w: &Window, cx: &App) -> impl IntoElement + use<> {
+    fn local_address(&self, tint: Hsla, cx: &Cx) -> impl IntoElement + use<> {
+        use gpui_kit::component::popover::Popover;
+        let configured = (
+            self.settings.http_port.unwrap_or(8080),
+            self.settings.https_port.unwrap_or(8443),
+        );
+        let live = self.running.and_then(|r| r.ports);
+        let changed_ports = live.is_some_and(|ports| ports != configured);
+        let pending = changed_ports || (live.is_some() && self.restart_required);
+        let label = self.t("Local proxy", "本机代理");
+        let status = match self.status.as_str() {
+            "Starting" => self.t("Starting…", "正在启动…"),
+            "Stopping" => self.t("Stopping…", "正在停止…"),
+            failure if failure.starts_with("Failed") => self.t("Failed", "启动失败"),
+            _ if live.is_some() => self.t("Running", "运行中"),
+            "Running" => self.t("Port unavailable", "端口不可用"),
+            _ => self.t("Stopped", "已停止"),
+        };
+        let port = live.map(|v| v.0).or_else(|| {
+            (self.status != "Running" && !self.transitioning()).then_some(configured.0)
+        });
+        let address = port.map_or_else(String::new, |v| format!("127.0.0.1:{v}"));
+        let next = self.t("Pending", "待生效");
+        let mut hint = format!("{label} · {address} · {status}");
+        if pending {
+            hint.push_str(&format!(" · {next}"));
+        }
+        if self.status.starts_with("Failed") {
+            hint.push_str(&format!(" · {}", self.status));
+        }
+        let trigger = Button::new("listener-state")
+            .ghost()
+            .small()
+            .h_6()
+            .min_w_0()
+            .px_1()
+            .accessibility_label(hint.clone())
+            .tooltip(hint)
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .text_xs()
+                    .gap_2()
+                    .child(label)
+                    .child(
+                        div()
+                            .size(unit(7.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(tint)
+                            .when(live.is_some(), |d| d.bg(tint)),
+                    )
+                    .child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(address),
+                    )
+                    .child(div().truncate().text_color(tint).child(status))
+                    .when(pending, |v| {
+                        v.child(div().text_color(cx.theme().warning).child(next))
+                    }),
+            );
+        let ports = |label: &'static str, (http, https): (u16, u16)| {
+            h_flex().justify_between().child(label).child(
+                div()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child(format!("HTTP {http} / HTTPS {https}")),
+            )
+        };
+        Popover::new("proxy-address").anchor(Anchor::BottomLeft).trigger(trigger)
+            .child(v_flex().w_80().text_xs().gap_2()
+                .when_some(live,|v,pair|v.child(ports(self.t("At launch","启动时"),pair)))
+                .when(changed_ports || live.is_none(), |v| v.child(ports(self.t("Next start","下次启动"),configured)))
+                .when(pending && !changed_ports, |v| v.child(self.t("Settings take effect on restart.", "其他配置将在重启后生效。")))
+                .child(div().text_color(cx.theme().muted_foreground).child(self.t(
+                    "127.0.0.1 is the local client address. The default bind address is 0.0.0.0. HTTPS uses CONNECT on the HTTP port.",
+                    "127.0.0.1 供本机客户端接入，默认绑定地址为 0.0.0.0。HTTPS 通过 HTTP 端口使用 CONNECT。"))))
+    }
+
+    pub(super) fn footer(&self, w: &Window, cx: &Cx) -> impl IntoElement + use<> {
         use qianlier::settings::NetworkMode;
         // Idle traffic views start their own mode even if the saved default is different.
         let mode = self.running.map(|r| r.mode).unwrap_or(match self.route {
@@ -430,39 +554,51 @@ impl Workspace {
             .gap_2()
             .text_size(unit(12.))
             .text_color(cx.theme().muted_foreground)
-            .when(self.running.is_none_or(|r| r.ports.is_some()), |v| {
-                v.child(div().flex_shrink_0().child(mode_name))
+            .when(self.route == Route::Proxy, |v| {
+                v.child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(self.local_address(tint, cx)),
+                )
             })
-            .child(
-                div()
-                    .size(unit(7.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(tint)
-                    .when(
-                        self.running.is_some()
-                            || self.transitioning()
-                            || self.status.starts_with("Failed"),
-                        |v| v.bg(tint),
-                    ),
-            )
-            .child(
-                div()
-                    .id("listener-state")
-                    .min_w_0()
-                    .truncate()
-                    .text_color(tint)
-                    .child(status.clone())
-                    .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(status.clone()).build(w, cx)
-                    }),
-            )
-            .child(div().flex_1())
+            .when(self.route != Route::Proxy, |bar| {
+                bar.when(self.running.is_none_or(|r| r.ports.is_some()), |v| {
+                    v.child(div().flex_shrink_0().child(mode_name))
+                })
+                .child(
+                    div()
+                        .size(unit(7.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(tint)
+                        .when(
+                            self.running.is_some()
+                                || self.transitioning()
+                                || self.status.starts_with("Failed"),
+                            |v| v.bg(tint),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("listener-state")
+                        .min_w_0()
+                        .truncate()
+                        .text_color(tint)
+                        .child(status.clone())
+                        .tooltip(move |w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(status.clone()).build(w, cx)
+                        }),
+                )
+            })
+            .when(self.route != Route::Proxy, |v| v.child(div().flex_1()))
             .when_some(timeout, |bar, message| {
                 bar.child(
                     div()
-                        .flex_shrink_0()
+                        .min_w_0()
+                        .truncate()
                         .text_color(cx.theme().warning)
                         .child(message),
                 )
@@ -480,7 +616,10 @@ impl Workspace {
                             .child(drops),
                     )
                 },
-            );
+            )
+            .when(self.route == Route::Proxy, |v| {
+                v.child(self.service_picker(w, cx))
+            });
         #[cfg(test)]
         let footer = gpui_kit::test::TestSupportExt::test_support(footer);
         footer

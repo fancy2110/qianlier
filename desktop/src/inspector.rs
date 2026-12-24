@@ -180,7 +180,8 @@ pub(super) struct Inspector {
     filters: Filters,
     devices: filters::Devices,
     scopes: filters::Scopes,
-    choices: Vec<(String, String)>,
+    library: filters::Library,
+    editor: Option<filters::Editor>,
     matched: usize,
     secure_packets: usize,
     download: u64,
@@ -194,7 +195,8 @@ pub(super) struct Inspector {
     pending_action: Option<list::RowAction>,
     reconcile_favorite: bool,
     total: usize,
-    has_traffic: bool,
+    pub(super) clearing: bool,
+    confirm_clear: Option<FocusHandle>,
     selected_ix: Option<usize>,
     sending: bool,
     replay_cancel: Option<Subscription>,
@@ -262,7 +264,6 @@ struct Projection {
     secure_packets: usize,
     download: u64,
     tunnel: bool,
-    choices: Vec<(String, String)>,
 }
 
 fn packet_number(id: &str) -> Option<&str> {
@@ -400,30 +401,12 @@ fn project(
     if !capture && (tree || !groups.folded.is_empty()) {
         groups.observe(&records);
     }
-    let (query, tags) = filters::search_terms(query, capture);
+    let matches = filters.matcher(query, capture);
     let mut secure_packets = 0;
     let mut download = 0u64;
     let mut tunnel = false;
-    // Compile an anchored expression once per projection, never once per field.
-    let pattern = if !capture && query.starts_with('^') && query.ends_with('$') {
-        regex::Regex::new(&query).ok()
-    } else {
-        None
-    };
-    let choices = if capture {
-        vec![]
-    } else {
-        filters.choices(&records, &query, pattern.as_ref())
-    };
     records.retain(|r| {
-        if r.capture.is_some() != capture
-            || (!capture
-                && (!filters.matches(r)
-                    || !tags
-                        .iter()
-                        .all(|tag| r.tags.iter().any(|v| v.to_lowercase().starts_with(tag)))))
-            || !r.matches_search(&query, pattern.as_ref())
-        {
+        if r.capture.is_some() != capture || !matches(r) {
             return false;
         }
         download = download.saturating_add(r.response_size.unwrap_or_default());
@@ -468,7 +451,6 @@ fn project(
         secure_packets,
         rows: records,
         matched,
-        choices,
     }
 }
 
@@ -536,15 +518,15 @@ impl Inspector {
     pub(super) fn reset(&mut self) {
         self.revision += 1;
         self.rows.clear();
-        self.has_traffic = false;
+
         self.scroll = Default::default();
         self.matched = 0;
         self.total = 0;
         self.secure_packets = 0;
         self.download = 0;
         self.tunnel = false;
-        self.choices.clear();
-        self.filters.open = None;
+        self.library.dismiss();
+        self.filters.open = false;
         self.devices.open = false;
         self.show_details = false;
         self.threads = Default::default();
@@ -568,7 +550,7 @@ impl Inspector {
         self.secure_packets = projection.secure_packets;
         self.download = projection.download;
         self.tunnel = projection.tunnel;
-        self.choices = projection.choices;
+
         if expired.as_ref() == Some(&self.selected) {
             self.begin_detail(String::new());
         }
@@ -638,47 +620,62 @@ impl Workspace {
         (total, (total > 0 && total == secure).then_some(secure))
     }
 
-    pub(super) fn clear_sessions(&self, w: &mut Window, cx: &mut Cx) {
-        let answer = w.prompt(
-            PromptLevel::Warning,
-            self.t("Delete all sessions and packets?", "清空所有会话和数据包？"),
-            None,
-            &[self.t("Cancel", "取消"), self.t("Delete", "删除")],
-            cx,
+    fn clear_unavailable(&self) -> bool {
+        // Never infer shared storage emptiness from this route's filtered projection.
+        self.ins.clearing
+            || self
+                .backend
+                .state
+                .traffic_store
+                .try_lock()
+                .is_ok_and(|store| store.is_empty())
+    }
+    pub(super) fn clear_sessions(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.clear_unavailable() || self.ins.confirm_clear.is_some() {
+            return;
+        }
+        self.dismiss_pickers();
+        self.ins.confirm_clear = Some(
+            w.focused(cx)
+                .unwrap_or_else(|| self.menu_focus.clear.clone()),
         );
-        cx.spawn_in(w, async move |this, cx| {
-            if answer.await != Ok(1) {
-                return;
-            }
-            if let Err(e) = this.update_in(cx, |s, w, cx| {
+        w.focus(&self.menu_focus.cancel, cx);
+        cx.notify();
+    }
+    fn finish_clear(&mut self, accepted: bool, w: &mut Window, cx: &mut Cx) {
+        let Some(target) = self.ins.confirm_clear.take() else {
+            return;
+        };
+        w.focus(&target, cx);
+        cx.notify();
+        if !accepted || self.ins.clearing {
+            return;
+        }
+        self.ins.clearing = true;
+        self.ins.reset();
+        self.ins.library.clear_selection();
+        let b = self.backend.clone();
+        self.run(
+            w,
+            cx,
+            async move { Ok(b.clear_traffic().await) },
+            |s, result, w, cx| {
+                s.ins.clearing = false;
                 s.ins.reset();
-                cx.notify();
-                let b = s.backend.clone();
-                s.run(
-                    w,
-                    cx,
-                    async move { Ok(b.clear_traffic().await) },
-                    |s, result, w, cx| {
-                        s.ins.reset();
-                        s.notes.update(cx, |n, cx| n.set_value("", w, cx));
-                        s.tags.update(cx, |n, cx| n.set_value("", w, cx));
-                        s.refresh(w, cx);
-                        if let Err(error) = result {
-                            w.push_notification(error, cx)
-                        } else {
-                            cx.emit(WorkspaceEvent::Cleared)
-                        }
-                    },
-                )
-            }) {
-                eprintln!("{e}")
-            }
-        })
-        .detach();
+                s.notes.update(cx, |n, cx| n.set_value("", w, cx));
+                s.tags.update(cx, |n, cx| n.set_value("", w, cx));
+                s.refresh(w, cx);
+                if let Err(error) = result {
+                    w.push_notification(error, cx)
+                } else {
+                    cx.emit(WorkspaceEvent::Cleared)
+                }
+            },
+        );
     }
 
     pub(super) fn refresh(&mut self, w: &Window, cx: &Cx) {
-        if !matches!(self.route, Route::Proxy | Route::Capture) {
+        if self.ins.clearing || !matches!(self.route, Route::Proxy | Route::Capture) {
             return;
         }
         let query = self.query.read(cx).value().to_lowercase();
@@ -687,6 +684,7 @@ impl Workspace {
         let tree = self.ins.tree;
         let groups = self.ins.groups.clone();
         let filters = self.ins.filters.clone();
+        let preview = self.preview_request(cx);
         self.ins.revision += 1;
         let revision = self.ins.revision;
         let selected = self.ins.selected.clone();
@@ -701,7 +699,7 @@ impl Workspace {
             w,
             cx,
             async move {
-                let (hot, mut records, has_traffic, latest) = {
+                let (hot, mut records, latest) = {
                     let store = b.state.traffic_store.lock().await;
                     let hot = store.hot_records().to_vec();
                     let cold = if capture {
@@ -731,7 +729,7 @@ impl Workspace {
                     } else {
                         None
                     };
-                    (hot, cold, !store.is_empty(), latest)
+                    (hot, cold, latest)
                 };
                 let mut rows = Vec::with_capacity(hot.len() + records.len());
                 rows.extend(hot.iter().filter_map(|record| hot_summary(record, capture)));
@@ -750,19 +748,19 @@ impl Workspace {
                 };
                 Ok((
                     records.len(),
+                    preview.map(|request| request.evaluate(&records, &filters)),
                     project(records, capture, query, tree, groups, &filters),
                     expired,
                     threads,
-                    has_traffic,
                     latest,
                 ))
             },
-            move |s, (total, rows, expired, threads, has_traffic, latest), w, cx| {
+            move |s, (total, preview, rows, expired, threads, latest), w, cx| {
                 if revision != s.ins.revision {
                     return;
                 }
                 s.ins.total = total;
-                s.ins.has_traffic = has_traffic;
+                s.receive_preview(preview);
                 s.ins.threads = threads;
                 let expired = expired.filter(|_| s.ins.selection_epoch == epoch);
                 s.ins.apply_rows(revision, rows, expired);
@@ -1142,8 +1140,7 @@ impl Workspace {
     pub(super) fn reveal_search(&mut self, cx: &mut Cx) {
         self.ins.packet_expanded = false;
         self.ins.show_details = false;
-        self.ins.filters.open = None;
-        self.ins.devices.open = false;
+        self.dismiss_pickers();
         cx.notify();
     }
 
@@ -2109,12 +2106,11 @@ mod interactions {
                 })
         });
         app.click(cx, "clear");
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("取消");
+        app.click(cx, "cancel-clear");
         cx.run_until_parked();
         assert_eq!(store.blocking_lock().len(), 5000);
         app.click(cx, "clear");
-        cx.simulate_prompt_answer("删除");
+        app.click(cx, "confirm-clear");
         app.wait(cx, |s| {
             s.ins.rows.is_empty() && app.events.borrow().contains(&WorkspaceEvent::Cleared)
         });
@@ -2352,8 +2348,8 @@ mod interactions {
         let data: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(data["log"]["entries"].as_array().unwrap().len(), 1);
-        app.choose(cx, "sessions-more", "清空会话与数据包…");
-        cx.simulate_prompt_answer("删除");
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
         app.wait(cx, |_| {
             app.events.borrow().contains(&WorkspaceEvent::Cleared)
         });
@@ -2480,17 +2476,25 @@ mod interactions {
         app.click(cx, "toggle-details");
         app.click(cx, "filters");
         app.click(cx, "advanced");
-        app.click(cx, "protocols");
-        app.wait(cx, |s| !s.ins.choices.is_empty());
+        app.wait(cx, |s| {
+            s.ins
+                .library
+                .results
+                .choices
+                .contains_key(&super::filters::Field::Protocol)
+        });
         cx.update_window(app.window, |_, w, cx| {
             w.render_frame(cx);
-            let value = app.view.read(cx).ins.choices[0].0.clone();
+            let value = app.view.read(cx).ins.library.results.choices
+                [&super::filters::Field::Protocol][0]
+                .0
+                .clone();
             let id = format!("filter-Protocol-{value}");
             assert!(w.find(id.clone()).visible());
             w.click(id, cx);
         })
         .unwrap();
-        app.click(cx, "filters");
+        app.click(cx, "apply-once");
         cx.update_window(app.window, |_, w, cx| {
             w.render_frame(cx);
             assert!(w.find("compact").visible());
@@ -2502,6 +2506,7 @@ mod interactions {
                 "traffic-query",
                 "filters",
                 "toggle-details",
+                "clear",
             ] {
                 let item = w.find(id);
                 assert!(
@@ -2511,12 +2516,7 @@ mod interactions {
                 );
             }
             w.click("sessions-more", cx);
-            for label in [
-                "Group by host",
-                "Import HAR…",
-                "Export HAR…",
-                "Clear sessions and packets…",
-            ] {
+            for label in ["Group by host", "Import HAR…", "Export HAR…"] {
                 let item = w.within("popup-menu").find_by_label(label);
                 assert!(
                     item.visible() && item.bounds().right() <= px(480.),
@@ -2585,25 +2585,26 @@ mod interactions {
         .unwrap();
         app.click(cx, "filters");
         app.click(cx, "advanced");
-        for (ix, (tab, field, value)) in [
-            ("scope", "Source", "Tunnel"),
-            ("devices", "Device", "phone-1"),
-            ("apps", "App", "test.browser"),
-            ("methods", "Method", "GET"),
-            ("statuses", "Status", "2xx"),
-            ("protocols", "Protocol", "HTTPS"),
+        app.wait(cx, |s| s.ins.library.results.counts.contains_key(&0));
+        for (ix, (field, value)) in [
+            ("Source", "Tunnel"),
+            ("Device", "phone-1"),
+            ("App", "test.browser"),
+            ("Method", "GET"),
+            ("Status", "2xx"),
+            ("Protocol", "HTTPS"),
         ]
         .into_iter()
         .enumerate()
         {
-            app.click(cx, tab);
-            app.wait(cx, |s| s.ins.choices.iter().any(|v| v.0 == value));
             app.click(cx, format!("filter-{field}-{value}"));
-            app.wait(cx, |s| s.ins.matched == 6 - ix);
+            app.wait(cx, |s| {
+                s.ins.library.results.counts.get(&0) == Some(&(6 - ix)) && s.ins.matched == 7
+            });
         }
         app.click(cx, "filter-Protocol-HTTP");
+        app.click(cx, "apply-once");
         app.wait(cx, |s| s.ins.matched == 2);
-        app.click(cx, "filters");
         app.choose(cx, "sessions-more", "按主机分组");
         app.wait(cx, |s| s.ins.rows.len() == 3);
         app.click(cx, "group-scope.example.test");
@@ -2629,14 +2630,15 @@ mod interactions {
                 && s.ins.selected == "sample-0"
                 && s.ins.record.is_some()
         });
-        app.click(cx, "filters");
-        app.click(cx, "advanced");
+        app.click(cx, "device-link");
         app.click(cx, "scope-name");
         cx.update_window(app.window, |_, w, cx| w.input("Lab", cx))
             .unwrap();
         app.click(cx, "save-scope");
+        app.click(cx, "device-link");
         app.click(cx, "reset-filters");
         app.wait(cx, |s| s.ins.matched == 8);
+        app.click(cx, "device-link");
         app.click(cx, "use-scope-Lab");
         app.wait(cx, |s| s.ins.matched == 5);
         app.click(cx, "forget-scope-Lab");
@@ -2645,9 +2647,9 @@ mod interactions {
             assert!(w.try_find("use-scope-Lab").is_none());
         })
         .unwrap();
-        app.click(cx, "filters");
-        app.choose(cx, "sessions-more", "清空会话与数据包…");
-        cx.simulate_prompt_answer("删除");
+        app.click(cx, "device-link");
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
         app.wait(cx, |s| {
             s.ins.matched == 0
                 && s.ins.rows.is_empty()
