@@ -221,6 +221,11 @@ def sign(app, work, inputs, keychain, signer):
     return policies
 
 
+def verify_code(bundle, requirement):
+    # A bare -R argument denotes a path. The leading "=" means inline source.
+    run("codesign", "--verify", "--strict", "--all-architectures", "-R=" + requirement, bundle)
+
+
 def verify_app(app, policies, signer, work):
     check_mas_layout(app)
     for base, identifier, _ in ITEMS:
@@ -228,12 +233,11 @@ def verify_app(app, policies, signer, work):
         profile, rights = policies[identifier]
         require((bundle / PROFILE).read_bytes() == profile, "embedded profile changed")
         stage(("host" if identifier == APP else "SYSX") + " strict signature check")
-        run("codesign", "--verify", "--strict", "--all-architectures", "-R",
-            'anchor apple generic and identifier "' + identifier + '" and certificate leaf[subject.OU] = "'
-            + TEAM + '"', bundle)
+        verify_code(bundle, f'anchor apple generic and identifier "{identifier}" '
+                    f'and certificate leaf[subject.OU] = "{TEAM}"')
         stage("leaf, team, runtime and entitlements check")
         prefix = work / "leaf"
-        run("codesign", "-d", "--extract-certificates", prefix, bundle)
+        run("codesign", "-d", "--extract-certificates=" + str(prefix), bundle)
         leaf = work / "leaf0"
         require(leaf.read_bytes() == signer[2], "wrong signing leaf")
         leaf.unlink()

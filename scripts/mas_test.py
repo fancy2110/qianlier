@@ -3,6 +3,8 @@ from datetime import datetime, timedelta
 import hashlib
 from pathlib import Path
 import plistlib
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -24,6 +26,13 @@ def profile(identifier):
 
 
 class Policy(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "macOS codesign")
+    def test_inline_requirements(self):
+        mas.verify_code("/usr/bin/true", "anchor apple")
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            mas.verify_code("/usr/bin/true", f'identifier "{mas.APP}"')
+        self.assertEqual(failure.exception.returncode, 3)  # requirement mismatch, not a file error
+
     def test_minimal_claims(self):
         for identifier in (mas.APP, mas.EXTENSION):
             rights = mas.rights_for(profile(identifier), identifier, b"fixture")
