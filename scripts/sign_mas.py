@@ -12,9 +12,11 @@ import shlex
 import shutil
 import signal
 import ssl
+import struct
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+import zlib
 
 # Invoked with -I. Load only the pinned checkout's modules alongside the stdlib.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -250,7 +252,31 @@ def verify_app(app, policies, signer, work):
     stage("host and SYSX arm64, strict Apple signatures, profiles and exact rights verified")
 
 
-def verify_installer(output, installer, verifier):
+def check_package_leaf(pkg, expected):
+    # Only read the small signed XAR table of contents after pkgutil has
+    # authenticated the package. Do not parse a display-formatted fingerprint.
+    with pkg.open("rb") as stream:
+        magic, offset, version, size, length, _ = struct.unpack(">4sHHQQI", stream.read(28))
+        require(magic == b"xar!" and version == 1 and offset >= 28 and
+                0 < size <= 1024 * 1024 and 0 < length <= 4 * 1024 * 1024, "XAR header")
+        stream.seek(offset)
+        decoder = zlib.decompressobj()
+        xml = decoder.decompress(stream.read(size), length + 1)
+        require(decoder.eof and not decoder.unused_data and len(xml) == length, "XAR table")
+    toc = ET.fromstring(xml).find("toc")
+    signatures = toc.findall("signature")
+    require(len(signatures) == 1, "missing or ambiguous XAR signature")
+    for signature in signatures + toc.findall("x-signature"):
+        certificates = signature.findall("{*}KeyInfo/{*}X509Data/{*}X509Certificate")
+        if signature.tag == "x-signature" and not certificates:
+            # Extended CMS signatures can carry their own chain inside CMS.
+            continue
+        require(certificates and certificates[0].text, "missing installer certificate")
+        leaf = base64.b64decode("".join(certificates[0].text.split()), validate=True)
+        require(leaf == expected, "installer certificate mismatch")
+
+
+def verify_installer(output, installer, verifier, pkg):
     _, name, cert = installer
     # Pre-submission MAS packages can be labelled "(Development)" by pkgutil.
     # Pin the installer certificate policy and match the actual package leaf.
@@ -263,12 +289,10 @@ def verify_installer(output, installer, verifier):
                       r"developer certificate issued by Apple (?:for distribution|\(Development\)))\s*$",
                       output, re.M), "untrusted installer")
     stage("pkgutil signature status verified")
-    leaf = re.split(r"^\s*2\. ", re.split(r"^\s*1\. ", output, maxsplit=1, flags=re.M)[1],
-                    maxsplit=1, flags=re.M)[0]
-    require(leaf.splitlines()[0].strip() == name and "Apple Root CA" in output and
-            "Worldwide Developer Relations" in output, "installer chain")
-    digest = leaf.split("SHA256 Fingerprint:", 1)[1]
-    require("".join(digest.split()).lower() == hashlib.sha256(cert).hexdigest(), "installer leaf")
+    require(re.search(r"^\s*1\. " + re.escape(name) + r"\s*$", output, re.M)
+            and "Apple Root CA" in output and "Worldwide Developer Relations" in output,
+            "installer chain")
+    check_package_leaf(pkg, cert)
 
 
 def payload(expanded, app):
@@ -312,7 +336,7 @@ def validate(root, inputs):
     run("productbuild", "--sign", installer[1], "--keychain", keychain,
         "--component", app, "/Applications", pkg)
     stage("productbuild completed")
-    verify_installer(run("pkgutil", "--check-signature", pkg).decode(), installer, work / "cms")
+    verify_installer(run("pkgutil", "--check-signature", pkg).decode(), installer, work / "cms", pkg)
     stage("Installer Distribution leaf and trusted package chain verified")
     expanded = work / "expanded"
     run("pkgutil", "--expand-full", pkg, expanded)

@@ -110,8 +110,8 @@ The job checks the actual arm64 signatures, entitlements, nested profiles,
 package signer and chain, installation path and versions, expands the PKG
 without installation, compares all files and repeats the signature checks.
 A pre-submission installer can have a `(Development)` status in `pkgutil`.
-The job requires a successful signature check, the exact selected leaf SHA-256
-and Apple’s MacDistributionInstaller trust policy (105), including the Mac
+The job requires a successful signature check, a byte-for-byte match between the
+signed XAR leaf certificate and the selected identity, and Apple’s MacDistributionInstaller trust policy (105), including the Mac
 Installer submission marker and WWDR intermediate. Developer ID and development
 identities cannot satisfy this policy. Only sanitized milestones and a package
 digest are logged. No signed artifact

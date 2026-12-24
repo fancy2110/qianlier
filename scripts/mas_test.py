@@ -1,6 +1,8 @@
 """Synthetic policy tests. No Keychain, profiles, network or signing credentials."""
 from datetime import datetime, timedelta
-import hashlib
+import base64
+import struct
+import zlib
 from pathlib import Path
 import plistlib
 import subprocess
@@ -64,24 +66,38 @@ class Policy(unittest.TestCase):
     @patch.object(mas, "stage")
     @patch.object(mas, "run")
     def test_installer(self, run, _stage):
-        digest = hashlib.sha256(b"leaf").hexdigest()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        pkg = Path(folder.name) / "sample.pkg"
+        def write_package(cert):
+            leaf = base64.b64encode(cert).decode()
+            xml = (f'<xar><toc><signature><KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#">'
+                   f'<X509Data><X509Certificate>{leaf}</X509Certificate></X509Data>'
+                   '</KeyInfo></signature></toc></xar>').encode()
+            toc = zlib.compress(xml)
+            pkg.write_bytes(struct.pack(">4sHHQQI", b"xar!", 28, 1, len(toc), len(xml), 1) + toc)
+        write_package(b"leaf")
         name = "3rd Party Mac Developer Installer: Example"
         signature = ("Status: signed by a developer certificate issued by Apple for distribution\n"
-                     f"  1. {name}\n       SHA256 Fingerprint:\n{digest}\n"
+                     f"  1. {name}\n"
                      "  2. Apple Worldwide Developer Relations Certification Authority\n"
                      "  3. Apple Root CA\n")
         installer = ("id", name, b"leaf")
-        mas.verify_installer(signature, installer, "verifier")
+        mas.verify_installer(signature, installer, "verifier", pkg)
         run.assert_called_once_with("verifier", "installer", data=b"leaf")
         submission = signature.replace("for distribution", "(Development)")
-        mas.verify_installer(submission, installer, "verifier")
-        for invalid in [submission.replace(digest, "0" * 64), signature.replace(name, "Developer ID"),
+        mas.verify_installer(submission, installer, "verifier", pkg)
+        write_package(b"wrong")
+        with self.assertRaises(mas.Rejected):
+            mas.verify_installer(submission, installer, "verifier", pkg)
+        write_package(b"leaf")
+        for invalid in [signature.replace(name, "Developer ID"),
                         signature.replace("for distribution", "(untrusted)")]:
             with self.assertRaises(mas.Rejected):
-                mas.verify_installer(invalid, installer, "verifier")
+                mas.verify_installer(invalid, installer, "verifier", pkg)
         run.side_effect = subprocess.CalledProcessError(22, "verifier")
         with self.assertRaises(mas.Rejected):
-            mas.verify_installer(submission, installer, "verifier")
+            mas.verify_installer(submission, installer, "verifier", pkg)
 
     def test_missing_secret(self):
         with patch.dict(mas.os.environ, {}, clear=True), patch.object(mas, "stage") as log:
