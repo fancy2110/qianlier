@@ -5,6 +5,10 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
+- Print the native desktop version with `--version` before starting GPUI, opening settings or touching the network. The desktop and backend now share the workspace release version.
+
 - Verify the arm64 GPUI host, packet system extension and expanded installer on a macOS 26 runner targeting macOS 15. The owner-dispatched Mac App Store check verifies Apple’s macOS provisioning and Mac Installer Distribution policies, signing requirements and embedded XAR signer certificate without uploading signed artifacts.
 - Build and preview Proxy filters with independent AND/OR keyword groups, reuse saved filters after restarting, and undo a filter change without losing the selected request’s draft.
 - Keep devices, favorites and a confirmed, library-wide clear action visible in both session layouts. Clearing includes hidden records and packets and leaves collection running.
@@ -882,6 +886,7 @@ All notable changes to Qianlier are documented here. Format follows
   `crates/proxy/src/infra` module; `cache.rs` in-memory `CacheConfig` is now
   the single cache configuration type.
 
-[Unreleased]: https://github.com/fancy2110/qianlier/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/fancy2110/qianlier/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/fancy2110/qianlier/releases/tag/v0.3.0
 [0.2.0]: https://github.com/fancy2110/qianlier/releases/tag/v0.2.0
 [0.1.0]: https://github.com/fancy2110/qianlier/releases/tag/v0.1.0

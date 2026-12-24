@@ -4,6 +4,23 @@ The release unit is the locked `qianlier-desktop` executable from `desktop/`.
 The old `qianlier` package name now identifies a backend library. Do not use
 `tauri-action`, `pnpm tauri build`, or residual `src-tauri` bundles for this product.
 
+## GitHub release assets
+
+The native version comes from Cargo's `workspace.package.version`. The desktop
+and backend inherit it. Check the locked metadata and `qianlier-desktop --version`
+before packaging. This flag exits before opening user state or the UI. The app,
+system extension and installer share the marketing version. MAS increments its
+build number separately.
+
+For [v0.3.0](release-0.3.0.zh.md), run both manual modes on the reviewed PR
+head. After merging, verify the merge tree equals that head's tree and tag the
+merge commit. Only use fresh `validation-<platform>-<head SHA>` outputs from
+the unsigned run. Verify artifact digests and architecture, check both macOS
+slices and bundle metadata, reject profiles and extensions, and preserve the
+executable mode in the Linux tarball. Publish versioned assets and SHA256SUMS
+after checking a fresh download of the draft. Recheck public downloads. Keep
+the MAS job separate with zero artifacts.
+
 ## Validation matrix
 
 | Platform | Checks and candidate output | Outstanding distribution evidence |

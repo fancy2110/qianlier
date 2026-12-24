@@ -341,7 +341,8 @@ def validate(root, inputs):
     expanded = work / "expanded"
     run("pkgutil", "--expand-full", pkg, expanded)
     unpacked = payload(expanded, app)
-    stage("package metadata and byte-for-byte payload verified")
+    version = plistlib.loads((unpacked / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
+    stage("package metadata and byte-for-byte payload verified for " + version)
     verify_app(unpacked, policies, signer, work)
     return hashlib.sha256(pkg.read_bytes()).hexdigest()
 

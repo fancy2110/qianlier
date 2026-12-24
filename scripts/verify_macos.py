@@ -94,7 +94,10 @@ def build(output, universal, mas=False):
         if target:
             args += ["--target", target]
         subprocess.run(args, check=True)
-        binaries.append(Path(meta["target_directory"], target or "", "release", DESKTOP))
+        binary = Path(meta["target_directory"], target or "", "release", DESKTOP)
+        require(("Qianlier " + package["version"] + "\n").encode() in binary.read_bytes(),
+                "desktop version mismatch")
+        binaries.append(binary)
     output.mkdir(parents=True)
     contents = output / "Contents"
     binary = contents / "MacOS" / DESKTOP

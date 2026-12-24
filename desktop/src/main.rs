@@ -22,6 +22,11 @@ fn shutdown_once(
 }
 
 fn main() -> std::io::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!(concat!("Qianlier ", env!("CARGO_PKG_VERSION")));
+        return Ok(());
+    }
+
     // Experimental advisory lock, disabled unless the host explicitly opts in.
     let _instance = if std::env::var_os("QIANLIER_EXPERIMENTAL_SINGLE_INSTANCE").as_deref()
         == Some(std::ffi::OsStr::new("1"))
