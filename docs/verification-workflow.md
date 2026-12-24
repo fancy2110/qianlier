@@ -11,6 +11,8 @@ Run the CI dependency audit separately with `cargo deny --all-features --locked 
 Record the cargo-deny version and RustSec database revision. The offline tiers
 and pre-push hook omit this online check. The macOS CI job also rejects staged,
 unstaged and untracked changes in the two lockfiles, frozen DTOs and fixtures.
+It also builds, extracts and checks the Apple Silicon ZIP without uploading it.
+The manual [public candidate build](release.md#macos-build) verifies both macOS ZIPs.
 
 ## Offline tiers
 

@@ -5,6 +5,9 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Add a smaller Apple Silicon ZIP alongside the existing Universal macOS build. Both reuse the same arm64 build and include SHA-256 checksums.
+- Seal each public macOS app with an ad hoc signature after assembly. Verify the unpacked bundle, executable mode, architectures, system dependencies and native arm64 version. Developer ID signing and notarization remain pending.
+
 ## [0.3.0] - 2026-12-24
 
 - Print the native desktop version with `--version` before starting GPUI, opening settings or touching the network. The desktop and backend now share the workspace release version.

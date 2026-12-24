@@ -116,6 +116,7 @@ def build(output, universal, mas=False):
     if mas:
         build_provider(output)
         check_mas_layout(output)
+    return package["version"]
 
 
 def inspect(app, ne):
