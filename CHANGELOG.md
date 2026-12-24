@@ -6,6 +6,9 @@ All notable changes to Qianlier are documented here. Format follows
 ## [Unreleased]
 
 - Verify the arm64 GPUI host, packet system extension and expanded installer on a macOS 26 runner targeting macOS 15. The owner-dispatched Mac App Store check verifies Apple’s macOS provisioning and Mac Installer Distribution policies, signing requirements and embedded XAR signer certificate without uploading signed artifacts.
+- Build and preview Proxy filters with independent AND/OR keyword groups, reuse saved filters after restarting, and undo a filter change without losing the selected request’s draft.
+- Keep devices, favorites and a confirmed, library-wide clear action visible in both session layouts. Clearing includes hidden records and packets and leaves collection running.
+- Use play and stop icons in the desktop toolbar. Show the local Proxy endpoint and network service picker in the footer, distinguish pending ports and keep recovery available after a failed restore.
 
 - Update the git2 test dependency to 0.22.0 to address RUSTSEC-2026-0706.
 - Keep listening status visible across workspaces, free space for packet inspection on small windows and align device traffic totals and certificate actions.

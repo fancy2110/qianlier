@@ -94,6 +94,10 @@ pub(super) struct System {
     revision: u64,
     confirming: bool,
     failed_stop: bool,
+    restore_failed: bool,
+    menu_open: bool,
+    cursor: usize,
+    scroll: ScrollHandle,
     reread: bool,
     last_read: Option<std::time::Instant>,
     pending: Option<Request>,
@@ -117,6 +121,7 @@ impl System {
         }
         if matches!(self.pending, Some(Request::Restore)) {
             self.selection = None;
+            self.restore_failed |= result.is_err();
         }
         self.pending = None;
         match result {
@@ -130,9 +135,11 @@ impl System {
                 }
                 if snapshot.managed.is_some() || snapshot.stale {
                     self.selection = snapshot.selected.clone();
+                } else {
+                    self.restore_failed = false;
                 }
                 self.snapshot = Some(snapshot);
-                if !std::mem::take(&mut self.failed_stop) {
+                if !std::mem::take(&mut self.failed_stop) && !self.restore_failed {
                     self.error = None;
                 }
             }
@@ -189,6 +196,10 @@ impl System {
                 let panel = &mut s.pages.settings.system;
                 if panel.revision != revision {
                     return;
+                }
+                if failure.is_some() && matches!(panel.pending, Some(Request::Restore)) {
+                    panel.restore_failed = true;
+                    panel.error = None;
                 }
                 panel.finish(revision, result);
                 if let Some(error) = failure {
@@ -283,7 +294,8 @@ impl System {
                     .label(service.clone())
                     .checked(self.selection.as_ref() == Some(service))
                     .disabled(
-                        self.confirming
+                        self.selection.as_ref() == Some(service)
+                            || self.confirming
                             || self.writing()
                             || snapshot.managed.is_some()
                             || snapshot.stale,
@@ -461,7 +473,16 @@ impl Workspace {
         let panel = &mut self.pages.settings.system;
         panel.error = Some(error);
         panel.failed_stop = true;
+        panel.restore_failed = true;
         System::refresh(self, w, cx);
+    }
+
+    pub(crate) fn stop_blocked(&self) -> bool {
+        self.status == "Running"
+            && self.pages.settings.system.restore_failed
+            && self
+                .running
+                .is_some_and(|r| r.mode == qianlier::settings::NetworkMode::Proxy)
     }
 
     pub(crate) fn system_writing(&self) -> bool {
@@ -481,7 +502,7 @@ impl Workspace {
         let service = snapshot.and_then(|v| v.selected.clone());
         let on = managed.is_some() && snapshot.is_some_and(|v| v.ready && Some(v.port) == port);
         let action = snapshot.and_then(|v| {
-            if managed.is_some() {
+            if managed.is_some() || v.stale {
                 return on.then_some(Request::Restore);
             }
             let service = service.as_ref()?;
@@ -492,17 +513,15 @@ impl Workspace {
         let title = self.t("System proxy", "系统代理");
         let hint = if !cfg!(target_os = "macos") {
             self.t("Available on macOS", "仅适用于 macOS")
+        } else if managed.is_some() || snapshot.is_some_and(|v| v.stale) {
+            self.t("Restore original settings", "恢复原设置")
         } else if port.is_none() {
             self.t("Start the HTTP proxy first", "请先启动 HTTP 代理")
-        } else if on {
-            self.t("Restore original settings", "恢复原设置")
         } else {
             self.t("Enable HTTP and HTTPS proxy…", "接管 HTTP 和 HTTPS…")
         };
         let switch_label = if (panel.writing() || panel.confirming) && compact {
             self.t("Working…", "处理中…")
-        } else if compact {
-            self.t("Proxy", "系统代理")
         } else {
             title
         };
@@ -518,89 +537,235 @@ impl Workspace {
                 Some(Request::Restore) => System::run(s, Request::Restore, w, cx),
                 _ => {}
             }));
-        let owner = cx.weak_entity();
-        let services = snapshot.map(|v| v.services.clone()).unwrap_or_default();
-        let locked = managed.is_some() || snapshot.is_some_and(|v| v.stale);
-        let name = service.as_deref().unwrap_or_default();
-        let label = if panel.writing() || panel.confirming {
-            self.t("Working…", "处理中…")
-        } else {
-            name
-        };
-        let diagnostics = self.t("Diagnostics…", "系统代理诊断…");
-        let status = self.service_label();
-        let ports = format!(
-            "HTTP {} / HTTPS {}",
-            self.settings.http_port.unwrap_or(8080),
-            self.settings.https_port.unwrap_or(8443)
-        );
-        let service_name = format!(
-            "{} {name}{}",
-            self.t("Network service", "网络服务"),
-            if busy {
-                self.t(" · Working…", " · 处理中…")
-            } else {
-                ""
-            }
-        );
-        let selector = if compact || label.is_empty() {
-            ui::icon_button("system-service", ui::Glyph::ChevronDown, service_name)
-        } else {
-            Button::new("system-service")
-                .small()
-                .h_8()
-                .max_w_32()
-                .label(label.to_owned())
-                .accessibility_label(service_name.clone())
-                .tooltip(service_name)
+        h_flex().flex_shrink_0().child(switch)
+    }
+    pub(crate) fn system_confirming(&self) -> bool {
+        self.pages.settings.system.confirming
+    }
+    pub(crate) fn close_service_menu(&mut self) {
+        self.pages.settings.system.menu_open = false;
+    }
+    fn show_services(&mut self, open: bool, cx: &mut Cx) {
+        if open {
+            self.dismiss_pickers();
         }
-        .disabled(busy);
-        let selector = ui::dropdown(
-            selector,
-            &self.menu_focus.service,
-            move |mut menu, window, _| {
-                menu = menu
-                    .scrollable(true)
-                    .max_h(window.viewport_size().height - window.rem_size() * 4.)
-                    .item(PopupMenuItem::new(status.clone()).disabled(true));
-                if port.is_none() {
-                    menu = menu.item(PopupMenuItem::new(ports.clone()).disabled(true));
+        let p = &mut self.pages.settings.system;
+        p.menu_open = open;
+        p.cursor = p
+            .snapshot
+            .as_ref()
+            .and_then(|v| {
+                v.services
+                    .iter()
+                    .position(|s| Some(s) == v.selected.as_ref())
+            })
+            .unwrap_or_default();
+        p.scroll.scroll_to_item(p.cursor);
+        cx.notify();
+    }
+    fn choose_service(&mut self, name: &str, w: &mut Window, cx: &mut Cx) {
+        let panel = &mut self.pages.settings.system;
+        let Some(v) = &panel.snapshot else {
+            return;
+        };
+        if panel.pending.is_some()
+            || panel.confirming
+            || self.proxy_pending
+            || matches!(self.status.as_str(), "Starting" | "Stopping")
+            || v.stale
+            || v.managed.is_some()
+            || v.selected.as_deref() == Some(name)
+            || !v.services.iter().any(|s| s == name)
+        {
+            return;
+        }
+        panel.selection = Some(name.to_owned());
+        panel.menu_open = false;
+        w.focus(&self.menu_focus.service, cx);
+        System::refresh(self, w, cx);
+    }
+
+    pub(crate) fn service_key(&mut self, key: &str, w: &mut Window, cx: &mut Cx) -> bool {
+        let p = &mut self.pages.settings.system;
+        if !p.menu_open {
+            if self.menu_focus.service.is_focused(w) && matches!(key, "up" | "enter") {
+                self.show_services(true, cx);
+                return true;
+            }
+            return false;
+        }
+        let items = p
+            .snapshot
+            .as_ref()
+            .map(|v| v.services.as_slice())
+            .unwrap_or_default();
+        let last = items.len().saturating_sub(1);
+        match key {
+            "escape" => {
+                p.menu_open = false;
+                w.focus(&self.menu_focus.service, cx);
+            }
+            "enter"
+                if self.menu_focus.service_list.is_focused(w)
+                    || self.menu_focus.service.is_focused(w) =>
+            {
+                if let Some(name) = items.get(p.cursor).cloned() {
+                    self.choose_service(&name, w, cx);
                 }
-                menu = menu.separator();
-                for name in &services {
-                    let owner = owner.clone();
-                    let key = name.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(service.as_ref() == Some(name))
-                            .disabled(locked)
-                            .on_click(move |_, w, cx| {
-                                if let Some(owner) = owner.upgrade() {
-                                    owner.update(cx, |s, cx| {
-                                        if s.system_writing() {
-                                            return;
-                                        }
-                                        s.pages.settings.system.selection = Some(key.clone());
-                                        System::refresh(s, w, cx);
-                                    });
-                                }
-                            }),
-                    );
-                }
-                let owner = owner.clone();
-                menu.separator()
-                    .item(PopupMenuItem::new(diagnostics).on_click(move |_, w, cx| {
-                        if let Some(owner) = owner.upgrade() {
-                            owner.update(cx, |s, cx| s.open_system_proxy(w, cx));
-                        }
-                    }))
+            }
+            "up" | "down" | "home" | "end" => {
+                p.cursor = match key {
+                    "up" => p.cursor.saturating_sub(1),
+                    "down" => (p.cursor + 1).min(last),
+                    "home" => 0,
+                    _ => last,
+                };
+                p.scroll.scroll_to_item(p.cursor);
+                w.focus(&self.menu_focus.service_list, cx);
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn service_picker(&self, w: &Window, cx: &Cx) -> impl IntoElement + use<> {
+        use gpui_kit::component::popover::Popover;
+        let p = &self.pages.settings.system;
+        let v = p.snapshot.as_ref();
+        let items = v.map(|v| v.services.as_slice()).unwrap_or_default();
+        let name = v.and_then(|v| v.managed.as_deref().or(v.selected.as_deref()));
+        let locked = v.is_some_and(|v| v.stale || v.managed.is_some());
+        let busy =
+            p.pending.is_some() || p.confirming || self.transitioning() || self.proxy_pending;
+        let state = if locked {
+            self.t("Restore before switching", "恢复后可切换服务")
+        } else if busy {
+            self.t("Working…", "处理中…")
+        } else if items.is_empty() {
+            self.t("No enabled services", "无可用网络服务")
+        } else {
+            self.t("Choose network service", "选择网络服务")
+        };
+        let label = match name {
+            Some(name) => format!("{state} · {name}"),
+            None => state.to_owned(),
+        };
+        let trigger = ui::icon_button(
+            "system-service",
+            if locked {
+                ui::Glyph::Lock
+            } else {
+                service_icon(name.unwrap_or_default())
             },
+            label.clone(),
+        )
+        .track_focus(&self.menu_focus.service)
+        .h_6()
+        .selected(p.menu_open);
+        let picker = Popover::new("services")
+            .anchor(Anchor::BottomRight)
+            .trigger(trigger)
+            .track_focus(&self.menu_focus.service_list)
+            .open(p.menu_open)
+            .on_open_change(cx.listener(|s, open, _, cx| s.show_services(*open, cx)));
+        let mut menu = v_flex().w_64().text_xs().gap_1();
+        if locked || items.is_empty() {
+            menu = menu.child(
+                div()
+                    .px_2()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(state),
+            );
+        }
+        let mut rows = v_flex()
+            .id("service-rows")
+            .overflow_y_scroll()
+            .track_scroll(&p.scroll)
+            .max_h(
+                (w.viewport_size().height - w.rem_size() * 12.)
+                    .max(w.rem_size() * 3.)
+                    .min(w.rem_size() * 16.),
+            );
+        for (ix, service) in items.iter().enumerate() {
+            let checked = name == Some(service.as_str());
+            let key = service.clone();
+            rows = rows.child(
+                Button::new(format!("network-{service}"))
+                    .ghost()
+                    .h_8()
+                    .px_2()
+                    .w_full()
+                    .flex_shrink_0()
+                    .accessibility_label(service.clone())
+                    .tooltip(service.clone())
+                    .toggled(checked)
+                    .when(p.cursor == ix, |b| {
+                        b.border_1().border_color(cx.theme().ring)
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .min_w_0()
+                            .w_full()
+                            .child(ui::icon(service_icon(service)))
+                            .child(div().min_w_0().flex_1().truncate().child(service.clone()))
+                            .when(checked, |r| r.child(ui::icon(ui::Glyph::Check))),
+                    )
+                    .disabled(locked || busy || checked)
+                    .on_click(cx.listener(move |s, _, w, cx| s.choose_service(&key, w, cx))),
+            );
+        }
+        let control = picker.child(
+            menu.child(rows).child(
+                h_flex()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_1()
+                    .justify_between()
+                    .child(
+                        button(
+                            "service-diagnostics",
+                            self.t("Diagnostics…", "系统代理诊断…"),
+                        )
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.close_service_menu();
+                            s.open_system_proxy(w, cx);
+                        })),
+                    )
+                    .child(
+                        ui::icon_button(
+                            "service-refresh",
+                            ui::Glyph::RefreshCw,
+                            self.t("Refresh services", "刷新服务"),
+                        )
+                        .size_6()
+                        .disabled(busy)
+                        .on_click(cx.listener(|s, _, w, cx| System::refresh(s, w, cx))),
+                    ),
+            ),
         );
-        h_flex()
-            .gap_1()
-            .flex_shrink_0()
-            .child(switch)
-            .child(selector)
+        div().relative().flex_shrink_0().child(control).when(
+            !p.menu_open && self.menu_focus.service.is_focused(w) && w.last_input_was_keyboard(),
+            |v| {
+                v.child(deferred(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .bottom_7()
+                        .max_w_80()
+                        .truncate()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .rounded(cx.theme().radius)
+                        .shadow_md()
+                        .bg(cx.theme().popover)
+                        .text_color(cx.theme().popover_foreground)
+                        .child(label),
+                ))
+            },
+        )
     }
 
     pub(crate) fn system_warning(&self, cx: &Cx) -> Option<Div> {
@@ -611,7 +776,12 @@ impl Workspace {
             error.as_str()
         } else {
             let v = snapshot?;
-            if v.stale || v.conflict || v.competing {
+            if v.stale {
+                self.t(
+                    "Recovery snapshot differs. Restore the original settings.",
+                    "恢复快照异常，请恢复原设置。",
+                )
+            } else if v.conflict || v.competing {
                 if v.managed.is_none() {
                     self.t(
                         "Proxy conflict. Not managed by Qianlier.",
@@ -669,6 +839,17 @@ impl Workspace {
                         .on_click(cx.listener(|s, _, w, cx| System::refresh(s, w, cx))),
                 ),
         )
+    }
+}
+
+fn service_icon(name: &str) -> ui::Glyph {
+    match name.to_ascii_lowercase().as_str() {
+        "wi-fi" | "wifi" => ui::Glyph::Wifi,
+        "ethernet" | "lan" => ui::Glyph::EthernetPort,
+        name if name.ends_with(" lan") || name.ends_with(" ethernet") => ui::Glyph::EthernetPort,
+        "usb" => ui::Glyph::Plug,
+        name if name.ends_with(" usb") => ui::Glyph::Plug,
+        _ => ui::Glyph::Network,
     }
 }
 
