@@ -61,7 +61,9 @@ class Policy(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(mas.Rejected):
                 mas.rights_for(invalid, mas.APP, b"fixture")
 
-    def test_installer(self):
+    @patch.object(mas, "stage")
+    @patch.object(mas, "run")
+    def test_installer(self, run, _stage):
         digest = hashlib.sha256(b"leaf").hexdigest()
         name = "3rd Party Mac Developer Installer: Example"
         signature = ("Status: signed by a developer certificate issued by Apple for distribution\n"
@@ -69,11 +71,17 @@ class Policy(unittest.TestCase):
                      "  2. Apple Worldwide Developer Relations Certification Authority\n"
                      "  3. Apple Root CA\n")
         installer = ("id", name, b"leaf")
-        mas.verify_installer(signature, installer)
-        for invalid in [signature.replace(digest, "0" * 64), signature.replace(name, "Developer ID"),
-                        signature.replace("for distribution", "(Development)")]:
+        mas.verify_installer(signature, installer, "verifier")
+        run.assert_called_once_with("verifier", "installer", data=b"leaf")
+        submission = signature.replace("for distribution", "(Development)")
+        mas.verify_installer(submission, installer, "verifier")
+        for invalid in [submission.replace(digest, "0" * 64), signature.replace(name, "Developer ID"),
+                        signature.replace("for distribution", "(untrusted)")]:
             with self.assertRaises(mas.Rejected):
-                mas.verify_installer(invalid, installer)
+                mas.verify_installer(invalid, installer, "verifier")
+        run.side_effect = subprocess.CalledProcessError(22, "verifier")
+        with self.assertRaises(mas.Rejected):
+            mas.verify_installer(submission, installer, "verifier")
 
     def test_missing_secret(self):
         with patch.dict(mas.os.environ, {}, clear=True), patch.object(mas, "stage") as log:

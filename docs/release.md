@@ -109,7 +109,12 @@ a final cleanup step and hosted runner disposal as backstops.
 The job checks the actual arm64 signatures, entitlements, nested profiles,
 package signer and chain, installation path and versions, expands the PKG
 without installation, compares all files and repeats the signature checks.
-Only sanitized milestones and a package digest are logged. No signed artifact
+A pre-submission installer can have a `(Development)` status in `pkgutil`.
+The job requires a successful signature check, the exact selected leaf SHA-256
+and Apple’s MacDistributionInstaller trust policy (105), including the Mac
+Installer submission marker and WWDR intermediate. Developer ID and development
+identities cannot satisfy this policy. Only sanitized milestones and a package
+digest are logged. No signed artifact
 is retained. Activation, sandbox access to the existing /tmp socket, capture,
 Intel, App Store Connect validation and distribution remain untested.
 

@@ -5,7 +5,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
-- Verify the arm64 GPUI host, packet system extension and expanded installer on a macOS 26 runner targeting macOS 15. The owner-dispatched Mac App Store check verifies Apple’s macOS provisioning policy, signing requirements and leaf certificates without uploading signed artifacts.
+- Verify the arm64 GPUI host, packet system extension and expanded installer on a macOS 26 runner targeting macOS 15. The owner-dispatched Mac App Store check verifies Apple’s macOS provisioning and Mac Installer Distribution policies, signing requirements and leaf certificates without uploading signed artifacts.
 
 - Update the git2 test dependency to 0.22.0 to address RUSTSEC-2026-0706.
 - Keep listening status visible across workspaces, free space for packet inspection on small windows and align device traffic totals and certificate actions.

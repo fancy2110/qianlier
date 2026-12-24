@@ -1,13 +1,27 @@
-// Only the verified CMS content goes to the signing process via a private pipe.
+// Trust checks for the disposable signing job. All inputs arrive via private pipes.
 import Foundation
 import Security
+
+let data = FileHandle.standardInput.readDataToEndOfFile() as NSData
+
+if CommandLine.arguments.dropFirst().elementsEqual(["installer"]) {
+    // MacDistributionInstaller pins the Apple root, WWDR intermediate and
+    // Mac Installer Package Submission Signing marker (1.2.840.113635.100.6.1.8).
+    guard let policy = SecPolicyCreateWithProperties("1.2.840.113635.100.1.105" as CFString, nil)
+    else { exit(20) }
+    guard let certificate = SecCertificateCreateWithData(nil, data as CFData) else { exit(21) }
+    var chain: SecTrust?
+    guard SecTrustCreateWithCertificates(certificate, policy, &chain) == errSecSuccess,
+          let chain, SecTrustEvaluateWithError(chain, nil)
+    else { exit(22) }
+    exit(0)
+}
 
 // Apple's Security/SecPolicy.list assigns 40 to OSXProvisioningProfileSigning.
 // The OS checks the Apple anchor, WWDR intermediate, provisioning signer
 // marker, key usage and revocation. Never substitute a generic X.509 policy.
 guard let policy = SecPolicyCreateWithProperties("1.2.840.113635.100.1.40" as CFString, nil)
 else { exit(10) }
-let data = FileHandle.standardInput.readDataToEndOfFile() as NSData
 var decoder: CMSDecoder?
 var count = 0
 guard CMSDecoderCreate(&decoder) == errSecSuccess, let decoder, data.length > 0,

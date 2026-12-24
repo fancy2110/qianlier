@@ -250,11 +250,19 @@ def verify_app(app, policies, signer, work):
     stage("host and SYSX arm64, strict Apple signatures, profiles and exact rights verified")
 
 
-def verify_installer(output, installer):
+def verify_installer(output, installer, verifier):
     _, name, cert = installer
+    # Pre-submission MAS packages can be labelled "(Development)" by pkgutil.
+    # Pin the installer certificate policy and match the actual package leaf.
+    try:
+        run(verifier, "installer", data=cert)
+    except subprocess.CalledProcessError:
+        raise Rejected("MacDistributionInstaller certificate policy") from None
+    stage("Apple MacDistributionInstaller trust policy verified")
     require(re.search(r"^\s*Status: signed by a (?:certificate trusted by macOS|"
-                      r"developer certificate issued by Apple for distribution)\s*$",
+                      r"developer certificate issued by Apple (?:for distribution|\(Development\)))\s*$",
                       output, re.M), "untrusted installer")
+    stage("pkgutil signature status verified")
     leaf = re.split(r"^\s*2\. ", re.split(r"^\s*1\. ", output, maxsplit=1, flags=re.M)[1],
                     maxsplit=1, flags=re.M)[0]
     require(leaf.splitlines()[0].strip() == name and "Apple Root CA" in output and
@@ -304,7 +312,7 @@ def validate(root, inputs):
     run("productbuild", "--sign", installer[1], "--keychain", keychain,
         "--component", app, "/Applications", pkg)
     stage("productbuild completed")
-    verify_installer(run("pkgutil", "--check-signature", pkg).decode(), installer)
+    verify_installer(run("pkgutil", "--check-signature", pkg).decode(), installer, work / "cms")
     stage("Installer Distribution leaf and trusted package chain verified")
     expanded = work / "expanded"
     run("pkgutil", "--expand-full", pkg, expanded)
