@@ -38,12 +38,11 @@ class Gates(unittest.TestCase):
             (app / mac.SEAL).parent.mkdir()
             (app / mac.SEAL).touch()
             with self.assertRaisesRegex(ValueError, "metadata"):
-                mac.verify(app, "arm64", "1.2.4")
-            for variant, arches in [("arm64", "x86_64 arm64"), ("arm64", "x86_64"),
-                                    ("universal", "arm64"), ("universal", "x86_64")]:
+                mac.verify(app, "1.2.4")
+            for arches in ("x86_64 arm64", "x86_64", ""):
                 with patch("package_macos.subprocess.check_output", return_value=arches), \
-                     self.assertRaisesRegex(ValueError, "slices"):
-                    mac.verify(app, variant, version)
+                     self.assertRaisesRegex(ValueError, "expected arm64"):
+                    mac.verify(app, version)
             binary.chmod(0o644)
             with self.assertRaisesRegex(ValueError, "mode"):
                 mac.check_layout(app, signed=True)

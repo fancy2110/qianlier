@@ -92,10 +92,9 @@ jobs:
           Invoke-WebRequest https://npcap.com/dist/npcap-sdk-1.15.zip -OutFile npcap-sdk.zip
           Expand-Archive npcap-sdk.zip -DestinationPath C:\npcap-sdk
           "LIB=$env:LIB;C:\npcap-sdk\Lib\x64" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - name: Build and verify Apple Silicon and Universal validation ZIPs
+      - name: Build and verify the Apple Silicon validation ZIP
         if: runner.os == 'macOS'
         run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
           python3 -B scripts/package_macos.py "$RUNNER_TEMP/public-macos"
           cd "$RUNNER_TEMP/public-macos"
           shasum -a 256 -c SHA256SUMS
