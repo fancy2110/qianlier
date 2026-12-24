@@ -12,7 +12,7 @@ before packaging. This flag exits before opening user state or the UI. The app,
 system extension and installer share the marketing version. MAS increments its
 build number separately.
 
-For public candidates, run only the manual `unsigned` mode on the reviewed PR
+For [0.3.1](release-0.3.1.zh.md) public candidates, run only the manual `unsigned` mode on the reviewed PR
 head. Use fresh `validation-<platform>-<head SHA>` outputs from that run.
 Verify the run SHA and outer artifact digests before checking the individual
 archives. Keep the independent MAS job separate with zero artifacts.

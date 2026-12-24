@@ -2,6 +2,14 @@
 
 Qianlier 的默认桌面应用使用 GPUI Kit，优先支持 macOS。入口为 `desktop/src/main.rs`，Cargo 包为 `qianlier-desktop`，共享后端包 `qianlier` 位于 `backend/`。代理和隧道协议仍由 `crates/` 提供。主模式为 Proxy 和 Capture。VPN 仅用于诊断。各面板、原生系统集成及签名版抓包能力须按同一候选版本验收。
 
+## macOS 下载选择
+
+[0.3.1 候选包说明](docs/release-0.3.1.zh.md) · [已发布版本](https://github.com/fancy2110/qianlier/releases)
+
+在「关于本机」查看芯片。Apple 芯片（M 系列）优先选 `macos-arm64.zip`，Intel Mac 或需要两类 Mac 共用时选 `macos-universal.zip`。两种包都能在 Apple 芯片上原生运行，无需 Rosetta。0.3.0 的通用包已包含 arm64。
+
+候选包以 macOS 15.0 为构建目标，仅做 ad hoc 签名，未经 Developer ID 签名或公证。系统可能阻止打开，请遵守安全提示。
+
 ## 开发、构建和运行
 
 使用 Rust/Cargo 1.100.1 和带 macOS SDK 的 Xcode。验证构建以 macOS 15.0 为目标，尚未确认最低可运行系统及 Intel 支持。仓库锁定 GPUI Kit 1.1.0，默认后端为 gpui 0.3.0。原生启动无需 Node、Vite 或 WebView。

@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.3.1](docs/release-0.3.1.zh.md) - Candidate
+
 - Add a smaller Apple Silicon ZIP alongside the existing Universal macOS build. Both reuse the same arm64 build and include SHA-256 checksums.
 - Seal each public macOS app with an ad hoc signature after assembly. Verify the unpacked bundle, executable mode, architectures, system dependencies and native arm64 version. Developer ID signing and notarization remain pending.
 
