@@ -200,7 +200,12 @@ def sign(app, work, inputs, keychain, signer):
         role = "APP" if identifier == APP else "EXTENSION"
         profile = inputs["QIANLIER_MAC_" + role + "_PROFILE_BASE64"]
         stage(role + " profile CMS and Apple trust")
-        decoded = plistlib.loads(run(work / "cms", data=profile))
+        try:
+            decoded = plistlib.loads(run(work / "cms", data=profile))
+        except subprocess.CalledProcessError as error:
+            reason = {10: "policy unavailable", 11: "invalid envelope", 12: "signature",
+                      13: "Apple macOS profile trust", 14: "missing payload"}
+            raise Rejected("CMS " + reason.get(error.returncode, "decoder")) from None
         stage(role + " profile channel, dates, identity and grants")
         rights = rights_for(decoded, identifier, signer[2])
         policies[identifier] = (profile, rights)

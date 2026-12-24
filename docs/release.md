@@ -93,7 +93,10 @@ The signing step alone receives these repository secrets:
 | `QIANLIER_MAC_INSTALLER_P12_BASE64`, `QIANLIER_MAC_INSTALLER_P12_PASSWORD` | Mac Installer Distribution identity and private key for productbuild |
 | `QIANLIER_MAC_APP_PROFILE_BASE64`, `QIANLIER_MAC_EXTENSION_PROFILE_BASE64` | Distinct App Store distribution profiles for the host and packet provider |
 
-The verifier checks the Apple CMS signer and trust chain, dates, platform,
+The verifier checks the CMS signature and evaluates trust with Apple's
+[OSXProvisioningProfileSigning policy](https://github.com/apple-oss-distributions/Security/blob/main/OSX/sec/Security/SecPolicy.c)
+([policy 40](https://github.com/apple-oss-distributions/Security/blob/main/OSX/sec/Security/SecPolicy.list)).
+An unavailable policy fails closed. It then checks dates, platform,
 distribution scope, exact identifiers, team and prefix, certificate membership,
 App Group and Network Extension grants. Sandbox is an unrestricted macOS
 entitlement. An explicit denial fails validation and both signatures must
