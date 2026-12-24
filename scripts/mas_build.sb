@@ -1,0 +1,10 @@
+;; No dependency build script may write to the checkout, runner command files,
+;; or signing area. All build descendants inherit these restrictions.
+(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write* (subpath (param "BUILD")) (literal "/dev/null") (literal "/dev/tty"))
+(deny file-read* (subpath (param "PRIVATE")))
+(deny process-info* (target others))
+(deny signal (target others))
+(deny process-exec (literal "/usr/bin/sudo"))

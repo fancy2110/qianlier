@@ -143,6 +143,17 @@ System Extension 激活必须分两步，缺一不可：
 
 ## 构建
 
+### 原生 GPUI 验证
+
+[手动 MAS 验证](release.md#mac-app-store-signing-validation) 用 Rust 构建 GPUI 宿主，
+直接用 Swift 编译此处的两个 provider，放入 `Contents/Library/SystemExtensions/`
+下的 `com.fancy2110.qianlier.ProxyProvider.systemextension`（SYSX）。两个签名均启用
+App Sandbox、`group.com.fancy2110.qianlier` 和 `content-filter-provider`。
+仅宿主请求安装权限。Developer ID 渠道使用 `content-filter-provider-systemextension`，
+由 `verify_macos.py --check-ne` 单独检查。打包通过不能证明沙箱内的 /tmp 通信或激活可用。
+
+### 历史宿主
+
 下列脚本与签名示例适用于旧 Tauri 宿主。GPUI 单独运行的裸二进制只能验证普通界面，
 系统抓包需另行验证已签名、嵌入扩展的 GPUI 应用包。
 
