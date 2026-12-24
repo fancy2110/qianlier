@@ -12,12 +12,12 @@ The old `qianlier` package name now identifies a backend library. Do not use
 | Linux | Workspace check, strict Clippy and tests. Manual native binary. | Desktop runtime, deb and AppImage |
 | Windows | All-target workspace check. Manual binary links the Npcap SDK. | Runtime with Npcap, NSIS and MSI |
 
-`.github/workflows/release.yml` is manual, uses the selected native ref and
-read-only repository permissions, and stores validation artifacts only. It has
-no tag trigger, signing credentials, GitHub Release or publication step.
+`.github/workflows/release.yml` is manual and uses read-only repository permissions.
+The default `unsigned` mode builds the selected native ref without signing credentials.
+Neither mode runs on push, PR or tag, creates a release or publishes software.
 The old installer formats remain open requirements. A green check does not
 authorize distribution. Keep CI logs and artifact identity separate from local runs.
-The macOS CI job checks a thin bundle without uploading it. The manual workflow
+The macOS CI job checks a thin bundle without uploading it. The unsigned mode
 uploads a universal macOS app ZIP, a Linux executable and a Windows EXE.
 Record the selected commit, run ID, tool versions and artifact digests.
 Check the Linux executable bit after download. A workspace check alone cannot
@@ -43,7 +43,7 @@ the same commit before making a distribution decision.
 
 ## System capture
 
-The validation app has no System Extension. The historical
+The default validation app has no System Extension. The historical
 `src-tauri/build-macos.sh` still calls Cargo Tauri and can replace an installed
 app. Its reuse mode can pick up stale output. Neither path is a native build.
 The old extension builder targets arm64. A universal host alone cannot establish
@@ -54,7 +54,7 @@ under `Contents/Library/SystemExtensions/com.fancy2110.qianlier.ProxyProvider.sy
 The container ID is `com.fancy2110.qianlier`. Match both profiles to the
 distribution identity, App Group and Team. Sign the extension before the
 container. Use a controlled signing environment and keep profiles, keys and
-notary credentials outside the repository. Inspect the finished bundle with
+notary credentials outside the repository. For the Developer ID channel only, inspect the finished bundle with
 `python3 -B scripts/verify_macos.py --check-ne /path/to/Qianlier.app`.
 This reads embedded profile presence, verifies signatures and checks signed
 identifiers, group and entitlements. Independently verify profile contents,
@@ -62,6 +62,58 @@ expiry, architectures, hardened runtime, notarization, stapling and Gatekeeper.
 Then exercise denial, activation, filter authorization, packet delivery and
 stop on an authorized Mac. See [NE protocol](network-extension.md) for the
 packet path. Its historical Tauri build steps apply only to the old host.
+
+## Mac App Store signing validation
+
+The owner can dispatch `release.yml` on `fancy2110/wt-gpui-mas-sign` with
+`mode=mas` and `candidate_sha` equal to the full reviewed branch SHA. The
+repository and actor IDs, triggering actor, branch, SHA and debug mode are
+checked before checkout. Review the full diff before dispatch, including
+workflow and lockfile changes. Restrict repository write access to trusted
+maintainers. A workflow cannot protect repository secrets from someone who
+can push a different workflow.
+
+The hosted macOS 15 arm64 runner uses preinstalled Rust 1.100.1 and Xcode.
+The build runs under a macOS sandbox with an empty initial environment and
+a private writable build tree. No runner command files, credentials or shared
+build cache are passed in. Only the two binaries and two property lists enter
+fresh staging. To check the build locally without credentials use a new path:
+
+```bash
+python3 -B scripts/mas_test.py
+python3 -B scripts/verify_macos.py --build-mas target/mas/Qianlier.app
+```
+
+The signing step alone receives these repository secrets:
+
+| Names | Purpose |
+|---|---|
+| `QIANLIER_MAC_APP_P12_BASE64`, `QIANLIER_MAC_APP_P12_PASSWORD` | Mac App Distribution or Apple Distribution identity and private key for both code items |
+| `QIANLIER_MAC_INSTALLER_P12_BASE64`, `QIANLIER_MAC_INSTALLER_P12_PASSWORD` | Mac Installer Distribution identity and private key for productbuild |
+| `QIANLIER_MAC_APP_PROFILE_BASE64`, `QIANLIER_MAC_EXTENSION_PROFILE_BASE64` | Distinct App Store distribution profiles for the host and packet provider |
+
+The verifier checks the Apple CMS signer and trust chain, dates, platform,
+distribution scope, exact identifiers, team and prefix, certificate membership,
+App Group and Network Extension grants. Sandbox is an unrestricted macOS
+entitlement. An explicit denial fails validation and both signatures must
+claim it. The host also claims network client/server and installation rights.
+Only the explicit allowlist is signed. Both bundles use the same build number
+(workflow run number plus four). The extension is signed first, then the host.
+The temporary keychain and staging files are removed even after failure, with
+a final cleanup step and hosted runner disposal as backstops.
+
+The job checks the actual arm64 signatures, entitlements, nested profiles,
+package signer and chain, installation path and versions, expands the PKG
+without installation, compares all files and repeats the signature checks.
+Only sanitized milestones and a package digest are logged. No signed artifact
+is retained. Activation, sandbox access to the existing /tmp socket, capture,
+Intel, App Store Connect validation and distribution remain untested.
+
+See Apple’s [TN3134](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment),
+[Network Extensions entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.networkextension),
+[distribution signing](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac),
+[provisioning profiles](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles)
+and [installer packaging](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution).
 
 ## Rollback
 
