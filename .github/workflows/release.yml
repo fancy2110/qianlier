@@ -92,12 +92,12 @@ jobs:
           Invoke-WebRequest https://npcap.com/dist/npcap-sdk-1.15.zip -OutFile npcap-sdk.zip
           Expand-Archive npcap-sdk.zip -DestinationPath C:\npcap-sdk
           "LIB=$env:LIB;C:\npcap-sdk\Lib\x64" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - name: Build universal validation app
+      - name: Build and verify the Apple Silicon validation ZIP
         if: runner.os == 'macOS'
         run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          python3 -B scripts/verify_macos.py --universal target/Qianlier.app
-          ditto -c -k --keepParent target/Qianlier.app target/Qianlier.zip
+          python3 -B scripts/package_macos.py "$RUNNER_TEMP/public-macos"
+          cd "$RUNNER_TEMP/public-macos"
+          shasum -a 256 -c SHA256SUMS
       - name: Build Linux and Windows binaries
         if: runner.os != 'macOS'
         run: cargo build --release --locked -p qianlier-desktop
@@ -105,4 +105,4 @@ jobs:
         with:
           name: validation-${{ matrix.platform }}-${{ github.sha }}
           if-no-files-found: error
-          path: ${{ runner.os == 'macOS' && 'target/Qianlier.zip' || runner.os == 'Windows' && 'target/release/qianlier-desktop.exe' || 'target/release/qianlier-desktop' }}
+          path: ${{ runner.os == 'macOS' && format('{0}/public-macos', runner.temp) || runner.os == 'Windows' && 'target/release/qianlier-desktop.exe' || 'target/release/qianlier-desktop' }}

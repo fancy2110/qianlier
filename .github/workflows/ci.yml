@@ -185,10 +185,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: ./scripts/verify_all.sh
-      - name: Build a fresh validation bundle
+      - name: Round-trip the Apple Silicon validation ZIP
         run: |
-          bundle_dir=$(mktemp -d "$RUNNER_TEMP/qianlier.XXXXXX")
-          python3 -B scripts/verify_macos.py "$bundle_dir/Qianlier.app"
+          python3 -B scripts/package_macos.py "$RUNNER_TEMP/public-macos"
+          cd "$RUNNER_TEMP/public-macos"
+          shasum -a 256 -c SHA256SUMS
       - name: Check lockfiles, frozen DTOs and fixtures for drift
         run: |
           drift=$(git status --porcelain --untracked-files=all -- Cargo.lock pnpm-lock.yaml src/lib/types/generated src/lib/fixtures)

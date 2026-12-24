@@ -12,20 +12,20 @@ before packaging. This flag exits before opening user state or the UI. The app,
 system extension and installer share the marketing version. MAS increments its
 build number separately.
 
-For [v0.3.0](release-0.3.0.zh.md), run both manual modes on the reviewed PR
-head. After merging, verify the merge tree equals that head's tree and tag the
-merge commit. Only use fresh `validation-<platform>-<head SHA>` outputs from
-the unsigned run. Verify artifact digests and architecture, check both macOS
-slices and bundle metadata, reject profiles and extensions, and preserve the
-executable mode in the Linux tarball. Publish versioned assets and SHA256SUMS
-after checking a fresh download of the draft. Recheck public downloads. Keep
-the MAS job separate with zero artifacts.
+For [0.3.1](release-0.3.1.zh.md) public candidates, run only the manual `unsigned` mode on the reviewed PR
+head. Use fresh `validation-<platform>-<head SHA>` outputs from that run.
+Verify the run SHA and outer artifact digests before checking the individual
+archives. Keep the independent MAS job separate with zero artifacts.
+Tagging and publishing require a separate release decision. Verify the merge
+tree equals the reviewed tree, preserve the Linux executable mode, combine
+the macOS checksum with the final Linux and Windows archive hashes and check
+fresh draft downloads before publishing. Recheck public downloads.
 
 ## Validation matrix
 
 | Platform | Checks and candidate output | Outstanding distribution evidence |
 |---|---|---|
-| macOS | macOS 15 runner, full ladder and thin validation app. Manual universal app combines arm64 and x86_64. | Both architectures on supported hardware, minimum OS approval, app/DMG, Developer ID and notarization, NE |
+| macOS | Apple Silicon runner on macOS 15, full ladder and arm64 ZIP. | Minimum OS approval, DMG, Developer ID and notarization, NE |
 | Linux | Workspace check, strict Clippy and tests. Manual native binary. | Desktop runtime, deb and AppImage |
 | Windows | All-target workspace check. Manual binary links the Npcap SDK. | Runtime with Npcap, NSIS and MSI |
 
@@ -35,36 +35,42 @@ Neither mode runs on push, PR or tag, creates a release or publishes software.
 The old installer formats remain open requirements. A green check does not
 authorize distribution. Keep CI logs and artifact identity separate from local runs.
 The macOS CI job checks a thin bundle without uploading it. The unsigned mode
-uploads a universal macOS app ZIP, a Linux executable and a Windows EXE.
+uploads one macOS arm64 ZIP with SHA256SUMS, a Linux executable and a Windows EXE.
 Record the selected commit, run ID, tool versions and artifact digests.
 Check the Linux executable bit after download. A workspace check alone cannot
 establish that Windows linking or runtime dependencies work.
 
 ## macOS build
 
-With Xcode and Rust 1.100.1 installed, choose a fresh destination for each run.
+Starting with 0.3.1 the native macOS release supports Apple Silicon only.
+Use an arm64 Mac with Xcode, native Rust 1.100.1 and a fresh output directory.
 
 ```bash
-python3 -B scripts/verify_macos.py target/Qianlier.app
-# Universal validation requires both installed Rust targets.
-python3 -B scripts/verify_macos.py --universal target/universal/Qianlier.app
+python3 -B scripts/package_macos.py target/public-macos
+(cd target/public-macos && shasum -a 256 -c SHA256SUMS)
 ```
 
-The builder uses locked release builds and checks the native executable,
-bundle identity and Mach-O minimum for every slice against
-`LSMinimumSystemVersion=15.0`. It never replaces installed apps or signs,
-opens or notarizes a bundle. The proposed target is separate from the legacy
-10.15 metadata. Confirm Finder launch, first frame, shutdown and version on
-the proposed minimum and current macOS. Verify all desktop evidence against
-the same commit before making a distribution decision.
+`verify_macos.py` builds the locked desktop on arm64. Both CI and the public
+workflow use `package_macos.py` to seal the app with `codesign --sign -` and
+produce `Qianlier-<version>-macos-arm64.zip` and its single SHA256SUMS entry.
+This binds the plist and executable. It needs no credentials and provides no developer identity or notarization.
+Gatekeeper can reject these downloads. Respect system security prompts.
+
+The macOS ZIP must unpack to a single `Qianlier.app` containing only its plist,
+executable and signature seal. The packager checks executable permissions,
+exactly one arm64 slice, macOS 15.0 deployment metadata, system-only dynamic libraries,
+the signature and `arch -arm64 … --version` against the workspace version.
+After downloading the artifact repeat the checksum and bundle checks, then use a
+fresh test home to confirm a native arm64 window and clean shutdown without
+starting capture or managing proxies. Record Gatekeeper assessment separately.
+Confirm Finder launch on the minimum and current macOS before claiming that coverage. Never reuse a signed store package for this channel.
 
 ## System capture
 
 The default validation app has no System Extension. The historical
 `src-tauri/build-macos.sh` still calls Cargo Tauri and can replace an installed
 app. Its reuse mode can pick up stale output. Neither path is a native build.
-The old extension builder targets arm64. A universal host alone cannot establish
-Intel System Capture support.
+The public arm64 build does not provide System Capture.
 
 For an independently provisioned native candidate, embed the packet extension
 under `Contents/Library/SystemExtensions/com.fancy2110.qianlier.ProxyProvider.systemextension`.
@@ -133,7 +139,7 @@ Installer submission marker and WWDR intermediate. Developer ID and development
 identities cannot satisfy this policy. Only sanitized milestones and a package
 digest are logged. No signed artifact
 is retained. Activation, sandbox access to the existing /tmp socket, capture,
-Intel, App Store Connect validation and distribution remain untested.
+App Store Connect validation and distribution remain untested.
 
 See Apple’s [TN3134](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment),
 [Network Extensions entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.networkextension),

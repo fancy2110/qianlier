@@ -47,6 +47,19 @@ def build_provider(app):
     host.write_bytes(plistlib.dumps(info))
 
 
+def check_arm64(binary):
+    require(os.access(binary, os.X_OK) and subprocess.check_output(
+        ["lipo", "-archs", binary], text=True).split() == ["arm64"], "expected arm64")
+    load = subprocess.check_output(["otool", "-l", binary], text=True)
+    require(re.findall(r"^\s*minos\s+(\S+)", load, re.M) == [MINIMUM] and
+            re.search(r"^\s*platform\s+(1|MACOS)$", load, re.M) and
+            "EXECUTE" in subprocess.check_output(["otool", "-hv", binary], text=True),
+            "wrong Mach-O platform, type or deployment target")
+    libraries = subprocess.check_output(["otool", "-L", binary], text=True).splitlines()[1:]
+    require(libraries and all(line.strip().startswith(("/System/Library/", "/usr/lib/"))
+                              for line in libraries), "unexpected dynamic dependency")
+
+
 def check_mas_layout(app):
     host = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     require(host.get("NSSystemExtensionUsageDescription"), "missing usage description")
@@ -60,16 +73,7 @@ def check_mas_layout(app):
             require(re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", info[key])
                     and info[key] == host[key], "bundle version mismatch")
         binary = path / "Contents/MacOS" / name
-        require(os.access(binary, os.X_OK) and subprocess.check_output(
-            ["lipo", "-archs", binary], text=True).split() == ["arm64"], "expected arm64")
-        load = subprocess.check_output(["otool", "-l", binary], text=True)
-        require(re.findall(r"^\s*minos\s+(\S+)", load, re.M) == [MINIMUM] and
-                re.search(r"^\s*platform\s+(1|MACOS)$", load, re.M) and
-                "EXECUTE" in subprocess.check_output(["otool", "-hv", binary], text=True),
-                "wrong Mach-O platform, type or deployment target")
-        libraries = subprocess.check_output(["otool", "-L", binary], text=True).splitlines()[1:]
-        require(libraries and all(line.strip().startswith(("/System/Library/", "/usr/lib/"))
-                                  for line in libraries), "unexpected dynamic dependency")
+        check_arm64(binary)
     require(info["NetworkExtension"] == {
         "NEMachServiceName": GROUP + "." + EXTENSION,
         "NEProviderClasses": {
@@ -78,8 +82,8 @@ def check_mas_layout(app):
         }}, "unexpected system extension registration")
 
 
-
-def build(output, universal, mas=False):
+def build(output, mas=False):
+    require(sys.platform == "darwin" and os.uname().machine == "arm64", "expected Apple Silicon")
     require(not output.exists(), f"refusing to overwrite {output}")
     os.environ["MACOSX_DEPLOYMENT_TARGET"] = MINIMUM
     meta = json.loads(subprocess.check_output(
@@ -87,26 +91,16 @@ def build(output, universal, mas=False):
     package = next(p for p in meta["packages"] if p["name"] == DESKTOP)
     require(Path(package["manifest_path"]) == Path("desktop/Cargo.toml").resolve(),
             "unexpected desktop manifest")
-    targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"] if universal else [None]
-    binaries = []
-    for target in targets:
-        args = ["cargo", "build", "--locked", "--release", "-p", DESKTOP, "--bin", DESKTOP]
-        if target:
-            args += ["--target", target]
-        subprocess.run(args, check=True)
-        binary = Path(meta["target_directory"], target or "", "release", DESKTOP)
-        require(("Qianlier " + package["version"] + "\n").encode() in binary.read_bytes(),
-                "desktop version mismatch")
-        binaries.append(binary)
+    subprocess.run(["cargo", "build", "--locked", "--release", "-p", DESKTOP, "--bin", DESKTOP],
+                   check=True)
+    source = Path(meta["target_directory"], "release", DESKTOP)
+    require(("Qianlier " + package["version"] + "\n").encode() in source.read_bytes(),
+            "desktop version mismatch")
     output.mkdir(parents=True)
     contents = output / "Contents"
     binary = contents / "MacOS" / DESKTOP
     binary.parent.mkdir(parents=True)
-    if universal:
-        subprocess.run(["lipo", "-create", *binaries, "-output", binary], check=True)
-        subprocess.run(["lipo", binary, "-verify_arch", "arm64", "x86_64"], check=True)
-    else:
-        shutil.copy2(binaries[0], binary)
+    shutil.copy2(source, binary)
     info = dict(CFBundleIdentifier=APP, CFBundleExecutable=DESKTOP, CFBundleName="Qianlier",
                 CFBundlePackageType="APPL", CFBundleShortVersionString=package["version"],
                 CFBundleVersion=package["version"], LSMinimumSystemVersion=MINIMUM,
@@ -116,6 +110,7 @@ def build(output, universal, mas=False):
     if mas:
         build_provider(output)
         check_mas_layout(output)
+    return package["version"]
 
 
 def inspect(app, ne):
@@ -124,13 +119,8 @@ def inspect(app, ne):
     require(info["CFBundleIdentifier"] == APP and info["CFBundleExecutable"] == DESKTOP
             and info["CFBundlePackageType"] == "APPL", "unexpected application host")
     binary = contents / "MacOS" / DESKTOP
-    require(os.access(binary, os.X_OK), "missing executable")
-    load = subprocess.check_output(["otool", "-arch", "all", "-l", binary], text=True)
-    versions = re.findall(r"^\s*minos\s+(\S+)", load, re.M)
-    arches = subprocess.check_output(["lipo", "-archs", binary], text=True).split()
-    print(binary, arches, versions)
-    require(arches and versions == [MINIMUM] * len(arches) and
-            info["LSMinimumSystemVersion"] == MINIMUM, "deployment target mismatch")
+    check_arm64(binary)
+    require(info["LSMinimumSystemVersion"] == MINIMUM, "deployment target mismatch")
     if not ne:
         print("Validation build only. No NE, distribution signing or notarization.")
         return
@@ -161,14 +151,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, help="fresh .app destination, or existing bundle with --check-ne")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--universal", action="store_true")
     mode.add_argument("--check-ne", action="store_true", help="read-only Developer ID NE checks")
     mode.add_argument("--build-mas", action="store_true", help="unsigned arm64 GPUI + SYSX")
     args = parser.parse_args()
     try:
         require(sys.platform == "darwin" and args.app.suffix == ".app", "expected macOS and .app path")
         if not args.check_ne:
-            build(args.app, args.universal, args.build_mas)
+            build(args.app, mas=args.build_mas)
         if not args.build_mas:
             inspect(args.app, args.check_ne)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

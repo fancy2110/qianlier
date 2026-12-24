@@ -5,6 +5,11 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.3.1](docs/release-0.3.1.zh.md) - Candidate
+
+- Starting with 0.3.1, macOS supports Apple Silicon only. Ship one arm64 ZIP with a SHA-256 checksum. Linux and Windows retain their x86_64 builds.
+- Seal the public macOS app with an ad hoc signature after assembly. Verify the unpacked bundle, executable mode, arm64-only architecture, system dependencies and native version. Developer ID signing and notarization remain pending.
+
 ## [0.3.0] - 2026-12-24
 
 - Print the native desktop version with `--version` before starting GPUI, opening settings or touching the network. The desktop and backend now share the workspace release version.

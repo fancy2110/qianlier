@@ -2,18 +2,51 @@
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
+import package_macos as mac
 from verify_native import bindings, kit_results, passed_tests, replay_results
 from verify_tunnel import check_log
 from verify_performance import startup
 
 
 class Gates(unittest.TestCase):
+    def test_public_mac_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp, "Qianlier.app")
+            binary = app / mac.BINARY
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            binary.chmod(0o755)
+            version = "1.2.3"
+            info = dict(CFBundleIdentifier=mac.APP, CFBundleExecutable=mac.DESKTOP,
+                        CFBundlePackageType="APPL", CFBundleShortVersionString=version,
+                        CFBundleVersion=version, LSMinimumSystemVersion=mac.MINIMUM)
+            (app / mac.PLIST).write_bytes(plistlib.dumps(info))
+            mac.check_layout(app, signed=False)
+            for extra in ("embedded.provisionprofile", "Library", "PlugIns"):
+                path = app / "Contents" / extra
+                path.touch()
+                with self.assertRaisesRegex(ValueError, "contents"):
+                    mac.check_layout(app, signed=False)
+                path.unlink()
+            (app / mac.SEAL).parent.mkdir()
+            (app / mac.SEAL).touch()
+            with self.assertRaisesRegex(ValueError, "metadata"):
+                mac.verify(app, "1.2.4")
+            for arches in ("x86_64 arm64", "x86_64", ""):
+                with patch("package_macos.subprocess.check_output", return_value=arches), \
+                     self.assertRaisesRegex(ValueError, "expected arm64"):
+                    mac.verify(app, version)
+            binary.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "mode"):
+                mac.check_layout(app, signed=True)
+
     def test_binding_gate_selects_from_locked_workspace(self):
         host = dict(name="qianlier", id="host", manifest_path="backend/Cargo.toml", dependencies=[])
         meta = dict(packages=[host], workspace_members=["host"])
