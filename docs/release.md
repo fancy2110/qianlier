@@ -73,7 +73,8 @@ workflow and lockfile changes. Restrict repository write access to trusted
 maintainers. A workflow cannot protect repository secrets from someone who
 can push a different workflow.
 
-The hosted macOS 15 arm64 runner uses preinstalled Rust 1.100.1 and Xcode.
+The hosted macOS 26 arm64 runner uses preinstalled Rust 1.100.1 and Xcode.
+The deployment target for both executables stays at macOS 15.0.
 The build runs under a macOS sandbox with an empty initial environment and
 a private writable build tree. No runner command files, credentials or shared
 build cache are passed in. Only the two binaries and two property lists enter

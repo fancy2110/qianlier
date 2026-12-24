@@ -21,7 +21,7 @@ jobs:
   mas:
     name: Verify Mac App Store signatures (arm64)
     if: inputs.mode == 'mas'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 50
     steps:
       - name: Authorize owner dispatch on the reviewed candidate
