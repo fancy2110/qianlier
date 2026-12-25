@@ -20,8 +20,8 @@ import zlib
 
 # Invoked with -I. Load only the pinned checkout's modules alongside the stdlib.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verify_macos import (APP, DESKTOP, EXTENSION, EXT_PATH, GROUP, MAS_NE,
-                          MINIMUM, PROVIDER, check_mas_layout)
+from verify_macos import (APP, APP_ICON, DESKTOP, EXTENSION, EXT_PATH, GROUP, MAS_NE,
+                          MINIMUM, PROVIDER, check_icon_seal, check_mas_layout)
 
 TEAM = "A54YRR8B6N"
 APP_ID = "com.apple.application-identifier"
@@ -179,6 +179,7 @@ def prepare(root, build_number):
     require(not source.is_symlink() and not (root / "build").is_symlink(), "unsafe build root")
     expected = {base / "Contents" / name for base, _, binary in ITEMS
                 for name in ("Info.plist", "MacOS/" + binary)}
+    expected.add(APP_ICON)
     require({p for p, digest in manifest(source).items() if digest} == expected, "extra inputs")
     app.mkdir()
     for relative in expected:
@@ -191,7 +192,7 @@ def prepare(root, build_number):
             data = plistlib.dumps(info)
         output.write_bytes(data)
     for path in [app, *app.rglob("*")]:
-        path.chmod(0o644 if path.name == "Info.plist" else 0o755)
+        path.chmod(0o644 if path.name == "Info.plist" or path == app / APP_ICON else 0o755)
     check_mas_layout(app)
     return app
 
@@ -230,6 +231,7 @@ def verify_code(bundle, requirement):
 
 def verify_app(app, policies, signer, work):
     check_mas_layout(app)
+    check_icon_seal(app)
     for base, identifier, _ in ITEMS:
         bundle = app / base
         profile, rights = policies[identifier]

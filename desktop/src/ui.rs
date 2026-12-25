@@ -31,8 +31,7 @@ gpui_kit::assets::icon_assets!(
     [
         X,
         Github,
-        Play,
-        Square,
+        CircleAlert,
         Wifi,
         EthernetPort,
         Plug,
@@ -57,7 +56,6 @@ gpui_kit::assets::icon_assets!(
         Network,
         List,
         ListTree,
-        ListFilter,
         ChevronRight,
         ChevronDown,
         ChevronUp,
@@ -119,6 +117,9 @@ pub(super) struct MenuFocus {
     pub request: FocusHandle,
     pub format: FocusHandle,
     pub service: FocusHandle,
+    pub system_proxy: FocusHandle,
+    pub run: FocusHandle,
+    pub proxy_error: FocusHandle,
     pub clear: FocusHandle,
     pub cancel: FocusHandle,
     pub dialog: FocusHandle,
@@ -136,6 +137,9 @@ impl MenuFocus {
             request: trigger(),
             format: trigger(),
             service: trigger(),
+            system_proxy: trigger(),
+            run: trigger(),
+            proxy_error: trigger(),
             clear: trigger(),
             cancel: trigger(),
             dialog: cx.focus_handle(),
@@ -225,17 +229,47 @@ pub(super) fn install(cx: &mut App) {
     });
 }
 
+// Same view box and optical center for both actions.
+const PLAY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6.5 3.5Q6.5 2 8 2.8L22 11Q23.5 12 22 13L8 21.2Q6.5 22 6.5 20.5Z"/></svg>"#;
+const STOP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2.5"/></svg>"#;
+
 impl Workspace {
-    pub(crate) fn run_button(&self, cx: &Cx) -> Button {
-        let stop = matches!(self.status.as_str(), "Running" | "Stopping");
-        let busy = self.transitioning() || self.proxy_pending || self.pages.capture.is_starting();
+    pub(crate) fn run_button(&self, w: &mut Window, cx: &mut Cx) -> Button {
+        use gpui_kit::base::motion::{Transition, transition};
+        use gpui_kit::component::Colorize;
+
+        // Completion can trail the terminal status. Keep the requested action
+        // until both have arrived so a late completion never reverses the hint.
+        let stop = match self.proxy_pending {
+            Some(action) => action == RunAction::Stop,
+            None => {
+                !self.pages.capture.is_starting()
+                    && matches!(self.status.as_str(), "Running" | "Stopping")
+            }
+        };
+        let busy = self.transitioning()
+            || self.proxy_pending.is_some()
+            || self.pages.capture.is_starting();
         let label = match (stop, busy) {
             (false, true) => self.t("Starting…", "正在启动…"),
             (true, true) => self.t("Stopping…", "正在停止…"),
             (true, false) => self.t("Stop", "停止"),
             (false, false) => self.t("Start", "开始"),
         };
-        let tint = cx.theme().danger;
+        let disabled = !self.can_toggle(cx);
+        let motion = Transition::new(Duration::from_millis(140));
+        let progress = transition("run-action", f32::from(stop), motion.clone(), w, cx);
+        let opacity = transition(
+            "run-enabled",
+            if disabled { 0.62 } else { 1.0 },
+            motion,
+            w,
+            cx,
+        );
+        let tint = cx
+            .theme()
+            .foreground
+            .mix_oklab(cx.theme().primary, progress);
         let shortcut = if stop { "⌘." } else { "⌘↩" };
         let hint = if self.stop_blocked() {
             self.t(
@@ -245,38 +279,43 @@ impl Workspace {
         } else {
             label
         };
+        let mark = |data, alpha| {
+            Icon::default()
+                .data(data)
+                .size_5()
+                .absolute()
+                .opacity(alpha)
+        };
+        let slot = h_flex()
+            .id("run-slot")
+            .relative()
+            .size_6()
+            .flex_shrink_0()
+            .justify_center()
+            .child(mark(PLAY, 1.0 - progress))
+            .child(mark(STOP, progress));
+        #[cfg(test)]
+        let slot = gpui_kit::test::TestSupportExt::test_support(slot);
         Button::new("run")
-            .size_8()
-            .px_0()
-            .child(
-                h_flex()
-                    .relative()
-                    .size_6()
-                    .justify_center()
-                    .child(icon(if stop { Glyph::Square } else { Glyph::Play }).size_4())
-                    .when(busy, |v| {
-                        v.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .right_0()
-                                .child(gpui_kit::component::spinner::Spinner::new().xsmall()),
-                        )
-                    }),
+            .track_focus(&self.menu_focus.run)
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .foreground(tint)
+                    .hover(cx.theme().muted)
+                    .active(cx.theme().border),
             )
+            .size_8()
+            .p_0()
+            .text_color(tint)
+            .opacity(opacity)
+            .child(slot)
             .accessibility_label(label)
             .tooltip(format!("{hint} · {shortcut}"))
-            .when(!stop, |b| b.primary())
-            .when(stop, |b| {
-                b.text_color(tint)
-                    .bg(tint.opacity(0.12))
-                    .border_color(tint.opacity(0.35))
-            })
-            .disabled(!self.can_toggle(cx))
+            .disabled(disabled)
             .on_click(cx.listener(|s, _, w, cx| s.toggle(w, cx)))
     }
 
-    pub(super) fn title(&self, w: &Window, cx: &Cx) -> TitleBar {
+    pub(super) fn title(&self, w: &mut Window, cx: &mut Cx) -> TitleBar {
         let dark = cx.theme().is_dark();
         let proxy = self.route == Route::Proxy;
         let compact = w.viewport_size().width < w.rem_size() * 45.;
@@ -329,11 +368,11 @@ impl Workspace {
                     .flex_shrink_0()
                     .when(
                         self.route == Route::Capture && self.packet_detail_only(w),
-                        |v| v.child(self.run_button(cx)),
+                        |v| v.child(self.run_button(w, cx)),
                     )
                     .when(proxy, |v| {
-                        v.child(self.system_switch(compact, cx))
-                            .child(self.run_button(cx))
+                        v.child(self.system_button(w, cx))
+                            .child(self.run_button(w, cx))
                             .child(div().w_px().mx_1().h_5().bg(cx.theme().border))
                     })
                     .child(
@@ -430,7 +469,7 @@ impl Workspace {
         rail
     }
 
-    fn local_address(&self, tint: Hsla, cx: &Cx) -> impl IntoElement + use<> {
+    fn local_address(&self, tint: Hsla, compact: bool, cx: &Cx) -> impl IntoElement + use<> {
         use gpui_kit::component::popover::Popover;
         let configured = (
             self.settings.http_port.unwrap_or(8080),
@@ -445,19 +484,29 @@ impl Workspace {
             "Stopping" => self.t("Stopping…", "正在停止…"),
             failure if failure.starts_with("Failed") => self.t("Failed", "启动失败"),
             _ if live.is_some() => self.t("Running", "运行中"),
-            "Running" => self.t("Port unavailable", "端口不可用"),
+            "Running"
+                if self
+                    .running
+                    .is_some_and(|r| r.mode == qianlier::settings::NetworkMode::Capture) =>
+            {
+                self.t("Capture running", "抓包运行中")
+            }
+            "Running" => self.t("Checking listener…", "正在检查监听…"),
             _ => self.t("Stopped", "已停止"),
         };
-        let port = live.map(|v| v.0).or_else(|| {
-            (self.status != "Running" && !self.transitioning()).then_some(configured.0)
-        });
+        let port = live
+            .map(|v| v.0)
+            .or_else(|| (self.status != "Running").then_some(configured.0));
         let address = port.map_or_else(String::new, |v| format!("127.0.0.1:{v}"));
         let next = self.t("Pending", "待生效");
         let mut hint = format!("{label} · {address} · {status}");
         if pending {
             hint.push_str(&format!(" · {next}"));
         }
-        if self.status.starts_with("Failed") {
+        if self.status.starts_with("Failed")
+            && self.proxy_error.is_none()
+            && self.proxy_pending.is_none()
+        {
             hint.push_str(&format!(" · {}", self.status));
         }
         let trigger = Button::new("listener-state")
@@ -473,7 +522,7 @@ impl Workspace {
                     .min_w_0()
                     .text_xs()
                     .gap_2()
-                    .child(label)
+                    .when(!compact, |v| v.child(label))
                     .child(
                         div()
                             .size(unit(7.))
@@ -488,7 +537,7 @@ impl Workspace {
                             .child(address),
                     )
                     .child(div().truncate().text_color(tint).child(status))
-                    .when(pending, |v| {
+                    .when(pending && !compact, |v| {
                         v.child(div().text_color(cx.theme().warning).child(next))
                     }),
             );
@@ -522,6 +571,8 @@ impl Workspace {
             NetworkMode::Capture => self.t("Capture", "抓包"),
             _ => mode.label(),
         };
+        let issue = self.proxy_issue();
+        let compact = issue.is_some() && w.viewport_size().width < w.rem_size() * 45.;
         let status = self.service_label();
         let drops = format!("{} {}", self.t("Dropped", "丢弃记录"), self.dropped);
         let tint = if self.status.starts_with("Failed") {
@@ -542,6 +593,10 @@ impl Workspace {
             label.push_str(" · ");
             label.push_str(message);
         }
+        if let Some(issue) = &issue {
+            label.push_str(" · ");
+            label.push_str(&issue.summary);
+        }
         let footer = h_flex()
             .id("service-status")
             .role(Role::Status)
@@ -560,7 +615,7 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
-                        .child(self.local_address(tint, cx)),
+                        .child(self.local_address(tint, compact, cx)),
                 )
             })
             .when(self.route != Route::Proxy, |bar| {
@@ -594,7 +649,19 @@ impl Workspace {
                 )
             })
             .when(self.route != Route::Proxy, |v| v.child(div().flex_1()))
+            .when_some(issue, |bar, issue| bar.child(self.error_popover(issue, cx)))
             .when_some(timeout, |bar, message| {
+                if compact {
+                    return bar.child(
+                        div()
+                            .id("timeout-warning")
+                            .text_color(cx.theme().warning)
+                            .child(icon(Glyph::Clock).size_4())
+                            .tooltip(move |w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(message).build(w, cx)
+                            }),
+                    );
+                }
                 bar.child(
                     div()
                         .min_w_0()
@@ -611,9 +678,19 @@ impl Workspace {
                 |bar| {
                     bar.child(
                         div()
+                            .id("dropped-count")
                             .flex_shrink_0()
                             .text_color(cx.theme().warning)
-                            .child(drops),
+                            .when(compact, |v| v.max_w(unit(56.)).truncate())
+                            .child(if compact {
+                                format!("{} {}", self.t("Lost", "丢弃"), self.dropped)
+                            } else {
+                                drops.clone()
+                            })
+                            .tooltip(move |w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(drops.clone())
+                                    .build(w, cx)
+                            }),
                     )
                 },
             )

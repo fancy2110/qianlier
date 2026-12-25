@@ -11,6 +11,8 @@ use gpui_kit::{
 
 mod host;
 mod preferences;
+mod proxy_error;
+use proxy_error::ProxyFailure;
 mod ui;
 use gpui_kit::component::scroll::ScrollableElement;
 mod routes;
@@ -37,6 +39,13 @@ pub fn mount(
     ui::install(cx);
     cx.new(|cx| Workspace::new(backend, runtime, settings, window, cx))
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunAction {
+    Start,
+    Stop,
+}
+
 pub struct Workspace {
     backend: Arc<Backend>,
     runtime: tokio::runtime::Handle,
@@ -46,7 +55,9 @@ pub struct Workspace {
     dropped: u64,
     feedback: Option<String>,
     feedback_timer: Option<Task<()>>,
-    proxy_pending: bool,
+    proxy_pending: Option<RunAction>,
+    proxy_error: Option<ProxyFailure>,
+    proxy_error_open: bool,
     toggle_finished: Arc<tokio::sync::Notify>,
     ssl_busy: bool,
     ins: inspector::Inspector,
@@ -94,7 +105,9 @@ impl Workspace {
             dropped: 0,
             feedback: None,
             feedback_timer: None,
-            proxy_pending: false,
+            proxy_pending: None,
+            proxy_error: None,
+            proxy_error_open: false,
             toggle_finished: Default::default(),
             ssl_busy: false,
             ins: inspector::Inspector::proxy(),
@@ -166,6 +179,13 @@ impl Workspace {
                 "Idle" => self.t("Idle", "已停止").into(),
                 "Starting" => self.t("Starting…", "正在启动…").into(),
                 "Stopping" => self.t("Stopping…", "正在停止…").into(),
+                failure
+                    if failure.starts_with("Failed")
+                        && (self.proxy_error.is_some()
+                            || self.proxy_pending == Some(RunAction::Start)) =>
+                {
+                    self.t("Failed", "启动失败").into()
+                }
                 other => other.to_owned(),
             },
         };
@@ -396,7 +416,7 @@ impl Workspace {
     }
     pub fn can_toggle(&self, cx: &App) -> bool {
         !self.transitioning()
-            && !self.proxy_pending
+            && self.proxy_pending.is_none()
             && !self.pages.capture.is_starting()
             && !self.system_writing()
             && !self.stop_blocked()
@@ -414,37 +434,53 @@ impl Workspace {
         } else {
             let b = self.backend.clone();
             let proxy = self.route == Route::Proxy;
-            self.proxy_pending = true;
+            self.proxy_pending = Some(if stop {
+                RunAction::Stop
+            } else {
+                RunAction::Start
+            });
+            let port = self.running.and_then(|r| r.ports).map(|p| p.0);
             cx.notify();
             self.run(
                 w,
                 cx,
                 async move {
                     let result = if stop {
-                        commands::proxy::stop_proxy(&b.state).await
+                        commands::proxy::stop_proxy(&b.state)
+                            .await
+                            .map_err(|message| ProxyFailure::Stop { port, message })
                     } else {
-                        commands::proxy::start_proxy(&b.state).await
+                        commands::proxy::start_proxy(&b.state)
+                            .await
+                            .map_err(ProxyFailure::Start)
                     };
                     Ok((result, commands::settings::get_settings(&b.state).await))
                 },
                 move |s, (result, settings), w, cx| {
                     s.toggle_finished.notify_one();
-                    let stop_failed = stop && result.is_err();
-                    match (result, settings) {
-                        (Ok(()), Ok(settings)) => {
-                            s.settings = settings;
-                            if !proxy {
+                    match result {
+                        Ok(()) => {
+                            if !stop || port.is_some() {
+                                s.proxy_error = None;
+                                s.proxy_error_open = false;
+                            }
+                            if !proxy && settings.is_ok() {
                                 w.push_notification(s.t("Done", "操作完成"), cx);
                             }
                         }
-                        (Err(error), _) | (_, Err(error)) => {
+                        Err(error) => {
+                            cx.emit(WorkspaceEvent::Notice(error.message().to_owned()));
+                            if stop {
+                                s.system_failure(w, cx);
+                            }
+                            s.proxy_error = Some(error);
+                        }
+                    }
+                    match settings {
+                        Ok(settings) => s.settings = settings,
+                        Err(error) => {
                             cx.emit(WorkspaceEvent::Notice(error.clone()));
-                            if stop_failed {
-                                s.system_failure(error.clone(), w, cx);
-                            }
-                            if !proxy || !stop_failed {
-                                w.push_notification(error, cx);
-                            }
+                            w.push_notification(error, cx);
                         }
                     }
                     s.refresh(w, cx);

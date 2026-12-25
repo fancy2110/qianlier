@@ -361,7 +361,7 @@ impl NetAgent for ProxyService {
                     Err(err) => {
                         let msg = format!("Failed to create proxy async runtime: {}", err);
                         error!(target: "qianlier_proxy", "{}", msg);
-                        if startup_tx.send(Err(msg)).is_err() {
+                        if startup_tx.send(Err(anyhow!(msg))).is_err() {
                             debug!(target: "qianlier_proxy", "Proxy startup receiver dropped");
                         }
                         return;
@@ -389,7 +389,7 @@ impl NetAgent for ProxyService {
                         Err(e) => {
                             let msg = format!("Failed to create proxy runtime: {}", e);
                             error!(target: "qianlier_proxy", "{}", msg);
-                            if startup_tx.send(Err(msg)).is_err() {
+                            if startup_tx.send(Err(anyhow!(msg))).is_err() {
                                 debug!(target: "qianlier_proxy", "Proxy startup receiver dropped");
                             }
                             return;
@@ -402,7 +402,7 @@ impl NetAgent for ProxyService {
                             let msg = format!("Failed to start proxy server: {}", e);
                             error!(target: "qianlier_proxy", "{}", msg);
                             proxy_rt.shutdown();
-                            if startup_tx.send(Err(msg)).is_err() {
+                            if startup_tx.send(Err(anyhow!(e).context(msg))).is_err() {
                                 debug!(target: "qianlier_proxy", "Proxy startup receiver dropped");
                             }
                             return;
@@ -418,7 +418,7 @@ impl NetAgent for ProxyService {
                         Err(err) => {
                             let msg = format!("Failed to store proxy runtime: {}", err);
                             error!(target: "qianlier_proxy", "{}", msg);
-                            if startup_tx.send(Err(msg)).is_err() {
+                            if startup_tx.send(Err(anyhow!(msg))).is_err() {
                                 debug!(target: "qianlier_proxy", "Proxy startup receiver dropped");
                             }
                             return;
@@ -517,7 +517,7 @@ impl NetAgent for ProxyService {
                 if handle.join().is_err() {
                     error!(target: "qianlier_proxy", "Proxy runtime thread panicked after startup failure");
                 }
-                return Err(anyhow!(msg));
+                return Err(msg);
             }
             Err(err) => {
                 if relay_stop_tx.send(()).is_err() {

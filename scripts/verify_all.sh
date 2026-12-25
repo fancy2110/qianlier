@@ -41,6 +41,7 @@ run_step() {
 
 echo "=== Tier 1: format, packages and static analysis ==="
 run_step "verification regression tests" python3 -B scripts/verify_gates_test.py
+run_step "offline macOS release policy" python3 -B scripts/release_test.py
 run_step "native dependency graph" python3 scripts/verify_native.py graph
 run_step "cargo fmt" cargo fmt --all -- --check
 run_step "cargo check" cargo check --locked --workspace --all-targets

@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import sign_mas as mas
-from verify_macos import DEV_ID_NE
+from verify_macos import DEV_ID_NE, ICON
 
 
 def profile(identifier):
@@ -111,6 +111,45 @@ class Policy(unittest.TestCase):
             (root / "link").symlink_to("elsewhere")
             with self.assertRaises(mas.Rejected):
                 mas.manifest(root)
+
+    @patch("verify_macos.check_arm64")
+    def test_staging_host_icon_only(self, _arch):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "build/Qianlier.app"
+            (root / "private").mkdir()
+            for base, identifier, binary in mas.ITEMS:
+                contents = source / base / "Contents"
+                (contents / "MacOS").mkdir(parents=True)
+                (contents / "MacOS" / binary).touch()
+                info = dict(CFBundleIdentifier=identifier, CFBundleExecutable=binary,
+                            CFBundleVersion="1", CFBundleShortVersionString="1.0",
+                            LSMinimumSystemVersion=mas.MINIMUM)
+                if identifier == mas.APP:
+                    info.update(CFBundleIconFile=mas.APP_ICON.name, CFBundlePackageType="APPL",
+                                NSSystemExtensionUsageDescription="test")
+                else:
+                    info.update(CFBundlePackageType="SYSX", NetworkExtension={
+                        "NEMachServiceName": mas.GROUP + "." + mas.EXTENSION,
+                        "NEProviderClasses": {
+                            "com.apple.networkextension.filter-data": mas.PROVIDER + ".FilterDataProvider",
+                            "com.apple.networkextension.filter-packet": mas.PROVIDER + ".PacketCaptureProvider"}})
+                (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+            with self.assertRaisesRegex(mas.Rejected, "extra inputs"):
+                mas.prepare(root, 5)
+            icon = source / mas.APP_ICON
+            icon.parent.mkdir()
+            icon.write_bytes(ICON.read_bytes())
+            extra = icon.with_name("Other.icns")
+            extra.touch()
+            with self.assertRaisesRegex(mas.Rejected, "extra inputs"):
+                mas.prepare(root, 5)
+            extra.unlink()
+            app = mas.prepare(root, 5)
+            self.assertEqual((app / mas.APP_ICON).stat().st_mode & 0o777, 0o644)
+            (app / mas.APP_ICON).write_bytes(b"corrupt")
+            with self.assertRaisesRegex(ValueError, "icon resource"):
+                mas.check_mas_layout(app)
 
     def test_metadata_and_payload(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -5,7 +5,17 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
-## [0.3.1](docs/release-0.3.1.zh.md) - Candidate
+## [0.3.2](docs/release-0.3.2.zh.md) - 2026-12-25
+
+- Adapt the Proxy session toolbar to its pane width, group search and filters, and show matching session counts. Use a neutral stop square and a separate system proxy icon with confirmed status and recovery hints.
+
+- Keep the desktop Proxy start and stop control the same size throughout each action. Ignore stale listener checks during startup and keep real failures in the footer with expandable details and recovery steps.
+
+- Restore the Qianlier application icon in Finder and the Dock by bundling and sealing the multi-size artwork in the native app across macOS channels.
+- Add an Apple Silicon drag-install DMG and app tarball with macOS SHA-256 checksums. Keep the existing ZIP for ad hoc candidate checks.
+- Add an owner-only manual macOS draft workflow. It requires Developer ID Application signing, notarization, stapling and Gatekeeper checks for both the app and disk image. Publication remains manual.
+
+## [0.3.1](docs/release-0.3.1.zh.md) - 2026-12-24
 
 - Starting with 0.3.1, macOS supports Apple Silicon only. Ship one arm64 ZIP with a SHA-256 checksum. Linux and Windows retain their x86_64 builds.
 - Seal the public macOS app with an ad hoc signature after assembly. Verify the unpacked bundle, executable mode, arm64-only architecture, system dependencies and native version. Developer ID signing and notarization remain pending.

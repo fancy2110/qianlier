@@ -149,6 +149,12 @@ the script, independent of live maps, TLS, compression and transport state.
 
 ### Native system proxy
 
+The Rust `start_proxy` command returns `Result<(), ProxyStartError>`. The
+error carries the command message and, for listener failures, the socket
+address, `std::io::ErrorKind` and OS reason. These fields come from the
+original bind or listen error. The status broadcast and frozen WebView
+contract are unchanged.
+
 `system_proxy_snapshot` reads diagnostics and the listener port under the
 same service lock. `enable_for_listener` rechecks the displayed port.
 `stop_proxy` restores managed settings before disconnecting in Proxy mode.

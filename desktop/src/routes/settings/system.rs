@@ -1,6 +1,6 @@
 use super::*;
 use commands::system_proxy as api;
-use gpui_kit::component::switch::Switch;
+use gpui_kit::component::Icon;
 use qianlier::service::system_proxy::SystemProxyStatus;
 
 #[derive(Clone, Default)]
@@ -11,13 +11,21 @@ pub(super) struct Snapshot {
     pub(super) conflict: bool,
     pub(super) competing: bool,
     pub(super) stale: bool,
-    pub(super) ready: bool,
+    pub(super) managed_mismatch: bool,
+    // None while a listener change has invalidated the previous probe.
+    pub(super) ready: Option<bool>,
     pub(super) port: u16,
 }
 
 impl Snapshot {
     fn from_status(status: SystemProxyStatus, port: u16) -> Self {
         let d = status.diagnostics;
+        // The manager probes the managed endpoint when present. The command
+        // also reports false for a slot mismatch, without probing this port.
+        let managed_mismatch = status
+            .managed
+            .as_ref()
+            .is_some_and(|m| m.web.port != port || m.secure_web.port != port);
         Self {
             services: status.services,
             managed: status.managed.map(|m| m.service),
@@ -25,13 +33,14 @@ impl Snapshot {
             conflict: d.external_conflict,
             competing: d.competing_proxy,
             stale: d.recovery_stale,
-            ready: d.endpoint_ready,
+            managed_mismatch,
+            ready: (!managed_mismatch).then_some(d.endpoint_ready),
             port,
         }
     }
 
     pub(super) fn allows(&self, service: &str, port: u16) -> bool {
-        self.ready
+        self.ready == Some(true)
             && self.port == port
             && self.managed.is_none()
             && !self.stale
@@ -69,7 +78,8 @@ async fn execute(b: Arc<Backend>, request: Request, locale: Locale) -> Job<Snaps
             }
             let status = api::enable_for_listener(service.clone(), Some(port), &b.state).await?;
             let after = Snapshot::from_status(status, port);
-            if after.managed.as_ref() != Some(&service) || after.stale || !after.ready {
+            if after.managed.as_ref() != Some(&service) || after.stale || after.ready != Some(true)
+            {
                 return Err(locale
                     .text(
                         "Could not verify the managed service. Check system settings.",
@@ -86,6 +96,34 @@ async fn execute(b: Arc<Backend>, request: Request, locale: Locale) -> Job<Snaps
     }
 }
 
+// Keep one live hint for pointer and keyboard. An independent hover overlay
+// would retain its old action while diagnostics or keyboard focus change.
+#[derive(Default)]
+struct SystemHint {
+    visible: bool,
+    timer: Option<Task<()>>,
+}
+
+impl SystemHint {
+    fn hover(&mut self, inside: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.visible = false;
+        self.timer = inside.then(|| {
+            cx.spawn(async move |hint, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(420))
+                    .await;
+                if let Err(error) = hint.update(cx, |hint, cx| {
+                    hint.visible = true;
+                    cx.notify();
+                }) {
+                    eprintln!("System proxy hint closed: {error}");
+                }
+            })
+        });
+        cx.notify();
+    }
+}
+
 #[derive(Default)]
 pub(super) struct System {
     pub(super) snapshot: Option<Snapshot>,
@@ -93,7 +131,7 @@ pub(super) struct System {
     pub(super) error: Option<String>,
     revision: u64,
     confirming: bool,
-    failed_stop: bool,
+    unreachable: Option<u16>,
     restore_failed: bool,
     menu_open: bool,
     cursor: usize,
@@ -111,11 +149,33 @@ impl System {
         Self::run(s, Request::Read(service), w, cx)
     }
 
+    fn invalidate_listener(&mut self) {
+        // Keep the service list, conflicts and recovery actions. Readiness belongs
+        // to one launch, even if a restart reuses exactly the same port.
+        if let Some(snapshot) = &mut self.snapshot {
+            snapshot.ready = None;
+        }
+        if matches!(self.pending, Some(Request::Read(_))) {
+            self.revision += 1;
+            self.pending = None;
+        }
+    }
+
+    fn record_probe(&mut self, snapshot: &Snapshot, live: Option<u16>) {
+        if !snapshot.managed_mismatch && live == Some(snapshot.port) {
+            self.unreachable = match snapshot.ready {
+                Some(true) => None,
+                Some(false) => live,
+                None => self.unreachable,
+            };
+        }
+    }
+
     fn writing(&self) -> bool {
         matches!(self.pending, Some(Request::Enable(..) | Request::Restore))
     }
 
-    fn finish(&mut self, revision: u64, result: Job<Snapshot>) {
+    fn finish(&mut self, revision: u64, result: Job<Snapshot>, live: Option<u16>) {
         if self.revision != revision {
             return;
         }
@@ -138,17 +198,14 @@ impl System {
                 } else {
                     self.restore_failed = false;
                 }
+                self.record_probe(&snapshot, live);
                 self.snapshot = Some(snapshot);
-                if !std::mem::take(&mut self.failed_stop) && !self.restore_failed {
+                if !self.restore_failed {
                     self.error = None;
                 }
             }
             Err(error) => {
-                self.error = Some(if std::mem::take(&mut self.failed_stop) {
-                    format!("{} · {error}", self.error.take().unwrap_or_default())
-                } else {
-                    error
-                });
+                self.error = Some(error);
                 self.snapshot = None;
                 self.selection = None;
             }
@@ -201,7 +258,22 @@ impl System {
                     panel.restore_failed = true;
                     panel.error = None;
                 }
-                panel.finish(revision, result);
+                let restored = matches!(panel.pending, Some(Request::Restore))
+                    && failure.is_none()
+                    && result
+                        .as_ref()
+                        .is_ok_and(|v| v.managed.is_none() && !v.stale);
+                panel.finish(
+                    revision,
+                    result,
+                    s.running.and_then(|r| r.ports).map(|p| p.0),
+                );
+                if restored && matches!(s.proxy_error, Some(ProxyFailure::Stop { .. })) {
+                    s.proxy_error = None;
+                }
+                if panel.unreachable.is_none() && s.proxy_error.is_none() {
+                    s.proxy_error_open = false;
+                }
                 if let Some(error) = failure {
                     panel.error = Some(match panel.error.take() {
                         Some(read) => format!("{error} · {read}"),
@@ -257,7 +329,7 @@ impl System {
     }
 
     pub(super) fn render(&self, s: &Workspace, cx: &mut Cx) -> Div {
-        let busy = self.pending.is_some() || self.confirming || s.proxy_pending;
+        let busy = self.pending.is_some() || self.confirming || s.proxy_pending.is_some();
         let refresh = ui::icon_button(
             "system-refresh",
             ui::Glyph::RefreshCw,
@@ -330,8 +402,8 @@ impl System {
                 cx,
             ));
         }
-        if snapshot.port != 0 {
-            let listening = running && snapshot.ready;
+        if snapshot.port != 0 && snapshot.ready.is_some() {
+            let listening = running && snapshot.ready == Some(true);
             content = content.child(
                 h_flex()
                     .gap_2()
@@ -371,12 +443,14 @@ impl System {
                 "没有已启用的网络服务。",
             ),
             (
-                running && snapshot.ready && snapshot.port != s.settings.http_port.unwrap_or(8080),
+                running
+                    && snapshot.ready == Some(true)
+                    && snapshot.port != s.settings.http_port.unwrap_or(8080),
                 "Using the running HTTP port. Saved changes apply on restart.",
                 "当前使用运行中的 HTTP 端口，已保存的端口重启后生效。",
             ),
             (
-                !running || !snapshot.ready,
+                !running || snapshot.ready == Some(false),
                 "Start the proxy, then refresh.",
                 "请启动代理后刷新。",
             ),
@@ -441,6 +515,14 @@ impl System {
 }
 
 impl Workspace {
+    pub(crate) fn listener_changed(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.pages.settings.system.invalidate_listener();
+        if self.status == "Idle" {
+            self.pages.settings.system.unreachable = None;
+        }
+        self.refresh_system(true, w, cx);
+    }
+
     pub(crate) fn refresh_system(&mut self, force: bool, w: &mut Window, cx: &mut Cx) {
         if self.route != Route::Proxy
             && !(self.route == Route::Settings && self.pages.settings.page == Page::System)
@@ -469,10 +551,12 @@ impl Workspace {
         System::refresh(self, w, cx);
     }
 
-    pub(crate) fn system_failure(&mut self, error: String, w: &mut Window, cx: &mut Cx) {
+    pub(crate) fn unreachable_port(&self) -> Option<u16> {
+        self.pages.settings.system.unreachable
+    }
+
+    pub(crate) fn system_failure(&mut self, w: &mut Window, cx: &mut Cx) {
         let panel = &mut self.pages.settings.system;
-        panel.error = Some(error);
-        panel.failed_stop = true;
         panel.restore_failed = true;
         System::refresh(self, w, cx);
     }
@@ -490,17 +574,21 @@ impl Workspace {
         panel.writing() || panel.confirming
     }
 
-    pub(crate) fn system_switch(&self, compact: bool, cx: &Cx) -> Div {
+    pub(crate) fn system_button(&self, w: &mut Window, cx: &mut Cx) -> impl IntoElement + use<> {
+        // A monitor connected to a network bus distinguishes the OS setting
+        // from both the local listener and the footer's service selector.
+        const MONITOR: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="12" rx="2"/><path d="M12 14v4M5 18h14M5 18v3M19 18v3M12 18v3"/><path stroke-width="3" d="M4 21h2M11 21h2M18 21h2"/></svg>"#;
         let panel = &self.pages.settings.system;
         let snapshot = panel.snapshot.as_ref();
         let busy = panel.pending.is_some()
             || panel.confirming
-            || self.proxy_pending
+            || self.proxy_pending.is_some()
             || self.transitioning();
         let port = self.running.and_then(|r| r.ports).map(|p| p.0);
         let managed = snapshot.and_then(|v| v.managed.as_ref());
         let service = snapshot.and_then(|v| v.selected.clone());
-        let on = managed.is_some() && snapshot.is_some_and(|v| v.ready && Some(v.port) == port);
+        let on = managed.is_some()
+            && snapshot.is_some_and(|v| v.ready == Some(true) && Some(v.port) == port);
         let action = snapshot.and_then(|v| {
             if managed.is_some() || v.stale {
                 return on.then_some(Request::Restore);
@@ -510,34 +598,148 @@ impl Workspace {
             v.allows(service, port)
                 .then(|| Request::Enable(service.clone(), port))
         });
+        let supported = cfg!(target_os = "macos");
+        let disabled = !supported || busy || action.is_none();
+        let conflict =
+            snapshot.is_some_and(|v| v.stale || v.conflict || v.competing || v.managed_mismatch);
         let title = self.t("System proxy", "系统代理");
-        let hint = if !cfg!(target_os = "macos") {
+        let state = if !supported {
             self.t("Available on macOS", "仅适用于 macOS")
-        } else if managed.is_some() || snapshot.is_some_and(|v| v.stale) {
-            self.t("Restore original settings", "恢复原设置")
+        } else if panel.confirming {
+            self.t("Awaiting confirmation", "等待确认")
+        } else if panel.writing() {
+            self.t("Applying network settings…", "正在应用网络设置…")
+        } else if busy {
+            self.t("Checking status…", "正在检查状态…")
+        } else if on && panel.restore_failed {
+            self.t(
+                "On · Restore failed, retry restoration",
+                "已接管 · 恢复失败，重试恢复",
+            )
+        } else if on && conflict {
+            self.t(
+                "On · Network conflict, restore settings",
+                "已接管 · 网络设置冲突，恢复原设置",
+            )
+        } else if on {
+            self.t("On · Restore original settings", "已接管 · 恢复原设置")
+        } else if conflict {
+            self.t(
+                "Network conflict · Check system proxy diagnostics",
+                "网络设置冲突 · 请检查系统代理诊断",
+            )
+        } else if managed.is_some() {
+            self.t(
+                "Managed listener unavailable · Check diagnostics",
+                "接管端口不可用 · 请检查诊断",
+            )
+        } else if snapshot.is_none() {
+            self.t(
+                "Status unknown · Refresh diagnostics",
+                "状态未知 · 请刷新诊断",
+            )
         } else if port.is_none() {
-            self.t("Start the HTTP proxy first", "请先启动 HTTP 代理")
+            self.t(
+                "Off · Start the HTTP proxy first",
+                "未接管 · 请先启动 HTTP 代理",
+            )
+        } else if service.is_none() {
+            self.t(
+                "Off · Choose a network service in the footer",
+                "未接管 · 请在底栏选择网络服务",
+            )
+        } else if action.is_none() {
+            self.t(
+                "Off · Check the listener in diagnostics",
+                "未接管 · 请检查监听状态",
+            )
         } else {
-            self.t("Enable HTTP and HTTPS proxy…", "接管 HTTP 和 HTTPS…")
+            self.t(
+                "Off · Enable HTTP and HTTPS proxy…",
+                "未接管 · 接管 HTTP 和 HTTPS…",
+            )
         };
-        let switch_label = if (panel.writing() || panel.confirming) && compact {
-            self.t("Working…", "处理中…")
+        let hint = format!("{title} · {state}");
+        let focus = &self.menu_focus.system_proxy;
+        let warning = conflict || panel.restore_failed || (managed.is_some() && !on);
+        let badge = if busy {
+            Some(ui::Glyph::Clock)
+        } else if warning {
+            Some(ui::Glyph::CircleAlert)
+        } else if on {
+            Some(ui::Glyph::Check)
         } else {
-            title
+            None
         };
-        let switch = Switch::new("system-proxy")
-            .small()
-            .label(switch_label)
-            .accessibility_label(title)
-            .tooltip(hint)
-            .checked(on)
-            .disabled(busy || action.is_none())
-            .on_change(cx.listener(move |s, _, w, cx| match action.clone() {
+        let color = if on {
+            cx.theme().primary
+        } else if disabled && badge.is_none() {
+            cx.theme().muted_foreground.opacity(0.48)
+        } else {
+            cx.theme().muted_foreground
+        };
+        let mark = h_flex()
+            .relative()
+            .size_6()
+            .justify_center()
+            .text_color(color)
+            .child(Icon::default().data(MONITOR).size_5())
+            .when_some(badge, |d, glyph| {
+                d.child(
+                    h_flex()
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        .size_3()
+                        .rounded_full()
+                        .bg(cx.theme().sidebar)
+                        .when(!busy && warning, |d| d.text_color(cx.theme().warning))
+                        .child(ui::icon(glyph).size_3()),
+                )
+            });
+        let button = Button::new("system-proxy")
+            .ghost()
+            .size_8()
+            .p_0()
+            .track_focus(focus)
+            .child(mark)
+            .accessibility_label(hint.clone())
+            .toggled(on)
+            .disabled(disabled)
+            .on_click(cx.listener(move |s, _, w, cx| match action.clone() {
                 Some(enable @ Request::Enable(..)) => System::confirm_enable(s, enable, w, cx),
                 Some(Request::Restore) => System::run(s, Request::Restore, w, cx),
                 _ => {}
             }));
-        h_flex().flex_shrink_0().child(switch)
+        let hover = w.use_keyed_state("system-proxy-hint", cx, |_, _| SystemHint::default());
+        let help = if w.last_input_was_keyboard() {
+            focus.is_focused(w)
+        } else {
+            hover.read(cx).visible
+        };
+        h_flex()
+            .id("system-proxy-target")
+            .on_hover(w.listener_for(&hover, SystemHint::hover))
+            .relative()
+            .flex_shrink_0()
+            .when(disabled && !focus.is_focused(w), |v| v.track_focus(focus))
+            .child(button)
+            .when(help, |v| {
+                v.child(deferred(
+                    div()
+                        .absolute()
+                        .top_9()
+                        .right_0()
+                        .w_56()
+                        .rounded(cx.theme().radius)
+                        .shadow_md()
+                        .p_2()
+                        .text_xs()
+                        .bg(cx.theme().popover)
+                        .text_color(cx.theme().popover_foreground)
+                        .child(hint),
+                ))
+            })
     }
     pub(crate) fn system_confirming(&self) -> bool {
         self.pages.settings.system.confirming
@@ -570,7 +772,7 @@ impl Workspace {
         };
         if panel.pending.is_some()
             || panel.confirming
-            || self.proxy_pending
+            || self.proxy_pending.is_some()
             || matches!(self.status.as_str(), "Starting" | "Stopping")
             || v.stale
             || v.managed.is_some()
@@ -636,8 +838,10 @@ impl Workspace {
         let items = v.map(|v| v.services.as_slice()).unwrap_or_default();
         let name = v.and_then(|v| v.managed.as_deref().or(v.selected.as_deref()));
         let locked = v.is_some_and(|v| v.stale || v.managed.is_some());
-        let busy =
-            p.pending.is_some() || p.confirming || self.transitioning() || self.proxy_pending;
+        let busy = p.pending.is_some()
+            || p.confirming
+            || self.transitioning()
+            || self.proxy_pending.is_some();
         let state = if locked {
             self.t("Restore before switching", "恢复后可切换服务")
         } else if busy {
@@ -795,16 +999,16 @@ impl Workspace {
                 }
             } else if v.services.is_empty() {
                 self.t("No enabled network services", "没有已启用的网络服务")
-            } else if v.managed.is_some() && !v.ready {
+            } else if v.managed_mismatch
+                || (v.managed.is_some() && v.ready == Some(false) && panel.unreachable.is_none())
+            {
                 self.t("Managed proxy endpoint unavailable", "接管端口不可用")
-            } else if self.running.is_some_and(|r| r.ports.is_some()) && !v.ready {
-                self.t("HTTP listener unavailable", "HTTP 端口不可用")
             } else {
                 return None;
             }
         };
         let message = SharedString::from(message.to_owned());
-        let busy = panel.pending.is_some() || panel.confirming || self.proxy_pending;
+        let busy = panel.pending.is_some() || panel.confirming || self.proxy_pending.is_some();
         Some(
             h_flex()
                 .px_3()
@@ -858,6 +1062,73 @@ mod tests {
     use super::{Request, Snapshot, System};
 
     #[test]
+    fn listener_warning_requires_a_failed_probe_for_the_running_port() {
+        let mut panel = System::default();
+        let other_endpoint = Snapshot {
+            managed_mismatch: true,
+            port: 8080,
+            ready: Some(false),
+            ..Default::default()
+        };
+        panel.record_probe(&other_endpoint, Some(8080));
+        assert_eq!(panel.unreachable, None);
+        for (port, ready, warning) in [
+            (0, false, None),
+            (8888, false, None),
+            (8080, false, Some(8080)),
+            (8888, true, Some(8080)),
+            (8080, true, None),
+        ] {
+            let snapshot = Snapshot {
+                port,
+                ready: Some(ready),
+                ..Default::default()
+            };
+            panel.record_probe(&snapshot, Some(8080));
+            assert_eq!(panel.unreachable, warning, "probe {port} ready={ready}");
+        }
+    }
+
+    #[test]
+    fn restart_rejects_a_late_probe_even_on_the_same_port() {
+        let mut panel = System {
+            snapshot: Some(Snapshot {
+                ready: Some(false),
+                port: 8080,
+                ..Default::default()
+            }),
+            pending: Some(Request::Read(None)),
+            ..Default::default()
+        };
+        let old = panel.revision;
+        panel.invalidate_listener();
+        assert!(panel.pending.is_none());
+        panel.finish(old, Err("old failure".into()), Some(8080));
+        assert!(panel.error.is_none());
+        assert_eq!(panel.snapshot.as_ref().unwrap().ready, None);
+        panel.finish(
+            panel.revision,
+            Ok(Snapshot {
+                ready: Some(true),
+                port: 8080,
+                ..Default::default()
+            }),
+            Some(8080),
+        );
+        panel.finish(
+            old,
+            Ok(Snapshot {
+                ready: Some(false),
+                port: 8080,
+                ..Default::default()
+            }),
+            Some(8080),
+        );
+        assert_eq!(panel.snapshot.unwrap().ready, Some(true));
+        assert_eq!(panel.unreachable, None);
+    }
+
+    #[test]
     fn late_service_results_cannot_authorize_a_write() {
         let mut panel = System {
             revision: 2,
@@ -868,10 +1139,10 @@ mod tests {
             selected: Some("Ethernet".into()),
             services: vec!["Wi-Fi".into(), "Ethernet".into()],
             port: 8080,
-            ready: true,
+            ready: Some(true),
             ..Default::default()
         };
-        panel.finish(1, Ok(status.clone()));
+        panel.finish(1, Ok(status.clone()), None);
         assert!(panel.snapshot.is_none() && panel.pending.is_some());
         assert!(!status.allows("Wi-Fi", 8080));
         assert!(!status.allows("Ethernet", 8888));
@@ -893,15 +1164,15 @@ mod tests {
                 ..status.clone()
             },
             Snapshot {
-                ready: false,
+                ready: Some(false),
                 ..status.clone()
             },
         ] {
             assert!(!blocked.allows("Ethernet", 8080));
         }
         status.conflict = true;
-        panel.finish(2, Ok(status));
-        panel.finish(1, Err("old failure".into()));
+        panel.finish(2, Ok(status), None);
+        panel.finish(1, Err("old failure".into()), None);
         assert!(panel.snapshot.unwrap().conflict && panel.error.is_none());
     }
 }

@@ -1,4 +1,4 @@
-name: Native candidate builds (manual only)
+name: Native candidates and macOS draft (manual only)
 
 on:
   workflow_dispatch:
@@ -6,11 +6,15 @@ on:
       mode:
         description: Validation mode
         type: choice
-        options: [unsigned, mas]
+        options: [unsigned, mas, draft]
         default: unsigned
         required: true
       candidate_sha:
-        description: Full reviewed commit SHA (required for MAS)
+        description: Full reviewed commit SHA (required for MAS and draft)
+        type: string
+        required: false
+      tag:
+        description: Existing vX.Y.Z tag at reviewed main (draft mode only)
         type: string
         required: false
 
@@ -92,11 +96,12 @@ jobs:
           Invoke-WebRequest https://npcap.com/dist/npcap-sdk-1.15.zip -OutFile npcap-sdk.zip
           Expand-Archive npcap-sdk.zip -DestinationPath C:\npcap-sdk
           "LIB=$env:LIB;C:\npcap-sdk\Lib\x64" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - name: Build and verify the Apple Silicon validation ZIP
+      - name: Build and verify the Apple Silicon DMG, app tarball and compatibility ZIP
         if: runner.os == 'macOS'
         run: |
           python3 -B scripts/package_macos.py "$RUNNER_TEMP/public-macos"
           cd "$RUNNER_TEMP/public-macos"
+          shasum -a 256 -c SHA256SUMS-macos.txt
           shasum -a 256 -c SHA256SUMS
       - name: Build Linux and Windows binaries
         if: runner.os != 'macOS'
@@ -106,3 +111,121 @@ jobs:
           name: validation-${{ matrix.platform }}-${{ github.sha }}
           if-no-files-found: error
           path: ${{ runner.os == 'macOS' && format('{0}/public-macos', runner.temp) || runner.os == 'Windows' && 'target/release/qianlier-desktop.exe' || 'target/release/qianlier-desktop' }}
+
+  direct-build:
+    if: inputs.mode == 'draft'
+    runs-on: macos-15
+    timeout-minutes: 60
+    outputs:
+      artifact: ${{ steps.transfer.outputs.artifact-id }}
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+    steps:
+      - name: Require owner dispatch on reviewed main
+        env:
+          AUTHORIZED: >-
+            ${{ github.event_name == 'workflow_dispatch' &&
+                github.repository == 'fancy2110/qianlier' && github.repository_id == '1358044390' &&
+                github.actor_id == '708841' && github.triggering_actor == 'fancy2110' &&
+                github.ref == 'refs/heads/main' && github.sha == inputs.candidate_sha &&
+                runner.debug != '1' }}
+        run: test "$AUTHORIZED" = true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Check existing tag, locked version, notes and release availability
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUSTUP_TOOLCHAIN: 1.100.1
+        run: python3 -I -B scripts/release_draft.py check
+      - name: Build and run the locked native binary without signing credentials
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1
+        run: |
+          python3 -B scripts/verify_macos.py "$RUNNER_TEMP/Qianlier.app"
+          test "$(arch -arm64 "$RUNNER_TEMP/Qianlier.app/Contents/MacOS/qianlier-desktop" --version)" = "Qianlier ${RELEASE_TAG#v}"
+      - id: transfer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: direct-input-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/Qianlier.app/Contents/MacOS/qianlier-desktop
+          if-no-files-found: error
+          retention-days: 1
+
+  direct-sign:
+    needs: direct-build
+    runs-on: macos-15
+    timeout-minutes: 60
+    outputs:
+      artifact: ${{ steps.transfer.outputs.artifact-id }}
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Recheck reviewed main and tag before signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -I -B scripts/release_draft.py recheck
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.direct-build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/direct-input
+      - name: Sign, notarize, staple and assess the application and disk image
+        if: success() && runner.debug != '1'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: /usr/bin/python3 -I -B scripts/sign_direct.py sign
+      - name: Ensure private signing state is removed
+        if: always() && hashFiles('scripts/sign_direct.py') != ''
+        run: /usr/bin/python3 -I -B scripts/sign_direct.py cleanup
+      - name: Check final stapled distribution bytes
+        run: |
+          cd "$RUNNER_TEMP/direct-output"
+          shasum -a 256 -c SHA256SUMS-macos.txt
+      - id: transfer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: direct-output-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/direct-output/Qianlier_*_aarch64.dmg
+            ${{ runner.temp }}/direct-output/Qianlier_aarch64.app.tar.gz
+            ${{ runner.temp }}/direct-output/SHA256SUMS-macos.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  macos-draft:
+    needs: direct-sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: qianlier-macos-draft
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.direct-sign.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/direct-output
+      - name: Create a new unpublished macOS draft and verify GitHub asset digests
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/release_draft.py upload

@@ -31,7 +31,7 @@ fn service(name: &str) -> Snapshot {
         services: vec!["Wi-Fi".into(), "Ethernet".into()],
         selected: Some(name.into()),
         conflict: name == "Wi-Fi",
-        ready: true,
+        ready: Some(true),
         port: 8080,
         ..Default::default()
     }

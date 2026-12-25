@@ -137,10 +137,12 @@ async fn test_loopback_only_listener_collision_release_and_restart() {
     let runtime = ProxyRuntime::new(ProxyOptions::new(config).with_storage(false), None)
         .await
         .unwrap();
-    assert!(
-        runtime.run().await.is_err(),
-        "must not fall back to another address"
-    );
+    let error = runtime
+        .run()
+        .await
+        .err()
+        .expect("must not fall back to another address");
+    assert!(error.to_string().contains(&addr.to_string()), "{error}");
     runtime.shutdown();
     drop(reserved);
     for round in 1..=2 {

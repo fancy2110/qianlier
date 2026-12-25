@@ -914,6 +914,15 @@ impl Workspace {
             Glyph::Trash,
             self.t("Clear sessions and packets…", "清空会话与数据包…"),
         )
+        .when(self.route == Route::Proxy, |b| {
+            b.custom(
+                ButtonCustomVariant::new(cx)
+                    .foreground(cx.theme().muted_foreground)
+                    .hover_foreground(cx.theme().danger)
+                    .hover(cx.theme().muted)
+                    .active(cx.theme().danger.opacity(0.12)),
+            )
+        })
         .track_focus(&self.menu_focus.clear)
         .disabled(self.clear_unavailable())
         .on_click(cx.listener(|s, _, w, cx| {
@@ -937,7 +946,13 @@ impl Workspace {
             },
         )
         .disabled(self.ins.selected.is_empty())
-        .on_click(cx.listener(move |s, _, _, cx| {
+        .on_click(cx.listener(move |s, _, w, cx| {
+            if s.route == Route::Proxy && w.viewport_size().width > w.rem_size() * 45. {
+                // Both panes are visible. Move keyboard access to the current
+                // request without selecting it again or resetting its draft.
+                w.focus(&s.menu_focus.request, cx);
+                return;
+            }
             s.ins.show_details = !details;
             cx.notify()
         }))
@@ -1066,65 +1081,64 @@ impl Workspace {
 
     fn layout_switch(&self, w: &mut Window, cx: &mut Cx) -> Div {
         let mut tip = None;
-        let group = ButtonGroup::new("session-layout").flex_shrink_0().children(
-            [
-                (
-                    false,
-                    "session-list",
-                    Glyph::List,
-                    self.t("List view", "列表视图"),
-                ),
-                (
-                    true,
-                    "session-tree",
-                    Glyph::ListTree,
-                    self.t("Tree view", "树状视图"),
-                ),
-            ]
-            .map(|(tree, id, glyph, label)| {
-                let selected = self.ins.tree == tree;
-                let focus = w
-                    .use_keyed_state(id, cx, |_, cx| cx.focus_handle().tab_stop(true))
-                    .read(cx)
-                    .clone();
-                let help = format!("{label}  ⌘T");
-                if focus.is_focused(w) && w.last_input_was_keyboard() {
-                    tip =
-                        Some(gpui_kit::component::tooltip::Tooltip::new(help.clone()).build(w, cx));
-                }
-                let mark = div()
-                    .absolute()
-                    .left_0()
-                    .bottom(unit(-7.))
-                    .w_full()
-                    .h(unit(2.))
-                    .bg(cx.theme().info);
-                Button::new(id)
-                    .track_focus(&focus)
-                    .child(
-                        div()
-                            .relative()
-                            .size_4()
-                            .child(icon(glyph).size_4())
-                            .when(selected, |v| v.child(mark)),
-                    )
-                    .h_8()
-                    .w(unit(34.))
-                    .p_0()
-                    .accessibility_label(label)
-                    .tooltip(help)
-                    .tooltip_show_delay(Duration::from_millis(420))
-                    .selected(selected)
-                    .when(selected, |b| {
-                        b.bg(cx.theme().accent).text_color(cx.theme().info)
-                    })
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if tree != s.ins.tree {
-                            s.dispatch(DesktopCommand::ToggleTree, w, cx);
-                        }
-                    }))
-            }),
-        );
+        let group = h_flex()
+            .id("session-layout")
+            .bg(cx.theme().muted)
+            .rounded(unit(7.))
+            .p_0p5()
+            .flex_shrink_0()
+            .children(
+                [
+                    (
+                        false,
+                        "session-list",
+                        Glyph::List,
+                        self.t("List view", "列表视图"),
+                    ),
+                    (
+                        true,
+                        "session-tree",
+                        Glyph::ListTree,
+                        self.t("Tree view", "树状视图"),
+                    ),
+                ]
+                .map(|(tree, id, glyph, label)| {
+                    let selected = self.ins.tree == tree;
+                    let focus = w
+                        .use_keyed_state(id, cx, |_, cx| cx.focus_handle().tab_stop(true))
+                        .read(cx)
+                        .clone();
+                    let help = format!("{label}  ⌘T");
+                    if focus.is_focused(w) && w.last_input_was_keyboard() {
+                        tip = Some(
+                            gpui_kit::component::tooltip::Tooltip::new(help.clone()).build(w, cx),
+                        );
+                    }
+                    Button::new(id)
+                        .ghost()
+                        .track_focus(&focus)
+                        .toggled(selected)
+                        .child(icon(glyph).size_4())
+                        .h_7()
+                        .w_8()
+                        .p_0()
+                        .rounded(cx.theme().radius)
+                        .accessibility_label(label)
+                        .tooltip(help)
+                        .tooltip_show_delay(Duration::from_millis(420))
+                        .selected(selected)
+                        .when(selected, |b| {
+                            b.bg(cx.theme().background)
+                                .text_color(cx.theme().primary)
+                                .shadow_sm()
+                        })
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if tree != s.ins.tree {
+                                s.dispatch(DesktopCommand::ToggleTree, w, cx);
+                            }
+                        }))
+                }),
+            );
         div()
             .relative()
             .flex_shrink_0()
@@ -1151,33 +1165,30 @@ impl Workspace {
                 self.t("Local proxy", "本机代理")
             }
         );
-        let count = if self.ins.matched > DISPLAY_LIMIT {
-            format!("{DISPLAY_LIMIT} / {}", self.ins.matched)
-        } else if self.ins.matched != self.ins.total {
-            format!("{}/{}", self.ins.matched, self.ins.total)
-        } else {
-            self.ins.matched.to_string()
-        };
-        let totals = if self.ins.matched > DISPLAY_LIMIT {
+        let matched = self.ins.matched;
+        let total = self.ins.total;
+        let filtered = self.ins.filters.active()
+            || self.ins.filters.favorites_only
+            || !self.query.read(cx).value().is_empty();
+        let label = self.t("Sessions", "会话");
+        let chinese = self.chinese;
+        let totals = if matched > DISPLAY_LIMIT {
             format!(
-                "{} {} / {} · {} {DISPLAY_LIMIT} · {totals}",
+                "{} {matched} / {total} · {} {DISPLAY_LIMIT} · {totals}",
                 self.t("Matched", "匹配"),
-                self.ins.matched,
-                self.ins.total,
                 self.t("Shown", "显示")
             )
+        } else if filtered {
+            format!("{matched}/{total} · {totals}")
         } else {
-            format!("{count} · {totals}")
+            format!("{matched} · {totals}")
         };
-        let count = div()
+        let count = h_flex()
             .id("record-count")
             .role(Role::Status)
             .aria_label(totals.clone())
             .min_w_0()
-            .truncate()
-            .text_size(unit(13.))
-            .font_family(cx.theme().mono_font_family.clone())
-            .child(count)
+            .gap_1p5()
             .tooltip(move |w, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(totals.clone()).build(w, cx)
             });
@@ -1266,17 +1277,13 @@ impl Workspace {
                 DesktopCommand::ExportHar,
             ))
         });
-        let head = h_flex()
-            .h_10()
-            .px_3()
-            .gap_1()
+        let switch = self.layout_switch(w, cx);
+        let query = self.query_picker(w, cx);
+        let summary = self.filter_summary(cx);
+        let sessions = self.sessions(short, cx);
+        let actions = h_flex()
             .flex_shrink_0()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(self.layout_switch(w, cx))
-            .child(count.ml_1())
-            .child(div().flex_1())
-            .when(compact, |h| h.child(self.toggle_details(details, cx)))
+            .child(self.toggle_details(details, cx))
             .child(self.device_picker(cx))
             .child(
                 icon_button(
@@ -1298,26 +1305,77 @@ impl Workspace {
                     cx.notify();
                 })),
             )
+            .child(div().w_px().h_4().mx_1().bg(cx.theme().border))
             .child(self.clear_button(cx))
             .child(more);
-        let left = v_flex()
-            .size_full()
-            .bg(cx.theme().background)
-            .when(!details, |d| {
-                d.child(head)
-                    .child(
-                        v_flex()
-                            .px_3()
-                            .pb_2()
-                            .gap_1()
+        // Measure the actual panel each layout pass. The resize callback is
+        // only delivered on release, and the window also includes the inspector.
+        let left = container_query(move |size, _, cx| {
+            let wide = size.width >= px(640.);
+            let tight = size.width < rem * 26.;
+            let digits = if filtered {
+                format!("{matched} / {total}")
+            } else {
+                matched.to_string()
+            };
+            // Leave the input edge fixed as counts change. At the minimum
+            // pane width a long ratio uses two baselines within the same row.
+            let stacked = filtered
+                && ((size.width < rem * 22. && digits.len() > 6)
+                    || (digits.len() > 9 && (wide || size.width < rem * 28.)));
+            let show_label = size.width >= rem * 26.
+                || (size.width >= rem * 22. && (chinese || digits.len() <= 5));
+            let count = count
+                .when(wide, |v| v.w(unit(132.)).flex_shrink_0())
+                .when(!wide, |v| v.flex_1())
+                .when(show_label, |v| {
+                    v.child(
+                        div()
                             .flex_shrink_0()
-                            .border_b_1()
-                            .border_color(cx.theme().border)
-                            .child(self.query_picker(w, cx))
-                            .children(self.filter_summary(cx)),
+                            .text_size(unit(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child(label),
                     )
-                    .child(self.sessions(short, cx))
-            });
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_xs()
+                        .line_height(unit(15.))
+                        .when(!stacked, |d| d.truncate())
+                        .child(if stacked {
+                            format!("{matched} /\n{total}")
+                        } else {
+                            digits
+                        }),
+                );
+            let first = h_flex()
+                .gap(if tight { unit(4.) } else { unit(10.) })
+                .child(switch)
+                .child(count);
+            let actions = actions.when(!tight, |v| v.gap_0p5());
+            let controls = v_flex()
+                .gap_2()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .px(if tight { unit(6.) } else { unit(12.) })
+                .py(if short { unit(6.) } else { unit(10.) })
+                .border_b_1()
+                .border_color(cx.theme().border);
+            let controls = if wide {
+                controls.child(first.child(query.flex_1().min_w_0()).child(actions))
+            } else {
+                controls.child(first.child(actions)).child(query.w_full())
+            };
+            v_flex()
+                .size_full()
+                .bg(cx.theme().background)
+                .child(controls.children(summary))
+                .child(sessions)
+        });
         let panel = if compact {
             if details {
                 self.details(w, cx)
@@ -1337,7 +1395,7 @@ impl Workspace {
                     resizable_panel()
                         .size(Self::session_width(w))
                         .fixed()
-                        .size_range(rem * 19.0..rem * 36.)
+                        .size_range(rem * 19.0..Pixels::MAX)
                         .child(left),
                 )
                 .child(

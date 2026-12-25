@@ -403,14 +403,18 @@ impl Workspace {
             .map(BTreeSet::len)
             .sum::<usize>();
         let title = self.t("Filter sessions", "筛选会话");
-        let trigger = ui::icon_button("filters", ui::Glyph::ListFilter, title)
+        let trigger = ui::icon_button("filters", ui::Glyph::SlidersHorizontal, title)
             .track_focus(&self.menu_focus.filter)
-            .when(count > 0, |b| {
-                b.accessibility_label(format!("{title} · {count}"))
-                    .bg(cx.theme().accent)
-                    .text_color(cx.theme().info)
+            .when(!filters.conditions.empty(), |b| {
+                b.accessibility_label(if count > 0 {
+                    format!("{title} · {count}")
+                } else {
+                    title.to_owned()
+                })
+                .bg(cx.theme().accent)
+                .text_color(cx.theme().info)
             })
-            .toggled(count > 0)
+            .toggled(!filters.conditions.empty())
             .selected(filters.open);
         let picker = Popover::new("session-filters")
             .anchor(Anchor::TopRight)

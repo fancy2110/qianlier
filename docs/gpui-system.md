@@ -24,11 +24,36 @@ own viewport. The standalone host calls `Workspace::restore_appearance` once
 after mounting. See the [persistence policy](persistence-policy.md).
 
 The title bar uses one fixed-size play or stop button with a localized
-accessible name, shortcut hint and pending indicator. The Proxy switch stays
-in the title bar. The footer shows the loopback client endpoint on the left
+accessible name and shortcut hint. The same 32 px target keeps a 24 px slot
+and a centered 20 px icon box. The neutral stop square and play symbol crossfade in place
+and respect reduced motion. Pending commands retain the requested action
+and disable repeat dispatch until queued service changes drain. The adjacent
+32 px system proxy button uses a monitor and network symbol. Only verified
+management of the current listener earns the blue check. A clock indicates
+pending work and a warning identifies conflicts or a failed recovery.
+Keyboard focus and hover explain the current action or its prerequisite.
+
+The Proxy sessions toolbar queries its pane during layout. At 640 logical
+pixels and above, search sits between the view selector and session actions.
+Below that width, search fills the next row. The count reflects matching
+sessions before tree grouping and the display limit. Narrow panes may omit
+the label or wrap long ratios. Dragging preserves the search entity, drafts
+and list scroll handle. The detail arrow opens the single-pane detail or
+focuses the current request actions in split view.
+
+The footer shows the loopback client endpoint on the left
 and the shared network service picker on the right. Open the endpoint for
 the listener pair and pending configuration. Saving ports leaves the running
 address unchanged until restart. See [system proxy](settings-capabilities.md#macos-system-proxy).
+
+A listener change invalidates pending diagnostics, even when the new port
+matches the old one. Only the current HTTP endpoint's own failed probe
+indicates an unreachable listener. Recovery checks and conflicts stay
+independent. Start, stop and listener failures keep a localized footer
+button across navigation, refresh and retries. Click or use Enter or Space
+to inspect the cause and recovery actions. Escape returns focus to the
+button. A successful retry or a verified recovery clears the corresponding
+failure. Only a bind or listen error with `AddrInUse` reports an occupied port.
 
 Proxy reports dropped records in the footer alongside the listener.
 Loss counts survive navigation and stopping. Starting or changing mode

@@ -299,7 +299,20 @@ fn prepare_replay(
     })
 }
 
-pub async fn start_proxy(state: &AppState) -> Result<(), String> {
+#[derive(Debug)]
+pub struct ProxyStartError {
+    pub message: String,
+    pub listener: Option<ListenerFailure>,
+}
+
+#[derive(Debug)]
+pub struct ListenerFailure {
+    pub address: std::net::SocketAddr,
+    pub kind: std::io::ErrorKind,
+    pub reason: String,
+}
+
+pub async fn start_proxy(state: &AppState) -> Result<(), ProxyStartError> {
     info!(target: "qianlier_ipc", command = "start_proxy", "ipc.command.start");
     // The system-proxy switch is an independent, explicit control: starting
     // the proxy never rewrites macOS network settings. Users opt in through
@@ -310,7 +323,11 @@ pub async fn start_proxy(state: &AppState) -> Result<(), String> {
     let mut service = state.service.lock().await;
     let settings =
         super::settings::bind_mode(state, &mut service, crate::settings::NetworkMode::Proxy)
-            .await?;
+            .await
+            .map_err(|message| ProxyStartError {
+                message,
+                listener: None,
+            })?;
     service.connect(&settings).await.map_err(|e| {
         warn!(
             target: "qianlier_ipc",
@@ -318,7 +335,18 @@ pub async fn start_proxy(state: &AppState) -> Result<(), String> {
             error = %e,
             "ipc.command.failed"
         );
-        e.to_string()
+        let listener = match e.downcast_ref::<::proxy::ProxyError>() {
+            Some(::proxy::ProxyError::Listen { addr, source }) => Some(ListenerFailure {
+                address: *addr,
+                kind: source.kind(),
+                reason: source.to_string(),
+            }),
+            _ => None,
+        };
+        ProxyStartError {
+            message: e.to_string(),
+            listener,
+        }
     })
 }
 

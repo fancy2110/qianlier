@@ -24,11 +24,29 @@ class Gates(unittest.TestCase):
             binary.touch()
             binary.chmod(0o755)
             version = "1.2.3"
-            info = dict(CFBundleIdentifier=mac.APP, CFBundleExecutable=mac.DESKTOP,
+            (app / mac.APP_ICON).parent.mkdir()
+            shutil.copyfile(mac.ICON, app / mac.APP_ICON)
+            (app / mac.APP_ICON).chmod(0o644)
+            info = dict(CFBundleIconFile=mac.APP_ICON.name, CFBundleIdentifier=mac.APP,
+                        CFBundleExecutable=mac.DESKTOP,
                         CFBundlePackageType="APPL", CFBundleShortVersionString=version,
                         CFBundleVersion=version, LSMinimumSystemVersion=mac.MINIMUM)
             (app / mac.PLIST).write_bytes(plistlib.dumps(info))
             mac.check_layout(app, signed=False)
+            for changes in ({"CFBundleIconFile": "Wrong.icns"}, {"CFBundleIconName": "Other"}):
+                (app / mac.PLIST).write_bytes(plistlib.dumps({**info, **changes}))
+                with self.assertRaisesRegex(ValueError, "icon declaration"):
+                    mac.check_layout(app, signed=False)
+            (app / mac.PLIST).write_bytes(plistlib.dumps(info))
+            icon = app / mac.APP_ICON
+            icon.unlink()
+            with self.assertRaisesRegex(ValueError, "contents"):
+                mac.check_layout(app, signed=False)
+            icon.write_bytes(b"icns")
+            with self.assertRaisesRegex(ValueError, "icon resource"):
+                mac.check_layout(app, signed=False)
+            shutil.copyfile(mac.ICON, icon)
+            icon.chmod(0o644)
             for extra in ("embedded.provisionprofile", "Library", "PlugIns"):
                 path = app / "Contents" / extra
                 path.touch()
@@ -36,7 +54,9 @@ class Gates(unittest.TestCase):
                     mac.check_layout(app, signed=False)
                 path.unlink()
             (app / mac.SEAL).parent.mkdir()
-            (app / mac.SEAL).touch()
+            (app / mac.SEAL).write_bytes(plistlib.dumps({"files2": {}}))
+            with self.assertRaisesRegex(ValueError, "signature seal"):
+                mac.check_icon_seal(app)
             with self.assertRaisesRegex(ValueError, "metadata"):
                 mac.verify(app, "1.2.4")
             for arches in ("x86_64 arm64", "x86_64", ""):
