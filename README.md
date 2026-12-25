@@ -4,11 +4,11 @@ Qianlier 的默认桌面应用使用 GPUI Kit，优先支持 macOS。入口为 `
 
 ## macOS 下载选择
 
-[0.3.1 候选包说明](docs/release-0.3.1.zh.md) · [已发布版本](https://github.com/fancy2110/qianlier/releases)
+[0.3.2 发行说明](docs/release-0.3.2.zh.md) · [已发布版本](https://github.com/fancy2110/qianlier/releases)
 
-从 0.3.1 起，macOS 仅支持 Apple 芯片（M 系列），请在「关于本机」确认芯片后选择 `Qianlier-0.3.1-macos-arm64.zip`。应用原生运行，无需 Rosetta。Intel Mac 不受支持。
+macOS 15.0 起仅支持 Apple 芯片（M 系列），无需 Rosetta。请在「关于本机」确认芯片后下载 `Qianlier_0.3.2_aarch64.dmg`，将 Qianlier.app 拖到 Applications 后弹出镜像。Intel Mac 不受支持。
 
-候选包以 macOS 15.0 为构建目标，仅做 ad hoc 签名，未经 Developer ID 签名或公证。系统可能阻止打开，请遵守安全提示。
+签名和公证状态见对应版本的 GitHub Release。安装前请核对 SHA-256 并遵守系统安全提示。
 
 ## 开发、构建和运行
 
