@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Adapt the Proxy session toolbar to its pane width, group search and filters, and show matching session counts. Use a neutral stop square and a separate system proxy icon with confirmed status and recovery hints.
+
 - Keep the desktop Proxy start and stop control the same size throughout each action. Ignore stale listener checks during startup and keep real failures in the footer with expandable details and recovery steps.
 
 ## [0.3.1](docs/release-0.3.1.zh.md) - Candidate

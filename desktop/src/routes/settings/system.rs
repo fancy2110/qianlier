@@ -1,6 +1,6 @@
 use super::*;
 use commands::system_proxy as api;
-use gpui_kit::component::switch::Switch;
+use gpui_kit::component::Icon;
 use qianlier::service::system_proxy::SystemProxyStatus;
 
 #[derive(Clone, Default)]
@@ -93,6 +93,34 @@ async fn execute(b: Arc<Backend>, request: Request, locale: Locale) -> Job<Snaps
             api::disable_system_proxy(&b.state).await?;
             read(&b, None).await
         }
+    }
+}
+
+// Keep one live hint for pointer and keyboard. An independent hover overlay
+// would retain its old action while diagnostics or keyboard focus change.
+#[derive(Default)]
+struct SystemHint {
+    visible: bool,
+    timer: Option<Task<()>>,
+}
+
+impl SystemHint {
+    fn hover(&mut self, inside: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.visible = false;
+        self.timer = inside.then(|| {
+            cx.spawn(async move |hint, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(420))
+                    .await;
+                if let Err(error) = hint.update(cx, |hint, cx| {
+                    hint.visible = true;
+                    cx.notify();
+                }) {
+                    eprintln!("System proxy hint closed: {error}");
+                }
+            })
+        });
+        cx.notify();
     }
 }
 
@@ -546,7 +574,10 @@ impl Workspace {
         panel.writing() || panel.confirming
     }
 
-    pub(crate) fn system_switch(&self, compact: bool, cx: &Cx) -> Div {
+    pub(crate) fn system_button(&self, w: &mut Window, cx: &mut Cx) -> impl IntoElement + use<> {
+        // A monitor connected to a network bus distinguishes the OS setting
+        // from both the local listener and the footer's service selector.
+        const MONITOR: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="12" rx="2"/><path d="M12 14v4M5 18h14M5 18v3M19 18v3M12 18v3"/><path stroke-width="3" d="M4 21h2M11 21h2M18 21h2"/></svg>"#;
         let panel = &self.pages.settings.system;
         let snapshot = panel.snapshot.as_ref();
         let busy = panel.pending.is_some()
@@ -567,34 +598,148 @@ impl Workspace {
             v.allows(service, port)
                 .then(|| Request::Enable(service.clone(), port))
         });
+        let supported = cfg!(target_os = "macos");
+        let disabled = !supported || busy || action.is_none();
+        let conflict =
+            snapshot.is_some_and(|v| v.stale || v.conflict || v.competing || v.managed_mismatch);
         let title = self.t("System proxy", "系统代理");
-        let hint = if !cfg!(target_os = "macos") {
+        let state = if !supported {
             self.t("Available on macOS", "仅适用于 macOS")
-        } else if managed.is_some() || snapshot.is_some_and(|v| v.stale) {
-            self.t("Restore original settings", "恢复原设置")
+        } else if panel.confirming {
+            self.t("Awaiting confirmation", "等待确认")
+        } else if panel.writing() {
+            self.t("Applying network settings…", "正在应用网络设置…")
+        } else if busy {
+            self.t("Checking status…", "正在检查状态…")
+        } else if on && panel.restore_failed {
+            self.t(
+                "On · Restore failed, retry restoration",
+                "已接管 · 恢复失败，重试恢复",
+            )
+        } else if on && conflict {
+            self.t(
+                "On · Network conflict, restore settings",
+                "已接管 · 网络设置冲突，恢复原设置",
+            )
+        } else if on {
+            self.t("On · Restore original settings", "已接管 · 恢复原设置")
+        } else if conflict {
+            self.t(
+                "Network conflict · Check system proxy diagnostics",
+                "网络设置冲突 · 请检查系统代理诊断",
+            )
+        } else if managed.is_some() {
+            self.t(
+                "Managed listener unavailable · Check diagnostics",
+                "接管端口不可用 · 请检查诊断",
+            )
+        } else if snapshot.is_none() {
+            self.t(
+                "Status unknown · Refresh diagnostics",
+                "状态未知 · 请刷新诊断",
+            )
         } else if port.is_none() {
-            self.t("Start the HTTP proxy first", "请先启动 HTTP 代理")
+            self.t(
+                "Off · Start the HTTP proxy first",
+                "未接管 · 请先启动 HTTP 代理",
+            )
+        } else if service.is_none() {
+            self.t(
+                "Off · Choose a network service in the footer",
+                "未接管 · 请在底栏选择网络服务",
+            )
+        } else if action.is_none() {
+            self.t(
+                "Off · Check the listener in diagnostics",
+                "未接管 · 请检查监听状态",
+            )
         } else {
-            self.t("Enable HTTP and HTTPS proxy…", "接管 HTTP 和 HTTPS…")
+            self.t(
+                "Off · Enable HTTP and HTTPS proxy…",
+                "未接管 · 接管 HTTP 和 HTTPS…",
+            )
         };
-        let switch_label = if (panel.writing() || panel.confirming) && compact {
-            self.t("Working…", "处理中…")
+        let hint = format!("{title} · {state}");
+        let focus = &self.menu_focus.system_proxy;
+        let warning = conflict || panel.restore_failed || (managed.is_some() && !on);
+        let badge = if busy {
+            Some(ui::Glyph::Clock)
+        } else if warning {
+            Some(ui::Glyph::CircleAlert)
+        } else if on {
+            Some(ui::Glyph::Check)
         } else {
-            title
+            None
         };
-        let switch = Switch::new("system-proxy")
-            .small()
-            .label(switch_label)
-            .accessibility_label(title)
-            .tooltip(hint)
-            .checked(on)
-            .disabled(busy || action.is_none())
-            .on_change(cx.listener(move |s, _, w, cx| match action.clone() {
+        let color = if on {
+            cx.theme().primary
+        } else if disabled && badge.is_none() {
+            cx.theme().muted_foreground.opacity(0.48)
+        } else {
+            cx.theme().muted_foreground
+        };
+        let mark = h_flex()
+            .relative()
+            .size_6()
+            .justify_center()
+            .text_color(color)
+            .child(Icon::default().data(MONITOR).size_5())
+            .when_some(badge, |d, glyph| {
+                d.child(
+                    h_flex()
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        .size_3()
+                        .rounded_full()
+                        .bg(cx.theme().sidebar)
+                        .when(!busy && warning, |d| d.text_color(cx.theme().warning))
+                        .child(ui::icon(glyph).size_3()),
+                )
+            });
+        let button = Button::new("system-proxy")
+            .ghost()
+            .size_8()
+            .p_0()
+            .track_focus(focus)
+            .child(mark)
+            .accessibility_label(hint.clone())
+            .toggled(on)
+            .disabled(disabled)
+            .on_click(cx.listener(move |s, _, w, cx| match action.clone() {
                 Some(enable @ Request::Enable(..)) => System::confirm_enable(s, enable, w, cx),
                 Some(Request::Restore) => System::run(s, Request::Restore, w, cx),
                 _ => {}
             }));
-        h_flex().flex_shrink_0().child(switch)
+        let hover = w.use_keyed_state("system-proxy-hint", cx, |_, _| SystemHint::default());
+        let help = if w.last_input_was_keyboard() {
+            focus.is_focused(w)
+        } else {
+            hover.read(cx).visible
+        };
+        h_flex()
+            .id("system-proxy-target")
+            .on_hover(w.listener_for(&hover, SystemHint::hover))
+            .relative()
+            .flex_shrink_0()
+            .when(disabled && !focus.is_focused(w), |v| v.track_focus(focus))
+            .child(button)
+            .when(help, |v| {
+                v.child(deferred(
+                    div()
+                        .absolute()
+                        .top_9()
+                        .right_0()
+                        .w_56()
+                        .rounded(cx.theme().radius)
+                        .shadow_md()
+                        .p_2()
+                        .text_xs()
+                        .bg(cx.theme().popover)
+                        .text_color(cx.theme().popover_foreground)
+                        .child(hint),
+                ))
+            })
     }
     pub(crate) fn system_confirming(&self) -> bool {
         self.pages.settings.system.confirming

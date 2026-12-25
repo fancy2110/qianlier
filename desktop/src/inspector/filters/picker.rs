@@ -83,48 +83,59 @@ impl Workspace {
             Glyph::ChevronDown,
             self.t("Recent filters", "最近方案"),
         )
-        .size_6()
         .selected(open)
+        .aria_expanded(open)
         .on_click(cx.listener(|s, event: &ClickEvent, w, cx| {
-            // A pointer already opens the input on mouse-down. Keyboard
-            // activation has no corresponding mouse-down.
-            if event.is_keyboard() {
-                if s.ins.library.open {
-                    s.close_recent(cx);
-                } else {
-                    s.show_recent(false, w, cx);
-                }
+            // Pointer activation shares the input's mouse-down below. A second
+            // press dismisses the panel before click, so don't reopen it here.
+            if !event.is_keyboard() {
+                return;
+            }
+            if s.ins.library.open {
+                s.close_recent(cx);
+            } else {
+                s.show_recent(false, w, cx);
             }
         }));
+        let focused = self.query.focus_handle(cx).is_focused(w);
         let input = Input::new(&self.query)
             .id("traffic-query")
             .small()
             .h_8()
-            .prefix(icon(Glyph::Search))
-            .suffix(trigger)
+            .appearance(false)
+            .text_size(unit(13.))
+            .prefix(
+                icon(Glyph::Search)
+                    .size_4()
+                    .text_color(cx.theme().muted_foreground),
+            )
             .cleanable(true)
-            .aria_label(self.t("Filter traffic", "筛选流量"))
-            .bg(cx.theme().sidebar);
+            .aria_label(self.t("Filter traffic", "筛选流量"));
         h_flex()
             .relative()
-            .w_full()
-            .gap_1()
+            .h(unit(34.))
+            .flex_shrink_0()
+            .rounded(unit(7.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().sidebar)
+            .when(focused, |v| {
+                v.border_color(cx.theme().ring).bg(cx.theme().background)
+            })
             .child(
-                div()
+                h_flex()
                     .min_w_0()
                     .flex_1()
                     .when(!open, |v| {
                         v.on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|s, _, w, cx| {
-                                if !s.ins.library.open {
-                                    s.show_recent(false, w, cx);
-                                }
-                            }),
+                            cx.listener(|s, _, w, cx| s.show_recent(false, w, cx)),
                         )
                     })
-                    .child(input),
+                    .child(div().min_w_0().flex_1().child(input))
+                    .child(trigger),
             )
+            .child(div().w_px().h_4().mx_0p5().bg(cx.theme().border))
             .child(self.filter_picker(cx))
             .when(open, |row| {
                 row.child(
@@ -132,8 +143,9 @@ impl Workspace {
                         div()
                             .absolute()
                             .top_9()
-                            .left_0()
                             .right_0()
+                            .w_full()
+                            .min_w(unit(288.))
                             .child(self.recent_panel(w, cx)),
                     )
                     .with_priority(2),

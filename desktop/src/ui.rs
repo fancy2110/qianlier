@@ -31,7 +31,6 @@ gpui_kit::assets::icon_assets!(
     [
         X,
         Github,
-        Circle,
         CircleAlert,
         Wifi,
         EthernetPort,
@@ -57,7 +56,6 @@ gpui_kit::assets::icon_assets!(
         Network,
         List,
         ListTree,
-        ListFilter,
         ChevronRight,
         ChevronDown,
         ChevronUp,
@@ -119,6 +117,7 @@ pub(super) struct MenuFocus {
     pub request: FocusHandle,
     pub format: FocusHandle,
     pub service: FocusHandle,
+    pub system_proxy: FocusHandle,
     pub run: FocusHandle,
     pub proxy_error: FocusHandle,
     pub clear: FocusHandle,
@@ -138,6 +137,7 @@ impl MenuFocus {
             request: trigger(),
             format: trigger(),
             service: trigger(),
+            system_proxy: trigger(),
             run: trigger(),
             proxy_error: trigger(),
             clear: trigger(),
@@ -229,10 +229,9 @@ pub(super) fn install(cx: &mut App) {
     });
 }
 
-// Keep the outline stationary. The two fills share a centroid (12, 12)
-// and area (36 square units) so the mark retains its weight as it changes.
-const PLAY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9 8l9 4-9 4Z"/></svg>"#;
-const STOP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="9" y="9" width="6" height="6"/></svg>"#;
+// Same view box and optical center for both actions.
+const PLAY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6.5 3.5Q6.5 2 8 2.8L22 11Q23.5 12 22 13L8 21.2Q6.5 22 6.5 20.5Z"/></svg>"#;
+const STOP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2.5"/></svg>"#;
 
 impl Workspace {
     pub(crate) fn run_button(&self, w: &mut Window, cx: &mut Cx) -> Button {
@@ -267,7 +266,10 @@ impl Workspace {
             w,
             cx,
         );
-        let tint = cx.theme().danger.mix_oklab(cx.theme().primary, progress);
+        let tint = cx
+            .theme()
+            .foreground
+            .mix_oklab(cx.theme().primary, progress);
         let shortcut = if stop { "⌘." } else { "⌘↩" };
         let hint = if self.stop_blocked() {
             self.t(
@@ -290,7 +292,6 @@ impl Workspace {
             .size_6()
             .flex_shrink_0()
             .justify_center()
-            .child(icon(Glyph::Circle).size_5())
             .child(mark(PLAY, 1.0 - progress))
             .child(mark(STOP, progress));
         #[cfg(test)]
@@ -299,16 +300,12 @@ impl Workspace {
             .track_focus(&self.menu_focus.run)
             .custom(
                 ButtonCustomVariant::new(cx)
-                    .color(tint.opacity(0.38))
                     .foreground(tint)
-                    .hover(tint.opacity(0.17))
-                    .active(tint.opacity(0.25)),
+                    .hover(cx.theme().muted)
+                    .active(cx.theme().border),
             )
             .size_8()
             .p_0()
-            .border_1()
-            .border_color(tint.opacity(0.38))
-            .bg(tint.opacity(0.10))
             .text_color(tint)
             .opacity(opacity)
             .child(slot)
@@ -374,7 +371,7 @@ impl Workspace {
                         |v| v.child(self.run_button(w, cx)),
                     )
                     .when(proxy, |v| {
-                        v.child(self.system_switch(compact, cx))
+                        v.child(self.system_button(w, cx))
                             .child(self.run_button(w, cx))
                             .child(div().w_px().mx_1().h_5().bg(cx.theme().border))
                     })
