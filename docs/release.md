@@ -85,6 +85,35 @@ system-only libraries and strict signature validation. The candidate runs
 on minimum and current macOS in a fresh test home without starting capture
 or managing proxies. Verify checksums again after download.
 
+## Signed 0.3.2 artifact
+
+For a separately authorized replacement download, select `mode=artifact` and
+`tag=v0.3.2` on reviewed `main` or `fancy2110/wt-mac-direct-032`. Set
+`candidate_sha` to the full reviewed **workflow commit**, which must be the
+current head of that branch. Review the entire workflow and its scripts.
+The operator, repository, triggering actor and hosted non-debug runner checks
+also apply. Protect all branches and credentials as described below.
+
+This path has read-only repository permissions. The application source is fixed
+independently of the workflow commit. The annotated tag must peel to
+`a7b379e72e62ed40d2c05576eecaffa6b9727dd2`. The published release ID, ZIP
+asset ID and SHA-256 must match the pins in `scripts/direct_artifact.py`.
+Check the downloaded ZIP digest before opening it. Only its arm64 executable
+enters a fresh host with the same version and icon. No downloaded code runs
+on the signing runner. The existing Developer ID procedure below applies to
+both the application and the image. A missing credential, non-Accepted result,
+missing ticket or failed assessment stops delivery.
+
+Only the final DMG, app tarball and `SHA256SUMS-macos.txt` enter one seven-day
+Actions artifact. No release, tag or existing asset changes. Wait for the
+independent read-only download job to pass before sharing a run link. It
+checks the manifest digest from the signing job, both archive digests, image
+signature, ticket and open assessment, and the mounted, copied and unpacked
+apps against the same Developer ID certificate. It checks the copied app's
+CLI version only after signature, ticket and execution assessments pass.
+Retain download quarantine and verify first launch on a clean Mac separately.
+Never use an unsigned or partially signed sample as a replacement.
+
 ## Developer ID draft
 
 Only the owner may select `mode=draft` on `main` with the full reviewed

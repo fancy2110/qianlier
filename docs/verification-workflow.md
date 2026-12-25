@@ -15,8 +15,9 @@ It round-trips the Apple Silicon DMG, app tarball and compatibility ZIP without
 uploading them. The manual [candidate build](release.md#macos-build) checks and
 uploads those arm64 formats. Tier 1 exercises the release policies with synthetic
 inputs in `scripts/release_test.py`. Those tests provide no Apple or GitHub
-distribution evidence. Only the separate [draft mode](release.md#developer-id-draft)
-uses Developer ID credentials and creates an unpublished release.
+distribution evidence. The [artifact mode](release.md#signed-032-artifact)
+and [draft mode](release.md#developer-id-draft) use Developer ID credentials.
+Only draft mode creates an unpublished release.
 
 ## Offline tiers
 

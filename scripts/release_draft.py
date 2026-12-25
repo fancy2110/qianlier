@@ -14,16 +14,21 @@ from verify_native import DESKTOP, require
 REPO = "fancy2110/qianlier"
 
 
-def authorize(env):
+def authorize(env, *, artifact=False):
     tag = env["RELEASE_TAG"]
     sha = env["GITHUB_SHA"]
+    allowed_refs = {"refs/heads/main"}
+    if artifact:
+        require(tag == "v0.3.2" and env.get("GITHUB_JOB") == "direct-artifact",
+                "unexpected artifact job or source")
+        allowed_refs.add("refs/heads/fancy2110/wt-mac-direct-032")
     require(re.fullmatch(r"v(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}", tag, re.ASCII)
             and re.fullmatch("[a-f0-9]{40}", sha) and sha == env["CANDIDATE_SHA"]
             and env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
             and env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REPOSITORY_ID"] == "1358044390"
             and env["GITHUB_ACTOR_ID"] == "708841" and env["GITHUB_TRIGGERING_ACTOR"] == "fancy2110"
-            and env["GITHUB_REF"] == "refs/heads/main" and env["RUNNER_ENVIRONMENT"] == "github-hosted"
-            and env.get("RUNNER_DEBUG") != "1", "untrusted draft context")
+            and env["GITHUB_REF"] in allowed_refs and env["RUNNER_ENVIRONMENT"] == "github-hosted"
+            and env.get("RUNNER_DEBUG") != "1", "untrusted distribution context")
     return tag, sha
 
 

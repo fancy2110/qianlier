@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Add an owner-only, read-only macOS artifact mode for the published 0.3.2 arm64 build. It requires Developer ID signing, notarization, stapling and Gatekeeper checks on both the app and DMG, then verifies a fresh download without changing the release.
+
 ## [0.3.2](docs/release-0.3.2.zh.md) - 2026-12-25
 
 - Adapt the Proxy session toolbar to its pane width, group search and filters, and show matching session counts. Use a neutral stop square and a separate system proxy icon with confirmed status and recovery hints.

@@ -17,6 +17,7 @@ from release_draft import authorize
 from verify_macos import APP, DESKTOP, assemble, check_arm64, require
 
 TEAM = "A54YRR8B6N"
+KEYCHAIN_SETTINGS = ("list-keychains", "default-keychain")
 INPUTS = ("APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_ID", "APPLE_PASSWORD",
           "APPLE_TEAM_ID", "APPLE_SIGNING_IDENTITY")
 
@@ -27,26 +28,56 @@ def run(*args, timeout=120):
                           timeout=timeout).stdout.decode()
 
 
-def keychain_state():
-    return {key: shlex.split(run("security", key, "-d", "user"))
-            for key in ("list-keychains", "default-keychain")}
+def read_setting(key):
+    return shlex.split(run("security", key, "-d", "user"))
 
 
 def cleanup(private):
-    if not private.exists():
-        return
-    state = private / "state.json"
+    require(private.name == "direct-private" and not private.is_symlink(), "unsafe signing directory")
+    state = private.with_suffix(".state.json")
     chain = private / "direct.keychain-db"
-    if state.exists():
+    require(not state.is_symlink(), "unsafe recovery file")
+    if not state.exists():
+        # No keychain was created. Never recursively delete an unowned directory.
+        if private.exists():
+            private.rmdir()
+        return
+
+    failed = False
+    try:
         saved = json.loads(state.read_text())
+        require(isinstance(saved, dict) and set(saved) == set(KEYCHAIN_SETTINGS), "bad snapshot")
+    except Exception:
+        failed = True
+        saved = {}
+
+    try:
+        require(not chain.is_symlink(), "unsafe signing keychain")
+        if chain.exists():
+            run("security", "delete-keychain", chain)
+    except Exception:
+        failed = True
+
+    for key, values in saved.items():
         try:
-            if chain.exists():
-                run("security", "delete-keychain", chain)
-        finally:
-            for key, value in saved.items():
-                run("security", key, "-d", "user", "-s", *value)
-            require(keychain_state() == saved, "keychain restore failed")
-    shutil.rmtree(private)
+            require(isinstance(values, list) and all(isinstance(v, str) for v in values), "bad setting")
+            run("security", key, "-d", "user", "-s", *values)
+        except Exception:
+            failed = True
+    for key, values in saved.items():
+        try:
+            require(read_setting(key) == values, "restore mismatch")
+        except Exception:
+            failed = True
+    try:
+        if private.exists():
+            shutil.rmtree(private)
+    except Exception:
+        failed = True
+
+    # Keep the settings snapshot for the always() retry even if the private directory is gone.
+    require(not failed, "signing cleanup failed")
+    state.unlink()
 
 
 def identity(listing, expected, team):
@@ -57,30 +88,10 @@ def identity(listing, expected, team):
     return identities[0][0]
 
 
-class DeveloperID:
-    def __init__(self, private, inputs):
-        require(all(inputs.values()), "missing Developer ID credentials")
-        self.inputs = inputs
-        self.private = private
-        self.chain = private / "direct.keychain-db"
-        password = secrets.token_hex(32)
-        state = keychain_state()
-        require(len(state["default-keychain"]) == 1, "missing default keychain")
-        (private / "state.json").write_text(json.dumps(state))
-        run("security", "create-keychain", "-p", password, self.chain)
-        run("security", "set-keychain-settings", "-lut", "3600", self.chain)
-        run("security", "unlock-keychain", "-p", password, self.chain)
-        p12 = private / "direct.p12"
-        try:
-            p12.write_bytes(base64.b64decode("".join(inputs["APPLE_CERTIFICATE"].split()), validate=True))
-            run("security", "import", p12, "-k", self.chain, "-f", "pkcs12", "-x",
-                "-P", inputs["APPLE_CERTIFICATE_PASSWORD"], "-T", "/usr/bin/codesign")
-        finally:
-            p12.unlink(missing_ok=True)
-        self.fingerprint = identity(run("security", "find-identity", "-v", "-p", "codesigning",
-                                        self.chain), inputs["APPLE_SIGNING_IDENTITY"], inputs["APPLE_TEAM_ID"])
-        run("security", "set-key-partition-list", "-S", "apple-tool:,apple:", "-s",
-            "-k", password, self.chain)
+class DistributionVerifier:
+    def __init__(self, fingerprint):
+        require(re.fullmatch("[0-9a-fA-F]{40}", fingerprint), "invalid signing fingerprint")
+        self.fingerprint = fingerprint
 
     def signature(self, path):
         policy = ('anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists '
@@ -94,14 +105,53 @@ class DeveloperID:
             require(f"Identifier={APP}" in details.splitlines()
                     and re.search(r"flags=0x[0-9a-f]+\([^)]*\bruntime\b", details),
                     "app identifier or hardened runtime")
+        else:
+            require(path.suffix == ".dmg" and f"Identifier={APP}.dmg" in details.splitlines(),
+                    "wrong image identifier")
 
     def assess(self, path):
         self.signature(path)
+        print("Checking ticket and Gatekeeper for " + path.suffix, flush=True)
         run("xcrun", "stapler", "validate", path)
         mode = (["-t", "execute"] if path.suffix == ".app" else
                 ["-t", "open", "--context", "context:primary-signature"])
-        result = run("spctl", "-a", "-vv", *mode, path)
+        result = run("spctl", "-a", "-vv", "--ignore-cache", "--no-cache", *mode, path)
         require("source=Notarized Developer ID" in result.splitlines(), "Gatekeeper rejected")
+
+
+class DeveloperID(DistributionVerifier):
+    def __init__(self, private, inputs):
+        for key in INPUTS:
+            if not inputs.get(key):
+                print("Missing required input " + key, flush=True)
+                raise ValueError("missing Developer ID credentials")
+        print("Preparing isolated keychain", flush=True)
+        self.inputs = inputs
+        self.private = private
+        self.chain = private / "direct.keychain-db"
+        password = secrets.token_hex(32)
+        state = {key: read_setting(key) for key in KEYCHAIN_SETTINGS}
+        require(len(state["default-keychain"]) == 1, "missing default keychain")
+        snapshot = private.with_suffix(".state.json")
+        with os.fdopen(os.open(snapshot, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+            json.dump(state, file)
+        run("security", "create-keychain", "-p", password, self.chain)
+        run("security", "set-keychain-settings", "-lut", "3600", self.chain)
+        run("security", "unlock-keychain", "-p", password, self.chain)
+        print("Importing APPLE_CERTIFICATE using APPLE_CERTIFICATE_PASSWORD", flush=True)
+        p12 = private / "direct.p12"
+        try:
+            p12.write_bytes(base64.b64decode("".join(inputs["APPLE_CERTIFICATE"].split()), validate=True))
+            run("security", "import", p12, "-k", self.chain, "-f", "pkcs12", "-x",
+                "-P", inputs["APPLE_CERTIFICATE_PASSWORD"], "-T", "/usr/bin/codesign")
+        finally:
+            p12.unlink(missing_ok=True)
+        print("Checking APPLE_SIGNING_IDENTITY and APPLE_TEAM_ID", flush=True)
+        listing = run("security", "find-identity", "-v", "-p", "codesigning", self.chain)
+        super().__init__(identity(listing, inputs["APPLE_SIGNING_IDENTITY"], inputs["APPLE_TEAM_ID"]))
+        print("Developer ID Application identity and team matched", flush=True)
+        run("security", "set-key-partition-list", "-S", "apple-tool:,apple:", "-s",
+            "-k", password, self.chain)
 
     def seal(self, path):
         app = path.suffix == ".app"
@@ -114,11 +164,13 @@ class DeveloperID:
         if app:
             submission = self.private / "submission.zip"
             run("ditto", "-c", "-k", "--keepParent", path, submission)
+        print("Submitting " + path.suffix + " with APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID", flush=True)
         response = run("xcrun", "notarytool", "submit", submission, "--apple-id",
                        self.inputs["APPLE_ID"], "--team-id", TEAM, "--password",
                        self.inputs["APPLE_PASSWORD"], "--output-format", "json", "--wait",
                        "--timeout", "20m", timeout=1300)
         require(json.loads(response)["status"] == "Accepted", "notarization rejected")
+        print("Accepted " + path.suffix + ". Stapling ticket.", flush=True)
         run("xcrun", "stapler", "staple", path)
         if not app:
             self.assess(path)  # The app is assessed by package_signed before creating either asset.
@@ -129,7 +181,7 @@ def interrupt(*_):
 
 
 def main():
-    tag, _ = authorize(os.environ)
+    tag, _ = authorize(os.environ, artifact=os.environ.get("GITHUB_JOB") == "direct-artifact")
     require(sys.platform == "darwin" and os.uname().machine == "arm64", "expected Apple Silicon")
     root = Path(os.environ["RUNNER_TEMP"]).resolve()
     private = root / "direct-private"

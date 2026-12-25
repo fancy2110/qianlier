@@ -1,14 +1,18 @@
 """Offline release policy tests. No credentials, remote calls, builds or mounts."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import Mock, patch
 
+import direct_artifact as artifact
 import package_macos as mac
 import release_draft as draft
 import sign_direct as direct
@@ -62,6 +66,70 @@ class Release(unittest.TestCase):
         for tag in ("v1.2", "1.2.3", "v01.2.3", "v1.2.3/other", "v1.2.3\n"):
             with self.assertRaises(ValueError):
                 draft.authorize({**env, "RELEASE_TAG": tag})
+
+    def test_artifact_dispatch_is_separate_from_draft(self):
+        env = dict(RELEASE_TAG="v0.3.2", CANDIDATE_SHA=SHA, GITHUB_SHA=SHA,
+                   GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REPOSITORY=draft.REPO,
+                   GITHUB_REPOSITORY_ID="1358044390", GITHUB_ACTOR_ID="708841",
+                   GITHUB_TRIGGERING_ACTOR="fancy2110", GITHUB_JOB="direct-artifact",
+                   GITHUB_REF="refs/heads/fancy2110/wt-mac-direct-032", RUNNER_ENVIRONMENT="github-hosted")
+        self.assertEqual(draft.authorize(env, artifact=True), ("v0.3.2", SHA))
+        with self.assertRaises(ValueError):
+            draft.authorize(env)
+        for change in [dict(RELEASE_TAG=TAG), dict(GITHUB_JOB="macos-draft"), dict(RUNNER_DEBUG="1"),
+                       dict(GITHUB_REF="refs/tags/v0.3.2"), dict(GITHUB_ACTOR_ID="123"),
+                       dict(GITHUB_TRIGGERING_ACTOR="other"), dict(GITHUB_SHA="b" * 40),
+                       dict(GITHUB_REPOSITORY="other/qianlier"), dict(GITHUB_EVENT_NAME="push")]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                draft.authorize({**env, **change}, artifact=True)
+
+    def test_published_artifact_provenance(self):
+        ref = {"object": dict(type="tag", sha="b" * 40)}
+        target = {"object": dict(type="commit", sha=artifact.COMMIT)}
+        asset = dict(name=artifact.ZIP, id=937727748, state="uploaded", digest="sha256:" + artifact.SHA256)
+        release = dict(id=496790264, tag_name=artifact.TAG, published_at="now", draft=False, assets=[asset])
+        with patch.object(artifact, "api", side_effect=[ref, target, release]):
+            artifact.check_source()
+        for change in [dict(draft=True), dict(id=42), dict(tag_name=TAG), dict(assets=[]),
+                       dict(assets=[asset, asset]), dict(assets=[{**asset, "digest": "wrong"}]),
+                       dict(assets=[{**asset, "id": 42}])]:
+            with patch.object(artifact, "api", side_effect=[ref, target, {**release, **change}]), \
+                 self.assertRaises(ValueError):
+                artifact.check_source()
+        with patch.object(artifact, "api", side_effect=[ref, {"object": dict(type="commit", sha=SHA)}]), \
+             self.assertRaises(ValueError):
+            artifact.check_source()
+
+    def test_artifact_extracts_only_pinned_binary(self):
+        archive = self.root / artifact.ZIP
+        info = dict(CFBundleVersion=artifact.VERSION, CFBundleShortVersionString=artifact.VERSION,
+                    CFBundleIconFile=mac.APP_ICON.name, CFBundleExecutable=mac.DESKTOP)
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("Qianlier.app/" + str(mac.PLIST), plistlib.dumps(info))
+            z.writestr("Qianlier.app/" + str(mac.BINARY), b"sample")
+            z.writestr("Qianlier.app/" + str(mac.APP_ICON), mac.ICON.read_bytes())
+            z.writestr("../unexpected", b"unused")
+        with self.assertRaisesRegex(ValueError, "digest"):
+            artifact.stage_binary(archive, self.root)
+        dest = self.root / "direct-input"
+        self.assertFalse(dest.exists())
+        with patch.object(artifact, "SHA256", hashlib.sha256(archive.read_bytes()).hexdigest()):
+            artifact.stage_binary(archive, self.root)
+        self.assertEqual(list(dest.iterdir()), [dest / mac.DESKTOP])
+        self.assertEqual((dest / mac.DESKTOP).read_bytes(), b"sample")
+        self.assertFalse((self.root / "unexpected").exists())
+
+    def test_artifact_manifest_bound_to_signing_job(self):
+        dmg, tar, manifest = [self.root / n for n in draft.names(artifact.VERSION)]
+        dmg.write_bytes(b"image")
+        tar.write_bytes(b"archive")
+        manifest.write_text(mac.checksums(dmg, tar))
+        original = artifact.manifest_digest(self.root)
+        dmg.write_bytes(b"replacement")
+        manifest.write_text(mac.checksums(dmg, tar))
+        with patch.object(artifact, "run") as run, self.assertRaisesRegex(ValueError, "digest"):
+            artifact.verify_download(self.root, original)
+        run.assert_not_called()
 
     def test_direct_notes_and_changelog(self):
         version = TAG[1:]
@@ -167,6 +235,11 @@ class Release(unittest.TestCase):
                  "CodeDirectory flags=0x10000(runtime)"]
         with patch.object(direct, "run", return_value="\n".join(lines)):
             signer.signature(Path("Qianlier.app"))
+        with patch.object(direct, "run", return_value="\n".join(lines)):
+            with self.assertRaisesRegex(ValueError, "image identifier"):
+                signer.signature(Path("Qianlier.dmg"))
+        with patch.object(direct, "run", return_value="\n".join(lines[:2] + [lines[2] + ".dmg"])):
+            signer.signature(Path("Qianlier.dmg"))
         for i in range(len(lines)):
             with patch.object(direct, "run", return_value="\n".join(lines[:i] + lines[i+1:])), \
                  self.assertRaises(ValueError):
@@ -216,18 +289,101 @@ class Release(unittest.TestCase):
                          [("staple", app), ("validate", app), ("staple", image), ("validate", image)])
         self.assertEqual([c[-1] for c in calls if c[0] == "spctl"], [app, image])
 
-    def test_cleanup_restores_keychains(self):
-        private = self.root / "private"
+    @patch.object(direct, "run")
+    def test_cleanup_snapshot_precedes_keychain_creation(self, run):
+        private = self.root / "direct-private"
         private.mkdir()
-        saved = {"default-keychain": ["login"], "list-keychains": ["login", "other"]}
-        (private / "state.json").write_text(json.dumps(saved))
-        (private / "direct.keychain-db").touch()
-        with patch.object(direct, "run") as run, patch.object(direct, "keychain_state", return_value=saved):
+        state = self.root / "direct-private.state.json"
+        run.side_effect = ["login other", "login", OSError("creation failed")]
+        with patch("builtins.print"), self.assertRaises(OSError):
+            direct.DeveloperID(private, dict.fromkeys(direct.INPUTS, "fixture"))
+        self.assertEqual(run.call_args.args[1], "create-keychain")
+        self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(state.read_text()),
+                         {"list-keychains": ["login", "other"], "default-keychain": ["login"]})
+        run.side_effect = ["", "", "login other", "login"]
+        direct.cleanup(private)
+        self.assertFalse(private.exists() or state.exists())
+
+    def test_cleanup_independent_failures_and_retry(self):
+        private = self.root / "direct-private"
+        state = self.root / "direct-private.state.json"
+        chain = private / "direct.keychain-db"
+        saved = {"list-keychains": ["login", "other keychain"], "default-keychain": ["login"]}
+        steps = ["delete", "set list-keychains", "set default-keychain",
+                 "get list-keychains", "get default-keychain", "remove"]
+        remove = direct.shutil.rmtree
+
+        def record(step):
+            calls.append(step)
+            if step in faults:
+                raise OSError("sensitive fixture")
+
+        def security(tool, command, *args):
+            self.assertEqual(tool, "security")
+            if command == "delete-keychain":
+                self.assertEqual(args, (chain,))
+                record("delete")
+                chain.unlink()
+            elif "-s" in args:
+                self.assertEqual(args, ("-d", "user", "-s", *saved[command]))
+                record("set " + command)
+            else:
+                self.assertEqual(args, ("-d", "user"))
+                record("get " + command)
+                return "mismatch" if "mismatch" in faults else shlex.join(saved[command])
+
+        def remove_private(path):
+            self.assertEqual(path, private)
+            record("remove")
+            remove(path)
+
+        for faults in [set(), *({s} for s in steps), {"mismatch"}, set(steps)]:
+            with self.subTest(faults=sorted(faults)), patch.object(direct, "run", side_effect=security), \
+                 patch.object(direct.shutil, "rmtree", side_effect=remove_private):
+                private.mkdir()
+                chain.touch()
+                (private / "direct.p12").write_bytes(b"fixture")
+                state.write_text(json.dumps(saved))
+                calls = []
+                if faults:
+                    with self.assertRaisesRegex(ValueError, "^signing cleanup failed$"):
+                        direct.cleanup(private)
+                    self.assertTrue(state.exists())
+                    self.assertEqual(private.exists(), "remove" in faults)
+                else:
+                    direct.cleanup(private)
+                self.assertEqual(calls, steps)
+                retry = [s for s in steps if (s != "delete" or chain.exists())
+                         and (s != "remove" or private.exists())] if faults else []
+                calls.clear()
+                faults.clear()
+                direct.cleanup(private)
+                direct.cleanup(private)
+                self.assertEqual(calls, retry)
+                self.assertFalse(state.exists())
+                self.assertFalse(private.exists())
+
+    @patch.object(direct, "run")
+    def test_cleanup_refuses_foreign_paths(self, run):
+        private = self.root / "direct-private"
+        foreign = self.root / "other"
+        foreign.mkdir()
+        other_chain = foreign / "user.keychain-db"
+        other_chain.touch()
+        private.symlink_to(foreign)
+        for path in (private, foreign):
+            with self.assertRaises(ValueError):
+                direct.cleanup(path)
+        private.unlink()
+        private.mkdir()
+        (private / "direct.keychain-db").symlink_to(other_chain)
+        state = self.root / "direct-private.state.json"
+        state.write_text(json.dumps({"delete-keychain": [str(other_chain)]}))
+        with self.assertRaises(ValueError):
             direct.cleanup(private)
-            direct.cleanup(private)
-        self.assertFalse(private.exists())
-        self.assertEqual([c.args[1] for c in run.call_args_list],
-                         ["delete-keychain", "default-keychain", "list-keychains"])
+        run.assert_not_called()
+        self.assertTrue(other_chain.exists())
 
 
 if __name__ == "__main__":

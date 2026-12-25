@@ -6,15 +6,15 @@ on:
       mode:
         description: Validation mode
         type: choice
-        options: [unsigned, mas, draft]
+        options: [unsigned, mas, draft, artifact]
         default: unsigned
         required: true
       candidate_sha:
-        description: Full reviewed commit SHA (required for MAS and draft)
+        description: Full reviewed workflow commit SHA (required for MAS, draft and artifact)
         type: string
         required: false
       tag:
-        description: Existing vX.Y.Z tag at reviewed main (draft mode only)
+        description: Existing tag at reviewed main for draft, or v0.3.2 for artifact
         type: string
         required: false
 
@@ -156,6 +156,7 @@ jobs:
           retention-days: 1
 
   direct-sign:
+    if: inputs.mode == 'draft'
     needs: direct-build
     runs-on: macos-15
     timeout-minutes: 60
@@ -207,6 +208,7 @@ jobs:
           retention-days: 1
 
   macos-draft:
+    if: inputs.mode == 'draft'
     needs: direct-sign
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -229,3 +231,81 @@ jobs:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -I -B scripts/release_draft.py upload
+
+  direct-artifact:
+    if: inputs.mode == 'artifact'
+    runs-on: macos-15
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    outputs:
+      artifact: ${{ steps.delivery.outputs.artifact-id }}
+      manifest: ${{ steps.check.outputs.manifest }}
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+    steps:
+      - name: Require owner dispatch of the reviewed workflow and pinned release
+        env:
+          AUTHORIZED: >-
+            ${{ github.event_name == 'workflow_dispatch' &&
+                github.repository == 'fancy2110/qianlier' && github.repository_id == '1358044390' &&
+                github.actor_id == '708841' && github.triggering_actor == 'fancy2110' &&
+                (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fancy2110/wt-mac-direct-032') &&
+                github.sha == inputs.candidate_sha && inputs.tag == 'v0.3.2' && runner.debug != '1' }}
+        run: test "$AUTHORIZED" = true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify published tag, release and pinned arm64 input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -I -B scripts/direct_artifact.py prepare
+      - name: Sign, notarize, staple and assess both app and DMG
+        if: success() && runner.debug != '1'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: /usr/bin/python3 -I -B scripts/sign_direct.py sign
+      - name: Ensure private signing state is removed
+        if: always() && hashFiles('scripts/sign_direct.py') != ''
+        run: /usr/bin/python3 -I -B scripts/sign_direct.py cleanup
+      - name: Verify final file set and checksums
+        id: check
+        run: /usr/bin/python3 -I -B scripts/direct_artifact.py manifest
+      - id: delivery
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Qianlier-0.3.2-Developer-ID-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/direct-output/Qianlier_0.3.2_aarch64.dmg
+            ${{ runner.temp }}/direct-output/Qianlier_aarch64.app.tar.gz
+            ${{ runner.temp }}/direct-output/SHA256SUMS-macos.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  verify-artifact:
+    needs: direct-artifact
+    runs-on: macos-15
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.direct-artifact.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/verified-download
+      - name: Independently verify downloaded bytes, tickets and copied application
+        env:
+          EXPECTED_MANIFEST: ${{ needs.direct-artifact.outputs.manifest }}
+        run: /usr/bin/python3 -I -B scripts/direct_artifact.py verify
