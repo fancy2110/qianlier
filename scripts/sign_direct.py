@@ -87,6 +87,37 @@ def cleanup(private):
 REFERENCE = "f2602aae80331fc739f616334f591cdc7ff3e2ab6d8daf6f91750112fdd932c3"
 
 
+# Public references only. The CN and trusted Apple root come from the verified
+# local 0.3.2 signature. A matching Sift leaf is corroboration, never authority.
+LOCAL_CN = "72133768a8b01e185a9396c59a611cb43ae1302fe1065ebf1a779fc5feebc138"
+APPLE_ROOT = "b0b1730ecbc7ff4505142c49f1295e6eda6bcaed7e2c68c5be91b5a11001f024"
+SIFT_LEAF = "921864784eb6563f32127709aa62133c3f7a8b72fd8e19d4410c0fe6e031c9f1"
+
+
+def check_reference(path, result, label, subject):
+    leaf = path.read_bytes()
+    trusted = run("security", "verify-cert", "-p", "codeSign", "-c", path, "-P")
+    blocks = re.findall(r"-----BEGIN CERTIFICATE-----([^-]+)-----END CERTIFICATE-----", trusted)
+    chain = [base64.b64decode("".join(block.split()), validate=True) for block in blocks]
+    require(len(chain) == 3 and chain[0] == leaf
+            and hashlib.sha256(chain[2]).hexdigest() == APPLE_ROOT, "unexpected trust chain")
+    require(re.findall(r"^ +OU=([^\r\n]+)$", result, re.M) == [TEAM]
+            and subject == label and subject.startswith("Developer ID Application: ")
+            and subject.endswith(f" ({TEAM})"), "unexpected certificate subject")
+    issuer = path.with_name("issuer.der")
+    with issuer.open("xb") as output:
+        output.write(chain[1])
+    try:
+        for cert, oid in [(path, "1.2.840.113635.100.6.1.13"), (issuer, "1.2.840.113635.100.6.2.6")]:
+            details = run("/usr/bin/openssl", "x509", "-inform", "DER", "-in", cert, "-text", "-noout")
+            require(re.search(r"^ +" + re.escape(oid) + r":", details, re.M), "wrong certificate type")
+    finally:
+        issuer.unlink(missing_ok=True)
+    print("Reference chain and type verified", flush=True)
+    print("Independent CN match", hashlib.sha256(subject.encode()).hexdigest() == LOCAL_CN, flush=True)
+    print("Public Sift leaf match", hashlib.sha256(leaf).hexdigest() == SIFT_LEAF, flush=True)
+
+
 def name_difference(configured, subject, identifier, digest):
     if configured == subject:
         return "exact certificate common name"
@@ -130,6 +161,7 @@ def diagnose_name(listing, configured, chain):
               "Identity label differs from subject", flush=True)
         print("Name diagnostic: " + name_difference(configured, subject, identifier, digest.hex()),
               flush=True)
+        check_reference(path, result, label, subject)
     finally:
         path.unlink(missing_ok=True)
 

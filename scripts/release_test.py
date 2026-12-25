@@ -235,7 +235,38 @@ class Release(unittest.TestCase):
         with self.assertRaises(ValueError):
             direct.DeveloperID(self.root, dict.fromkeys(direct.INPUTS, ""))
 
-    def test_name_diagnostic_never_authorizes_or_logs_values(self):
+    def test_independent_reference_diagnostic(self):
+        name = f"Developer ID Application: Example ({direct.TEAM})"
+        cert = self.root / "leaf.der"
+        cert.write_bytes(b"leaf")
+        subject = "    OU=" + direct.TEAM
+        pem = "".join("-----BEGIN CERTIFICATE-----\n" + base64.b64encode(x).decode() +
+                      "\n-----END CERTIFICATE-----\n" for x in [b"leaf", b"issuer", b"root"])
+        leaf = "    1.2.840.113635.100.6.1.13: critical"
+        issuer = "    1.2.840.113635.100.6.2.6: critical"
+        with patch.object(direct, "APPLE_ROOT", hashlib.sha256(b"root").hexdigest()):
+            for expected in (name, name + " "):
+                with patch.object(direct, "run", side_effect=[pem, leaf, issuer]), \
+                     patch.object(direct, "LOCAL_CN", hashlib.sha256(expected.encode()).hexdigest()), \
+                     patch("builtins.print") as log:
+                    direct.check_reference(cert, subject, name, name)
+                    self.assertEqual([c.args for c in log.call_args_list], [
+                        ("Reference chain and type verified",), ("Independent CN match", name == expected),
+                        ("Public Sift leaf match", False)])
+            for trust, ou, label, signature, ca in [
+                    (pem, subject, name, leaf, issuer.replace("6:", "60:")),
+                    (pem, subject, name, leaf.replace("13:", "130:"), issuer),
+                    (pem, "wrong", name, leaf, issuer), (pem, subject, "wrong", leaf, issuer),
+                    (pem + pem, subject, name, leaf, issuer),
+                    (pem.replace("cm9vdA==", "YmFk"), subject, name, leaf, issuer)]:
+                with patch.object(direct, "run", side_effect=[trust, signature, ca]), \
+                     self.assertRaises(ValueError), patch("builtins.print") as log:
+                    direct.check_reference(cert, ou, label, name)
+                log.assert_not_called()
+                self.assertFalse((self.root / "issuer.der").exists())
+
+    @patch.object(direct, "check_reference")
+    def test_name_diagnostic_never_authorizes_or_logs_values(self, check):
         leaf = b"mock public leaf"
         digest = hashlib.sha256(leaf).digest()
         identifier = hashlib.sha1(leaf).hexdigest()
