@@ -445,10 +445,13 @@ impl ProxyServer {
         #[cfg(unix)]
         socket.set_reuseport(true)?;
 
-        socket.bind(*addr)?;
-
-        let listener = socket.listen(1024)?;
-        Ok(listener)
+        socket
+            .bind(*addr)
+            .and_then(|()| socket.listen(1024))
+            .map_err(|source| crate::error::ProxyError::Listen {
+                addr: *addr,
+                source,
+            })
     }
 
     pub fn current_connections(&self) -> usize {

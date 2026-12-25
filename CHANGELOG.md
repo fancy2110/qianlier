@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Keep the desktop Proxy start and stop control the same size throughout each action. Ignore stale listener checks during startup and keep real failures in the footer with expandable details and recovery steps.
+
 ## [0.3.1](docs/release-0.3.1.zh.md) - Candidate
 
 - Starting with 0.3.1, macOS supports Apple Silicon only. Ship one arm64 ZIP with a SHA-256 checksum. Linux and Windows retain their x86_64 builds.

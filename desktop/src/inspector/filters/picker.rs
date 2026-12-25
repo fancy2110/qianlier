@@ -7,6 +7,7 @@ impl Workspace {
         self.ins.filters.open = false;
         self.ins.devices.open = false;
         self.close_service_menu();
+        self.proxy_error_open = false;
     }
 
     pub(crate) fn close_recent(&mut self, cx: &mut Cx) {

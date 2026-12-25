@@ -202,7 +202,7 @@ impl State {
         }
     }
 
-    fn controls(&self, s: &Workspace, w: &Window, cx: &mut Cx) -> AnyElement {
+    fn controls(&self, s: &Workspace, w: &mut Window, cx: &mut Cx) -> AnyElement {
         let Some(c) = &self.controls else {
             return div().into_any_element();
         };
@@ -314,12 +314,12 @@ impl State {
                             .into_any_element()
                     }),
             )
-            .child(s.run_button(cx).when(
+            .child(s.run_button(w, cx).when(
                 !locked && c.interfaces > 0 && c.selected(cx).is_none(),
                 |b| b.tooltip(s.t("Choose an interface first", "请先选择抓包接口")),
             ));
         let mut messages = v_flex().text_xs().px_3();
-        if s.system_writing() || s.proxy_pending {
+        if s.system_writing() || s.proxy_pending.is_some() {
             messages = messages.child(caption(
                 s.t("Waiting for proxy changes…", "正在等待代理变更完成…"),
                 cx,

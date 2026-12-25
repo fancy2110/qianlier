@@ -11,13 +11,21 @@ pub(super) struct Snapshot {
     pub(super) conflict: bool,
     pub(super) competing: bool,
     pub(super) stale: bool,
-    pub(super) ready: bool,
+    pub(super) managed_mismatch: bool,
+    // None while a listener change has invalidated the previous probe.
+    pub(super) ready: Option<bool>,
     pub(super) port: u16,
 }
 
 impl Snapshot {
     fn from_status(status: SystemProxyStatus, port: u16) -> Self {
         let d = status.diagnostics;
+        // The manager probes the managed endpoint when present. The command
+        // also reports false for a slot mismatch, without probing this port.
+        let managed_mismatch = status
+            .managed
+            .as_ref()
+            .is_some_and(|m| m.web.port != port || m.secure_web.port != port);
         Self {
             services: status.services,
             managed: status.managed.map(|m| m.service),
@@ -25,13 +33,14 @@ impl Snapshot {
             conflict: d.external_conflict,
             competing: d.competing_proxy,
             stale: d.recovery_stale,
-            ready: d.endpoint_ready,
+            managed_mismatch,
+            ready: (!managed_mismatch).then_some(d.endpoint_ready),
             port,
         }
     }
 
     pub(super) fn allows(&self, service: &str, port: u16) -> bool {
-        self.ready
+        self.ready == Some(true)
             && self.port == port
             && self.managed.is_none()
             && !self.stale
@@ -69,7 +78,8 @@ async fn execute(b: Arc<Backend>, request: Request, locale: Locale) -> Job<Snaps
             }
             let status = api::enable_for_listener(service.clone(), Some(port), &b.state).await?;
             let after = Snapshot::from_status(status, port);
-            if after.managed.as_ref() != Some(&service) || after.stale || !after.ready {
+            if after.managed.as_ref() != Some(&service) || after.stale || after.ready != Some(true)
+            {
                 return Err(locale
                     .text(
                         "Could not verify the managed service. Check system settings.",
@@ -93,7 +103,7 @@ pub(super) struct System {
     pub(super) error: Option<String>,
     revision: u64,
     confirming: bool,
-    failed_stop: bool,
+    unreachable: Option<u16>,
     restore_failed: bool,
     menu_open: bool,
     cursor: usize,
@@ -111,11 +121,33 @@ impl System {
         Self::run(s, Request::Read(service), w, cx)
     }
 
+    fn invalidate_listener(&mut self) {
+        // Keep the service list, conflicts and recovery actions. Readiness belongs
+        // to one launch, even if a restart reuses exactly the same port.
+        if let Some(snapshot) = &mut self.snapshot {
+            snapshot.ready = None;
+        }
+        if matches!(self.pending, Some(Request::Read(_))) {
+            self.revision += 1;
+            self.pending = None;
+        }
+    }
+
+    fn record_probe(&mut self, snapshot: &Snapshot, live: Option<u16>) {
+        if !snapshot.managed_mismatch && live == Some(snapshot.port) {
+            self.unreachable = match snapshot.ready {
+                Some(true) => None,
+                Some(false) => live,
+                None => self.unreachable,
+            };
+        }
+    }
+
     fn writing(&self) -> bool {
         matches!(self.pending, Some(Request::Enable(..) | Request::Restore))
     }
 
-    fn finish(&mut self, revision: u64, result: Job<Snapshot>) {
+    fn finish(&mut self, revision: u64, result: Job<Snapshot>, live: Option<u16>) {
         if self.revision != revision {
             return;
         }
@@ -138,17 +170,14 @@ impl System {
                 } else {
                     self.restore_failed = false;
                 }
+                self.record_probe(&snapshot, live);
                 self.snapshot = Some(snapshot);
-                if !std::mem::take(&mut self.failed_stop) && !self.restore_failed {
+                if !self.restore_failed {
                     self.error = None;
                 }
             }
             Err(error) => {
-                self.error = Some(if std::mem::take(&mut self.failed_stop) {
-                    format!("{} · {error}", self.error.take().unwrap_or_default())
-                } else {
-                    error
-                });
+                self.error = Some(error);
                 self.snapshot = None;
                 self.selection = None;
             }
@@ -201,7 +230,22 @@ impl System {
                     panel.restore_failed = true;
                     panel.error = None;
                 }
-                panel.finish(revision, result);
+                let restored = matches!(panel.pending, Some(Request::Restore))
+                    && failure.is_none()
+                    && result
+                        .as_ref()
+                        .is_ok_and(|v| v.managed.is_none() && !v.stale);
+                panel.finish(
+                    revision,
+                    result,
+                    s.running.and_then(|r| r.ports).map(|p| p.0),
+                );
+                if restored && matches!(s.proxy_error, Some(ProxyFailure::Stop { .. })) {
+                    s.proxy_error = None;
+                }
+                if panel.unreachable.is_none() && s.proxy_error.is_none() {
+                    s.proxy_error_open = false;
+                }
                 if let Some(error) = failure {
                     panel.error = Some(match panel.error.take() {
                         Some(read) => format!("{error} · {read}"),
@@ -257,7 +301,7 @@ impl System {
     }
 
     pub(super) fn render(&self, s: &Workspace, cx: &mut Cx) -> Div {
-        let busy = self.pending.is_some() || self.confirming || s.proxy_pending;
+        let busy = self.pending.is_some() || self.confirming || s.proxy_pending.is_some();
         let refresh = ui::icon_button(
             "system-refresh",
             ui::Glyph::RefreshCw,
@@ -330,8 +374,8 @@ impl System {
                 cx,
             ));
         }
-        if snapshot.port != 0 {
-            let listening = running && snapshot.ready;
+        if snapshot.port != 0 && snapshot.ready.is_some() {
+            let listening = running && snapshot.ready == Some(true);
             content = content.child(
                 h_flex()
                     .gap_2()
@@ -371,12 +415,14 @@ impl System {
                 "没有已启用的网络服务。",
             ),
             (
-                running && snapshot.ready && snapshot.port != s.settings.http_port.unwrap_or(8080),
+                running
+                    && snapshot.ready == Some(true)
+                    && snapshot.port != s.settings.http_port.unwrap_or(8080),
                 "Using the running HTTP port. Saved changes apply on restart.",
                 "当前使用运行中的 HTTP 端口，已保存的端口重启后生效。",
             ),
             (
-                !running || !snapshot.ready,
+                !running || snapshot.ready == Some(false),
                 "Start the proxy, then refresh.",
                 "请启动代理后刷新。",
             ),
@@ -441,6 +487,14 @@ impl System {
 }
 
 impl Workspace {
+    pub(crate) fn listener_changed(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.pages.settings.system.invalidate_listener();
+        if self.status == "Idle" {
+            self.pages.settings.system.unreachable = None;
+        }
+        self.refresh_system(true, w, cx);
+    }
+
     pub(crate) fn refresh_system(&mut self, force: bool, w: &mut Window, cx: &mut Cx) {
         if self.route != Route::Proxy
             && !(self.route == Route::Settings && self.pages.settings.page == Page::System)
@@ -469,10 +523,12 @@ impl Workspace {
         System::refresh(self, w, cx);
     }
 
-    pub(crate) fn system_failure(&mut self, error: String, w: &mut Window, cx: &mut Cx) {
+    pub(crate) fn unreachable_port(&self) -> Option<u16> {
+        self.pages.settings.system.unreachable
+    }
+
+    pub(crate) fn system_failure(&mut self, w: &mut Window, cx: &mut Cx) {
         let panel = &mut self.pages.settings.system;
-        panel.error = Some(error);
-        panel.failed_stop = true;
         panel.restore_failed = true;
         System::refresh(self, w, cx);
     }
@@ -495,12 +551,13 @@ impl Workspace {
         let snapshot = panel.snapshot.as_ref();
         let busy = panel.pending.is_some()
             || panel.confirming
-            || self.proxy_pending
+            || self.proxy_pending.is_some()
             || self.transitioning();
         let port = self.running.and_then(|r| r.ports).map(|p| p.0);
         let managed = snapshot.and_then(|v| v.managed.as_ref());
         let service = snapshot.and_then(|v| v.selected.clone());
-        let on = managed.is_some() && snapshot.is_some_and(|v| v.ready && Some(v.port) == port);
+        let on = managed.is_some()
+            && snapshot.is_some_and(|v| v.ready == Some(true) && Some(v.port) == port);
         let action = snapshot.and_then(|v| {
             if managed.is_some() || v.stale {
                 return on.then_some(Request::Restore);
@@ -570,7 +627,7 @@ impl Workspace {
         };
         if panel.pending.is_some()
             || panel.confirming
-            || self.proxy_pending
+            || self.proxy_pending.is_some()
             || matches!(self.status.as_str(), "Starting" | "Stopping")
             || v.stale
             || v.managed.is_some()
@@ -636,8 +693,10 @@ impl Workspace {
         let items = v.map(|v| v.services.as_slice()).unwrap_or_default();
         let name = v.and_then(|v| v.managed.as_deref().or(v.selected.as_deref()));
         let locked = v.is_some_and(|v| v.stale || v.managed.is_some());
-        let busy =
-            p.pending.is_some() || p.confirming || self.transitioning() || self.proxy_pending;
+        let busy = p.pending.is_some()
+            || p.confirming
+            || self.transitioning()
+            || self.proxy_pending.is_some();
         let state = if locked {
             self.t("Restore before switching", "恢复后可切换服务")
         } else if busy {
@@ -795,16 +854,16 @@ impl Workspace {
                 }
             } else if v.services.is_empty() {
                 self.t("No enabled network services", "没有已启用的网络服务")
-            } else if v.managed.is_some() && !v.ready {
+            } else if v.managed_mismatch
+                || (v.managed.is_some() && v.ready == Some(false) && panel.unreachable.is_none())
+            {
                 self.t("Managed proxy endpoint unavailable", "接管端口不可用")
-            } else if self.running.is_some_and(|r| r.ports.is_some()) && !v.ready {
-                self.t("HTTP listener unavailable", "HTTP 端口不可用")
             } else {
                 return None;
             }
         };
         let message = SharedString::from(message.to_owned());
-        let busy = panel.pending.is_some() || panel.confirming || self.proxy_pending;
+        let busy = panel.pending.is_some() || panel.confirming || self.proxy_pending.is_some();
         Some(
             h_flex()
                 .px_3()
@@ -858,6 +917,73 @@ mod tests {
     use super::{Request, Snapshot, System};
 
     #[test]
+    fn listener_warning_requires_a_failed_probe_for_the_running_port() {
+        let mut panel = System::default();
+        let other_endpoint = Snapshot {
+            managed_mismatch: true,
+            port: 8080,
+            ready: Some(false),
+            ..Default::default()
+        };
+        panel.record_probe(&other_endpoint, Some(8080));
+        assert_eq!(panel.unreachable, None);
+        for (port, ready, warning) in [
+            (0, false, None),
+            (8888, false, None),
+            (8080, false, Some(8080)),
+            (8888, true, Some(8080)),
+            (8080, true, None),
+        ] {
+            let snapshot = Snapshot {
+                port,
+                ready: Some(ready),
+                ..Default::default()
+            };
+            panel.record_probe(&snapshot, Some(8080));
+            assert_eq!(panel.unreachable, warning, "probe {port} ready={ready}");
+        }
+    }
+
+    #[test]
+    fn restart_rejects_a_late_probe_even_on_the_same_port() {
+        let mut panel = System {
+            snapshot: Some(Snapshot {
+                ready: Some(false),
+                port: 8080,
+                ..Default::default()
+            }),
+            pending: Some(Request::Read(None)),
+            ..Default::default()
+        };
+        let old = panel.revision;
+        panel.invalidate_listener();
+        assert!(panel.pending.is_none());
+        panel.finish(old, Err("old failure".into()), Some(8080));
+        assert!(panel.error.is_none());
+        assert_eq!(panel.snapshot.as_ref().unwrap().ready, None);
+        panel.finish(
+            panel.revision,
+            Ok(Snapshot {
+                ready: Some(true),
+                port: 8080,
+                ..Default::default()
+            }),
+            Some(8080),
+        );
+        panel.finish(
+            old,
+            Ok(Snapshot {
+                ready: Some(false),
+                port: 8080,
+                ..Default::default()
+            }),
+            Some(8080),
+        );
+        assert_eq!(panel.snapshot.unwrap().ready, Some(true));
+        assert_eq!(panel.unreachable, None);
+    }
+
+    #[test]
     fn late_service_results_cannot_authorize_a_write() {
         let mut panel = System {
             revision: 2,
@@ -868,10 +994,10 @@ mod tests {
             selected: Some("Ethernet".into()),
             services: vec!["Wi-Fi".into(), "Ethernet".into()],
             port: 8080,
-            ready: true,
+            ready: Some(true),
             ..Default::default()
         };
-        panel.finish(1, Ok(status.clone()));
+        panel.finish(1, Ok(status.clone()), None);
         assert!(panel.snapshot.is_none() && panel.pending.is_some());
         assert!(!status.allows("Wi-Fi", 8080));
         assert!(!status.allows("Ethernet", 8888));
@@ -893,15 +1019,15 @@ mod tests {
                 ..status.clone()
             },
             Snapshot {
-                ready: false,
+                ready: Some(false),
                 ..status.clone()
             },
         ] {
             assert!(!blocked.allows("Ethernet", 8080));
         }
         status.conflict = true;
-        panel.finish(2, Ok(status));
-        panel.finish(1, Err("old failure".into()));
+        panel.finish(2, Ok(status), None);
+        panel.finish(1, Err("old failure".into()), None);
         assert!(panel.snapshot.unwrap().conflict && panel.error.is_none());
     }
 }

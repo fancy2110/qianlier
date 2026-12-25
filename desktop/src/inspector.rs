@@ -2174,10 +2174,59 @@ mod interactions {
             app.wait(cx, |s| s.settings.http_port == Some(plain));
         };
         save(cx, http, https);
+        // A second listener fails after HTTP bound. No partial listener may
+        // survive, and neither duplicate clicks nor refresh can clear the error.
+        let owner = std::net::TcpListener::bind(("127.0.0.1", https)).unwrap();
         app.click(cx, "run");
+        app.click(cx, "run");
+        app.dispatch(cx, DesktopCommand::Start);
         app.wait(cx, |s| {
-            s.status == "Running" && s.settings.network_mode == NetworkMode::Proxy
+            s.status.starts_with("Failed") && s.proxy_pending.is_none()
         });
+        assert!(std::net::TcpListener::bind(("127.0.0.1", http)).is_ok());
+        assert_eq!(gateway_owner.state().as_str(), "idle");
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.click(cx, "Settings");
+        cx.executor().advance_clock(Duration::from_secs(15));
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(
+                w.find("proxy-error")
+                    .label()
+                    .unwrap()
+                    .contains(&format!("端口 {https} 已被占用"))
+            );
+            w.click("locale", cx);
+            assert!(
+                w.find("proxy-error")
+                    .label()
+                    .unwrap()
+                    .contains(&format!("Port {https} in use"))
+            );
+            w.click("locale", cx);
+            w.click("Proxy", cx);
+            w.click("proxy-error", cx);
+            assert!(w.find("proxy-retry").visible());
+            w.press("escape", cx);
+            assert!(w.try_find("proxy-retry").is_none());
+            assert_eq!(w.find("proxy-error").focused(), Some(true));
+            w.press("enter", cx);
+            drop(owner);
+            w.click("proxy-retry", cx);
+            assert!(w.find("proxy-error").visible());
+            assert_eq!(w.find("run").disabled(), Some(true));
+        })
+        .unwrap();
+        app.wait(cx, |s| {
+            s.status == "Running"
+                && s.proxy_pending.is_none()
+                && s.settings.network_mode == NetworkMode::Proxy
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("proxy-error").is_none());
+        })
+        .unwrap();
         assert_eq!(gateway_owner.state().as_str(), "listening");
         save(cx, next, tls);
         assert_eq!(DaoSettings::load_from_file().https_port, Some(tls));
@@ -2253,8 +2302,10 @@ mod interactions {
                 _ => None,
             })
             .collect::<Vec<_>>();
+        assert_eq!(transitions[0], "Starting");
+        assert!(transitions[1].starts_with("Failed"));
         assert_eq!(
-            transitions,
+            transitions[2..],
             ["Starting", "Running", "Stopping", "Idle"].repeat(2)
         );
         std::fs::write(std::path::PathBuf::from(home).join("passed"), []).unwrap();

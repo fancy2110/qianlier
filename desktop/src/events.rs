@@ -325,7 +325,13 @@ impl Workspace {
                     self.running = running;
                     cx.emit(WorkspaceEvent::ServiceChanged(status.clone()));
                     self.status = status;
-                    self.refresh_system(true, w, cx);
+                    if self.running.is_some_and(|r| r.ports.is_some())
+                        && matches!(self.proxy_error, Some(ProxyFailure::Start(_)))
+                    {
+                        self.proxy_error = None;
+                        self.proxy_error_open = false;
+                    }
+                    self.listener_changed(w, cx);
                     cx.notify()
                 }
                 if self.status != "Running" && !self.pending.queue.is_empty() {
@@ -334,7 +340,7 @@ impl Workspace {
                 }
             }
             Event::ToggleFinished => {
-                self.proxy_pending = false;
+                self.proxy_pending = None;
                 self.pages.capture.finish_start();
                 cx.notify();
             }

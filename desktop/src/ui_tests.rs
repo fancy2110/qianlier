@@ -230,3 +230,114 @@ mod round_trip {
         assert_eq!(m.notes.as_deref(), Some("review"));
     }
 }
+
+#[gpui_kit::test]
+fn run_button_keeps_geometry_and_action_during_late_completion(cx: &mut TestAppContext) {
+    use super::{RunAction, proxy_error::ProxyFailure};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let backend = runtime.block_on(async { Arc::new(Backend::for_ui_tests()) });
+    cx.update(gpui_kit::init);
+    for width in [480., 1220.] {
+        let mut view = None;
+        let window = cx.open_window(size(px(width), px(320.)), |w, cx| {
+            let workspace = super::mount(
+                backend.clone(),
+                runtime.handle().clone(),
+                DaoSettings::default(),
+                w,
+                cx,
+            );
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        cx.update_window(window.into(), |_, w, cx| {
+            cx.set_reduce_motion(width == 480.);
+            w.render_frame(cx);
+            let frames = |w: &gpui_kit::Window| {
+                ["run", "run-slot", "system-proxy", "github"].map(|id| w.find(id).bounds())
+            };
+            let expected = frames(w);
+            assert_eq!(expected[0].size, size(px(32.), px(32.)));
+            assert_eq!(expected[1].size, size(px(24.), px(24.)));
+            assert_eq!(expected[0].center(), expected[1].center());
+            w.hover("run", cx);
+            w.focus(&view.read(cx).menu_focus.run.clone(), cx);
+            for (status, pending, label) in [
+                ("Idle", None, "开始"),
+                ("Starting", Some(RunAction::Start), "正在启动…"),
+                ("Running", Some(RunAction::Start), "正在启动…"),
+                ("Running", None, "停止"),
+                ("Stopping", Some(RunAction::Stop), "正在停止…"),
+                ("Idle", Some(RunAction::Stop), "正在停止…"),
+                ("Failed", None, "开始"),
+            ] {
+                view.update(cx, |s, cx| {
+                    s.status = status.into();
+                    s.proxy_pending = pending;
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                assert_eq!(frames(w), expected);
+                assert_eq!(w.find("run").label(), Some(label));
+                assert!(view.read(cx).menu_focus.run.is_focused(w));
+                assert_eq!(w.find("run").disabled() == Some(true), pending.is_some());
+            }
+            view.update(cx, |s, cx| {
+                use qianlier::commands::proxy::{ListenerFailure, ProxyStartError};
+                s.proxy_error = Some(ProxyFailure::Start(ProxyStartError {
+                    message: "Synthetic bind error".into(),
+                    listener: Some(ListenerFailure {
+                        address: ([127, 0, 0, 1], 8080).into(),
+                        kind: std::io::ErrorKind::PermissionDenied,
+                        reason: "Permission denied".into(),
+                    }),
+                }));
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(
+                w.find("proxy-error")
+                    .label()
+                    .unwrap()
+                    .contains("无权监听端口 8080")
+            );
+            assert_eq!(frames(w), expected);
+            view.update(cx, |s, cx| {
+                s.status = "Running".into();
+                s.running = Some(super::events::Running {
+                    mode: qianlier::settings::NetworkMode::Proxy,
+                    ports: Some((58035, 58036)),
+                });
+                s.dropped = 87;
+                s.pending.last_timeout = Some(std::time::Instant::now());
+                s.proxy_error = Some(ProxyFailure::Stop {
+                    port: Some(58035),
+                    message: "Synthetic restoration failure".into(),
+                });
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.find("proxy-error").label().unwrap().contains("58035"));
+            let address = w.find("listener-state").bounds();
+            let error = w.find("proxy-error").bounds();
+            let services = w.find("system-service").bounds();
+            assert!(
+                address.size.width >= px(125.),
+                "{address:?} {error:?} {services:?}"
+            );
+            assert!(address.right() <= error.left());
+            assert!(error.right() <= services.left());
+            assert!(services.right() <= px(width));
+            w.click("proxy-error", cx);
+            assert!(w.find("proxy-diagnostics").visible());
+            w.press("escape", cx);
+            assert_eq!(w.find("proxy-error").focused(), Some(true));
+            assert_eq!(frames(w), expected);
+        })
+        .unwrap();
+    }
+}

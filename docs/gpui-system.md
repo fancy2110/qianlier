@@ -24,11 +24,23 @@ own viewport. The standalone host calls `Workspace::restore_appearance` once
 after mounting. See the [persistence policy](persistence-policy.md).
 
 The title bar uses one fixed-size play or stop button with a localized
-accessible name, shortcut hint and pending indicator. The Proxy switch stays
+accessible name and shortcut hint. The same 32 px target keeps a 24 px slot
+and a centered 20 px outline. The inner marks and color crossfade in place
+and respect reduced motion. Pending commands retain the requested action
+and disable repeat dispatch until queued service changes drain. The Proxy switch stays
 in the title bar. The footer shows the loopback client endpoint on the left
 and the shared network service picker on the right. Open the endpoint for
 the listener pair and pending configuration. Saving ports leaves the running
 address unchanged until restart. See [system proxy](settings-capabilities.md#macos-system-proxy).
+
+A listener change invalidates pending diagnostics, even when the new port
+matches the old one. Only the current HTTP endpoint's own failed probe
+indicates an unreachable listener. Recovery checks and conflicts stay
+independent. Start, stop and listener failures keep a localized footer
+button across navigation, refresh and retries. Click or use Enter or Space
+to inspect the cause and recovery actions. Escape returns focus to the
+button. A successful retry or a verified recovery clears the corresponding
+failure. Only a bind or listen error with `AddrInUse` reports an occupied port.
 
 Proxy reports dropped records in the footer alongside the listener.
 Loss counts survive navigation and stopping. Starting or changing mode

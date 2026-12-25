@@ -7,6 +7,12 @@ pub enum ProxyError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("Cannot listen on {addr}: {source}")]
+    Listen {
+        addr: std::net::SocketAddr,
+        source: std::io::Error,
+    },
+
     #[error("Failed to TLS handshake: {0}")]
     FailedToTlsHandshake(String),
 

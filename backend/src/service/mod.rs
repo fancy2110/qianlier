@@ -473,7 +473,7 @@ impl Service {
             self.last_error = Some(msg.clone());
             self.status = ServiceStatus::Failed(msg.clone());
             self.publish_status(self.status.clone());
-            anyhow::anyhow!(msg)
+            e.context(msg)
         })?;
 
         // ── Relay: agent's broadcast → AppState's broadcast → Tauri events ──
