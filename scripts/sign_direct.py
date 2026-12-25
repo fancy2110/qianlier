@@ -82,9 +82,25 @@ def cleanup(private):
 
 def identity(listing, expected, team):
     identities = re.findall(r'^\s*\d+\) ([a-fA-F0-9]{40}) "(.+)"$', listing, re.M)
-    require(len(identities) == 1 and team == TEAM and identities[0][1] == expected
-            and expected.startswith("Developer ID Application: ") and expected.endswith(f" ({TEAM})"),
-            "expected one matching Developer ID Application identity")
+    # Use fixed diagnostics only. Never log the listing, names, team or fingerprint.
+    errors = []
+    if team != TEAM:
+        errors.append("APPLE_TEAM_ID does not match the pinned team")
+    if not identities:
+        errors.append("APPLE_CERTIFICATE has no recognizable valid signing identity")
+    elif len(identities) != 1:
+        errors.append("APPLE_CERTIFICATE has multiple signing identities")
+    else:
+        actual = identities[0][1]
+        if not actual.startswith("Developer ID Application: "):
+            errors.append("APPLE_CERTIFICATE is not a Developer ID Application identity")
+        elif not actual.endswith(f" ({TEAM})"):
+            errors.append("APPLE_CERTIFICATE does not match the pinned team")
+        if actual != expected:
+            errors.append("APPLE_SIGNING_IDENTITY does not match the imported common name")
+    for error in errors:
+        print(error, flush=True)
+    require(not errors, "expected one matching Developer ID Application identity")
     return identities[0][0]
 
 
@@ -148,6 +164,7 @@ class DeveloperID(DistributionVerifier):
             p12.unlink(missing_ok=True)
         print("Checking APPLE_SIGNING_IDENTITY and APPLE_TEAM_ID", flush=True)
         listing = run("security", "find-identity", "-v", "-p", "codesigning", self.chain)
+        print("Signing identity lookup completed", flush=True)
         super().__init__(identity(listing, inputs["APPLE_SIGNING_IDENTITY"], inputs["APPLE_TEAM_ID"]))
         print("Developer ID Application identity and team matched", flush=True)
         run("security", "set-key-partition-list", "-S", "apple-tool:,apple:", "-s",

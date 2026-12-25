@@ -212,11 +212,25 @@ class Release(unittest.TestCase):
         listing = f'  1) {SHA} "{name}"\n'
         self.assertEqual(direct.identity(listing, name, direct.TEAM), SHA)
         store = name.replace("Developer ID Application", "Apple Distribution")
-        for rows, identity, team in [("", name, direct.TEAM), (listing, name, "other"),
-                                     (listing * 2, name, direct.TEAM), (listing, "other", direct.TEAM),
-                                     (listing.replace(name, store), store, direct.TEAM)]:
-            with self.assertRaises(ValueError):
+        other = name.replace(direct.TEAM, "private-team")
+        for rows, identity, team, reasons in [
+            ("", name, direct.TEAM, ["APPLE_CERTIFICATE has no recognizable valid signing identity"]),
+            (listing, name, "private-team", ["APPLE_TEAM_ID does not match the pinned team"]),
+            (listing * 2, name, direct.TEAM, ["APPLE_CERTIFICATE has multiple signing identities"]),
+            (listing, "private-name", direct.TEAM,
+             ["APPLE_SIGNING_IDENTITY does not match the imported common name"]),
+            (listing.replace(name, other), other, direct.TEAM,
+             ["APPLE_CERTIFICATE does not match the pinned team"]),
+            (listing.replace(name, store), store, direct.TEAM,
+             ["APPLE_CERTIFICATE is not a Developer ID Application identity"]),
+            (listing.replace(name, store), name, "private-team",
+             ["APPLE_TEAM_ID does not match the pinned team",
+              "APPLE_CERTIFICATE is not a Developer ID Application identity",
+              "APPLE_SIGNING_IDENTITY does not match the imported common name"]),
+        ]:
+            with patch("builtins.print") as log, self.assertRaises(ValueError):
                 direct.identity(rows, identity, team)
+            self.assertEqual([call.args for call in log.call_args_list], [(r,) for r in reasons])
         with self.assertRaises(ValueError):
             direct.DeveloperID(self.root, dict.fromkeys(direct.INPUTS, ""))
 
