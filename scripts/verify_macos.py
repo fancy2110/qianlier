@@ -1,5 +1,6 @@
 """Build a fresh validation .app, or inspect an externally signed NE candidate."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,10 +9,13 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 from verify_native import DESKTOP, require
 
 APP = "com.fancy2110.qianlier"
+ICON = Path(__file__).resolve().parents[1] / "src-tauri/icons/icon.icns"
+APP_ICON = Path("Contents/Resources/Qianlier.icns")
 EXTENSION = APP + ".ProxyProvider"
 MINIMUM = "15.0"
 PROVIDER = "QianlierPacketCapture"
@@ -19,6 +23,37 @@ GROUP = "group." + APP
 EXT_PATH = Path("Contents/Library/SystemExtensions", EXTENSION + ".systemextension")
 MAS_NE = "content-filter-provider"
 DEV_ID_NE = MAS_NE + "-systemextension"
+
+
+def install_icon(app):
+    icon = app / APP_ICON
+    icon.parent.mkdir()
+    shutil.copyfile(ICON, icon)
+    icon.chmod(0o644)
+    with TemporaryDirectory() as tmp:
+        decoded = Path(tmp, "Qianlier.iconset")
+        subprocess.run(["iconutil", "-c", "iconset", "-o", decoded, icon], check=True)
+        for size in (16, 32, 128, 256, 512):
+            for scale in ("", "@2x"):
+                png = decoded / f"icon_{size}x{size}{scale}.png"
+                require(png.is_file() and png.stat().st_size, f"missing icon size {png.name}")
+
+
+def check_icon(app, info):
+    icon = app / APP_ICON
+    require(info.get("CFBundleIconFile") == APP_ICON.name
+            and not {"CFBundleIconName", "CFBundleIcons"} & info.keys(),
+            "invalid application icon declaration")
+    require(not icon.parent.is_symlink() and not icon.is_symlink() and icon.is_file()
+            and icon.stat().st_mode & 0o7777 == 0o644 and icon.read_bytes() == ICON.read_bytes(),
+            "invalid application icon resource")
+
+
+def check_icon_seal(app):
+    seal = plistlib.loads((app / "Contents/_CodeSignature/CodeResources").read_bytes())
+    entry = seal["files2"].get(str(APP_ICON.relative_to("Contents")), {})
+    require(entry.get("hash2") == hashlib.sha256((app / APP_ICON).read_bytes()).digest(),
+            "application icon missing from signature seal")
 
 
 def build_provider(app):
@@ -62,6 +97,7 @@ def check_arm64(binary):
 
 def check_mas_layout(app):
     host = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    check_icon(app, host)
     require(host.get("NSSystemExtensionUsageDescription"), "missing usage description")
     for path, name, identifier, kind in [(app, DESKTOP, APP, "APPL"),
                                          (app / EXT_PATH, PROVIDER, EXTENSION, "SYSX")]:
@@ -96,21 +132,27 @@ def build(output, mas=False):
     source = Path(meta["target_directory"], "release", DESKTOP)
     require(("Qianlier " + package["version"] + "\n").encode() in source.read_bytes(),
             "desktop version mismatch")
+    assemble(output, source, package["version"])
+    if mas:
+        build_provider(output)
+        check_mas_layout(output)
+    return package["version"]
+
+
+def assemble(output, source, version):
     output.mkdir(parents=True)
     contents = output / "Contents"
     binary = contents / "MacOS" / DESKTOP
     binary.parent.mkdir(parents=True)
     shutil.copy2(source, binary)
+    install_icon(output)
     info = dict(CFBundleIdentifier=APP, CFBundleExecutable=DESKTOP, CFBundleName="Qianlier",
-                CFBundlePackageType="APPL", CFBundleShortVersionString=package["version"],
-                CFBundleVersion=package["version"], LSMinimumSystemVersion=MINIMUM,
+                CFBundleIconFile=APP_ICON.name,
+                CFBundlePackageType="APPL", CFBundleShortVersionString=version,
+                CFBundleVersion=version, LSMinimumSystemVersion=MINIMUM,
                 NSHighResolutionCapable=True,
                 NSLocalNetworkUsageDescription="Accept traffic from your own test devices.")
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
-    if mas:
-        build_provider(output)
-        check_mas_layout(output)
-    return package["version"]
 
 
 def inspect(app, ne):
@@ -122,6 +164,7 @@ def inspect(app, ne):
     check_arm64(binary)
     require(info["LSMinimumSystemVersion"] == MINIMUM, "deployment target mismatch")
     if not ne:
+        check_icon(app, info)
         print("Validation build only. No NE, distribution signing or notarization.")
         return
     extension = app / EXT_PATH

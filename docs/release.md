@@ -12,58 +12,125 @@ before packaging. This flag exits before opening user state or the UI. The app,
 system extension and installer share the marketing version. MAS increments its
 build number separately.
 
-For [0.3.1](release-0.3.1.zh.md) public candidates, run only the manual `unsigned` mode on the reviewed PR
-head. Use fresh `validation-<platform>-<head SHA>` outputs from that run.
-Verify the run SHA and outer artifact digests before checking the individual
-archives. Keep the independent MAS job separate with zero artifacts.
-Tagging and publishing require a separate release decision. Verify the merge
-tree equals the reviewed tree, preserve the Linux executable mode, combine
-the macOS checksum with the final Linux and Windows archive hashes and check
-fresh draft downloads before publishing. Recheck public downloads.
+The [0.3.1 ZIP release](release-0.3.1.zh.md) keeps its original assets and
+checksums. Use a new reviewed version for a Developer ID draft. Merging does
+not authorize a tag, draft or public release.
 
 ## Validation matrix
 
 | Platform | Checks and candidate output | Outstanding distribution evidence |
 |---|---|---|
-| macOS | Apple Silicon runner on macOS 15, full ladder and arm64 ZIP. | Minimum OS approval, DMG, Developer ID and notarization, NE |
+| macOS | Native Apple Silicon runner on macOS 15, full ladder, arm64 DMG, app tarball and ZIP | Minimum OS launch, live Developer ID draft, NE |
 | Linux | Workspace check, strict Clippy and tests. Manual native binary. | Desktop runtime, deb and AppImage |
 | Windows | All-target workspace check. Manual binary links the Npcap SDK. | Runtime with Npcap, NSIS and MSI |
 
-`.github/workflows/release.yml` is manual and uses read-only repository permissions.
-The default `unsigned` mode builds the selected native ref without signing credentials.
-Neither mode runs on push, PR or tag, creates a release or publishes software.
-The old installer formats remain open requirements. A green check does not
-authorize distribution. Keep CI logs and artifact identity separate from local runs.
-The macOS CI job checks a thin bundle without uploading it. The unsigned mode
-uploads one macOS arm64 ZIP with SHA256SUMS, a Linux executable and a Windows EXE.
-Record the selected commit, run ID, tool versions and artifact digests.
-Check the Linux executable bit after download. A workspace check alone cannot
-establish that Windows linking or runtime dependencies work.
+`.github/workflows/release.yml` runs only on manual dispatch. No mode publishes
+a release. The default `unsigned` mode keeps read-only repository permissions,
+builds the selected native ref without credentials and uploads
+`validation-<platform>-<head SHA>` artifacts. Linux and Windows retain their
+executable and EXE. The independent `mas` validation retains zero artifacts.
+Only the final job in the opt-in `draft` path has repository write permission.
+
+Record the reviewed commit, run ID, tool versions and outer artifact digests.
+Check the merge tree against the reviewed tree and check fresh downloads.
+Preserve the Linux executable bit. A Windows build alone cannot establish
+runtime dependency coverage. Keep local results separate from CI evidence.
 
 ## macOS build
 
-Starting with 0.3.1 the native macOS release supports Apple Silicon only.
-Use an arm64 Mac with Xcode, native Rust 1.100.1 and a fresh output directory.
+Use an arm64 Mac with Xcode, Rust 1.100.1 and a fresh destination.
 
 ```bash
+python3 -B scripts/release_test.py
 python3 -B scripts/package_macos.py target/public-macos
-(cd target/public-macos && shasum -a 256 -c SHA256SUMS)
+(cd target/public-macos && shasum -a 256 -c SHA256SUMS-macos.txt && shasum -a 256 -c SHA256SUMS)
 ```
 
-`verify_macos.py` builds the locked desktop on arm64. Both CI and the public
-workflow use `package_macos.py` to seal the app with `codesign --sign -` and
-produce `Qianlier-<version>-macos-arm64.zip` and its single SHA256SUMS entry.
-This binds the plist and executable. It needs no credentials and provides no developer identity or notarization.
-Gatekeeper can reject these downloads. Respect system security prompts.
+CI checks this output without uploading it. The manual unsigned job keeps
+the same files together. Each archive has exactly one checksum entry.
 
-The macOS ZIP must unpack to a single `Qianlier.app` containing only its plist,
-executable and signature seal. The packager checks executable permissions,
-exactly one arm64 slice, macOS 15.0 deployment metadata, system-only dynamic libraries,
-the signature and `arch -arm64 … --version` against the workspace version.
-After downloading the artifact repeat the checksum and bundle checks, then use a
-fresh test home to confirm a native arm64 window and clean shutdown without
-starting capture or managing proxies. Record Gatekeeper assessment separately.
-Confirm Finder launch on the minimum and current macOS before claiming that coverage. Never reuse a signed store package for this channel.
+| Artifact | Manifest |
+|---|---|
+| `Qianlier_<version>_aarch64.dmg` | `SHA256SUMS-macos.txt` |
+| `Qianlier_aarch64.app.tar.gz` | `SHA256SUMS-macos.txt` |
+| `Qianlier-<version>-macos-arm64.zip` (candidate compatibility) | `SHA256SUMS` |
+
+`verify_macos.py` builds the locked desktop. `package_macos.py` applies one
+ad hoc signature to the app. This seals the plist, executable and app icon
+without a developer identity. The validation DMG itself is unsigned. Neither item is
+notarized. Gatekeeper can reject these downloads. Respect security prompts.
+Never use Mac App Store certificates or packages for direct distribution.
+
+The image contains `Qianlier.app` and an `Applications` shortcut to
+`/Applications`. Open the DMG, drag the app onto the shortcut and eject the
+volume. The volume uses the tracked ICNS artwork and Finder's default layout.
+No Finder automation is needed. The packager sets the custom icon on a
+temporary writable HFS+ image and converts it to compressed read-only UDZO.
+It verifies the image, mounts without opening Finder, checks read-only flags,
+volume name, icon, link and contents, and detaches even on verification failure.
+
+The volume icon is separate from the application icon. Before signing the
+GPUI host, all channels copy the tracked artwork from `src-tauri/icons/icon.icns`
+to `Contents/Resources/Qianlier.icns` and set `CFBundleIconFile` to
+`Qianlier.icns`. Only the artwork is reused. Check the 1x and 2x iconset
+representations from 16 to 512 points, the declaration, bytes, permissions
+and SHA-256 entry in the signature seal. Check the system-resolved icon on
+a fresh mount, a copied app, both extracted archives and the running app.
+Inspect the Dock separately. Avoid reusing paths or resetting icon caches.
+
+Every format round-trips the same sealed app. Checks include file bytes and
+permissions, plist and executable versions, one arm64 slice, macOS 15.0 minimum,
+system-only libraries and strict signature validation. The candidate runs
+`arch -arm64 … --version` on each copy. Confirm Finder launch and clean shutdown
+on minimum and current macOS in a fresh test home without starting capture
+or managing proxies. Verify checksums again after download.
+
+## Developer ID draft
+
+Only the owner may select `mode=draft` on `main` with the full reviewed
+`candidate_sha` and an existing `tag=vX.Y.Z`. Check green CI and review the
+workflow, signing scripts, dependencies and lockfile before dispatch.
+Restrict write access and protect main, release tags and signing secrets.
+Repository secrets are only as safe as the workflows that can access them.
+The owner, repository, triggering actor, hosted runner, non-debug context,
+main head, tag commit and checkout must match. Lightweight tags and a single
+annotated tag are supported. The locked desktop version, changelog heading and
+`docs/release-X.Y.Z.zh.md` must match. Start the notes with `# Qianlier X.Y.Z`
+and describe Developer ID and the three macOS draft filenames from the table,
+including the platform manifest. Reject existing releases and visible drafts.
+
+1. A fresh arm64 runner builds the locked host and checks its CLI version.
+   Only the executable enters a one-day Actions transfer artifact.
+2. A fresh arm64 runner checks the tag again, downloads that run's artifact
+   by ID and assembles a new app without running the payload. Only its signing
+   step receives `APPLE_CERTIFICATE` (base64 PKCS#12),
+   `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` (exact Developer ID
+   Application common name), `APPLE_TEAM_ID` (expected team A54YRR8B6N),
+   `APPLE_ID` and `APPLE_PASSWORD` (app-specific password).
+   The signing key is imported into a temporary keychain. Check the single
+   valid identity, Apple certificate policy, fingerprint, team and secure
+   timestamp. Require hardened runtime for the app. Remove private files and
+   restore keychain state on exit, with a separate cleanup step as a backstop.
+3. Submit a temporary ZIP to Apple's notary service and require acceptance.
+   Staple the app, validate its ticket and assess execution with Gatekeeper.
+   Package that app into both the tarball and DMG. Independently sign,
+   notarize, staple and validate the DMG. Require Gatekeeper's open assessment
+   with `context:primary-signature` and repeat app checks on the mounted and
+   extracted copies. Compute final hashes only after these checks. No failure
+   permits an ad hoc fallback. See Apple's [notarization requirements](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution),
+   [ticket workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+   and [disk image assessment](https://developer.apple.com/library/archive/technotes/tn2206/).
+4. A fresh Linux job receives only the three final files by artifact ID.
+   It checks filenames and SHA-256, rechecks tag, main and release availability
+   with write access, creates a new unpublished draft and uploads by release ID.
+   It checks the draft state and exact [GitHub asset digests](https://docs.github.com/en/rest/releases/assets)
+   including the manifest. It never deletes, replaces or publishes assets.
+   A failed upload can leave an incomplete draft for owner review. Keep it
+   unpublished. Avoid changing tags or draft state while the job runs.
+5. This draft covers macOS only. Separately review other platform files and
+   hashes before any multi-platform publication. Check fresh draft downloads,
+   quarantine-aware launch, offline ticket validation and minimum OS behavior.
+   A human decides whether to publish and rechecks public downloads.
 
 ## System capture
 
@@ -100,8 +167,8 @@ The hosted macOS 26 arm64 runner uses preinstalled Rust 1.100.1 and Xcode.
 The deployment target for both executables stays at macOS 15.0.
 The build runs under a macOS sandbox with an empty initial environment and
 a private writable build tree. No runner command files, credentials or shared
-build cache are passed in. Only the two binaries and two property lists enter
-fresh staging. To check the build locally without credentials use a new path:
+build cache are passed in. Only the two binaries, two property lists and the host icon
+enter fresh staging. To check the build locally without credentials use a new path:
 
 ```bash
 python3 -B scripts/mas_test.py

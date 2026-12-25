@@ -185,10 +185,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: ./scripts/verify_all.sh
-      - name: Round-trip the Apple Silicon validation ZIP
+      - name: Round-trip the Apple Silicon DMG, app tarball and compatibility ZIP
         run: |
           python3 -B scripts/package_macos.py "$RUNNER_TEMP/public-macos"
           cd "$RUNNER_TEMP/public-macos"
+          shasum -a 256 -c SHA256SUMS-macos.txt
           shasum -a 256 -c SHA256SUMS
       - name: Check lockfiles, frozen DTOs and fixtures for drift
         run: |

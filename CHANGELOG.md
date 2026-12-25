@@ -9,6 +9,10 @@ All notable changes to Qianlier are documented here. Format follows
 
 - Keep the desktop Proxy start and stop control the same size throughout each action. Ignore stale listener checks during startup and keep real failures in the footer with expandable details and recovery steps.
 
+- Restore the Qianlier application icon in Finder and the Dock by bundling and sealing the multi-size artwork in the native app across macOS channels.
+- Add an Apple Silicon drag-install DMG and app tarball with macOS SHA-256 checksums. Keep the existing ZIP for ad hoc candidate checks.
+- Add an owner-only manual macOS draft workflow. It requires Developer ID Application signing, notarization, stapling and Gatekeeper checks for both the app and disk image. Publication remains manual.
+
 ## [0.3.1](docs/release-0.3.1.zh.md) - Candidate
 
 - Starting with 0.3.1, macOS supports Apple Silicon only. Ship one arm64 ZIP with a SHA-256 checksum. Linux and Windows retain their x86_64 builds.
