@@ -1,5 +1,6 @@
 """Developer ID distribution on an isolated GitHub-hosted Mac. Never run the payload."""
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import unicodedata
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from package_macos import BINARY, check_layout, package_signed
@@ -80,8 +82,64 @@ def cleanup(private):
     state.unlink()
 
 
+# One-way commitment to SHA-256(DER) from the independently verified local 0.3.2 app.
+# Diagnostic only. Neither a matching certificate nor normalized text authorizes signing.
+REFERENCE = "f2602aae80331fc739f616334f591cdc7ff3e2ab6d8daf6f91750112fdd932c3"
+
+
+def name_difference(configured, subject, identifier, digest):
+    if configured == subject:
+        return "exact certificate common name"
+    def normalize(text):
+        return unicodedata.normalize("NFC", text)
+
+    if normalize(configured) == normalize(subject):
+        return "Unicode canonical representation"
+    clean = configured.strip()
+    if normalize(clean) == normalize(subject):
+        return "outer whitespace"
+    if len(clean) >= 2 and clean[0] in ("'", '"') and clean[0] == clean[-1]:
+        if normalize(clean[1:-1]) == normalize(subject):
+            return "quoted common name"
+    if clean.lower() in (identifier.lower(), digest):
+        return "certificate fingerprint instead of common name"
+    return "different configured name"
+
+
+def diagnose_name(listing, configured, chain):
+    rows = identity_rows(listing)
+    if len(rows) != 1 or rows[0][1] == configured:
+        return
+    identifier, label = rows[0]
+    bundle = run("security", "find-certificate", "-a", "-p", chain)
+    blocks = re.findall(r"-----BEGIN CERTIFICATE-----([^-]+)-----END CERTIFICATE-----", bundle)
+    certs = [base64.b64decode("".join(block.split()), validate=True) for block in blocks]
+    # Match the one valid signing identity by its system identifier, never try other keys.
+    leaf, = [der for der in certs if hashlib.sha1(der).hexdigest() == identifier.lower()]
+    digest = hashlib.sha256(leaf).digest()
+    same = hashlib.sha256(digest).hexdigest() == REFERENCE
+    print("Local reference leaf matches" if same else "Local reference leaf differs", flush=True)
+    path = chain.parent / "public.der"
+    with path.open("xb") as stream:
+        stream.write(leaf)
+    try:
+        result = run("/usr/bin/openssl", "x509", "-inform", "DER", "-in", path, "-noout",
+                     "-subject", "-nameopt", "sep_multiline,utf8,esc_ctrl")
+        subject, = re.findall(r"^ +CN=([^\r\n]+)$", result, re.M)
+        print("Identity label matches subject" if label == subject else
+              "Identity label differs from subject", flush=True)
+        print("Name diagnostic: " + name_difference(configured, subject, identifier, digest.hex()),
+              flush=True)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def identity_rows(listing):
+    return re.findall(r'^\s*\d+\) ([a-fA-F0-9]{40}) "(.+)"$', listing, re.M)
+
+
 def identity(listing, expected, team):
-    identities = re.findall(r'^\s*\d+\) ([a-fA-F0-9]{40}) "(.+)"$', listing, re.M)
+    identities = identity_rows(listing)
     # Use fixed diagnostics only. Never log the listing, names, team or fingerprint.
     errors = []
     if team != TEAM:
@@ -136,7 +194,7 @@ class DistributionVerifier:
 
 
 class DeveloperID(DistributionVerifier):
-    def __init__(self, private, inputs):
+    def __init__(self, private, inputs, *, diagnose=False):
         for key in INPUTS:
             if not inputs.get(key):
                 print("Missing required input " + key, flush=True)
@@ -165,6 +223,8 @@ class DeveloperID(DistributionVerifier):
         print("Checking APPLE_SIGNING_IDENTITY and APPLE_TEAM_ID", flush=True)
         listing = run("security", "find-identity", "-v", "-p", "codesigning", self.chain)
         print("Signing identity lookup completed", flush=True)
+        if diagnose:
+            diagnose_name(listing, inputs["APPLE_SIGNING_IDENTITY"], self.chain)
         super().__init__(identity(listing, inputs["APPLE_SIGNING_IDENTITY"], inputs["APPLE_TEAM_ID"]))
         print("Developer ID Application identity and team matched", flush=True)
         run("security", "set-key-partition-list", "-S", "apple-tool:,apple:", "-s",
@@ -204,6 +264,8 @@ def main():
     private = root / "direct-private"
     require(not private.is_symlink(), "unsafe signing directory")
     inputs = {key: os.environ.pop(key, "") for key in INPUTS}
+    diagnose = (os.environ.get("GITHUB_JOB") == "direct-artifact" and
+                os.environ["GITHUB_REF"] == "refs/heads/fancy2110/wt-mac-direct-032")
     home = os.environ["HOME"]
     os.environ.clear()
     os.environ.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL="C", HOME=home, TMPDIR=str(root))
@@ -228,7 +290,7 @@ def main():
     output.mkdir()
     private.mkdir(mode=0o700)
     try:
-        signer = DeveloperID(private, inputs)
+        signer = DeveloperID(private, inputs, diagnose=diagnose)
         signer.seal(app)
         package_signed(app, output, version, signer)
     finally:

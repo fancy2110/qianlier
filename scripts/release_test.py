@@ -1,4 +1,5 @@
 """Offline release policy tests. No credentials, remote calls, builds or mounts."""
+import base64
 import hashlib
 import json
 import os
@@ -233,6 +234,43 @@ class Release(unittest.TestCase):
             self.assertEqual([call.args for call in log.call_args_list], [(r,) for r in reasons])
         with self.assertRaises(ValueError):
             direct.DeveloperID(self.root, dict.fromkeys(direct.INPUTS, ""))
+
+    def test_name_diagnostic_never_authorizes_or_logs_values(self):
+        leaf = b"mock public leaf"
+        digest = hashlib.sha256(leaf).digest()
+        identifier = hashlib.sha1(leaf).hexdigest()
+        name = f"Developer ID Application: Caf\u00e9 ({direct.TEAM})"
+        listing = f'  1) {identifier} "{name}"\n'
+        chain = self.root / "direct.keychain-db"
+        pem = "-----BEGIN CERTIFICATE-----\n" + base64.b64encode(leaf).decode() + "\n-----END CERTIFICATE-----"
+        for expected, category in [
+                (name.replace("\u00e9", "e\u0301"), "Unicode canonical representation"),
+                (name + "\n", "outer whitespace"), ('"' + name + '"', "quoted common name"),
+                (identifier, "certificate fingerprint instead of common name"),
+                (digest.hex(), "certificate fingerprint instead of common name"),
+                ("different", "different configured name")]:
+            with patch.object(direct, "run", side_effect=[pem, "    CN=" + name + "\n"]), \
+                 patch.object(direct, "REFERENCE", hashlib.sha256(digest).hexdigest()), \
+                 patch("builtins.print") as log:
+                direct.diagnose_name(listing, expected, chain)
+                self.assertEqual([c.args[0] for c in log.call_args_list], [
+                    "Local reference leaf matches", "Identity label matches subject",
+                    "Name diagnostic: " + category])
+                with self.assertRaises(ValueError):
+                    direct.identity(listing, expected, direct.TEAM)
+                self.assertFalse((self.root / "public.der").exists())
+        with patch.object(direct, "run", side_effect=[pem, "    CN=other\n"]), \
+             patch("builtins.print") as log:
+            direct.diagnose_name(listing, "other", chain)
+            self.assertEqual([c.args[0] for c in log.call_args_list], [
+                "Local reference leaf differs", "Identity label differs from subject",
+                "Name diagnostic: exact certificate common name"])
+        with patch.object(direct, "run") as run:
+            direct.diagnose_name(listing, name, chain)
+            direct.diagnose_name(listing * 2, name, chain)
+            run.assert_not_called()
+        with patch.object(direct, "run", return_value=pem * 2), self.assertRaises(ValueError):
+            direct.diagnose_name(listing, "other", chain)
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS codesign")
     def test_real_developer_id_policy_rejects_system_binary(self):
