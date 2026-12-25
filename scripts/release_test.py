@@ -388,6 +388,20 @@ class Release(unittest.TestCase):
         direct.cleanup(private)
         self.assertFalse(private.exists() or state.exists())
 
+    def test_signing_failure_redaction(self):
+        for error, labels in [
+            (subprocess.CalledProcessError(1, ["codesign", "private"],
+                                           output=b"private errSecInternalComponent"),
+             ["Failed tool codesign", "Failure category key access"]),
+            (subprocess.CalledProcessError(1, ["xcrun", "notarytool", "private"],
+                                           output=b"HTTP status code: 401 private"),
+             ["Failed tool notarytool", "Failure category authentication"]),
+            (ValueError("private"), []),
+            (ValueError("missing team or timestamp"), ["Rejected missing team or timestamp"])]:
+            with patch("builtins.print") as log:
+                direct.report_failure(error)
+                self.assertEqual([c.args for c in log.call_args_list], [(s,) for s in labels])
+
     def test_cleanup_independent_failures_and_retry(self):
         private = self.root / "direct-private"
         state = self.root / "direct-private.state.json"

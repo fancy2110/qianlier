@@ -242,6 +242,7 @@ class DeveloperID(DistributionVerifier):
         with os.fdopen(os.open(snapshot, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
             json.dump(state, file)
         run("security", "create-keychain", "-p", password, self.chain)
+        run("security", "list-keychains", "-d", "user", "-s", self.chain)
         run("security", "set-keychain-settings", "-lut", "3600", self.chain)
         run("security", "unlock-keychain", "-p", password, self.chain)
         print("Importing APPLE_CERTIFICATE using APPLE_CERTIFICATE_PASSWORD", flush=True)
@@ -266,9 +267,11 @@ class DeveloperID(DistributionVerifier):
         app = path.suffix == ".app"
         print("Developer ID signing and notarization " + path.suffix, flush=True)
         options = ["--options", "runtime"] if app else ["--identifier", APP + ".dmg"]
-        run("codesign", "--force", "--keychain", self.chain, "--sign", self.fingerprint,
+        run("codesign", "--force", "--sign", self.fingerprint, "--keychain", self.chain,
             "--timestamp", *options, path)
+        print("Signature written " + path.suffix, flush=True)
         self.signature(path)
+        print("Signature policy passed " + path.suffix, flush=True)
         submission = path
         if app:
             submission = self.private / "submission.zip"
@@ -300,7 +303,7 @@ def main():
                 os.environ["GITHUB_REF"] == "refs/heads/fancy2110/wt-mac-direct-032")
     home = os.environ["HOME"]
     os.environ.clear()
-    os.environ.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL="C", HOME=home, TMPDIR=str(root))
+    os.environ.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL="C", HOME=home, TMPDIR=str(root) + "/")
     if sys.argv[1:] == ["cleanup"]:
         cleanup(private)
         return
@@ -330,8 +333,42 @@ def main():
     print("Developer ID application and DMG passed. Temporary keychain removed.")
 
 
+def report_failure(failure):
+    # Only static labels may leave the signing step. Never print tool output or arguments.
+    if isinstance(failure, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+        cmd = failure.cmd
+        for tool in ("security", "codesign", "ditto", "notarytool", "stapler", "spctl", "hdiutil"):
+            if cmd[0] == tool or (cmd[0] == "xcrun" and cmd[1] == tool):
+                print("Failed tool " + tool, flush=True)
+                break
+        output = failure.output or b""
+        if isinstance(output, bytes):
+            for term, category in [(b"errSecInternalComponent", "key access"),
+                                   (b"no identity found", "identity lookup"),
+                                   (b"unable to build chain", "trust chain"),
+                                   (b"invalid trust settings", "trust settings"),
+                                   (b"timestamp service", "timestamp service"),
+                                   (b"resource fork", "resource metadata"),
+                                   (b"not satisfied", "signature requirement"),
+                                   (b"interaction is not allowed", "interaction"),
+                                   (b"HTTP status code: 401", "authentication"), (b"HTTP status code: 403", "authorization")]:
+                if term in output:
+                    print("Failure category " + category, flush=True)
+                    break
+    elif isinstance(failure, ValueError):
+        for label in ("missing team or timestamp", "app identifier or hardened runtime",
+                      "wrong image identifier", "notarization rejected", "Gatekeeper rejected",
+                      "signing cleanup failed", "unexpected public bundle contents",
+                      "signed app contents or permissions changed"):
+            if failure.args == (label,):
+                print("Rejected " + label, flush=True)
+                break
+
+
 if __name__ == "__main__":
     try:
         main()
-    except BaseException:
+    except BaseException as failure:
+        if sys.argv[1:] == ["sign"]:
+            report_failure(failure)
         sys.exit("Direct distribution failed. No fallback or draft upload.")
