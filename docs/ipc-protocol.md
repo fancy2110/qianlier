@@ -189,8 +189,15 @@ See [macOS recovery](settings-capabilities.md#macos-system-proxy).
 
 ### Native replay
 
-The desktop calls `replay_preview` for validation and `replay_request` to
-send a request. The source is a stored Proxy ID. Replaying a child keeps
+The desktop calls `replay_preview` for validation and `replay_in_generation`
+for sending. The typed entry checks store generation and source availability
+before preparing a request and again before recording the response.
+The native error type `ReplayFailure` identifies the stage without including
+request data. Only local rejection before transport proves that nothing was
+sent. If response headers never arrive, verify the outcome before retrying.
+An incomplete response body is a separate read failure. Complete HTTP errors
+remain normal replay results. Stopping a wait does not imply delivery failure.
+The `replay_request` wrapper returns a safe string on error and uses the current generation. The source is a stored Proxy ID. Replaying a child keeps
 the root ID in `metadata.replay_of`. The editor allows method, URL, header
 and text or Base64 body overrides. Omitted and truncated
 uploads require explicit nonempty replacement bytes different from the

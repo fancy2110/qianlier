@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Warn that a replay may have been processed when no response arrives. Distinguish local rejection, incomplete responses and stopping a wait.
+
 - Distinguish empty DNS answers from invalid names, phase coverage from whole-group error rates, and manual load stops from error protection. Use outlined tracks for overlapping time spans.
 - Add proxy timing waterfalls, API statistics with effective ports and adjacent time windows, captured and live DNS details, upstream Server-Timing, and a guarded single-target HTTP/1 load test for authorized local or private endpoints.
 
