@@ -200,6 +200,11 @@ pub(super) struct Inspector {
     selected_ix: Option<usize>,
     sending: bool,
     replay_cancel: Option<Subscription>,
+    replay: Option<Entity<replay::Editor>>,
+    drafts: std::collections::HashMap<String, Entity<replay::Editor>>,
+    replay_sequence: u64,
+    dataset: u64,
+    replay_return: Option<FocusHandle>,
     rows: Vec<Row>,
     groups: tree::Tree,
     reveal_selection: bool,
@@ -487,6 +492,10 @@ impl Inspector {
 
     fn begin_detail(&mut self, id: String) -> u64 {
         self.replay_cancel = None;
+        self.replay = None;
+        self.replay_return = None;
+        self.sending = false;
+        self.replay_sequence = self.replay_sequence.wrapping_add(1);
         if id.is_empty() {
             self.packet_expanded = false;
             self.show_details = false;
@@ -652,6 +661,7 @@ impl Workspace {
             return;
         }
         self.ins.clearing = true;
+        self.ins.drafts.clear();
         self.ins.reset();
         self.ins.library.clear_selection();
         let b = self.backend.clone();
@@ -689,6 +699,7 @@ impl Workspace {
         let revision = self.ins.revision;
         let selected = self.ins.selected.clone();
         let epoch = self.ins.selection_epoch;
+        let drafts = self.ins.drafts.keys().cloned().collect::<HashSet<_>>();
         let pending = self
             .ins
             .record
@@ -699,7 +710,7 @@ impl Workspace {
             w,
             cx,
             async move {
-                let (hot, mut records, latest) = {
+                let (hot, mut records, latest, dataset) = {
                     let store = b.state.traffic_store.lock().await;
                     let hot = store.hot_records().to_vec();
                     let cold = if capture {
@@ -729,7 +740,7 @@ impl Workspace {
                     } else {
                         None
                     };
-                    (hot, cold, latest)
+                    (hot, cold, latest, store.generation())
                 };
                 let mut rows = Vec::with_capacity(hot.len() + records.len());
                 rows.extend(hot.iter().filter_map(|record| hot_summary(record, capture)));
@@ -741,12 +752,22 @@ impl Workspace {
                 // Check membership before search, grouping or the 5,000-row cap.
                 let expired = (!selected.is_empty() && !records.iter().any(|r| r.id == selected))
                     .then_some(selected);
+                let mut removed = drafts;
+                if !capture && !removed.is_empty() {
+                    for record in &records {
+                        removed.remove(&record.id);
+                    }
+                } else {
+                    removed.clear();
+                }
                 let threads = if capture {
                     replay::Threads::default()
                 } else {
                     replay::Threads::from_rows(&records)
                 };
                 Ok((
+                    dataset,
+                    removed,
                     records.len(),
                     preview.map(|request| request.evaluate(&records, &filters)),
                     project(records, capture, query, tree, groups, &filters),
@@ -755,15 +776,24 @@ impl Workspace {
                     latest,
                 ))
             },
-            move |s, (total, preview, rows, expired, threads, latest), w, cx| {
+            move |s, (dataset, removed, total, preview, rows, expired, threads, latest), w, cx| {
                 if revision != s.ins.revision {
                     return;
                 }
+                if s.ins.dataset != dataset {
+                    s.ins.dataset = dataset;
+                    s.ins.drafts.clear();
+                    s.ins.begin_detail(String::new());
+                }
+                s.ins.drafts.retain(|id, _| !removed.contains(id));
                 s.ins.total = total;
                 s.receive_preview(preview);
                 s.ins.threads = threads;
                 let expired = expired.filter(|_| s.ins.selection_epoch == epoch);
                 s.ins.apply_rows(revision, rows, expired);
+                if let Some(editor) = &s.ins.replay {
+                    editor.update(cx, |e, cx| e.sync_history(&s.ins.threads, cx));
+                }
                 // Terminal CONNECT/WS updates share a row ID. Preserve the
                 // current tab, edits and selection across the replacement.
                 if epoch == s.ins.selection_epoch
@@ -1505,18 +1535,6 @@ impl Workspace {
                             s.run_row_action(list::RowAction::CopyUrl, w, cx)
                         })),
                 )
-                .when(sending, |tools| {
-                    let label = self.t("Cancel replay", "取消重放");
-                    let stop = button("cancel-replay", label);
-                    tools.child(
-                        stop.text_color(cx.theme().danger)
-                            .disabled(self.ins.replay_cancel.is_none())
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.ins.replay_cancel = None;
-                                cx.notify();
-                            })),
-                    )
-                })
                 .when(!condensed && !sending, |tools| {
                     tools.child(
                         icon_button("replay", Glyph::RotateCw, self.t("Replay…", "重放…"))

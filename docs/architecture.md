@@ -48,7 +48,13 @@ owned fields against the latest snapshot and report restart requirements.
 The inspector builds replay threads from hot and cold summaries before
 filtering or grouping. A refresh revision protects the index. A separate
 selection generation protects the asynchronous difference view for a root
-and child. [Native replay](ipc-protocol.md#native-replay) covers the editor,
+and child. The replay workbench keeps the source selected. Each window
+retains its editor entities by store generation and source ID. Leaving clears
+credential opt-in, frozen candidates and response references. Store refresh
+drops drafts whose sources have expired, including sources outside visible
+filters. A separate operation sequence rejects stale completion, confirmation
+and history callbacks. Each preview checks its own revision.
+[Native replay](ipc-protocol.md#native-replay) covers the editor,
 credential filtering, direct responses and clipboard boundary.
 
 ## Backend

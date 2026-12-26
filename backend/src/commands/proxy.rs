@@ -112,6 +112,10 @@ fn target(raw: &str, sensitive: bool) -> anyhow::Result<reqwest::Url> {
         anyhow::bail!("Expected an absolute URL");
     };
     if rest.starts_with(['/', '?', '#'])
+        || rest
+            .split(['/', '?', '#'])
+            .next()
+            .is_some_and(|host| host.contains('@'))
         || raw.contains(['\\', '#'])
         || raw.chars().any(|c| c.is_control() || c.is_whitespace())
     {
@@ -128,18 +132,36 @@ fn target(raw: &str, sensitive: bool) -> anyhow::Result<reqwest::Url> {
     if !sensitive && url.query_pairs().any(|(key, _)| credential(&key)) {
         // Identify encoded names using the URL parser, retain the original
         // encoding and order of unrelated query pairs.
-        let kept = url
+        let mut decoded = url.query_pairs();
+        let retained = url
             .query()
             .unwrap_or_default()
             .split('&')
-            .filter(|part| !part.is_empty())
-            .zip(url.query_pairs())
-            .filter_map(|(raw, (key, _))| (!credential(&key)).then_some(raw))
-            .collect::<Vec<_>>()
-            .join("&");
-        url.set_query((!kept.is_empty()).then_some(&kept));
+            .filter(|part| {
+                part.is_empty() || decoded.next().is_some_and(|(key, _)| !credential(&key))
+            })
+            .collect::<Vec<_>>();
+        url.set_query(
+            (!retained.is_empty())
+                .then(|| retained.join("&"))
+                .as_deref(),
+        );
     }
     Ok(url)
+}
+
+/// Field checks used to focus the failing control before a full replay preview.
+pub fn valid_replay_method(method: &str) -> bool {
+    method.parse::<reqwest::Method>().is_ok()
+}
+
+pub fn valid_replay_url(url: &str) -> bool {
+    target(url, true).is_ok()
+}
+
+pub fn valid_replay_header(key: &str, value: &str) -> bool {
+    reqwest::header::HeaderName::from_bytes(key.as_bytes()).is_ok()
+        && reqwest::header::HeaderValue::from_str(value).is_ok()
 }
 
 /// Validate a replay without opening a socket. The cURL action uses this
@@ -440,6 +462,16 @@ pub async fn replay_request(
     state: &AppState,
     input: ReplayRequestInput,
 ) -> Result<crate::model::traffic::TrafficRecord, String> {
+    let generation = state.traffic_store.lock().await.generation();
+    replay_in_generation(state, input, generation).await
+}
+
+/// The native editor freezes the dataset identity before credential confirmation.
+pub async fn replay_in_generation(
+    state: &AppState,
+    input: ReplayRequestInput,
+    generation: u64,
+) -> Result<crate::model::traffic::TrafficRecord, String> {
     info!(
         target: "qianlier_ipc",
         command = "replay_request",
@@ -449,19 +481,22 @@ pub async fn replay_request(
         include_sensitive_headers = input.include_sensitive_headers,
         "ipc.command.start"
     );
-    let record = state
-        .traffic_store
-        .lock()
-        .await
-        .get_by_id(&input.source_id)
-        .ok_or_else(|| {
-            warn!(
-                target: "qianlier_ipc",
-                command = "replay_request",
-                "ipc.replay.record_not_found"
-            );
-            "Replay source not found".to_string()
-        })?;
+    let source = input.source_id.clone();
+    let record = {
+        let store = state.traffic_store.lock().await;
+        if store.generation() != generation {
+            return Err("Replay source expired".into());
+        }
+        store.get_by_id(&source)
+    }
+    .ok_or_else(|| {
+        warn!(
+            target: "qianlier_ipc",
+            command = "replay_request",
+            "ipc.replay.record_not_found"
+        );
+        "Replay source not found".to_string()
+    })?;
     let proxy_record = record.as_proxy().ok_or_else(|| {
         warn!(
             target: "qianlier_ipc",
@@ -595,13 +630,14 @@ pub async fn replay_request(
 
     let traffic_record = crate::model::traffic::TrafficRecord::Proxy(Box::new(new_record));
 
-    // The inspector opens this ID immediately and notifies the backend revision.
-    // Sending it through the live traffic relay would persist the same record twice.
-    state
-        .traffic_store
-        .lock()
-        .await
-        .add_traffic_record(traffic_record.clone());
+    // Publish only to the originating dataset. The desktop signals a revision.
+    {
+        let mut store = state.traffic_store.lock().await;
+        if generation != store.generation() || !store.contains_proxy(&source) {
+            return Err("Replay source expired".into());
+        }
+        store.add_traffic_record(traffic_record.clone());
+    }
 
     info!(
         target: "qianlier_ipc",
@@ -630,6 +666,65 @@ mod tests {
             .headers
             .insert("content-length".to_string(), vec!["0".to_string()]);
         record
+    }
+
+    #[test]
+    fn replay_preserves_raw_query_order_empty_segments_and_encoded_keys() {
+        let url = target(
+            "http://localhost/a?a=1&&%74oken=x&flag&a=%2f+%20&k=&",
+            false,
+        )
+        .unwrap();
+        assert_eq!(url.query(), Some("a=1&&flag&a=%2f+%20&k=&"));
+        assert!(!valid_replay_url("http://@localhost/a"));
+    }
+
+    #[tokio::test]
+    async fn replay_generation_blocks_old_prompt_and_late_response() {
+        use crate::model::traffic::TrafficRecord;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let b = crate::Backend::start(
+            crate::settings::DaoSettings {
+                body_spill_enabled: false,
+                ..Default::default()
+            },
+            false,
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut r = source_record();
+        r.request.uri = format!("http://{}/", listener.local_addr().unwrap());
+        let input = ReplayRequestInput {
+            source_id: r.id.clone(),
+            ..Default::default()
+        };
+        let source = TrafficRecord::Proxy(Box::new(r));
+        let store = &b.state.traffic_store;
+        let old = store.lock().await.generation();
+        store.lock().await.clear();
+        store.lock().await.add_traffic_record(source.clone());
+        assert!(
+            replay_in_generation(&b.state, input.clone(), old)
+                .await
+                .is_err()
+        );
+        let current = store.lock().await.generation();
+        let server = async {
+            let (mut socket, peer) = listener.accept().await.unwrap();
+            assert!(peer.ip().is_loopback());
+            let mut buf = [0; 1024];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            let mut lock = store.lock().await;
+            lock.clear();
+            lock.add_traffic_record(source);
+            drop(lock);
+            socket
+                .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(replay_in_generation(&b.state, input, current), server);
+        assert_eq!(result.unwrap_err(), "Replay source expired");
+        assert_eq!(store.lock().await.len(), 1);
     }
 
     #[test]

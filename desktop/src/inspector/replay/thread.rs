@@ -11,6 +11,10 @@ struct Thread {
 }
 
 impl Threads {
+    pub(super) fn children(&self, root: &str) -> &[String] {
+        self.0.get(root).map_or(&[], |t| t.children.as_slice())
+    }
+
     pub(in crate::inspector) fn from_rows(rows: &[Row]) -> Self {
         let mut groups = Self::default();
         for r in rows.iter().rev() {
@@ -47,7 +51,7 @@ pub(in crate::inspector) struct Difference {
     response_body: bool,
 }
 
-fn changed(a: Option<&proxy::BodyRecord>, b: Option<&proxy::BodyRecord>) -> bool {
+pub(super) fn changed(a: Option<&proxy::BodyRecord>, b: Option<&proxy::BodyRecord>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => {
             a.truncated != b.truncated || a.size != b.size || body::bytes(a) != body::bytes(b)

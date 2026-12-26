@@ -479,6 +479,8 @@ enum RecordOrigin {
 }
 
 pub struct TrafficStore {
+    // A cleared dataset may subsequently import the same proxy IDs.
+    generation: u64,
     /// Hot tier: full records, newest first, byte+count bounded.
     hot: Vec<Arc<TrafficRecord>>,
     /// Rolling approximate retained bytes of `hot`.
@@ -494,6 +496,10 @@ pub struct TrafficStore {
     capture_sequence: u64,
     config_dir: std::path::PathBuf,
     full_persistence: bool,
+}
+
+fn memory_only_replay(record: &proxy::TrafficRecord) -> bool {
+    record.metadata.replay_of.is_some() && record.metadata.client_addr == "replay"
 }
 
 impl TrafficStore {
@@ -525,6 +531,7 @@ impl TrafficStore {
             .sum();
 
         let mut store = Self {
+            generation: 0,
             hot,
             hot_bytes,
             cold: Vec::new(),
@@ -636,6 +643,8 @@ impl TrafficStore {
             .hot
             .iter()
             .filter_map(|row| row.as_proxy())
+            // Replay drafts, explicit credentials and echoed payloads stay in memory.
+            .filter(|record| !memory_only_replay(record))
             .map(|record| PersistedRecord {
                 id: record.id.as_str(),
                 method: record.request.method.as_str(),
@@ -797,6 +806,9 @@ impl TrafficStore {
             let (Some(spill), Some(proxy)) = (&self.spill, evicted.as_proxy()) else {
                 continue;
             };
+            if memory_only_replay(proxy) {
+                continue;
+            }
             match Self::spill_proxy(spill, proxy, origin) {
                 Ok(summary) => {
                     self.cold_ids.insert(summary.id.clone());
@@ -954,7 +966,20 @@ impl TrafficStore {
         anyhow::bail!("Proxy traffic record not found: {id}")
     }
 
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn contains_proxy(&self, id: &str) -> bool {
+        self.cold_ids.contains(id)
+            || self
+                .hot
+                .iter()
+                .any(|item| item.as_proxy().is_some_and(|record| record.id == id))
+    }
+
     pub fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.hot.clear();
         self.hot_bytes = 0;
         self.cold.clear();
@@ -1336,6 +1361,29 @@ mod tests {
         assert!(store.get_by_id("r7").is_some());
         assert!(store.get_by_id("r0").is_none());
         assert!(store.retained_bytes() <= MAX_TRAFFIC_MEMORY_BYTES);
+    }
+
+    #[test]
+    fn replay_candidates_and_responses_never_enter_snapshot_or_spill() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = TrafficStore::new_in(dir.path(), true, true);
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = "replay-child".into();
+        record
+            .request
+            .headers
+            .insert("Cookie".into(), vec!["private-marker".into()]);
+        record.metadata.replay_of = Some("source".into());
+        record.metadata.client_addr = "replay".into();
+        store.add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        store.update_notes("replay-child", "updated".into())?;
+        assert!(store.contains_proxy("replay-child"));
+        let data = std::fs::read_to_string(dir.path().join(STORE_FILE))?;
+        assert!(!data.contains("private-marker") && !data.contains("replay-child"));
+        store.hot_bytes = MAX_TRAFFIC_MEMORY_BYTES;
+        store.add_traffic_record(owned_proxy_record("replacement", 4));
+        assert!(!store.contains_proxy("replay-child") && store.get_by_id("replay-child").is_none());
+        Ok(())
     }
 
     #[test]

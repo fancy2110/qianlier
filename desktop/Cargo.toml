@@ -24,6 +24,8 @@ global-hotkey = "0.8"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSEvent", "NSAlert", "NSWindow", "NSApplication", "NSView", "NSButton", "NSButtonCell", "NSCell",
+    "NSResponder", "NSActionCell", "NSControl", "block2",
     "NSBitmapImageRep", "NSImage", "NSImageRep", "NSStatusItem", "NSStatusBarButton",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
