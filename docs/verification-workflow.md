@@ -101,7 +101,11 @@ The optional deadline run exercises the same test with a real one-minute
 wait. Do not count it twice. Recorded WS frames require their own assertion.
 
 These checks use Kit test windows. Record real foreground work separately
-at 480×320, 880×540, 1220×790 and 1280×720 across the seven destinations.
+at 880×540, 1024×640, 1220×790 and 1280×720 across the seven destinations.
+Measure the main window content in logical points. Check the default 1220×790,
+the native 880×540 minimum, a previous 480×320 placement clamped on restore,
+a valid larger placement and a removed display. Exercise live resizing and
+fullscreen exit. Dialogs and auxiliary windows keep their own constraints.
 Check splitter extremes or the compact details toggle, long URLs, scrolling,
 Chinese composition, emoji, focus, both themes, preference reload, display
 removal and shutdown. Use an authorized account for the README launch.

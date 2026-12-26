@@ -19,6 +19,18 @@ struct Placement {
 }
 
 impl Placement {
+    fn centered(visible: Bounds<Pixels>, preferred: Size<Pixels>) -> Self {
+        let origin = visible.center() - point(preferred.width / 2., preferred.height / 2.);
+        Self {
+            display: None,
+            x: origin.x.as_f32(),
+            y: origin.y.as_f32(),
+            width: preferred.width.as_f32(),
+            height: preferred.height.as_f32(),
+            title_bar: 0.,
+        }
+    }
+
     fn fit(&self, mut visible: Bounds<Pixels>, minimum: Size<Pixels>) -> Option<Bounds<Pixels>> {
         // GPUI opens with a content size on macOS but reports an outer frame.
         // Reserve the measured decoration when clamping against the work area.
@@ -34,16 +46,18 @@ impl Placement {
         {
             return None;
         }
-        let width = px(self.width).max(minimum.width).min(visible.size.width);
-        let height = px(self.height).max(minimum.height).min(visible.size.height);
+        // Keep the native content minimum on undersized displays too. Pin the
+        // top left of an oversized frame so navigation and dragging stay reachable.
+        let width = px(self.width).min(visible.size.width).max(minimum.width);
+        let height = px(self.height).min(visible.size.height).max(minimum.height);
         let origin = point(
             px(self.x).clamp(
                 visible.origin.x,
-                visible.origin.x + (visible.size.width - width),
+                visible.origin.x + (visible.size.width - width).max(px(0.)),
             ),
             px(self.y).clamp(
                 visible.origin.y,
-                visible.origin.y + (visible.size.height - height),
+                visible.origin.y + (visible.size.height - height).max(px(0.)),
             ),
         );
         Some(Bounds::new(origin, size(width, height)))
@@ -128,33 +142,59 @@ pub(super) fn restore(path: PathBuf, mut defaults: WindowOptions, cx: &mut App) 
             None
         }
     };
-    if let Some(bytes) = storage.as_ref().and_then(|s| s.original.as_deref())
-        && let Ok(saved) = serde_json::from_slice::<Placement>(bytes)
-        && let Some(display) = saved
-            .display
-            .as_ref()
-            .and_then(|uuid| {
-                cx.displays()
-                    .into_iter()
-                    .find(|d| d.uuid().is_ok_and(|id| id.to_string() == *uuid))
-            })
-            .or_else(|| cx.primary_display())
-        && let Some(bounds) = saved.fit(
-            display.visible_bounds(),
-            defaults.window_min_size.unwrap_or_default(),
-        )
-    {
-        defaults.display_id = Some(display.id());
-        defaults.window_bounds = Some(WindowBounds::Windowed(bounds));
+    let minimum = crate::minimum_window_size();
+    defaults.window_min_size = Some(minimum);
+    let saved = storage
+        .as_ref()
+        .and_then(|s| s.original.as_deref())
+        .and_then(|bytes| serde_json::from_slice::<Placement>(bytes).ok());
+    // Both GPUI's viewport and the visible work area use logical points.
+    let display = saved
+        .as_ref()
+        .and_then(|p| p.display.as_ref())
+        .and_then(|uuid| {
+            cx.displays()
+                .into_iter()
+                .find(|d| d.uuid().is_ok_and(|id| id.to_string() == *uuid))
+        })
+        .or_else(|| cx.primary_display());
+    let fits = |area: Bounds<Pixels>| {
+        area.size.width >= minimum.width
+            && area.size.height >= minimum.height + px(saved.as_ref().map_or(0., |s| s.title_bar))
+    };
+    let display = display
+        .filter(|d| fits(d.visible_bounds()))
+        .or_else(|| cx.displays().into_iter().find(|d| fits(d.visible_bounds())))
+        .or_else(|| cx.primary_display());
+    if let Some(display) = display {
+        let visible = display.visible_bounds();
+        let bounds = saved.and_then(|p| p.fit(visible, minimum)).or_else(|| {
+            Placement::centered(visible, crate::default_window_size()).fit(visible, minimum)
+        });
+        if let Some(bounds) = bounds {
+            defaults.display_id = Some(display.id());
+            defaults.window_bounds = Some(WindowBounds::Windowed(bounds));
+        }
     }
     cx.set_global(Pending(storage));
     defaults
 }
 
-pub(super) fn remember(window: &Window, cx: &mut App) {
+pub(super) fn remember(window: &mut Window, cx: &mut App) {
     let WindowBounds::Windowed(bounds) = window.window_bounds() else {
         return;
     };
+    // A display migration or fullscreen exit can bypass a platform's drag clamp.
+    let content = window.viewport_size();
+    let minimum = crate::minimum_window_size();
+    if !window.is_fullscreen() && (content.width < minimum.width || content.height < minimum.height)
+    {
+        window.resize(size(
+            content.width.max(minimum.width),
+            content.height.max(minimum.height),
+        ));
+        return;
+    }
     let display = window
         .display(cx)
         .and_then(|d| d.uuid().ok())
@@ -210,7 +250,7 @@ mod tests {
             ..sample()
         };
         assert_eq!(large.fit(area, min).unwrap().size.height, px(668.));
-        assert_eq!(bounds.size, size(px(1000.), px(320.)));
+        assert_eq!(bounds.size, size(px(1000.), px(540.)));
         assert!(
             Placement {
                 x: f32::NAN,
@@ -218,6 +258,39 @@ mod tests {
             }
             .fit(area, min)
             .is_none()
+        );
+    }
+
+    #[test]
+    fn logical_points_preserve_valid_frames_and_bound_default_to_visible_area() {
+        let minimum = crate::minimum_window_size();
+        let area = Bounds::new(point(px(40.), px(24.)), size(px(1440.), px(900.)));
+        let initial = Placement::centered(area, crate::default_window_size())
+            .fit(area, minimum)
+            .unwrap();
+        assert_eq!(initial.size, size(px(1220.), px(790.)));
+        assert_eq!(initial.center(), area.center());
+        let previous = Placement {
+            x: 100.5,
+            y: 49.5,
+            width: 1040.5,
+            height: 722.5,
+            ..sample()
+        };
+        let restored = previous.fit(area, minimum).unwrap();
+        assert_eq!(
+            restored,
+            Bounds::new(point(px(100.5), px(49.5)), size(px(1040.5), px(722.5)))
+        );
+        let smaller = Bounds::new(area.origin, size(px(1100.), px(690.)));
+        assert_eq!(
+            Placement::centered(smaller, crate::default_window_size()).fit(smaller, minimum),
+            Some(smaller)
+        );
+        let tiny = Bounds::new(area.origin, size(px(800.), px(520.)));
+        assert_eq!(
+            previous.fit(tiny, minimum),
+            Some(Bounds::new(area.origin, minimum))
         );
     }
 
@@ -246,15 +319,15 @@ mod tests {
             let Some(WindowBounds::Windowed(bounds)) = options.window_bounds else {
                 panic!("missing fallback frame")
             };
-            assert_eq!(bounds.size, size(px(480.), px(320.)));
+            assert_eq!(bounds.size, size(px(880.), px(540.)));
             assert!(bounds.left() >= visible.left() && bounds.right() <= visible.right());
             assert!(
                 bounds.top() >= visible.top()
                     && bounds.bottom() + px(old.title_bar) <= visible.bottom()
             );
             cx.global_mut::<Pending>().0.as_mut().unwrap().latest = Some(Placement {
-                width: 480.,
-                height: 320.,
+                width: 880.,
+                height: 540.,
                 ..old
             });
             flush(cx);
@@ -263,7 +336,7 @@ mod tests {
                 serde_json::from_slice::<Placement>(&fs::read(&path).unwrap())
                     .unwrap()
                     .width,
-                480.
+                880.
             );
             fs::write(&path, b"later edit").unwrap();
             flush(cx);

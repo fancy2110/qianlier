@@ -3,8 +3,12 @@ use gpui_kit::*;
 use qianlier::Backend;
 use std::sync::Arc;
 actions!(qianlier, [CloseInspector, QuitInspector]);
+fn default_window_size() -> Size<Pixels> {
+    size(px(1220.), px(790.))
+}
+
 fn minimum_window_size() -> Size<Pixels> {
-    size(px(480.), px(320.))
+    size(px(880.), px(540.))
 }
 
 // AppKit can terminate without returning to main. Finish recovery before
@@ -89,7 +93,7 @@ fn main() -> std::io::Result<()> {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(1220.), px(790.)),
+                default_window_size(),
                 cx,
             ))),
             window_min_size: Some(minimum_window_size()),
