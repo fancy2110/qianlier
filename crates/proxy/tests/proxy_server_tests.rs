@@ -16,10 +16,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
+// Spawning a trace-test child can keep a duplicate of an open socket until
+// exec, even with close-on-exec. Keep spawns outside the reserve/drop
+// windows without serializing unrelated listeners or traffic.
+static PORT_RESERVATIONS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 /// Pick an ephemeral port by binding to port 0, reading the assigned port, then
 /// dropping the listener so the proxy can reuse it.  There is a small TOCTOU
 /// window but it is acceptable for tests.
 async fn ephemeral_port() -> u16 {
+    let _reservation = PORT_RESERVATIONS.read().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind to ephemeral port");
@@ -128,6 +134,7 @@ async fn test_proxy_start_and_stop() {
 
 #[tokio::test]
 async fn test_loopback_only_listener_collision_release_and_restart() {
+    let _reservation = PORT_RESERVATIONS.read().await;
     ensure_crypto_provider();
     let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = reserved.local_addr().unwrap();
@@ -627,18 +634,22 @@ async fn send_and_read(
 // Tracing caches callsite interest process-wide. A parallel request without a
 // subscriber can disable the /cert debug event before this test observes it.
 // Run only the capturing test in a fresh process, leaving the suite parallel.
-fn trace_test_child(name: &str) -> Option<std::path::PathBuf> {
+async fn trace_test_child(name: &str) -> Option<std::path::PathBuf> {
     const DONE: &str = "QIANLIER_CERT_TRACE_DONE";
     if let Some(path) = std::env::var_os(DONE) {
         return Some(path.into());
     }
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("passed");
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name])
-        .env(DONE, &marker)
-        .status()
-        .unwrap();
+    let mut child = {
+        let _spawn = PORT_RESERVATIONS.write().await;
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(DONE, &marker)
+            .spawn()
+            .unwrap()
+    };
+    let status = child.wait().unwrap();
     // An exact filter matching zero tests also exits successfully.
     assert!(status.success() && marker.is_file());
     None
@@ -747,7 +758,8 @@ fn assert_guidance(headers: &http::HeaderMap, body: &str, message: &str) {
 
 #[tokio::test]
 async fn test_root_ca_is_downloadable_from_the_proxy_port() {
-    let Some(done) = trace_test_child("test_root_ca_is_downloadable_from_the_proxy_port") else {
+    let Some(done) = trace_test_child("test_root_ca_is_downloadable_from_the_proxy_port").await
+    else {
         return;
     };
     let traces = TraceBuffer::default();
@@ -851,7 +863,7 @@ async fn assert_cert_denied(addr: SocketAddr, url: &str) {
 
 #[tokio::test]
 async fn test_cert_page_explains_missing_ca() {
-    let Some(done) = trace_test_child("test_cert_page_explains_missing_ca") else {
+    let Some(done) = trace_test_child("test_cert_page_explains_missing_ca").await else {
         return;
     };
     let traces = TraceBuffer::default();
@@ -1240,6 +1252,10 @@ async fn timing_separates_first_read_headers_slow_body_reuse_and_failure() {
     let port = origin.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
         let (mut stream, _) = origin.accept().await.unwrap();
+        // Keep the three small writes separate on reused sockets. Otherwise
+        // Nagle can hold the headers until the delayed ACK for the status line,
+        // shifting part of the intended body delay into the header interval.
+        stream.set_nodelay(true).unwrap();
         for _ in 0..2 {
             let mut buffer = [0; 1024];
             assert!(stream.read(&mut buffer).await.unwrap() > 0);
