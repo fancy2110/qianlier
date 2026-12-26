@@ -17,7 +17,8 @@ exit. This does not activate the first process. The standalone binary only enabl
 
 ## Workspace
 
-The main window opens at 1220×790 and allows 480×320 logical pixels. At
+The main window opens at 1220×790 logical points with a content minimum
+of 880×540. The title bar and status bar fit inside this minimum. At
 45 rem wide or less, Proxy keeps the navigation rail and switches between
 the list and the selected detail. The detail includes a back button. Wide editors scroll inside their
 own viewport. The standalone host calls `Workspace::restore_appearance` once
@@ -126,15 +127,17 @@ configuration directory through a same-directory temporary file. It skips a
 write when it detects changes since loading. The snapshot stores display UUID,
 origin, content size and measured title bar height in logical pixels. Restore
 uses the matching display or the primary display, clamped to the visible work
-area. A missing or malformed snapshot leaves the host defaults intact.
+area. A missing or malformed snapshot uses the centered default fitted to that area.
 Closing an auxiliary window does not flush the main frame or shut down
 services. Tray quit only requests GPUI quit. The host owns last-window
 handling and the single backend shutdown shared with its fallback.
 
 The main-window close callback and app quit consume the same pending frame
 at most once. If the saved display UUID is missing, the host fits the content
-on the primary work area with room for the title bar. An undersized frame
-grows to the main window minimum when the screen can accommodate it.
+on the primary work area with room for the title bar. A display that cannot
+accommodate the minimum gives way to another available display that can.
+When none can, keep the minimum and pin the origin to the work area on
+each undersized axis. Resizing and leaving fullscreen use the same minimum.
 
 The quit observer and event-loop fallback share one synchronous shutdown.
 On native targets, GPUI 0.3.0 invokes each quit observer synchronously,

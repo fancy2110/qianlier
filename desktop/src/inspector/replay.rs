@@ -117,7 +117,7 @@ impl Workspace {
         } else {
             let editor = cx.new(|cx| Editor::new(record, w, cx));
             cx.subscribe_in(&editor, w, |s, editor, event: &Action, w, cx| {
-                if s.ins.replay.as_ref() != Some(&editor) {
+                if s.ins.replay.as_ref() != Some(editor) {
                     return;
                 }
                 match *event {

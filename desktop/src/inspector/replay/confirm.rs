@@ -86,7 +86,6 @@ fn native_sheet(
             && tx.send(answer == 1).is_err()
         {
             // The owning selection or window is already gone.
-            return;
         }
     });
     alert.beginSheetModalForWindow_completionHandler(&parent, Some(&done));
