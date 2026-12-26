@@ -22,7 +22,13 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
 - Rows are pruned by a 50,000-row
   cap and 7-day retention, cleared by “clear traffic” and by turning the option
   off, and are **not restored** as sessions on next launch.
-- Capture/VPN records are never spilled; they stay hot-only.
+- Capture and VPN records stay hot-only.
+- Desktop replay drafts, confirmations and generated results stay in memory.
+  A replay child with a replay origin and the native replay client marker is
+  excluded from both the spill cache and automatic session snapshots below.
+  This includes credentials explicitly sent by the user and data echoed by
+  the server. Eviction ends access to that child. A user-initiated HAR export
+  can include hot replay children and must be treated as sensitive.
 - See `docs/memory-budget.md` for the hot/cold contract.
 
 ## Data locations and migration

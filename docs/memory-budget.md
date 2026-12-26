@@ -138,6 +138,13 @@ copy then omits the response body.
 - Replay keeps at most the configured response prefix while counting chunks
   through EOF. This limit bounds retained payload, not total network bytes
   or elapsed time. The user can cancel an open stream.
+- Each window can retain one in-memory request editor per visited source,
+  including the editable body and undo history. These copies add to the hot
+  store budget. Leaving releases preview tasks and source/result references.
+  Losing the source, clearing the dataset or closing the window evicts the
+  draft. Native replay children can include credentials, so automatic snapshots
+  and cold spill exclude them. Evicted results expire. Explicit HAR exports
+  are separate user actions and can include sensitive traffic.
 - HTTPS inspection probes at most 64 KiB of ClientHello for up to five
   seconds. WebSocket capture allows 1,024 frames, 64 KiB per frame and
   total payload up to the smaller of 2 MiB and the configured body limit.
