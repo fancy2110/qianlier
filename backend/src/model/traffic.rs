@@ -97,6 +97,10 @@ impl TrafficRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrafficListRecord {
+    #[serde(skip)]
+    pub measurement: super::measurement::Measurement,
+    #[serde(skip)]
+    pub http_version: String,
     // Native-only sort and filter keys. Keep legacy serialized snapshots stable.
     #[serde(skip)]
     pub start_time: u64,
@@ -160,6 +164,14 @@ pub struct TrafficListRecord {
 /// flag also lets the native selection notice a terminal cold revision
 /// without paging payloads in during normal list refreshes.
 pub fn is_relay_update(record: &proxy::TrafficRecord) -> bool {
+    if record
+        .timing
+        .network
+        .as_ref()
+        .is_some_and(|n| n.finished_stream)
+    {
+        return true;
+    }
     if record.metadata.source != proxy::TrafficSource::Proxy {
         return false;
     }
@@ -208,6 +220,8 @@ impl TrafficListRecord {
             "proxy"
         };
         Self {
+            measurement: super::measurement::Measurement::from_record(record),
+            http_version: record.metadata.http_version.clone(),
             start_time: record.timing.start_time,
             relay_finished: is_relay_update(record),
             tunnel_error: record.request.method == "CONNECT"
@@ -231,13 +245,7 @@ impl TrafficListRecord {
             response_size: record
                 .response
                 .as_ref()
-                .and_then(|response| response.content_length)
-                .or_else(|| {
-                    record
-                        .response
-                        .as_ref()
-                        .and_then(|response| response.body.as_ref().map(|body| body.size as u64))
-                }),
+                .and_then(|response| response.transferred_body_size(&record.request.method)),
             title: record
                 .request
                 .host
@@ -289,6 +297,8 @@ impl TrafficListRecord {
 
     fn from_raw(record_type: &str, source_type: &str, raw: &RawTraffic, id: Option<&str>) -> Self {
         Self {
+            measurement: Default::default(),
+            http_version: String::new(),
             start_time: 0,
             relay_finished: false,
             tunnel_error: false,
@@ -730,10 +740,16 @@ impl TrafficStore {
                 }
                 next.metadata.notes.clone_from(&previous.metadata.notes);
                 next.timing.start_time = previous.timing.start_time;
-                next.timing.total_duration_ms = next
-                    .timing
-                    .end_time
-                    .map(|end| end.saturating_sub(previous.timing.start_time));
+                if let Some(n) = &next.timing.network {
+                    next.timing.total_duration_ms = Some(n.total / 1000);
+                    next.timing.end_time =
+                        Some(previous.timing.start_time.saturating_add(n.total / 1000));
+                } else {
+                    next.timing.total_duration_ms = next
+                        .timing
+                        .end_time
+                        .map(|end| end.saturating_sub(previous.timing.start_time));
+                }
             }
         }
         let record_bytes = record_memory_estimate(&record);
@@ -1050,6 +1066,7 @@ mod tests {
                 body_omitted: false,
             }),
             timing: proxy::TimingRecord {
+                network: None,
                 start_time: 0,
                 dns_end: None,
                 connect_end: None,
@@ -1439,6 +1456,7 @@ pub(crate) mod tests_support {
                 body_omitted: false,
             }),
             timing: proxy::TimingRecord {
+                network: None,
                 start_time: now,
                 dns_end: None,
                 connect_end: None,

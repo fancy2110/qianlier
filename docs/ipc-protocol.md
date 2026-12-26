@@ -29,6 +29,12 @@ Failed. See [capture lifecycle and statistics](network-extension.md#gpui-抓包�
 
 ### Native sessions and HTTPS
 
+Native [network analysis](network-analysis.md) calls the typed diagnostics
+service and publishes operation errors once via the native workspace notification center. The optional
+detail field `timing.network` holds monotonic offsets. Measurement and HTTP
+version fields added to native list projections are skipped by serde. Frozen
+WebView bindings are unchanged.
+
 The inspector filters hot and cold summaries, counts matches and sorts
 favorites and timestamps before taking 5,000 sessions. Host and optional
 path headings do not consume session slots. Repeated URLs keep distinct
@@ -49,6 +55,25 @@ forwarding ends. `ws_frames` carries ordered frames and `ws_frame` the last
 one. `ws-capture-incomplete` flags interrupted capture. Opaque tunnels
 provide no frames. Refreshing a selected handshake preserves annotations
 and the current draft.
+
+### Native response sizes and revalidation
+
+The proxy records the original Content-Length even when it describes a
+representation that was not sent. HEAD, 1xx, 204, 205 and 304 contribute
+zero body bytes to transfer totals and list summaries. Their detail explains
+the protocol outcome independently of capture settings.
+
+Plain HTTP records from one accepted socket share a generated
+`metadata.connection_id`. Decrypted requests keep their parent CONNECT
+ID. A historical link from a 304 requires an earlier completed GET 200 on
+the same connection, source, endpoints, device and application, matching
+URL including query, request headers except cache validators, and matching
+Vary selectors. The request and both responses must agree on a single
+strong ETag or, without If-None-Match, a valid Last-Modified date.
+Missing context, replay, partial transfers, ambiguous validators and
+unverifiable bodies do not qualify. Selection rechecks the target before
+display. No automatic request, browser cache access or body substitution
+occurs. These rules use existing fields without changing the archived DTOs.
 
 ### Native HAR files
 

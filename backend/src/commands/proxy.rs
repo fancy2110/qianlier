@@ -500,6 +500,8 @@ pub async fn replay_request(
     let client = builder
         .build()
         .map_err(|_| "Could not initialize replay client")?;
+    let conditional = prepared.headers.contains_key("if-none-match")
+        || prepared.headers.contains_key("if-modified-since");
     let request_builder = client
         .request(prepared.method, prepared.url.clone())
         .headers(prepared.headers)
@@ -520,6 +522,21 @@ pub async fn replay_request(
         }
     })?;
 
+    let header_us = start.elapsed().as_micros() as u64;
+    let mut network = proxy::timing::NetworkTiming::default();
+    network.conditional = conditional;
+    network.revalidated = conditional && response.status() == 304;
+    network.headers = Some(proxy::timing::Span {
+        start: 0,
+        end: header_us,
+    });
+    network.host = prepared
+        .url
+        .host_str()
+        .map(|h| h.trim_matches(['[', ']']).to_owned());
+    network.https = prepared.url.scheme() == "https";
+    network.peer = response.remote_addr().map(|a| a.ip());
+    network.server = proxy::timing::server_metrics(response.headers());
     let mut captured = proxy::ResponseRecord::from_parts(response.status(), response.headers());
     let status = captured.status_code;
     let http_version = format!("{:?}", response.version());
@@ -544,7 +561,17 @@ pub async fn replay_request(
         let keep = chunk.len().min(max_body_size - prefix.len());
         prefix.extend_from_slice(&chunk[..keep]);
     }
-    let duration_ms = start.elapsed().as_millis() as u64;
+    network.total = start.elapsed().as_micros() as u64;
+    network.upstream = Some(http_version.clone());
+    // The replay client can decode content. Its byte count describes the
+    // delivered body only and does not enter proxy wire-volume aggregates.
+    if size > 0 {
+        network.download = Some(proxy::timing::Span {
+            start: header_us,
+            end: network.total,
+        });
+    }
+    let duration_ms = network.total / 1000;
     let mut body =
         proxy::BodyRecord::from_bytes(&prefix, max_body_size, captured.content_type.as_deref());
     body.size = size;
@@ -558,13 +585,14 @@ pub async fn replay_request(
         request: prepared.request,
         response: Some(captured),
         timing: proxy::TimingRecord {
+            network: Some(Box::new(network)),
             start_time,
             dns_end: None,
             connect_end: None,
             tls_end: None,
             request_time: None,
             ttfb: None,
-            response_time: None,
+            response_time: Some(start_time.saturating_add(header_us / 1000)),
             end_time: Some(start_time.saturating_add(duration_ms)),
             total_duration_ms: Some(duration_ms),
         },

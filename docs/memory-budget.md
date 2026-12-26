@@ -40,6 +40,14 @@ proxy handler
 
 ## 2. Steady-state budget
 
+[Timing](network-analysis.md) charges detail allocations to the record and
+adds a fixed measurement projection with 11 optional durations to each native
+summary. An open streaming response can retain one additional copy of the
+provisional record until close. Open statistics use one selected duration per
+valid sample and two buckets per group. The selected gzip decoder streams
+to a sink with a 2 MiB input and 8 MiB output limit. Load tests stream and
+discard bodies and keep at most 28 successful durations.
+
 | Pool | Budget | Bound |
 | --- | --- | --- |
 | `TrafficStore` **hot** full records (Rust) | 256 MB | byte budget **and** count cap |

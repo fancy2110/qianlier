@@ -12,6 +12,7 @@ native command and service directories are in `backend/src/`. Read the
 | Document | Owner | Update trigger |
 |---|---|---|
 | [Architecture](architecture.md) | application architecture | module, dependency, or runtime flow changes |
+| [Network analysis](network-analysis.md) | native inspector and proxy | timing, statistics, DNS and load-test semantics or limits |
 | [Native and legacy IPC contracts](ipc-protocol.md) | Rust host and archived WebView API | command, event, DTO, or error changes |
 | [Persistence Policy](persistence-policy.md) | session data lifecycle | storage format, retention, or privacy changes |
 | [Memory Budget](memory-budget.md) | traffic memory/retention limits | capture window, body caps, buffering, or cache bounds |

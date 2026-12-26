@@ -4,6 +4,14 @@ Traffic details can contain credentials, personal data, and binary payloads. By 
 
 ## Default
 
+[Timing details](network-analysis.md) can include the actual target, returned
+addresses, peer IP, failure information and Server-Timing metrics. They inherit
+the record's retention policy. Old records omit `timing.network`. The optional
+engine SQLite store adds nullable `network_timing` JSON. Terminal stream updates
+require a retained ID and preserve edits. Manual lookups and load reports are
+ephemeral. HAR maps measured standard timings, with SSL included in connect
+and -1 for unavailable required phases. It omits private timing extensions.
+
 - `DaoSettings.full_persistence` defaults to `false`.
 - Sessions, request bodies, response bodies, and Capture/VPN payloads are not restored on the next launch.
 - Runtime hot session is bounded by `MAX_RECORDS` (5000) and a
