@@ -28,6 +28,11 @@ pub(crate) struct State {
 }
 
 impl Workspace {
+    pub(crate) fn open_connection_settings(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.pages.settings.page = Page::Proxy;
+        self.navigate(Route::Settings, w, cx);
+    }
+
     pub(crate) fn open_certificate_settings(&mut self, w: &mut Window, cx: &mut Cx) {
         self.pages.settings.page = Page::Certificate;
         self.navigate(Route::Settings, w, cx);
@@ -74,9 +79,7 @@ impl Panel for State {
             (Page::System, "settings-system", "System proxy", "系统代理"),
         ] {
             pages = pages.child(
-                Button::new(id)
-                    .label(s.t(en, zh))
-                    .selected(page == self.page)
+                crate::ui::segment(Button::new(id).label(s.t(en, zh)), page == self.page, cx)
                     .on_click(cx.listener(move |s, _, w, cx| Self::select(s, page, w, cx))),
             );
         }
@@ -86,9 +89,10 @@ impl Panel for State {
         };
         let mut body = v_flex()
             .w_full()
-            .max_w(rems(46.))
-            .gap_3()
-            .p_3()
+            .max_w(crate::ui::unit(788.))
+            .gap_4()
+            .px_6()
+            .py_4()
             .flex_shrink_0();
         body = match self.page {
             Page::Proxy => body
@@ -161,7 +165,12 @@ impl State {
                                 s.pages.settings.changing_mode = false;
                                 match result.and(settings) {
                                     Ok(settings) => s.settings = settings,
-                                    Err(error) => notice(error, w, cx),
+                                    Err(error) => s.failure(
+                                        s.t("Couldn’t switch modes", "切换模式失败"),
+                                        error,
+                                        w,
+                                        cx,
+                                    ),
                                 }
                             },
                         );
@@ -208,14 +217,13 @@ impl State {
 }
 
 fn heading(label: impl Into<SharedString>) -> Div {
-    div().font_weight(FontWeight::SEMIBOLD).child(label.into())
+    div()
+        .text_sm()
+        .line_height(crate::ui::unit(20.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label.into())
 }
 
 fn hint(label: impl Into<SharedString>, cx: &App) -> Div {
     caption(label, cx)
-}
-
-fn notice(error: String, w: &mut Window, cx: &mut Cx) {
-    cx.emit(WorkspaceEvent::Notice(error.clone()));
-    w.push_notification(error, cx);
 }

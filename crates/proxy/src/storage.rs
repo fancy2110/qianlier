@@ -107,6 +107,7 @@ impl TrafficStorage {
             .query_map([], |row| row.get::<_, String>(1))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (name, definition) in [
+            ("network_timing", "TEXT"),
             ("device_id", "TEXT"),
             ("device_name", "TEXT"),
             ("connection_id", "TEXT"),
@@ -145,6 +146,20 @@ impl TrafficStorage {
         };
         let conn = conn.lock().await;
 
+        if record
+            .timing
+            .network
+            .as_ref()
+            .is_some_and(|n| n.finished_stream)
+        {
+            // Do not resurrect a pruned/cleared row or overwrite edits.
+            let network = serde_json::to_string(&record.timing.network)
+                .map_err(|e| ProxyError::SerializationError(e.to_string()))?;
+            conn.execute("UPDATE traffic_records SET network_timing=?1,end_time=?2,duration_ms=?3 WHERE id=?4",
+                rusqlite::params![network,record.timing.end_time,record.timing.total_duration_ms,record.id])
+                .map_err(|e|ProxyError::StorageError(e.to_string()))?;
+            return Ok(());
+        }
         let request_headers = serde_json::to_string(&record.request.headers)
             .map_err(|e| ProxyError::SerializationError(e.to_string()))?;
 
@@ -184,7 +199,7 @@ impl TrafficStorage {
                 client_addr, server_addr, tls_enabled, tls_version, http_version,
                 request_headers, response_headers, request_body, response_body,
                 tags, notes, device_id, device_name, connection_id, tunnel_type,
-                inspection_mode, traffic_source
+                inspection_mode, traffic_source, network_timing
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10,
@@ -192,7 +207,7 @@ impl TrafficStorage {
                 ?13, ?14, ?15,
                 ?16, ?17, ?18, ?19, ?20,
                 ?21, ?22, ?23, ?24,
-                ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32
+                ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33
             )
             "#,
             rusqlite::params![
@@ -240,6 +255,13 @@ impl TrafficStorage {
                     .inspection_mode
                     .map(|mode| serde_json::to_string(&mode).unwrap_or_default()),
                 serde_json::to_string(&record.metadata.source).unwrap_or_default(),
+                record
+                    .timing
+                    .network
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()
+                    .map_err(|e| ProxyError::SerializationError(e.to_string()))?,
             ],
         )
         .map_err(|e| ProxyError::StorageError(e.to_string()))?;
@@ -264,7 +286,7 @@ impl TrafficStorage {
                     client_addr, server_addr, tls_enabled, tls_version, http_version,
                     request_headers, response_headers, request_body, response_body,
                     tags, notes, device_id, device_name, connection_id, tunnel_type,
-                    inspection_mode, traffic_source
+                    inspection_mode, traffic_source, network_timing
                 FROM traffic_records
                 WHERE id = ?1
                 "#,
@@ -567,6 +589,17 @@ impl TrafficStorage {
         });
 
         let timing = TimingRecord {
+            network: row
+                .get::<_, Option<String>>("network_timing")?
+                .map(|s| serde_json::from_str(&s))
+                .transpose()
+                .map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        32,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?,
             start_time: start_time as u64,
             dns_end: None,
             connect_end: None,

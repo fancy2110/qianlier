@@ -40,6 +40,14 @@ proxy handler
 
 ## 2. Steady-state budget
 
+[Timing](network-analysis.md) charges detail allocations to the record and
+adds a fixed measurement projection with 11 optional durations to each native
+summary. An open streaming response can retain one additional copy of the
+provisional record until close. Open statistics use one selected duration per
+valid sample and two buckets per group. The selected gzip decoder streams
+to a sink with a 2 MiB input and 8 MiB output limit. Load tests stream and
+discard bodies and keep at most 28 successful durations.
+
 | Pool | Budget | Bound |
 | --- | --- | --- |
 | `TrafficStore` **hot** full records (Rust) | 256 MB | byte budget **and** count cap |
@@ -122,6 +130,34 @@ and streaming responses can only be forwarded unchanged or aborted. A stream
 over 16 MiB can resume before EOF, including after approval. The inspection
 copy then omits the response body.
 
+### Native body previews
+
+The selected request or response admits 2 MiB of input, at most three
+content codings and 2 MiB of output per decoding stage and after charset
+conversion. For larger captures only the first 2 MiB are available in Hex
+and its search, and body copy is disabled.
+
+The source index stops at 150,000 display segments of at most 2048 UTF-8
+bytes each. An oversized grapheme stops layout with a visible warning.
+The focused detail shares logical lines with its background layout job.
+Width and font changes rebuild the index using the measured body viewport.
+Only visible segments are shaped, including when soft wrapping is off.
+Search and copy operate independently of these display breaks.
+XML indentation is limited to 64 levels and 65,536 events. JSON retains
+the separate pretty-print limit of 8 MiB.
+
+Raster dimensions are limited to 4096 per axis. Pixel buffers use a 32 MiB
+budget with space reserved for conversion or animation compositing, and
+at most 120 frames. Frame delays have a 20 ms floor. SVG uses at most
+256 KiB of XML, 2048 nodes, 24 ancestor levels, 16,384 path segments and
+a 768-pixel output edge. Rasterizer and codec internals can allocate
+additional scratch space.
+
+Only a selected conditional 304 triggers a history search. It checks
+shared hot records and up to four recent cold summary candidates with
+the same URL and device. Cold detail reads are sequential. The inspector
+retains only the matched ID and reopens the detail on explicit activation.
+
 ### HAR, replay and connection buffers
 
 - HAR input and serialized output each have a 64 MiB limit including JSON
@@ -138,6 +174,13 @@ copy then omits the response body.
 - Replay keeps at most the configured response prefix while counting chunks
   through EOF. This limit bounds retained payload, not total network bytes
   or elapsed time. The user can cancel an open stream.
+- Each window can retain one in-memory request editor per visited source,
+  including the editable body and undo history. These copies add to the hot
+  store budget. Leaving releases preview tasks and source/result references.
+  Losing the source, clearing the dataset or closing the window evicts the
+  draft. Native replay children can include credentials, so automatic snapshots
+  and cold spill exclude them. Evicted results expire. Explicit HAR exports
+  are separate user actions and can include sensitive traffic.
 - HTTPS inspection probes at most 64 KiB of ClientHello for up to five
   seconds. WebSocket capture allows 1,024 frames, 64 KiB per frame and
   total payload up to the smaller of 2 MiB and the configured body limit.

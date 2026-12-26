@@ -107,11 +107,30 @@ fn credential(name: &str) -> bool {
     )
 }
 
+/// Derive a value-free identity from a prepared or recorded HTTP request.
+/// Resolve implicit ports and retain brackets on IPv6 literals.
+pub fn replay_identity(request: &proxy::RequestRecord) -> Option<(String, bool)> {
+    let url = target(&request.uri, true).ok()?;
+    let address = format!(
+        "{}://{}:{}",
+        url.scheme(),
+        url.host_str()?,
+        url.port_or_known_default()?
+    );
+    let sensitive = request.headers.keys().any(|k| credential(k))
+        || url.query_pairs().any(|(key, _)| credential(&key));
+    Some((address, sensitive))
+}
+
 fn target(raw: &str, sensitive: bool) -> anyhow::Result<reqwest::Url> {
     let Some((scheme, rest)) = raw.split_once("://") else {
         anyhow::bail!("Expected an absolute URL");
     };
     if rest.starts_with(['/', '?', '#'])
+        || rest
+            .split(['/', '?', '#'])
+            .next()
+            .is_some_and(|host| host.contains('@'))
         || raw.contains(['\\', '#'])
         || raw.chars().any(|c| c.is_control() || c.is_whitespace())
     {
@@ -128,18 +147,36 @@ fn target(raw: &str, sensitive: bool) -> anyhow::Result<reqwest::Url> {
     if !sensitive && url.query_pairs().any(|(key, _)| credential(&key)) {
         // Identify encoded names using the URL parser, retain the original
         // encoding and order of unrelated query pairs.
-        let kept = url
+        let mut decoded = url.query_pairs();
+        let retained = url
             .query()
             .unwrap_or_default()
             .split('&')
-            .filter(|part| !part.is_empty())
-            .zip(url.query_pairs())
-            .filter_map(|(raw, (key, _))| (!credential(&key)).then_some(raw))
-            .collect::<Vec<_>>()
-            .join("&");
-        url.set_query((!kept.is_empty()).then_some(&kept));
+            .filter(|part| {
+                part.is_empty() || decoded.next().is_some_and(|(key, _)| !credential(&key))
+            })
+            .collect::<Vec<_>>();
+        url.set_query(
+            (!retained.is_empty())
+                .then(|| retained.join("&"))
+                .as_deref(),
+        );
     }
     Ok(url)
+}
+
+/// Field checks used to focus the failing control before a full replay preview.
+pub fn valid_replay_method(method: &str) -> bool {
+    method.parse::<reqwest::Method>().is_ok()
+}
+
+pub fn valid_replay_url(url: &str) -> bool {
+    target(url, true).is_ok()
+}
+
+pub fn valid_replay_header(key: &str, value: &str) -> bool {
+    reqwest::header::HeaderName::from_bytes(key.as_bytes()).is_ok()
+        && reqwest::header::HeaderValue::from_str(value).is_ok()
 }
 
 /// Validate a replay without opening a socket. The cURL action uses this
@@ -436,10 +473,62 @@ pub async fn copy_cert_to_downloads(_state: &AppState) -> Result<String, String>
     }
 }
 
+/// Safe to present without retaining the underlying URL, headers or transport error.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReplayFailure {
+    SourceUnavailable,
+    InvalidRequest,
+    ClientSetup,
+    Connection,
+    NoResponse,
+    IncompleteResponse,
+    SourceChanged,
+    Interrupted,
+}
+
+impl ReplayFailure {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::SourceUnavailable => "The original session is unavailable. No request was sent.",
+            Self::InvalidRequest => {
+                "Request not sent. Check the method, URL, headers and body size."
+            }
+            Self::ClientSetup => "Request not sent. The replay client could not be initialized.",
+            Self::Connection => {
+                "Could not connect to the server. Check the address and connection."
+            }
+            Self::NoResponse => {
+                "No response received. The server may have processed the request. Check the outcome before retrying."
+            }
+            Self::IncompleteResponse => {
+                "The response was incomplete. Check the outcome before retrying."
+            }
+            Self::SourceChanged => {
+                "A response arrived after the original session expired. Check the outcome before retrying."
+            }
+            Self::Interrupted => {
+                "Replay interrupted. The outcome is unknown. Check before retrying."
+            }
+        }
+    }
+}
+
 pub async fn replay_request(
     state: &AppState,
     input: ReplayRequestInput,
 ) -> Result<crate::model::traffic::TrafficRecord, String> {
+    let generation = state.traffic_store.lock().await.generation();
+    replay_in_generation(state, input, generation)
+        .await
+        .map_err(|failure| failure.message().to_owned())
+}
+
+/// The native editor freezes the dataset identity before credential confirmation.
+pub async fn replay_in_generation(
+    state: &AppState,
+    input: ReplayRequestInput,
+    generation: u64,
+) -> Result<crate::model::traffic::TrafficRecord, ReplayFailure> {
     info!(
         target: "qianlier_ipc",
         command = "replay_request",
@@ -449,26 +538,29 @@ pub async fn replay_request(
         include_sensitive_headers = input.include_sensitive_headers,
         "ipc.command.start"
     );
-    let record = state
-        .traffic_store
-        .lock()
-        .await
-        .get_by_id(&input.source_id)
-        .ok_or_else(|| {
-            warn!(
-                target: "qianlier_ipc",
-                command = "replay_request",
-                "ipc.replay.record_not_found"
-            );
-            "Replay source not found".to_string()
-        })?;
+    let source = input.source_id.clone();
+    let record = {
+        let store = state.traffic_store.lock().await;
+        if store.generation() != generation {
+            return Err(ReplayFailure::SourceUnavailable);
+        }
+        store.get_by_id(&source)
+    }
+    .ok_or_else(|| {
+        warn!(
+            target: "qianlier_ipc",
+            command = "replay_request",
+            "ipc.replay.record_not_found"
+        );
+        ReplayFailure::SourceUnavailable
+    })?;
     let proxy_record = record.as_proxy().ok_or_else(|| {
         warn!(
             target: "qianlier_ipc",
             command = "replay_request",
             "ipc.replay.not_a_proxy_record"
         );
-        "Record is not a proxy record".to_string()
+        ReplayFailure::SourceUnavailable
     })?;
     // Replaying a replay child always re-anchors the new child to the root
     // request (mirrors the prototype's replayBase() normalization).
@@ -486,7 +578,7 @@ pub async fn replay_request(
             command = "replay_request",
             "ipc.replay.prepare_failed"
         );
-        "Invalid replay method, URL, headers or body. Check the capture limit.".to_string()
+        ReplayFailure::InvalidRequest
     })?;
 
     drop(record);
@@ -497,9 +589,9 @@ pub async fn replay_request(
     let builder = reqwest::Client::builder().redirect_policy(reqwest::redirect::Policy::none());
     #[cfg(any(test, feature = "test-support"))]
     let builder = builder.no_proxy();
-    let client = builder
-        .build()
-        .map_err(|_| "Could not initialize replay client")?;
+    let client = builder.build().map_err(|_| ReplayFailure::ClientSetup)?;
+    let conditional = prepared.headers.contains_key("if-none-match")
+        || prepared.headers.contains_key("if-modified-since");
     let request_builder = client
         .request(prepared.method, prepared.url.clone())
         .headers(prepared.headers)
@@ -513,38 +605,63 @@ pub async fn replay_request(
             command = "replay_request",
             "ipc.replay.upstream_failed"
         );
-        if error.is_timeout() {
-            "Replay request timed out"
+        // send() also waits for response headers. A disconnect or timeout
+        // here does not tell us whether the server processed the request.
+        if error.is_builder() {
+            ReplayFailure::InvalidRequest
+        } else if error.is_connect() {
+            ReplayFailure::Connection
         } else {
-            "Could not send replay request"
+            ReplayFailure::NoResponse
         }
     })?;
 
+    let header_us = start.elapsed().as_micros() as u64;
+    let mut network = proxy::timing::NetworkTiming::default();
+    network.conditional = conditional;
+    network.revalidated = conditional && response.status() == 304;
+    network.headers = Some(proxy::timing::Span {
+        start: 0,
+        end: header_us,
+    });
+    network.host = prepared
+        .url
+        .host_str()
+        .map(|h| h.trim_matches(['[', ']']).to_owned());
+    network.https = prepared.url.scheme() == "https";
+    network.peer = response.remote_addr().map(|a| a.ip());
+    network.server = proxy::timing::server_metrics(response.headers());
     let mut captured = proxy::ResponseRecord::from_parts(response.status(), response.headers());
     let status = captured.status_code;
     let http_version = format!("{:?}", response.version());
     // Keep draining to EOF for timing and byte counts, even after the prefix is full.
     let mut prefix = Vec::new();
     let mut size = 0usize;
-    while let Some(chunk) = response.chunk().await.map_err(|error| {
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
         warn!(
             target: "qianlier_ipc",
             command = "replay_request",
             "ipc.replay.read_body_failed"
         );
-        if error.is_timeout() {
-            "Replay request timed out"
-        } else {
-            "Could not read replay response"
-        }
+        ReplayFailure::IncompleteResponse
     })? {
         size = size
             .checked_add(chunk.len())
-            .ok_or("Replay response too large")?;
+            .ok_or(ReplayFailure::IncompleteResponse)?;
         let keep = chunk.len().min(max_body_size - prefix.len());
         prefix.extend_from_slice(&chunk[..keep]);
     }
-    let duration_ms = start.elapsed().as_millis() as u64;
+    network.total = start.elapsed().as_micros() as u64;
+    network.upstream = Some(http_version.clone());
+    // The replay client can decode content. Its byte count describes the
+    // delivered body only and does not enter proxy wire-volume aggregates.
+    if size > 0 {
+        network.download = Some(proxy::timing::Span {
+            start: header_us,
+            end: network.total,
+        });
+    }
+    let duration_ms = network.total / 1000;
     let mut body =
         proxy::BodyRecord::from_bytes(&prefix, max_body_size, captured.content_type.as_deref());
     body.size = size;
@@ -558,13 +675,14 @@ pub async fn replay_request(
         request: prepared.request,
         response: Some(captured),
         timing: proxy::TimingRecord {
+            network: Some(Box::new(network)),
             start_time,
             dns_end: None,
             connect_end: None,
             tls_end: None,
             request_time: None,
             ttfb: None,
-            response_time: None,
+            response_time: Some(start_time.saturating_add(header_us / 1000)),
             end_time: Some(start_time.saturating_add(duration_ms)),
             total_duration_ms: Some(duration_ms),
         },
@@ -595,13 +713,14 @@ pub async fn replay_request(
 
     let traffic_record = crate::model::traffic::TrafficRecord::Proxy(Box::new(new_record));
 
-    // The inspector opens this ID immediately and notifies the backend revision.
-    // Sending it through the live traffic relay would persist the same record twice.
-    state
-        .traffic_store
-        .lock()
-        .await
-        .add_traffic_record(traffic_record.clone());
+    // Publish only to the originating dataset. The desktop signals a revision.
+    {
+        let mut store = state.traffic_store.lock().await;
+        if generation != store.generation() || !store.contains_proxy(&source) {
+            return Err(ReplayFailure::SourceChanged);
+        }
+        store.add_traffic_record(traffic_record.clone());
+    }
 
     info!(
         target: "qianlier_ipc",
@@ -619,6 +738,30 @@ pub async fn replay_request(
 mod tests {
     use super::*;
 
+    #[test]
+    fn replay_identity_shows_effective_port_without_request_values() {
+        let mut r = source_record().request;
+        r.uri = "https://[::1]/private?signature=private".into();
+        r.headers.clear();
+        assert_eq!(
+            replay_identity(&r),
+            Some(("https://[::1]:443".into(), true))
+        );
+        r.uri = "http://localhost:8123/private?lang=zh".into();
+        assert_eq!(
+            replay_identity(&r),
+            Some(("http://localhost:8123".into(), false))
+        );
+        r.headers
+            .insert("Authorization".into(), vec!["private".into()]);
+        assert_eq!(
+            replay_identity(&r),
+            Some(("http://localhost:8123".into(), true))
+        );
+        r.uri = "https://user:private@localhost/".into();
+        assert_eq!(replay_identity(&r), None);
+    }
+
     fn source_record() -> proxy::TrafficRecord {
         let mut record = proxy::mock::create_mock_traffic_records().remove(0);
         record.request.headers.insert(
@@ -630,6 +773,66 @@ mod tests {
             .headers
             .insert("content-length".to_string(), vec!["0".to_string()]);
         record
+    }
+
+    #[test]
+    fn replay_preserves_raw_query_order_empty_segments_and_encoded_keys() {
+        let url = target(
+            "http://localhost/a?a=1&&%74oken=x&flag&a=%2f+%20&k=&",
+            false,
+        )
+        .unwrap();
+        assert_eq!(url.query(), Some("a=1&&flag&a=%2f+%20&k=&"));
+        assert!(!valid_replay_url("http://@localhost/a"));
+    }
+
+    #[tokio::test]
+    async fn replay_generation_blocks_old_prompt_and_late_response() {
+        use crate::model::traffic::TrafficRecord;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let b = crate::Backend::start(
+            crate::settings::DaoSettings {
+                body_spill_enabled: false,
+                ..Default::default()
+            },
+            false,
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut r = source_record();
+        r.request.uri = format!("http://{}/", listener.local_addr().unwrap());
+        let input = ReplayRequestInput {
+            source_id: r.id.clone(),
+            ..Default::default()
+        };
+        let source = TrafficRecord::Proxy(Box::new(r));
+        let store = &b.state.traffic_store;
+        let old = store.lock().await.generation();
+        store.lock().await.clear();
+        store.lock().await.add_traffic_record(source.clone());
+        assert_eq!(
+            replay_in_generation(&b.state, input.clone(), old)
+                .await
+                .unwrap_err(),
+            ReplayFailure::SourceUnavailable
+        );
+        let current = store.lock().await.generation();
+        let server = async {
+            let (mut socket, peer) = listener.accept().await.unwrap();
+            assert!(peer.ip().is_loopback());
+            let mut buf = [0; 1024];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            let mut lock = store.lock().await;
+            lock.clear();
+            lock.add_traffic_record(source);
+            drop(lock);
+            socket
+                .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(replay_in_generation(&b.state, input, current), server);
+        assert_eq!(result.unwrap_err(), ReplayFailure::SourceChanged);
+        assert_eq!(store.lock().await.len(), 1);
     }
 
     #[test]
@@ -897,8 +1100,29 @@ mod tests {
             );
         }
         server.await.unwrap();
+        // Reserve a loopback port without listening so no other service can receive it.
+        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+        reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        input.url = Some(format!(
+            "http://{}/invalid-marker",
+            reserved.local_addr().unwrap()
+        ));
+        errors.push(
+            replay_request(&owner.state, input.clone())
+                .await
+                .unwrap_err(),
+        );
         input.method = Some("bad method".into());
         errors.push(replay_request(&owner.state, input).await.unwrap_err());
+        assert_eq!(
+            errors,
+            [
+                ReplayFailure::NoResponse.message(),
+                ReplayFailure::IncompleteResponse.message(),
+                ReplayFailure::Connection.message(),
+                ReplayFailure::InvalidRequest.message(),
+            ]
+        );
         // Drive all rejected command cases under this one tracing subscriber.
         let rejected = assert_incomplete_uploads_rejected(&owner.state).await;
         let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();

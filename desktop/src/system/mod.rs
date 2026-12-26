@@ -5,10 +5,7 @@ mod placement;
 #[cfg(target_os = "macos")]
 mod tray;
 
-use gpui_kit::{
-    AnyWindowHandle, App, Entity, Global, Subscription, Task, WeakEntity, WindowId,
-    component::WindowExt,
-};
+use gpui_kit::{AnyWindowHandle, App, Entity, Global, Subscription, Task, WeakEntity, WindowId};
 use menu::Intent;
 pub(crate) use placement::window_options;
 use qianlier_desktop::{Workspace, WorkspaceEvent};
@@ -62,13 +59,15 @@ impl Global for System {}
 
 impl System {
     fn menu_state(&self, workspace: &Workspace, cx: &App) -> menu::State {
-        menu::State::new(
+        let mut state = menu::State::new(
             workspace.locale(),
             workspace.route(),
             workspace.status(),
             workspace.can_toggle(cx),
             self.export.is_some(),
-        )
+        );
+        state.replay = workspace.replaying();
+        state
     }
 }
 
@@ -91,9 +90,16 @@ fn sync(cx: &mut App) {
     cx.global_mut::<System>().menu = Some(state);
 }
 
-fn feedback(window: AnyWindowHandle, message: &'static str, cx: &mut App) {
+fn feedback(
+    view: &Entity<Workspace>,
+    window: AnyWindowHandle,
+    message: &'static str,
+    cx: &mut App,
+) {
     if window
-        .update(cx, |_, w, cx| w.push_notification(message, cx))
+        .update(cx, |_, w, cx| {
+            view.update(cx, |s, cx| s.host_error(message, w, cx))
+        })
         .is_err()
     {
         eprintln!("Main window closed before feedback");
@@ -109,6 +115,7 @@ fn notify(cx: &mut App) {
         return;
     };
     let locale = view.read(cx).locale();
+    let owner = system.view.clone();
     let window = system.window;
     let task = cx.spawn(async move |cx| {
         let outcome = notification::send(locale).await;
@@ -119,8 +126,10 @@ fn notify(cx: &mut App) {
                     .is_some_and(|s| s.window == window)
                 {
                     cx.global_mut::<System>().notification = None;
-                    if let Some(text) = outcome.feedback(locale) {
-                        feedback(window, text, cx);
+                    if let Some(text) = outcome.feedback(locale)
+                        && let Some(view) = owner.upgrade()
+                    {
+                        feedback(&view, window, text, cx);
                     }
                 }
             })
@@ -197,6 +206,7 @@ fn perform(intent: Intent, source: Source, cx: &mut App) {
                 cx.open_with_system(&path);
             } else {
                 feedback(
+                    &view,
                     window,
                     locale.text("Logs folder unavailable.", "日志文件夹不可用。"),
                     cx,
@@ -210,6 +220,7 @@ fn perform(intent: Intent, source: Source, cx: &mut App) {
                 cx.global_mut::<System>().export = None;
                 sync(cx);
                 feedback(
+                    &view,
                     window,
                     locale.text("Export unavailable.", "导出文件不可用。"),
                     cx,
@@ -293,6 +304,7 @@ pub(crate) fn install(
         tray::Tray::new(cx)
             .map_err(|_| {
                 feedback(
+                    &view,
                     window,
                     view.read(cx)
                         .locale()

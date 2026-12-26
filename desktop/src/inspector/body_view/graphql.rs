@@ -1,14 +1,17 @@
 use super::*;
 
-fn complete_bytes(body: &proxy::BodyRecord) -> Result<Vec<u8>, String> {
+fn complete_text(
+    body: &proxy::BodyRecord,
+    headers: &body::representation::Headers,
+    mime: Option<&str>,
+) -> Result<String, String> {
     if body.truncated || body.size > body::LIMIT || body::stored_len(body) > body::LIMIT {
         return Err("Incomplete or oversized body".into());
     }
-    let bytes = body::bytes(body)?;
-    if bytes.len() != body.size {
+    if body::stored_len(body) != body.size {
         return Err("Body size mismatch".into());
     }
-    Ok(bytes)
+    content::copied(headers, mime, body, Locale::En)
 }
 
 fn request(req: &proxy::RequestRecord) -> Result<Value, String> {
@@ -37,16 +40,19 @@ fn request(req: &proxy::RequestRecord) -> Result<Value, String> {
         }
         Ok(result)
     } else {
-        let bytes = complete_bytes(req.body.as_ref().ok_or("No body")?)?;
+        let text = complete_text(
+            req.body.as_ref().ok_or("No body")?,
+            &req.headers,
+            req.content_type.as_deref(),
+        )?;
         if req.content_type.as_deref().is_some_and(|m| {
             m.split(';')
                 .next()
                 .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/graphql"))
         }) {
-            let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
             return Ok(serde_json::json!({"query":text}));
         }
-        body::parse_json(&bytes)
+        body::parse_json(text.as_bytes())
     }
 }
 
@@ -97,6 +103,14 @@ pub(in crate::inspector) fn render(record: &proxy::TrafficRecord, locale: Locale
             })
     };
     let mut text = format!("{request}\n\n{}\n", locale.text("Response", "响应"));
+    if record
+        .response
+        .as_ref()
+        .is_some_and(|v| v.status_code == 304)
+        && let Some((title, description)) = protocol(record, locale)
+    {
+        return format!("{text}{title}\n{description}");
+    }
     let response = match &record.response {
         None => locale.text("No response", "未收到响应"),
         Some(r) if r.body_omitted => locale.text("Body not retained", "未保留正文"),
@@ -109,7 +123,9 @@ pub(in crate::inspector) fn render(record: &proxy::TrafficRecord, locale: Locale
                 locale.text("Truncated response. Open Raw.", "响应已截断，请查看 Raw。")
             }
             Some(b) if b.size == 0 => locale.text("Empty response", "响应为空"),
-            Some(b) => match complete_bytes(b).and_then(|bytes| body::parse_json(&bytes)) {
+            Some(b) => match complete_text(b, &r.headers, r.content_type.as_deref())
+                .and_then(|text| body::parse_json(text.as_bytes()))
+            {
                 Err(_) => locale.text(
                     "Cannot parse response. Open Raw.",
                     "响应无法解析，请查看 Raw。",

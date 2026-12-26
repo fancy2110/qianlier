@@ -11,6 +11,10 @@ struct Thread {
 }
 
 impl Threads {
+    pub(super) fn children(&self, root: &str) -> &[String] {
+        self.0.get(root).map_or(&[], |t| t.children.as_slice())
+    }
+
     pub(in crate::inspector) fn from_rows(rows: &[Row]) -> Self {
         let mut groups = Self::default();
         for r in rows.iter().rev() {
@@ -47,7 +51,7 @@ pub(in crate::inspector) struct Difference {
     response_body: bool,
 }
 
-fn changed(a: Option<&proxy::BodyRecord>, b: Option<&proxy::BodyRecord>) -> bool {
+pub(super) fn changed(a: Option<&proxy::BodyRecord>, b: Option<&proxy::BodyRecord>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => {
             a.truncated != b.truncated || a.size != b.size || body::bytes(a) != body::bytes(b)
@@ -138,7 +142,7 @@ impl Workspace {
                 }
                 s.ins.comparing = false;
                 if diff.is_none() {
-                    w.push_notification(s.t("Couldn’t load original", "无法加载原请求"), cx);
+                    s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
                 }
                 s.ins.show_difference = diff.is_some();
                 s.ins.difference = diff;

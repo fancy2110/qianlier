@@ -253,15 +253,14 @@ impl Workspace {
         if save {
             // A bounded, synchronous atomic replacement commits both the plan and MRU.
             if self.ins.library.remember(&mut plan).is_err() {
-                editor.error = Some(
-                    locale
-                        .text(
-                            "Couldn’t save. Retry or apply once.",
-                            "保存失败，请重试或临时应用。",
-                        )
-                        .into(),
+                self.alert(
+                    locale.text(
+                        "Couldn’t save the filter. Retry or apply once.",
+                        "保存方案失败，请重试或临时应用。",
+                    ),
+                    w,
+                    cx,
                 );
-                cx.notify();
                 return;
             }
         } else {
@@ -274,10 +273,16 @@ impl Workspace {
     }
 
     pub fn inspector_modal(&self) -> bool {
-        self.ins.editor.is_some() || self.ins.confirm_clear.is_some()
+        self.ins.editor.is_some() || self.ins.confirm_clear.is_some() || self.replaying()
     }
 
     pub fn modal_command(&mut self, command: DesktopCommand, w: &mut Window, cx: &mut Cx) {
+        if self.replaying() {
+            if !composing(w, cx) && command == DesktopCommand::Start {
+                self.replay_shortcut(w, cx);
+            }
+            return;
+        }
         if self.ins.editor.is_none() || composing(w, cx) {
             return;
         }
@@ -328,7 +333,9 @@ impl Workspace {
                     } else if !composing(w, cx) {
                         if key == "escape" {
                             cx.stop_propagation();
-                            if s.ins.editor.is_some() {
+                            if s.replaying() {
+                                s.replay_escape(w, cx);
+                            } else if s.ins.editor.is_some() {
                                 s.close_editor(w, cx);
                             } else {
                                 s.finish_clear(false, w, cx);
@@ -560,7 +567,12 @@ impl Workspace {
 
 fn composing(w: &mut Window, cx: &mut App) -> bool {
     use gpui_kit::component::input::AnyInputState;
-    matches!(w.focused_input(cx),Some(AnyInputState::Input(input)) if input.read(cx).is_composing())
+    match w.focused_input(cx) {
+        Some(AnyInputState::Input(field)) => field.read(cx).is_composing(),
+        Some(AnyInputState::Textarea(field)) => field.read(cx).is_composing(),
+        Some(AnyInputState::Editor(field)) => field.read(cx).is_composing(),
+        Some(AnyInputState::Otp(_)) | None => false,
+    }
 }
 
 mod form;

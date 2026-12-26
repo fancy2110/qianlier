@@ -7,53 +7,40 @@ use commands::proxy::{
 use gpui_kit::component::checkbox::Checkbox;
 use std::collections::BTreeMap;
 
-struct Editor {
-    owner: WeakEntity<Workspace>,
-    source_id: String,
-    locale: Locale,
-    method: Entity<InputState>,
-    url: Entity<InputState>,
-    headers: Entity<TextareaState>,
-    json: bool,
-    body: Entity<TextareaState>,
-    binary: bool,
-    body_warning: Option<&'static str>,
-    sensitive: bool,
-    error: Option<&'static str>,
-}
-
 type Headers = BTreeMap<String, Vec<String>>;
 
-fn parse(text: &str, json: bool) -> Option<Headers> {
-    if json {
-        let values = serde_json::from_str::<BTreeMap<String, ReplayHeaderValue>>(text).ok()?;
-        return Some(
-            values
-                .into_iter()
-                .map(|(name, value)| {
-                    (
-                        name,
-                        match value {
-                            ReplayHeaderValue::Single(v) => vec![v],
-                            ReplayHeaderValue::Multi(v) => v,
-                        },
-                    )
-                })
-                .collect(),
-        );
-    }
-    let mut fields = Headers::new();
-    for line in text.lines().filter(|line| !line.is_empty()) {
-        let (key, value) = line.split_once(':')?;
-        if key.is_empty() || key.trim() != key {
-            return None;
+// A JSON map silently overwrites repeated keys. Visit each member in
+// source order and combine values case-insensitively for the HTTP request.
+pub(super) fn parse_headers(text: &str) -> Option<Headers> {
+    use serde::de::{Deserializer, MapAccess, Visitor};
+    struct Entries;
+    impl<'de> Visitor<'de> for Entries {
+        type Value = Headers;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a header object")
         }
-        fields
-            .entry(key.to_owned())
-            .or_default()
-            .push(value.strip_prefix(' ').unwrap_or(value).into());
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Headers, M::Error> {
+            let mut headers = Headers::new();
+            while let Some((name, value)) = map.next_entry::<String, ReplayHeaderValue>()? {
+                let values = match value {
+                    ReplayHeaderValue::Single(v) => vec![v],
+                    ReplayHeaderValue::Multi(v) => v,
+                };
+                if values.is_empty() || values.iter().any(|v| !valid_replay_header(&name, v)) {
+                    return Err(serde::de::Error::custom("invalid header"));
+                }
+                headers
+                    .entry(name.to_ascii_lowercase())
+                    .or_default()
+                    .extend(values);
+            }
+            Ok(headers)
+        }
     }
-    Some(fields)
+    let mut decoder = serde_json::Deserializer::from_str(text);
+    let result = decoder.deserialize_map(Entries).ok()?;
+    decoder.end().ok()?;
+    Some(result)
 }
 
 fn display(fields: &Headers, json: bool) -> String {
@@ -76,272 +63,388 @@ fn body_text(record: &proxy::TrafficRecord) -> (String, bool) {
     }
 }
 
-pub(super) fn open(record: &proxy::TrafficRecord, locale: Locale, w: &mut Window, cx: &mut Cx) {
-    let r = &record.request;
-    let method = if r.method.eq_ignore_ascii_case("WS") {
-        "GET"
-    } else {
-        &r.method
-    };
-    let body_warning = replay_body_incomplete(r).then(|| {
-        if r.body.is_none() {
-            locale.text(
-                "This record cannot confirm the full body. Enter a replacement to replay.",
-                "旧记录无法确认正文是否完整。请输入替换正文后重放。",
-            )
-        } else if r.body_omitted() {
-            locale.text(
-                "The body was not saved. Enter a replacement to replay.",
-                "正文未保存。请输入替换正文后重放。",
-            )
+use commands::proxy::{valid_replay_header, valid_replay_method, valid_replay_url};
+use gpui_kit::component::tab::{Tab, TabBar};
+use ui::{Glyph, icon_button, unit};
+
+mod fields;
+mod reader;
+mod results;
+mod view;
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Back,
+    Reset,
+    Send(bool),
+    Retry,
+    Cancel,
+    History(usize),
+}
+impl EventEmitter<Action> for Editor {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phase {
+    Ready,
+    Confirming,
+    Sending,
+    Stopped,
+    Failed(FailureNotice),
+    Expired,
+}
+
+struct Field {
+    key: Entity<InputState>,
+    value: Entity<InputState>,
+    equals: bool,
+    _changes: Vec<Subscription>,
+}
+
+#[derive(Default)]
+struct Preview {
+    generation: u64,
+    page: Option<body::Page>,
+    reader: reader::Reader,
+    mode: usize,
+    index: usize,
+    job: Option<Task<()>>,
+}
+
+#[derive(Clone)]
+pub(super) struct Attempt {
+    pub chain: u64,
+    pub input: ReplayRequestInput,
+    pub identity: Identity,
+    pub edited: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct Identity {
+    pub method: String,
+    pub address: String,
+    pub sensitive: bool,
+}
+impl Identity {
+    fn from_request(request: &proxy::RequestRecord) -> Option<Self> {
+        let (address, sensitive) = commands::proxy::replay_identity(request)?;
+        Some(Self {
+            method: request.method.clone(),
+            address,
+            sensitive,
+        })
+    }
+    pub(super) fn policy(&self, l: Locale) -> &'static str {
+        if self.sensitive {
+            l.text("With credentials", "带凭据")
         } else {
-            locale.text(
-                "The body was truncated. Enter a complete replacement to replay.",
-                "正文已截断。请输入完整的替换正文后重放。",
-            )
+            l.text("No known credentials", "不含已知凭据")
         }
-    });
-    // Do not prefill a captured prefix. Typing in the field must not
-    // accidentally append a replacement to a fragment of the original.
-    let (body, binary) = if body_warning.is_some() {
-        (
-            String::new(),
-            matches!(
-                r.body.as_ref().map(|b| &b.content),
-                Some(proxy::BodyContent::Binary(_) | proxy::BodyContent::Base64(_))
-            ),
-        )
-    } else {
-        body_text(record)
-    };
-    let fields: Headers = r.headers.clone().into_iter().collect();
-    let owner = cx.weak_entity();
-    // JSON escaping keeps untrusted captured line breaks from creating fields.
-    let editor = cx.new(|cx| Editor {
-        owner,
-        source_id: record.id.clone(),
-        locale,
-        method: cx.new(|cx| InputState::new(w, cx).default_value(method.to_owned())),
-        url: cx.new(|cx| InputState::new(w, cx).default_value(replay_url(record))),
-        headers: cx.new(|cx| TextareaState::new(w, cx).default_value(display(&fields, true))),
-        json: true,
-        body: cx.new(|cx| TextareaState::new(w, cx).default_value(body)),
-        binary,
-        body_warning,
-        sensitive: false,
-        error: None,
-    });
-    let focus = editor.read(cx).method.clone();
-    w.open_dialog(cx, move |dialog, w, _| {
-        dialog
-            .title(locale.text("Replay request", "重放请求"))
-            .w(w.rem_size() * 38.)
-            .centered()
-            .overlay_closable(false)
-            .on_ok(|_, _, _| false)
-            .child(editor.clone())
-    });
-    focus.update(cx, |field, cx| field.focus(w, cx));
+    }
+}
+
+pub(in crate::inspector) struct Editor {
+    pending: Option<Identity>,
+    failure: Option<(Attempt, FailureNotice)>,
+    retrying: bool,
+    original_focus: FocusHandle,
+    edited_focus: FocusHandle,
+    result_focus: FocusHandle,
+    retry_focus: FocusHandle,
+    source: Option<Arc<TrafficRecord>>,
+    result: Option<Arc<TrafficRecord>>,
+    pub(super) history: Vec<String>,
+    pub(super) phase: Phase,
+    edited: bool,
+    max: usize,
+    locale: Locale,
+    method: Entity<InputState>,
+    url: Entity<InputState>,
+    last_url: String,
+    params: Vec<Field>,
+    rows: Vec<Field>,
+    headers: Entity<TextareaState>,
+    json: bool,
+    body: Entity<TextareaState>,
+    binary: bool,
+    sensitive: bool,
+    error: Option<&'static str>,
+    request_tab: usize,
+    result_tab: usize,
+    reader_height: Pixels,
+    split_width: Pixels,
+    split_state: Entity<gpui_kit::component::ResizableState>,
+    scroll: [ScrollHandle; 4],
+    response_scroll: ScrollHandle,
+    previews: [Preview; 2],
+    diff_index: usize,
+    split: Option<f32>,
 }
 
 impl Editor {
-    fn headers(&self, cx: &App) -> Result<Headers, &'static str> {
-        parse(&self.headers.read(cx).value(), self.json)
-            .filter(|h| {
-                h.iter().all(|(k, vs)| {
-                    !k.contains(['\r', '\n', ':'])
-                        && !vs.is_empty()
-                        && vs.iter().all(|v| !v.contains(['\r', '\n']))
-                })
-            })
-            .ok_or(self.locale.text(
-                "Use a JSON object with strings or lists, or one header per line.",
-                "请使用值为字符串或字符串数组的 JSON 对象，或每行填写一个请求头。",
-            ))
-    }
-
-    fn submit(&mut self, edited: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let result = self.owner.update(cx, |s, cx| {
-            let Some(record) = s
-                .ins
-                .record
-                .as_ref()
-                .and_then(|r| r.as_proxy())
-                .filter(|r| r.id == self.source_id)
-            else {
-                return Err(self.locale.text("Session expired.", "记录已过期。"));
-            };
-            if self.body_warning.is_some() {
-                let draft = self.body.read(cx).value();
-                if !edited || draft.is_empty() || draft.as_ref() == body_text(record).0.as_str() {
-                    return Err(self
-                        .locale
-                        .text("Enter a new, nonempty body.", "请填写新的非空正文。"));
+    pub(super) fn new(
+        record: &proxy::TrafficRecord,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let r = &record.request;
+        let method = if r.method.eq_ignore_ascii_case("WS") {
+            "GET"
+        } else {
+            &r.method
+        };
+        let incomplete = replay_body_incomplete(r);
+        let (mut body, binary) = body_text(record);
+        if incomplete {
+            body.clear();
+        }
+        let last_url = replay_url(record);
+        let url = cx.new(|cx| InputState::new(w, cx).default_value(last_url.clone()));
+        cx.subscribe_in(&url, w, |s, field, event: &InputEvent, w, cx| {
+            if matches!(event, InputEvent::Change) {
+                let changed = field.read(cx).value().to_string();
+                if changed != s.last_url {
+                    s.sensitive = false;
+                    s.last_url = changed;
+                    s.read_query(w, cx);
+                    if s.request_tab == 3 {
+                        s.refresh_preview(true, cx);
+                    }
+                    cx.notify();
                 }
             }
-            let mut input = ReplayRequestInput {
-                source_id: record.id.clone(),
-                include_sensitive_headers: self.sensitive,
-                ..Default::default()
-            };
-            if edited {
-                input.method = Some(self.method.read(cx).value().to_string());
-                input.url = Some(self.url.read(cx).value().to_string());
-                input.headers = Some(
-                    self.headers(cx)?
-                        .into_iter()
-                        .map(|(k, v)| (k, ReplayHeaderValue::Multi(v)))
-                        .collect(),
-                );
-                let data = self.body.read(cx).value().to_string();
-                input.body = Some(if self.binary {
-                    ReplayBodyInput::Base64 { data }
-                } else {
-                    ReplayBodyInput::Text { data }
-                });
+        })
+        .detach();
+        let method = cx.new(|cx| InputState::new(w, cx).default_value(method.to_owned()));
+        cx.subscribe(&method, |s, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                if s.request_tab == 3 {
+                    s.refresh_preview(true, cx);
+                }
+                cx.notify();
             }
-            let invalid = self.locale.text(
-                "Check the method, HTTP(S) URL, header syntax and body size or encoding.",
-                "请检查方法、HTTP(S) 网址、请求头格式及正文大小或编码。",
-            );
-            let preview = replay_preview(record, input.clone(), s.settings.max_body_capture_size)
-                .map_err(|_| invalid)?;
-            let address = preview.uri.split(['?', '#']).next().unwrap_or_default();
-            let address = address
-                .split_once("://")
-                .map(|(scheme, rest)| {
-                    format!("{scheme}://{}", rest.split('/').next().unwrap_or_default())
-                })
-                .unwrap_or_default();
-            w.close_dialog(cx);
-            s.send_replay(input, address, w, cx);
-            Ok(())
-        });
-        if let Ok(Err(error)) = result {
-            self.error = Some(error);
+        })
+        .detach();
+        let mut editor = Self {
+            pending: None,
+            failure: None,
+            retrying: false,
+            original_focus: cx.focus_handle().tab_stop(true),
+            edited_focus: cx.focus_handle().tab_stop(true),
+            result_focus: cx.focus_handle(),
+            retry_focus: cx.focus_handle().tab_stop(true),
+            source: None,
+            result: None,
+            history: Vec::new(),
+            phase: Phase::Ready,
+            edited: true,
+            max: 0,
+            locale: Locale::En,
+            method,
+            url,
+            last_url,
+            params: Vec::new(),
+            rows: Vec::new(),
+            headers: cx.new(|cx| TextareaState::new(w, cx)),
+            json: false,
+            body: cx.new(|cx| TextareaState::new(w, cx).default_value(body)),
+            binary,
+            sensitive: false,
+            error: None,
+            request_tab: if incomplete { 2 } else { 1 },
+            result_tab: 1,
+            reader_height: px(210.),
+            split_width: px(0.),
+            split_state: cx.new(|_| Default::default()),
+            scroll: Default::default(),
+            response_scroll: Default::default(),
+            previews: Default::default(),
+            diff_index: 0,
+            split: None,
+        };
+        cx.subscribe(&editor.body, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        editor.read_query(w, cx);
+        editor.read_headers(r.headers.clone().into_iter().collect(), w, cx);
+        editor
+    }
+
+    fn source(&self) -> Option<&proxy::TrafficRecord> {
+        self.source.as_ref()?.as_proxy()
+    }
+    fn response(&self) -> Option<&proxy::TrafficRecord> {
+        self.result.as_ref().or(self.source.as_ref())?.as_proxy()
+    }
+    fn busy(&self) -> bool {
+        matches!(self.phase, Phase::Sending | Phase::Confirming)
+    }
+    pub(super) fn editing(&self, w: &mut Window, cx: &mut App) -> bool {
+        !self.busy()
+            && (self.method.focus_handle(cx).is_focused(w)
+                || self.url.focus_handle(cx).is_focused(w)
+                || self.body.focus_handle(cx).is_focused(w)
+                || self.headers.focus_handle(cx).is_focused(w)
+                || self.rows.iter().chain(&self.params).any(|row| {
+                    row.key.focus_handle(cx).is_focused(w)
+                        || row.value.focus_handle(cx).is_focused(w)
+                }))
+    }
+    pub(super) fn activate(
+        &mut self,
+        source: Arc<TrafficRecord>,
+        locale: Locale,
+        max: usize,
+        threads: &Threads,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.source = Some(source);
+        self.max = max;
+        self.sync_history(threads, cx);
+        self.localize(locale, cx);
+        w.focus(&self.method.focus_handle(cx), cx);
+    }
+    pub(super) fn localize(&mut self, locale: Locale, cx: &mut Context<Self>) {
+        if self.locale != locale {
+            self.error = None;
+        }
+        self.locale = locale;
+        if self.request_tab == 3 {
+            self.refresh_preview(true, cx);
+        }
+        self.refresh_preview(false, cx);
+        cx.notify();
+    }
+    pub(super) fn deactivate(&mut self, cx: &mut Context<Self>) {
+        self.pending = None;
+        self.source = None;
+        self.result = None;
+        self.sensitive = false;
+        self.history.clear();
+        self.phase = Phase::Ready;
+        self.error = None;
+        self.result_tab = 1;
+        self.failure = None;
+        for p in &mut self.previews {
+            p.clear();
+        }
+        cx.notify();
+    }
+    pub(in crate::inspector) fn sync_history(&mut self, threads: &Threads, cx: &mut Context<Self>) {
+        let Some(r) = self.source() else {
+            return;
+        };
+        let root = r.metadata.replay_of.as_ref().unwrap_or(&r.id);
+        self.history = threads
+            .children(root)
+            .iter()
+            .filter(|id| **id != r.id)
+            .cloned()
+            .collect();
+        if self
+            .result
+            .as_ref()
+            .and_then(|r| r.as_proxy())
+            .is_some_and(|r| !self.history.contains(&r.id))
+        {
+            self.result = None;
+            self.previews[0].clear();
+            self.phase = Phase::Expired;
+        }
+        cx.notify();
+    }
+    fn focus_action(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let focus = if self.edited {
+            &self.edited_focus
+        } else {
+            &self.original_focus
+        }
+        .clone();
+        w.defer(cx, move |w, cx| w.focus(&focus, cx));
+    }
+    pub(super) fn cancel(&mut self, stopped: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.pending = None;
+        if let Some((attempt, message)) = &self.failure
+            && !stopped
+        {
+            self.phase = Phase::Failed(*message);
+            if self.retrying {
+                self.focus_retry(w, cx);
+            } else {
+                self.focus_action(w, cx);
+            }
+            self.edited = attempt.edited;
             cx.notify();
+            return;
+        }
+        self.failure = None;
+        self.phase = if stopped {
+            Phase::Stopped
+        } else {
+            Phase::Ready
+        };
+        self.focus_action(w, cx);
+        cx.notify();
+    }
+    pub(super) fn sending(&mut self, cx: &mut Context<Self>) {
+        self.phase = Phase::Sending;
+        cx.notify();
+    }
+    pub(super) fn retry(&mut self, cx: &mut Context<Self>) -> Option<Attempt> {
+        let (attempt, _) = self.failure.as_ref()?;
+        self.retrying = true;
+        self.edited = attempt.edited;
+        self.error = None;
+        self.pending = Some(attempt.identity.clone());
+        self.phase = if attempt.input.include_sensitive_headers {
+            Phase::Confirming
+        } else {
+            Phase::Sending
+        };
+        cx.notify();
+        Some(attempt.clone())
+    }
+    pub(super) fn failed(
+        &mut self,
+        attempt: Attempt,
+        message: FailureNotice,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending = None;
+        self.failure = Some((attempt, message));
+        self.phase = Phase::Failed(message);
+        self.focus_retry(w, cx);
+        cx.notify();
+    }
+    pub(super) fn focus_retry(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.phase, Phase::Failed(_)) {
+            let focus = self.retry_focus.clone();
+            w.defer(cx, move |w, cx| w.focus(&focus, cx));
         }
     }
-}
-
-impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let l = self.locale;
-        let method = l.text("Method", "方法");
-        let headers = l.text("Request headers", "请求头");
-        let body = if self.binary {
-            l.text("Body (Base64)", "正文（Base64）")
+    pub(super) fn show_result(
+        &mut self,
+        result: Option<Arc<TrafficRecord>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.failure = None;
+        self.pending = None;
+        self.result = result;
+        self.phase = if self.result.is_some() {
+            Phase::Ready
         } else {
-            l.text("Body", "正文")
+            Phase::Expired
         };
-        let mode = if self.json {
-            l.text("Edit as lines", "按行编辑")
-        } else {
-            l.text("Edit as JSON", "用 JSON 编辑")
-        };
-        let switch_mode = button("replay-mode", mode).on_click(cx.listener(|s, _, w, cx| {
-            match s.headers(cx) {
-                Ok(fields) => {
-                    s.json = !s.json;
-                    s.headers
-                        .update(cx, |h, cx| h.set_value(display(&fields, s.json), w, cx));
-                    s.error = None;
-                }
-                Err(e) => s.error = Some(e),
-            }
-            cx.notify();
-        }));
-        let target = h_flex()
-            .gap_2()
-            .child(
-                v_flex().w_24().gap_1().child(method).child(
-                    Input::new(&self.method)
-                        .id("replay-method")
-                        .aria_label(method),
-                ),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child("URL")
-                    .child(Input::new(&self.url).id("replay-url").aria_label("URL")),
-            );
-        let credentials = Checkbox::new("replay-credentials")
-            .checked(self.sensitive)
-            .label(l.text(
-                "Include credential headers and query fields",
-                "包含凭据请求头和查询参数",
-            ))
-            .on_change(cx.listener(|s, value, _, cx| {
-                s.sensitive = *value;
-                cx.notify();
-            }));
-        let actions = h_flex()
-            .justify_end()
-            .gap_2()
-            .flex_wrap()
-            .child(
-                button("replay-cancel", l.text("Cancel", "取消"))
-                    .on_click(|_, w, cx| w.close_dialog(cx)),
-            )
-            .child(
-                Button::new("replay-original")
-                    .disabled(self.body_warning.is_some())
-                    .label(l.text("Send original", "发送原请求"))
-                    .on_click(cx.listener(|s, _, w, cx| s.submit(false, w, cx))),
-            )
-            .child(
-                Button::new("replay-edited")
-                    .label(l.text("Send edits", "发送修改后的请求"))
-                    .on_click(cx.listener(|s, _, w, cx| s.submit(true, w, cx))),
-            );
-        let help = l.text(
-            "Check the destination, custom fields and body for secrets. Transport headers are rebuilt.",
-            "请核对目标地址、自定义字段及正文中的敏感信息。传输头将自动重建。"
-        );
-        v_flex()
-            .gap_2()
-            .text_sm()
-            .child(target)
-            .child(h_flex().gap_2().child(headers).child(switch_mode))
-            .child(area("replay-headers", headers, &self.headers, 8.))
-            .child(body)
-            .when_some(self.body_warning, |v, message| {
-                let warning = div()
-                    .id("replay-body-warning")
-                    .role(Role::Status)
-                    .aria_label(message)
-                    .text_color(cx.theme().warning)
-                    .child(message);
-                #[cfg(test)]
-                let warning = warning.test_support();
-                v.child(warning)
-            })
-            .child(area("replay-body", body, &self.body, 6.))
-            .child(credentials)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(help),
-            )
-            .when_some(self.error, |v, error| {
-                v.child(div().text_color(cx.theme().danger).child(error))
-            })
-            .child(actions)
+        self.result_tab = 2;
+        self.diff_index = 0;
+        self.response_scroll = Default::default();
+        self.previews[0].clear();
+        w.focus(&self.result_focus, cx);
+        cx.notify();
     }
-}
-
-fn area(
-    id: &'static str,
-    label: &'static str,
-    state: &Entity<TextareaState>,
-    height: f32,
-) -> impl IntoElement {
-    let field = div().id(id);
-    #[cfg(test)]
-    let field = field.test_support();
-    field.child(Textarea::new(state).aria_label(label).h(rems(height)))
 }

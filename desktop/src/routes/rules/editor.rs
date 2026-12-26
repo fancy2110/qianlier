@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::toolbar::Toolbar;
 
 pub(super) struct Editor {
@@ -21,6 +22,7 @@ pub(super) fn input(value: &str, w: &mut Window, cx: &mut Cx) -> Entity<InputSta
 }
 
 pub(super) fn field(
+    cx: &App,
     id: &'static str,
     label: &'static str,
     input: &Entity<InputState>,
@@ -30,7 +32,7 @@ pub(super) fn field(
     div().flex_1().min_w_32().child(
         v_form().small().label_text_size(rems(0.75)).child(
             field().label(label).child(
-                Input::new(input)
+                crate::ui::field(input, 31., cx)
                     .small()
                     .id(id)
                     .aria_label(label)
@@ -240,6 +242,16 @@ impl Editor {
         let mut fields = v_flex()
             .w_full()
             .max_w(rems(46.))
+            .when_some(s.pages.rules.page(bp).error.clone(), |v, error| {
+                v.child(
+                    div()
+                        .id("rule-error")
+                        .role(Role::Alert)
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(error),
+                )
+            })
             .gap_3()
             .p_3()
             .when(kind == Kind::Rewrite, |v| {
@@ -249,9 +261,16 @@ impl Editor {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(field("rule-name", s.t("Name", "名称"), &self.name, busy))
+                    .child(field(
+                        cx,
+                        "rule-name",
+                        s.t("Name", "名称"),
+                        &self.name,
+                        busy,
+                    ))
                     .when(bp || kind == Kind::Rewrite, |div| {
                         div.child(field(
+                            cx,
                             "rule-method",
                             s.t("Method · blank for all", "方法 · 留空不限"),
                             &self.method,
@@ -263,6 +282,7 @@ impl Editor {
                 v_flex()
                     .gap_1()
                     .child(field(
+                        cx,
                         "rule-pattern",
                         if kind == Kind::Dns {
                             s.t("Host pattern", "主机模式")
@@ -290,18 +310,22 @@ impl Editor {
                     BreakpointPhase::Response,
                     BreakpointPhase::Both,
                 ] {
-                    phases = phases.child(
-                        Button::new(format!("phase-{phase:?}"))
-                            .small()
-                            .selected(self.phase == phase)
+                    phases =
+                        phases.child(
+                            crate::ui::segment(
+                                Button::new(format!("phase-{phase:?}")).small(),
+                                self.phase == phase,
+                                cx,
+                            )
                             .disabled(busy)
                             .label(phase_label(phase, l))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                modify(s, true, cx, |e| e.phase = phase)
-                            })),
-                    );
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| modify(s, true, cx, |e| e.phase = phase),
+                            )),
+                        );
                 }
                 fields = fields
+                    .on_prepaint(Workspace::protect_toolbar)
                     .child(
                         h_flex()
                             .flex_wrap()
@@ -383,7 +407,7 @@ impl Editor {
                     Kind::Remote => s.t("Target URL", "目标网址"),
                     _ => s.t("Target IP address", "目标 IP 地址"),
                 };
-                fields = fields.child(field("rule-target", label, &self.target, busy));
+                fields = fields.child(field(cx, "rule-target", label, &self.target, busy));
             }
         }
         v_flex()
@@ -528,12 +552,20 @@ impl ActionFields {
             self.kind,
             Action::SetHeader | Action::RemoveHeader | Action::SetQuery | Action::RemoveQuery
         ) {
-            row = row.child(field("action-key", l.text("Name", "名称"), &self.key, busy));
+            row = row.child(field(
+                cx,
+                "action-key",
+                l.text("Name", "名称"),
+                &self.key,
+                busy,
+            ));
         }
         if let Some(body) = &self.body {
             row = row.child(
                 div().flex_1().min_w_0().child(
                     Textarea::new(body)
+                        .bg(cx.theme().background)
+                        .border_color(cx.theme().input)
                         .font_family(cx.theme().mono_font_family.clone())
                         .disabled(busy)
                         .aria_label(self.kind.label(l))
@@ -542,6 +574,7 @@ impl ActionFields {
             );
         } else if !matches!(self.kind, Action::RemoveHeader | Action::RemoveQuery) {
             row = row.child(field(
+                cx,
                 "action-value",
                 l.text("Value", "值"),
                 &self.value,

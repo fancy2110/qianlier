@@ -71,8 +71,7 @@ impl Library {
         for (ix, example) in EXAMPLES.iter().enumerate() {
             let label = s.t(example.name.0, example.name.1);
             tabs = tabs.child(
-                Button::new(example.id)
-                    .selected(self.selected == ix)
+                crate::ui::segment(Button::new(example.id), self.selected == ix, cx)
                     .label(if narrow {
                         match example.id {
                             "auth" => s.t("Auth header", "鉴权头"),
@@ -135,6 +134,8 @@ impl Library {
                             .when_some(self.code.as_ref(), |pane, code| {
                                 pane.child(
                                     Textarea::new(code)
+                                        .bg(cx.theme().background)
+                                        .border_color(cx.theme().input)
                                         .small()
                                         .font_family(cx.theme().mono_font_family.clone())
                                         .readonly(true)
@@ -431,10 +432,9 @@ impl Draft {
                 let lib = &mut s.pages.rules.scripts;
                 match result {
                     Ok(_) => lib.editor = None,
-                    Err(e) => {
+                    Err(_) => {
                         if let Some(d) = &mut lib.editor {
                             d.busy = false;
-                            d.error = Some(e);
                         }
                     }
                 }
@@ -520,6 +520,8 @@ impl Draft {
             .when(!deleting, |v| {
                 v.child(
                     Textarea::new(&self.source)
+                        .bg(cx.theme().background)
+                        .border_color(cx.theme().input)
                         .readonly(true)
                         .small()
                         .aria_label("JavaScript")
@@ -693,18 +695,21 @@ impl Draft {
             .min_w_0()
             .flex_1()
             .child(field(
+                cx,
                 "script-name",
                 s.t("Name", "名称"),
                 &self.name,
                 locked,
             ))
             .child(field(
+                cx,
                 "script-method",
                 s.t("Method · blank for all", "方法 · 留空匹配全部"),
                 &self.method,
                 locked,
             ));
         let scope = field(
+            cx,
             "script-scope",
             s.t("Source URL · optional trailing *", "来源网址 · 末尾可用 *"),
             &self.pattern,
@@ -751,6 +756,8 @@ impl Draft {
             )
             .child(
                 Textarea::new(&self.source)
+                    .bg(cx.theme().background)
+                    .border_color(cx.theme().input)
                     .small()
                     .aria_label(label)
                     .font_family(cx.theme().mono_font_family.clone())
@@ -808,7 +815,7 @@ impl Draft {
                     .child(div().text_xs().child(target))
                     .child(
                         div().flex_1().min_w_0().child(
-                            Input::new(&self.destination)
+                            crate::ui::field(&self.destination, 31., cx)
                                 .small()
                                 .id("script-destination")
                                 .aria_label(target)
@@ -849,15 +856,14 @@ impl Draft {
                 continue;
             }
             tabs = tabs.child(
-                Button::new(id)
-                    .label(label)
-                    .selected(self.panel == mode)
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                crate::ui::segment(Button::new(id).label(label), self.panel == mode, cx).on_click(
+                    cx.listener(move |s, _, _, cx| {
                         if let Some(d) = &mut s.pages.rules.scripts.editor {
                             d.panel = mode;
                             cx.notify()
                         }
-                    })),
+                    }),
+                ),
             );
         }
         let mono = cx.theme().mono_font_family.clone();
@@ -877,6 +883,8 @@ impl Draft {
                     .child(
                         v_flex().gap_2().child(caption(help, cx)).child(
                             Textarea::new(&self.reference)
+                                .bg(cx.theme().background)
+                                .border_color(cx.theme().input)
                                 .small()
                                 .aria_label("API")
                                 .font_family(mono)
@@ -918,6 +926,8 @@ impl Draft {
         if self.panel == PanelMode::Raw {
             return panel.child(
                 Textarea::new(preview)
+                    .bg(cx.theme().background)
+                    .border_color(cx.theme().input)
                     .readonly(true)
                     .small()
                     .aria_label(label)
@@ -931,14 +941,25 @@ impl Draft {
         let (before, after) = text.split_once("\n+ ").unwrap_or((&text, ""));
         let mut before = before.trim_start_matches("− ").split('\n');
         let mut after = after.split('\n');
-        let mut rows = v_flex().font_family(mono).text_xs().py_1();
+        let mut rows = v_flex()
+            .font_family(mono)
+            .text_size(crate::ui::unit(13.))
+            .line_height(crate::ui::unit(21.))
+            .py_1();
         let line = |sign: &'static str, body: &str, color: Option<Hsla>| {
             h_flex()
                 .items_start()
                 .gap_1()
                 .px_2()
                 .py_0p5()
-                .when_some(color, |v, c| v.bg(c.opacity(0.09)).border_color(c))
+                .when_some(color, |v, c| {
+                    v.bg(if sign == "−" {
+                        crate::ui::palette(cx).danger_surface
+                    } else {
+                        c.opacity(0.09)
+                    })
+                    .border_color(c)
+                })
                 .when(color.is_none(), |v| v.border_color(cx.theme().border))
                 .border_l_2()
                 .child(
@@ -1063,14 +1084,14 @@ impl Library {
         if let Some(d) = &self.editor {
             return d.render(s, w, cx);
         }
-        let mut view = v_flex().size_full().min_h_0().child(
+        let view = v_flex().size_full().min_h_0().child(
             command_bar(w, cx)
                 .when(!self.examples, |bar| {
                     bar.when_some(self.filter.as_ref(), |bar, filter| {
                         let label = s.t("Filter scripts", "筛选脚本");
                         bar.child(caption(label, cx)).child(
                             div().flex_1().min_w_16().child(
-                                Input::new(filter)
+                                crate::ui::field(filter, 31., cx)
                                     .small()
                                     .id("script-filter")
                                     .aria_label(label)
@@ -1104,12 +1125,6 @@ impl Library {
             return view
                 .child(div().flex_1().min_h_0().child(self.legacy(s, w, cx)))
                 .into_any_element();
-        }
-        if s.restart_required && s.running.is_none() {
-            view = view.child(div().px_3().text_color(cx.theme().warning).child(s.t(
-                "Restart the proxy to apply policy changes.",
-                "重启代理以应用规则更改。",
-            )));
         }
         let query = self
             .filter

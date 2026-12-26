@@ -4,6 +4,14 @@ Traffic details can contain credentials, personal data, and binary payloads. By 
 
 ## Default
 
+[Timing details](network-analysis.md) can include the actual target, returned
+addresses, peer IP, failure information and Server-Timing metrics. They inherit
+the record's retention policy. Old records omit `timing.network`. The optional
+engine SQLite store adds nullable `network_timing` JSON. Terminal stream updates
+require a retained ID and preserve edits. Manual lookups and load reports are
+ephemeral. HAR maps measured standard timings, with SSL included in connect
+and -1 for unavailable required phases. It omits private timing extensions.
+
 - `DaoSettings.full_persistence` defaults to `false`.
 - Sessions, request bodies, response bodies, and Capture/VPN payloads are not restored on the next launch.
 - Runtime hot session is bounded by `MAX_RECORDS` (5000) and a
@@ -22,7 +30,13 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
 - Rows are pruned by a 50,000-row
   cap and 7-day retention, cleared by “clear traffic” and by turning the option
   off, and are **not restored** as sessions on next launch.
-- Capture/VPN records are never spilled; they stay hot-only.
+- Capture and VPN records stay hot-only.
+- Desktop replay drafts, confirmations and generated results stay in memory.
+  A replay child with a replay origin and the native replay client marker is
+  excluded from both the spill cache and automatic session snapshots below.
+  This includes credentials explicitly sent by the user and data echoed by
+  the server. Eviction ends access to that child. A user-initiated HAR export
+  can include hot replay children and must be treated as sensitive.
 - See `docs/memory-budget.md` for the hot/cold contract.
 
 ## Data locations and migration

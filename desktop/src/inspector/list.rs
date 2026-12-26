@@ -1,8 +1,22 @@
 use super::*;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::empty::Empty;
 use ui::{Glyph, icon, icon_button, unit};
 
-const PROXY_ROW_HEIGHT: f32 = 46.;
+// Let only the prefix shrink. The right-hand label keeps the public suffix
+// and, crucially, the non-default port even in a deeply indented tree.
+fn authority_parts(host: &str) -> (&str, &str) {
+    let cut = host.char_indices().rev().nth(8).map_or(0, |(i, _)| i);
+    host.split_at(cut)
+}
+
+fn session_height(w: &Window) -> f32 {
+    if w.viewport_size().height <= w.rem_size() * 37.5 {
+        46.
+    } else {
+        47.
+    }
+}
 
 // Compute against this frame's geometry, including fractional wheel offsets.
 // The list still measures and renders only its visible range.
@@ -19,7 +33,7 @@ impl UniformListDecoration for PinnedSelection {
         offset: Point<Pixels>,
         height: Pixels,
         _: usize,
-        _: &mut Window,
+        w: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let y = height * self.ix as f32 + offset.y;
@@ -42,7 +56,7 @@ impl UniformListDecoration for PinnedSelection {
                 .h(height)
                 .bg(cx.theme().background)
                 .occlude()
-                .child(s.row(self.ix, false, false, cx))
+                .child(s.row(self.ix, false, false, w, cx))
                 .into_any_element()
         })
     }
@@ -69,7 +83,7 @@ fn protocol_color(protocol: &str, cx: &App) -> Hsla {
     match protocol {
         "UDP" => cx.theme().warning,
         "TLS" | "TLSv13" | "HTTPS" | "QUIC" => cx.theme().success,
-        "DNS" => cx.theme().chart_5,
+        "DNS" => ui::palette(cx).code_key,
         "TCP" => cx.theme().info,
         "ICMP" => cx.theme().danger,
         _ => cx.theme().foreground,
@@ -142,7 +156,7 @@ pub(super) enum RowAction {
 impl Workspace {
     fn open_row_action(&mut self, id: &str, action: RowAction, w: &mut Window, cx: &mut Cx) {
         if self.route != Route::Proxy || !self.ins.rows.iter().any(|r| r.id == id) {
-            w.push_notification(self.t("Session no longer in list", "会话已移出列表"), cx);
+            self.alert(self.t("Session no longer in list", "会话已移出列表"), w, cx);
             return;
         }
         self.ins.filters.open = false;
@@ -168,7 +182,7 @@ impl Workspace {
             RowAction::CopyUrl => {
                 if let Some(r) = self.ins.record.as_ref().and_then(|r| r.as_proxy()) {
                     cx.write_to_clipboard(ClipboardItem::new_string(request_url(r)));
-                    self.proxy_feedback(self.t("URL copied", "已复制 URL"), cx);
+                    self.proxy_feedback(self.t("URL copied", "已复制 URL"), w, cx);
                 }
             }
             RowAction::Curl => self.copy_curl(w, cx),
@@ -189,7 +203,14 @@ impl Workspace {
         }
     }
 
-    fn row(&self, ix: usize, narrow: bool, grouped: bool, cx: &mut Cx) -> impl IntoElement + use<> {
+    fn row(
+        &self,
+        ix: usize,
+        narrow: bool,
+        grouped: bool,
+        w: &Window,
+        cx: &mut Cx,
+    ) -> impl IntoElement + use<> {
         let r = &self.ins.rows[ix];
         let selected = r.id == self.ins.selected;
         let id = r.id.clone();
@@ -244,7 +265,7 @@ impl Workspace {
             row = row
                 .h(unit(if narrow { 44. } else { 30. }))
                 .border_b_1()
-                .border_color(cx.theme().border.opacity(0.45))
+                .border_color(cx.theme().table_row_border)
                 .aria_label(format!(
                     "{seq} {time} {} → {} {} {size} B",
                     raw.source, raw.destination, r.protocol
@@ -277,8 +298,10 @@ impl Workspace {
             let status = r.status_code.map_or_else(|| "—".into(), |n| n.to_string());
             row = row
                 .group("proxy-row")
-                .h(unit(PROXY_ROW_HEIGHT))
-                .border_l_2()
+                .rounded(unit(8.))
+                .when(selected, |v| v.hover(|v| v.bg(cx.theme().secondary_active)))
+                .h(unit(session_height(w)))
+                .border_l(unit(3.))
                 .border_color(if selected {
                     cx.theme().primary
                 } else {
@@ -310,7 +333,7 @@ impl Workspace {
                     .tab_stop(true)
                     .aria_expanded(!closed)
                     .aria_label(title.clone())
-                    .pl(unit(10. + 14. * r.depth as f32))
+                    .pl(unit(8. + 14. * r.depth as f32))
                     .when(r.depth == 0, |v| v.bg(cx.theme().sidebar))
                     .focus_visible(|v| v.border_1().border_color(cx.theme().ring))
                     .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
@@ -443,33 +466,24 @@ impl Workspace {
                 } else {
                     path
                 };
-                let device_name = r
-                    .device_name
-                    .as_ref()
-                    .filter(|name| !name.is_empty() && Some(*name) != r.device_id.as_ref());
-                let source = device_name.or(r.app_label.as_ref()).or(r.app_id.as_ref());
-                // Leave the host a full line when a device and its ID are present.
-                let tag_above = !grouped && source.is_some();
-                let tag = || {
-                    r.tags.first().map(|tag| {
-                        div()
-                            .min_w_0()
-                            .max_w(relative(0.32))
-                            .text_color(muted)
-                            .truncate()
-                            .child(format!("#{tag}"))
-                    })
-                };
+                let (prefix, suffix) = authority_parts(host);
+                let badge_count = r.tags.len()
+                    + usize::from(r.graphql)
+                    + usize::from(r.app_label.is_some() || r.app_id.is_some());
+                let device = r
+                    .device_hint
+                    .clone()
+                    .or_else(|| r.device_name.clone().map(Into::into));
                 row = row
                     .relative()
-                    .pl(unit(10. + 14. * r.depth as f32))
+                    .pl(unit(8. + 14. * r.depth as f32))
                     .gap_1()
                     .tooltip(move |w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
                     })
                     .child(
                         v_flex()
-                            .w(unit(50.))
+                            .w(unit(if method.len() > 6 { 54. } else { 46. }))
                             .flex_shrink_0()
                             .font_family(cx.theme().mono_font_family.clone())
                             .child(
@@ -485,54 +499,40 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .child(
-                                h_flex()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(unit(13.))
-                                            .font_weight(if selected {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::MEDIUM
-                                            })
-                                            .child(path.to_owned()),
-                                    )
-                                    .when_some(source, |v, source| {
-                                        v.child(
-                                            div()
-                                                .min_w_0()
-                                                .max_w(relative(0.32))
-                                                .truncate()
-                                                .text_color(muted)
-                                                .child(source.clone()),
-                                        )
-                                    })
-                                    .when(tag_above, |v| v.children(tag())),
+                                h_flex().min_w_0().gap_1().child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(unit(13.))
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .child(path.to_owned()),
+                                ),
                             )
                             .child(
                                 h_flex()
                                     .min_w_0()
                                     .gap_1()
                                     .text_color(muted)
-                                    .when(!grouped, |v| {
+                                    .child(
+                                        h_flex()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .overflow_hidden()
+                                            .child(
+                                                div().min_w_0().truncate().child(prefix.to_owned()),
+                                            )
+                                            .child(div().flex_shrink_0().child(suffix.to_owned())),
+                                    )
+                                    .when(badge_count > 0, |v| {
                                         v.child(
-                                            div()
-                                                .min_w_0()
-                                                .flex_1()
-                                                .truncate()
-                                                .child(host.to_owned()),
+                                            div().flex_shrink_0().child(format!("+{badge_count}")),
                                         )
                                     })
-                                    .when_some(
-                                        r.app_label.as_ref().filter(|_| device_name.is_some()),
-                                        |v, label| {
-                                            v.child(div().min_w_0().truncate().child(label.clone()))
-                                        },
-                                    )
                                     .when(secure, |v| {
                                         v.child(
                                             icon(
@@ -547,8 +547,6 @@ impl Workspace {
                                             .size_3(),
                                         )
                                     })
-                                    .when(!tag_above, |v| v.children(tag()))
-                                    .when(r.graphql, |v| v.child("GraphQL"))
                                     .when(r.replay_of.is_some(), |v| {
                                         v.child(icon(Glyph::RotateCw).size_3())
                                     }),
@@ -571,8 +569,10 @@ impl Workspace {
                                     .min_w_0()
                                     .max_w_full()
                                     .gap_0p5()
-                                    .when(r.tunnel, |v| v.child(icon(Glyph::Smartphone).size_3()))
-                                    .when_some(r.device_hint.clone(), |v, hint| {
+                                    .when(r.tunnel && device.is_none(), |v| {
+                                        v.child(icon(Glyph::Smartphone).size_3())
+                                    })
+                                    .when_some(device, |v, hint| {
                                         v.child(
                                             div()
                                                 .flex_shrink_0()
@@ -843,11 +843,13 @@ impl Workspace {
         }
         div()
             .id("traffic-list")
+            .bg(cx.theme().colors.list)
+            .when(self.route == Route::Proxy, |v| v.px(unit(6.)))
             .flex_1()
             .min_h_0()
             .min_w_0()
             .track_focus(&self.list_focus)
-            .focus_visible(|d| d.border_1().border_color(cx.theme().ring))
+            .focus_visible(|d| d.border_2().border_color(cx.theme().ring))
             .on_key_down(cx.listener(Self::list_keys))
             .child(
                 uniform_list(
@@ -858,7 +860,7 @@ impl Workspace {
                         // padding leaves the host legible, even below a pinned row.
                         let mut first = range.start;
                         if s.route == Route::Proxy && s.ins.tree {
-                            let height = w.rem_size() * (PROXY_ROW_HEIGHT / 16.);
+                            let height = w.rem_size() * (session_height(w) / 16.);
                             let mut top = -s.ins.scroll.0.borrow().base_handle.offset().y;
                             if s.ins
                                 .selected_ix
@@ -877,7 +879,7 @@ impl Workspace {
                                 {
                                     grouped = ix >= first;
                                 }
-                                s.row(ix, narrow, grouped, cx)
+                                s.row(ix, narrow, grouped, w, cx)
                             })
                             .collect()
                     }),
@@ -898,7 +900,7 @@ impl Workspace {
     }
 
     fn search(&self, cx: &App) -> Input {
-        Input::new(&self.query)
+        crate::ui::field(&self.query, 31., cx)
             .id("traffic-query")
             .small()
             .h_8()
@@ -920,7 +922,7 @@ impl Workspace {
                     .foreground(cx.theme().muted_foreground)
                     .hover_foreground(cx.theme().danger)
                     .hover(cx.theme().muted)
-                    .active(cx.theme().danger.opacity(0.12)),
+                    .active(ui::palette(cx).danger_surface),
             )
         })
         .track_focus(&self.menu_focus.clear)
@@ -1074,9 +1076,23 @@ impl Workspace {
             .into_any_element()
     }
 
+    pub(super) fn session_max_width(w: &Window) -> Pixels {
+        let rem = w.rem_size();
+        (w.viewport_size().width - rem * (3.375 + 22.)).max(rem * 19.)
+    }
+
     pub(super) fn session_width(w: &Window) -> Pixels {
         let rem = w.rem_size();
-        (w.viewport_size().width * 0.29).clamp(rem * 19., rem * 24.)
+        ((w.viewport_size().width - rem * 3.375) * 0.305)
+            .round()
+            .clamp(rem * (313. / 16.), rem * 24.5)
+    }
+
+    pub(super) fn session_preference(&self, w: &Window) -> Pixels {
+        self.ins
+            .sidebar_width
+            .unwrap_or_else(|| Self::session_width(w))
+            .clamp(w.rem_size() * 19., Self::session_max_width(w))
     }
 
     fn layout_switch(&self, w: &mut Window, cx: &mut Cx) -> Div {
@@ -1151,6 +1167,9 @@ impl Workspace {
     pub(crate) fn workbench(&self, w: &mut Window, cx: &mut Cx) -> AnyElement {
         if self.route == Route::Capture {
             return self.packets(w, cx);
+        }
+        if let Some(panel) = self.network_panel(w, cx) {
+            return panel;
         }
         let rem = w.rem_size();
         let compact = w.viewport_size().width <= rem * 45.;
@@ -1281,6 +1300,7 @@ impl Workspace {
         let query = self.query_picker(w, cx);
         let summary = self.filter_summary(cx);
         let sessions = self.sessions(short, cx);
+        let tools = (w.viewport_size().width < w.rem_size() * 55.).then(|| self.network_links(cx));
         let actions = h_flex()
             .flex_shrink_0()
             .child(self.toggle_details(details, cx))
@@ -1294,7 +1314,7 @@ impl Workspace {
                 .toggled(self.ins.filters.favorites_only)
                 .when(self.ins.filters.favorites_only, |b| {
                     b.text_color(cx.theme().warning)
-                        .bg(cx.theme().warning.opacity(0.14))
+                        .bg(ui::palette(cx).warning_surface)
                 })
                 .on_click(cx.listener(|s, _, w, cx| {
                     s.ins.filters.favorites_only = !s.ins.filters.favorites_only;
@@ -1362,7 +1382,7 @@ impl Workspace {
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .px(if tight { unit(6.) } else { unit(12.) })
-                .py(if short { unit(6.) } else { unit(10.) })
+                .py(if short { unit(6.) } else { unit(8.) })
                 .border_b_1()
                 .border_color(cx.theme().border);
             let controls = if wide {
@@ -1372,11 +1392,16 @@ impl Workspace {
             };
             v_flex()
                 .size_full()
-                .bg(cx.theme().background)
-                .child(controls.children(summary))
+                .bg(cx.theme().colors.list)
+                .child(
+                    controls
+                        .children(summary)
+                        .children(tools)
+                        .on_prepaint(Self::protect_toolbar),
+                )
                 .child(sessions)
         });
-        let panel = if compact {
+        if compact {
             if details {
                 self.details(w, cx)
             } else {
@@ -1384,7 +1409,20 @@ impl Workspace {
             }
         } else {
             let detail = self.details(w, cx);
+            // A Kit fixed panel remembers its first measurement. Reapply the
+            // preferred width when the window or rem changes, but keep a drag
+            // preference even if a smaller viewport temporarily clamps it.
+            let preferred = self.session_preference(w);
+            let split = w.use_keyed_state("session-split", cx, |_, _| {
+                gpui_kit::component::ResizableState::default()
+            });
+            let last = w.use_keyed_state("session-preference", cx, |_, _| preferred);
+            if *last.read(cx) != preferred && !split.read(cx).is_resizing() {
+                split.update(cx, |state, _| state.clear());
+                last.update(cx, |value, _| *value = preferred);
+            }
             h_resizable("workbench")
+                .with_state(&split)
                 .on_resize(cx.listener(
                     |s, state: &Entity<gpui_kit::component::ResizableState>, _, cx| {
                         s.ins.sidebar_width = state.read(cx).sizes().first().copied();
@@ -1393,9 +1431,11 @@ impl Workspace {
                 ))
                 .child(
                     resizable_panel()
-                        .size(Self::session_width(w))
+                        .size(preferred)
                         .fixed()
-                        .size_range(rem * 19.0..Pixels::MAX)
+                        // Re-clamp a fixed split after zoom or window resize. Leave
+                        // room for both the navigation rail and the detail minimum.
+                        .size_range(rem * 19.0..Self::session_max_width(w))
                         .child(left),
                 )
                 .child(
@@ -1404,22 +1444,28 @@ impl Workspace {
                         .child(detail),
                 )
                 .into_any_element()
-        };
-        v_flex()
-            .size_full()
-            .when_some(self.feedback.as_ref(), |v, msg| {
-                v.child(
-                    div()
-                        .id("proxy-feedback")
-                        .role(Role::Status)
-                        .px_3()
-                        .text_xs()
-                        .text_color(cx.theme().info)
-                        .child(msg.clone()),
-                )
-            })
-            .children(self.system_warning(cx))
-            .child(div().flex_1().min_h_0().child(panel))
-            .into_any_element()
+        }
+    }
+}
+
+#[cfg(test)]
+mod authority_tests {
+    use super::authority_parts;
+    #[test]
+    fn middle_elision_retains_target_suffix_and_port() {
+        for host in [
+            "localhost:8080",
+            "localhost:9080",
+            "[::1]:8443",
+            "北京.example.test:443",
+            "a",
+            "long-server.eu.example.test",
+        ] {
+            let (p, s) = authority_parts(host);
+            assert_eq!(format!("{p}{s}"), host);
+            if let Some((_, port)) = host.rsplit_once(':') {
+                assert!(s.ends_with(port));
+            }
+        }
     }
 }

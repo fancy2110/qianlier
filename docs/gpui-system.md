@@ -17,7 +17,8 @@ exit. This does not activate the first process. The standalone binary only enabl
 
 ## Workspace
 
-The main window opens at 1220×790 and allows 480×320 logical pixels. At
+The main window opens at 1220×790 logical points with a content minimum
+of 880×540. The title bar and status bar fit inside this minimum. At
 45 rem wide or less, Proxy keeps the navigation rail and switches between
 the list and the selected detail. The detail includes a back button. Wide editors scroll inside their
 own viewport. The standalone host calls `Workspace::restore_appearance` once
@@ -49,11 +50,46 @@ address unchanged until restart. See [system proxy](settings-capabilities.md#mac
 A listener change invalidates pending diagnostics, even when the new port
 matches the old one. Only the current HTTP endpoint's own failed probe
 indicates an unreachable listener. Recovery checks and conflicts stay
-independent. Start, stop and listener failures keep a localized footer
-button across navigation, refresh and retries. Click or use Enter or Space
-to inspect the cause and recovery actions. Escape returns focus to the
-button. A successful retry or a verified recovery clears the corresponding
-failure. Only a bind or listen error with `AddrInUse` reports an occupied port.
+independent. Only a bind or listen error with `AddrInUse` reports an occupied
+port. Service state and network controls stay in the footer.
+
+## Notifications
+
+The workspace publishes errors as persistent GPUI Kit notifications in
+Root's top-right overlay. A new card leaves input focus and workspace
+geometry intact. Click a card or open the title bar bell with a click,
+Enter or Space to review causes and available recovery actions. Escape
+returns keyboard focus to the bell. Field validation stays beside the field
+and dangerous actions still require confirmation.
+
+Each card keeps a 32 pt dismiss button visible. Tab to it and press Space,
+Enter or Escape to collapse the card and return focus to the bell. Register
+command rows with `on_prepaint(Workspace::protect_toolbar)` so the overlay
+clears their measured lower edge by 8 pt. Remeasure on navigation, pane
+drags and window resizing. When no safe space remains above the footer,
+a dialog opens, or an input would lose visibility, collapse into the bell.
+Growing the window does not replay old incidents. At up to 55 rem wide,
+keep only the latest card visible. In wider windows Kit stacks up to three.
+A Kit live region announces the latest unread summary without moving focus.
+
+Collapsing a card preserves its read and recovery states. The bell stays
+highlighted while a fault is active. The badge counts unread incidents. Opening
+the bell marks them read. Active failures remain across routes, refreshes
+and retries until the corresponding operation succeeds or a diagnostic
+verifies recovery. Identical polls leave dismissal and read state intact.
+Repeated attempts update one entry with a count.
+
+An unsaved device revocation is a registry-wide fault. Report its write result
+even when the user has left Devices. Keep the restart risk and Retry save
+action on Devices. Retry writes the current registry without revoking again.
+Clear the risk only after the registry confirms there are no pending changes.
+Neither the device name nor its identifier belongs in the notification.
+
+The workspace keeps up to 32 entries in memory for the window lifetime,
+retaining active faults first. Use fixed descriptions, listener diagnostics
+and recognized error reasons. Never store raw requests, responses, URLs,
+paths, credentials or arbitrary command output in notification history.
+Captured HTTP status codes alone never generate notifications.
 
 Proxy reports dropped records in the footer alongside the listener.
 Loss counts survive navigation and stopping. Starting or changing mode
@@ -126,15 +162,17 @@ configuration directory through a same-directory temporary file. It skips a
 write when it detects changes since loading. The snapshot stores display UUID,
 origin, content size and measured title bar height in logical pixels. Restore
 uses the matching display or the primary display, clamped to the visible work
-area. A missing or malformed snapshot leaves the host defaults intact.
+area. A missing or malformed snapshot uses the centered default fitted to that area.
 Closing an auxiliary window does not flush the main frame or shut down
 services. Tray quit only requests GPUI quit. The host owns last-window
 handling and the single backend shutdown shared with its fallback.
 
 The main-window close callback and app quit consume the same pending frame
 at most once. If the saved display UUID is missing, the host fits the content
-on the primary work area with room for the title bar. An undersized frame
-grows to the main window minimum when the screen can accommodate it.
+on the primary work area with room for the title bar. A display that cannot
+accommodate the minimum gives way to another available display that can.
+When none can, keep the minimum and pin the origin to the work area on
+each undersized axis. Resizing and leaving fullscreen use the same minimum.
 
 The quit observer and event-loop fallback share one synchronous shutdown.
 On native targets, GPUI 0.3.0 invokes each quit observer synchronously,

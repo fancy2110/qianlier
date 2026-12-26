@@ -132,6 +132,7 @@ impl Certificate {
                     Ok((status, pem)) => {
                         panel.public = pem;
                         panel.status = Some(status);
+                        s.resolve(Fault::Certificate, w, cx);
                         if action == Action::Rotate {
                             w.push_notification(
                                 s.t(
@@ -146,7 +147,28 @@ impl Certificate {
                         panel.status = None;
                         panel.public = None;
                         panel.error = Some(error.clone());
-                        notice(error, w, cx);
+                        let title = match action {
+                            Action::Check => {
+                                s.t("Couldn’t check certificate trust", "无法检查证书信任状态")
+                            }
+                            Action::Install => {
+                                s.t("Couldn’t trust the certificate", "信任证书失败")
+                            }
+                            Action::Remove => s.t("Couldn’t remove trust", "移除证书信任失败"),
+                            Action::Rotate => {
+                                s.t("Couldn’t replace the certificate", "更换证书失败")
+                            }
+                        };
+                        if action == Action::Check {
+                            s.observe_fault(
+                                Issue::new(Fault::Certificate, title).detail(safe_reason(&error)),
+                                w,
+                                cx,
+                            );
+                            cx.emit(WorkspaceEvent::Notice(error));
+                        } else {
+                            s.failure(title, error, w, cx);
+                        }
                     }
                 }
             },
@@ -199,7 +221,7 @@ impl Certificate {
                     ),
                     Ok(false) => {}
                     Err(e) => {
-                        notice(e, w, cx);
+                        s.failure(s.t("Certificate export failed", "导出证书失败"), e, w, cx);
                         Self::refresh(s, w, cx);
                     }
                 }
@@ -341,9 +363,6 @@ impl Certificate {
                             .on_click(cx.listener(|s, _, w, cx| Self::refresh(s, w, cx))),
                     ),
             )
-            .when_some(self.error.as_ref(), |v, e| {
-                v.child(div().text_color(cx.theme().danger).child(e.clone()))
-            })
             .when_some(status.filter(|v| v.exists), |v, cert| {
                 v.child(
                     hint(cert.path.clone(), cx).font_family(cx.theme().mono_font_family.clone()),

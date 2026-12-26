@@ -57,11 +57,26 @@ impl State {
                 };
                 let _cancel = Scan(scan.abort_handle());
                 let result = scan.await.unwrap_or_else(|_| Err("VPN".into()));
-                let applied = this.update_in(cx, |s, _, cx| {
+                let applied = this.update_in(cx, |s, w, cx| {
                     let state = &mut s.pages.vpn;
                     if s.route != Route::Vpn || state.generation != generation {
                         return false;
                     }
+                    if let Err(error) = &result {
+                        s.observe_fault(
+                            Issue::localized(
+                                Fault::Vpn,
+                                "VPN scan failed. Check access and retry.",
+                                "VPN 扫描失败，请检查权限后重试。",
+                            )
+                            .detail(safe_reason(error)),
+                            w,
+                            cx,
+                        );
+                    } else {
+                        s.resolve(Fault::Vpn, w, cx);
+                    }
+                    let state = &mut s.pages.vpn;
                     state.result = Some(result);
                     state.refreshing = false;
                     cx.notify();
@@ -121,7 +136,8 @@ impl Panel for State {
             );
         let mut body = v_flex()
             .w_full()
-            .p_3()
+            .px_6()
+            .py_4()
             .gap_2()
             .max_w(rems(46.))
             .when(narrow, |v| v.child(caption(note, cx)));
@@ -132,19 +148,12 @@ impl Panel for State {
                     cx,
                 ))
             }
-            Some(Err(error)) => {
-                body = body.child(div().text_color(cx.theme().danger).child(format!(
-                    "{} {error}",
-                    s.t(
-                        "Scan failed. Check access and retry.",
-                        "扫描失败，请检查权限后重试。"
-                    )
-                )))
-            }
+            Some(Err(_)) => {}
             Some(Ok(rows)) if rows.is_empty() => {
                 body = body.child(
                     gpui_kit::component::empty::Empty::new()
-                        .p_3()
+                        .px_6()
+                        .py_4()
                         .gap_1()
                         .child(s.t(
                             "No connected VPN services or addressed tunnels.",

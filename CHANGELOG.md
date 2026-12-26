@@ -5,6 +5,34 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Warn that a replay may have been processed when no response arrives. Distinguish local rejection, incomplete responses and stopping a wait.
+
+- Label the previous or selected replay and its destination while a new request is pending.
+
+- Keep replay Hex bytes and ASCII clear of the vertical scrollbar and use the singular English field label for one entry.
+
+- Show the actual method, destination and credential choice throughout replay and retry. Reserve space for Hex scrollbars and response tools, and keep the active settings tab marked independently of focus.
+
+- Show a replay failure next to its retry action and keep one entry in notification history. Retry the failed snapshot with a fresh credential decision. Keep headers, sizes and empty states outside source lines.
+- Keep host and port visible in session rows. Expand the selected target in detail and use consistent field and selection styling across native editors.
+
+- Keep system proxy and start/stop as equal, icon-only controls. Show localized help on hover or keyboard focus and use a neutral stop icon.
+
+- Refine light and dark desktop themes, session density, source guides and keyboard focus. Edit ordered replay fields in a table and control format and wrapping together in each preview. Keep the current draft and caret when changing appearance.
+
+
+- Distinguish empty DNS answers from invalid names, phase coverage from whole-group error rates, and manual load stops from error protection. Use outlined tracks for overlapping time spans.
+- Add proxy timing waterfalls, API statistics with effective ports and adjacent time windows, captured and live DNS details, upstream Server-Timing, and a guarded single-target HTTP/1 load test for authorized local or private endpoints.
+
+- Open the main window at 1220×790 points and enforce an 880×540 content minimum during creation, resizing and restoration. Keep valid saved positions and sizes.
+- Edit replay requests alongside their responses. Keep per-source drafts in memory, preserve repeated query and header values, compare related results and retry without losing edits. Confirm credentials on every send. Cancellation restores focus and sends nothing when confirmation is still pending.
+
+- Show desktop errors in persistent GPUI Kit notifications that clear toolbars and focused inputs. Review errors and retry from the title bar bell. Unsaved device revocations stay visible even if you leave Devices before saving finishes.
+
+- Wrap long request and response source lines to fit the inspector. Turn wrapping off to scroll horizontally with a visible scrollbar or use Home and End in the focused body.
+
+- Explain 304 and other bodyless HTTP responses, count only transferred body bytes and link verified earlier 200 captures. Preview request and response source, forms, compressed text, static SVG and animated GIF, WebP and PNG in the native inspector.
+
 ## [0.3.2](docs/release-0.3.2.zh.md) - 2026-12-25
 
 - Adapt the Proxy session toolbar to its pane width, group search and filters, and show matching session counts. Use a neutral stop square and a separate system proxy icon with confirmed status and recovery hints.
