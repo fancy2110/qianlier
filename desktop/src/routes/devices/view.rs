@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::{Glyph, icon, icon_button, unit};
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::empty::Empty;
 
 fn group_bytes(n: u64) -> String {
@@ -16,7 +17,7 @@ fn group_bytes(n: u64) -> String {
 
 fn title(text: &'static str) -> Div {
     div()
-        .text_size(unit(13.))
+        .text_size(unit(14.))
         .line_height(unit(20.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text)
@@ -26,7 +27,13 @@ fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
     caption(text, cx).text_xs().line_height(unit(18.))
 }
 
-fn field(id: &'static str, label: &'static str, value: &Entity<InputState>, busy: bool) -> Div {
+fn field(
+    cx: &App,
+    id: &'static str,
+    label: &'static str,
+    value: &Entity<InputState>,
+    busy: bool,
+) -> Div {
     v_flex()
         .min_w_0()
         .gap_1()
@@ -37,7 +44,7 @@ fn field(id: &'static str, label: &'static str, value: &Entity<InputState>, busy
                 .child(label),
         )
         .child(
-            Input::new(value)
+            crate::ui::field(value, 31., cx)
                 .id(id)
                 .aria_label(label)
                 .h_8()
@@ -87,7 +94,7 @@ impl State {
     pub(super) fn page(&self, s: &Workspace, w: &mut Window, cx: &mut Cx) -> AnyElement {
         let narrow = w.viewport_size().width < w.rem_size() * 45.;
         let compact = w.viewport_size().height < w.rem_size() * 25.;
-        let gap = if compact { unit(8.) } else { unit(12.) };
+        let gap = if compact { unit(8.) } else { unit(16.) };
         let viewing = self.pair.as_ref().is_some_and(|pair| pair.show_certificate);
         let mut body = v_flex().w_full().gap(gap).py(gap).pb_6();
         if self.refresh_failed {
@@ -101,10 +108,7 @@ impl State {
                             .id("devices-stale")
                             .role(Role::Status)
                             .text_color(cx.theme().danger)
-                            .child(s.t(
-                                "Refresh failed. Showing last known devices.",
-                                "刷新失败，显示上次读取的设备。",
-                            )),
+                            .child(s.t("Showing last known devices.", "显示上次读取的设备。")),
                     )
                     .child(
                         Button::new("devices-retry")
@@ -116,9 +120,10 @@ impl State {
         }
         if let (Some(snapshot), Some(bind)) = (&self.snapshot, &self.bind) {
             if snapshot.status.unsaved_devices {
-                let warning=s.t(
-                    "Access revoked, but saving failed. Restarting may restore access. Retry before quitting.",
-                    "本次已撤销，但写入失败。重启可能恢复旧授权，请在退出前重试。");
+                let warning = s.t(
+                    "Access may return after restart. Retry saving before quitting.",
+                    "重启后可能恢复授权，请在退出前重试保存。",
+                );
                 let retry = Button::new("devices-retry-save")
                     .label(s.t("Retry save", "重试保存"))
                     .disabled(self.busy.is_some() || self.refresh_failed)
@@ -127,6 +132,9 @@ impl State {
                     );
                 body = body.child(
                     h_flex()
+                        .bg(crate::ui::palette(cx).danger_surface)
+                        .rounded_md()
+                        .p_2()
                         .gap_2()
                         .child(
                             div()
@@ -137,12 +145,16 @@ impl State {
                                 .text_color(cx.theme().danger)
                                 .child(warning),
                         )
-                        .child(retry),
+                        .child(retry)
+                        .on_prepaint(Workspace::protect_toolbar),
                 );
             }
             if !self.refresh_failed {
                 if !snapshot.listening() {
-                    body = body.child(self.gateway(s, bind, snapshot, narrow, cx));
+                    body = body.child(
+                        self.gateway(s, bind, snapshot, narrow, cx)
+                            .on_prepaint(Workspace::protect_toolbar),
+                    );
                 } else if self.expired {
                     body = body.child(
                         h_flex()
@@ -206,7 +218,7 @@ impl State {
                 v_flex()
                     .size_full()
                     .min_h_0()
-                    .px_3()
+                    .px_6()
                     .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                         if event.keystroke.key != "escape" || w.has_active_dialog(cx) {
                             return;
@@ -223,7 +235,10 @@ impl State {
                         }
                         cx.stop_propagation();
                     }))
-                    .child(self.tools(s, narrow, compact, cx))
+                    .child(
+                        self.tools(s, narrow, compact, cx)
+                            .on_prepaint(Workspace::protect_toolbar),
+                    )
                     .child(
                         div()
                             .id(if self.pair.is_some() {
@@ -374,6 +389,7 @@ impl State {
                     .flex_wrap()
                     .child(
                         field(
+                            cx,
                             "gateway-host",
                             s.t("Bind IPv4", "绑定 IPv4"),
                             &bind.host,
@@ -384,8 +400,14 @@ impl State {
                         .max_w(rems(15.)),
                     )
                     .child(
-                        field("gateway-port", s.t("Port", "端口"), &bind.port, disabled)
-                            .w(unit(if narrow { 84. } else { 128. })),
+                        field(
+                            cx,
+                            "gateway-port",
+                            s.t("Port", "端口"),
+                            &bind.port,
+                            disabled,
+                        )
+                        .w(unit(if narrow { 84. } else { 128. })),
                     )
                     .child(
                         Button::new("gateway-start")
@@ -539,9 +561,19 @@ impl State {
             .child(Self::cancel_button(s, cx));
         let identity = h_flex()
             .gap(if tight { unit(8.) } else { unit(12.) })
-            .child(field("pair-id", s.t("Device ID", "设备 ID"), &pair.id, disabled).flex_1())
             .child(
                 field(
+                    cx,
+                    "pair-id",
+                    s.t("Device ID", "设备 ID"),
+                    &pair.id,
+                    disabled,
+                )
+                .flex_1(),
+            )
+            .child(
+                field(
+                    cx,
                     "pair-name",
                     s.t("Device name", "设备名称"),
                     &pair.name,
@@ -550,6 +582,7 @@ impl State {
                 .flex_1(),
             );
         let code = field(
+            cx,
             "pair-code",
             s.t("Six-digit code", "六位配对码"),
             &pair.code,
@@ -863,7 +896,7 @@ impl State {
                     .when(selected.is_some(), |v| v.bg(cx.theme().accent)),
             );
         }
-        list.child(table)
+        list.child(table.on_prepaint(Workspace::protect_toolbar))
     }
 
     fn confirm_stop(s: &Workspace, w: &mut Window, cx: &mut Cx) {
@@ -1111,7 +1144,12 @@ impl State {
             use tunnel::ExportError;
             let message = match result {
                 None => return,
-                Some(Ok(())) => s.t("Public certificate exported.", "公开证书已导出。"),
+                Some(Ok(())) => {
+                    return w.push_notification(
+                        s.t("Public certificate exported.", "公开证书已导出。"),
+                        cx,
+                    );
+                }
                 Some(Err(ExportError::Changed)) => {
                     if s.route == Route::Devices {
                         s.pages.devices.clear_certificate(w, cx);
@@ -1131,7 +1169,7 @@ impl State {
                     "无法写入证书，请检查保存路径。",
                 ),
             };
-            w.push_notification(message, cx);
+            s.alert(message, w, cx);
         });
     }
 }

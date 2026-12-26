@@ -10,7 +10,9 @@ use gpui_kit::{
 };
 
 mod host;
+mod notifications;
 mod preferences;
+use notifications::{Fault, Issue, Notifications, safe_reason};
 mod proxy_error;
 use proxy_error::ProxyFailure;
 mod ui;
@@ -53,11 +55,8 @@ pub struct Workspace {
     status: String,
     running: Option<events::Running>,
     dropped: u64,
-    feedback: Option<String>,
-    feedback_timer: Option<Task<()>>,
+    notifications: Notifications,
     proxy_pending: Option<RunAction>,
-    proxy_error: Option<ProxyFailure>,
-    proxy_error_open: bool,
     toggle_finished: Arc<tokio::sync::Notify>,
     ssl_busy: bool,
     ins: inspector::Inspector,
@@ -103,11 +102,8 @@ impl Workspace {
             status: "Idle".into(),
             running: None,
             dropped: 0,
-            feedback: None,
-            feedback_timer: None,
+            notifications: Notifications::default(),
             proxy_pending: None,
-            proxy_error: None,
-            proxy_error_open: false,
             toggle_finished: Default::default(),
             ssl_busy: false,
             ins: inspector::Inspector::proxy(),
@@ -151,6 +147,7 @@ impl Workspace {
         s.listen(window, cx);
         s.events(window, cx);
         cx.observe_window_activation(window, |s, w, cx| {
+            s.notification_activation(w, cx);
             if w.is_window_active() && !s.system_writing() {
                 s.refresh_system(true, w, cx);
             }
@@ -179,13 +176,7 @@ impl Workspace {
                 "Idle" => self.t("Idle", "已停止").into(),
                 "Starting" => self.t("Starting…", "正在启动…").into(),
                 "Stopping" => self.t("Stopping…", "正在停止…").into(),
-                failure
-                    if failure.starts_with("Failed")
-                        && (self.proxy_error.is_some()
-                            || self.proxy_pending == Some(RunAction::Start)) =>
-                {
-                    self.t("Failed", "启动失败").into()
-                }
+                failure if failure.starts_with("Failed") => self.t("Failed", "启动失败").into(),
                 other => other.to_owned(),
             },
         };
@@ -200,11 +191,18 @@ impl Workspace {
 }
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let nav = self.rail(window, cx);
+        use gpui_kit::base::ElementExt as _;
+        let nav = (!self.replaying()).then(|| self.rail(window, cx));
         let bar = self.title(window, cx);
         // Each route owns scrolling within the actual remaining viewport.
         let decisions = self.decisions(window, cx);
-        let content = (!self.hit_fills_view(window)).then(|| self.content(window, cx));
+        let content = (!self.hit_fills_view(window)).then(|| {
+            if let Some(editor) = self.active_replay() {
+                editor.into_any_element()
+            } else {
+                self.content(window, cx)
+            }
+        });
         let footer = self.footer(window, cx);
         v_flex()
             .on_action(
@@ -212,7 +210,7 @@ impl Render for Workspace {
             )
             .size_full()
             .text_size(ui::unit(13.))
-            .line_height(ui::unit(19.))
+            .line_height(ui::unit(20.))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(bar)
@@ -221,7 +219,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(nav)
+                    .children(nav)
                     .child(
                         v_flex()
                             .flex_1()
@@ -236,6 +234,7 @@ impl Render for Workspace {
             )
             .child(footer)
             .children(self.inspector_dialog(window, cx))
+            .on_prepaint(self.measure_notifications(cx))
     }
 }
 actions!(qianlier, [TogglePacketDetail]);
@@ -271,16 +270,23 @@ impl Workspace {
         task: impl Future<Output = Job<T>> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Cx) + 'static,
     ) {
+        self.run_named(self.t("Operation failed", "操作失败"), w, cx, task, done)
+    }
+    fn run_named<T: Send + 'static>(
+        &self,
+        failure: &'static str,
+        w: &Window,
+        cx: &Cx,
+        task: impl Future<Output = Job<T>> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Cx) + 'static,
+    ) {
         let handle = self.runtime.spawn(task);
         cx.spawn_in(w, async move |this, cx| {
             let result = handle.await.map_err(|e| e.to_string()).and_then(|r| r);
             if let Err(e) = this.update_in(cx, |s, w, cx| {
                 match result {
                     Ok(v) => done(s, v, w, cx),
-                    Err(e) => {
-                        cx.emit(WorkspaceEvent::Notice(e.clone()));
-                        w.push_notification(e, cx);
-                    }
+                    Err(error) => s.failure(failure, error, w, cx),
                 }
                 cx.notify();
             }) {
@@ -289,65 +295,15 @@ impl Workspace {
         })
         .detach();
     }
-    fn proxy_feedback(&mut self, message: impl Into<String>, cx: &mut Cx) {
-        if self.route != Route::Proxy {
-            return;
+    fn proxy_feedback(&self, message: impl Into<String>, w: &mut Window, cx: &mut Cx) {
+        if self.route == Route::Proxy {
+            w.push_notification(
+                gpui_kit::component::notification::Notification::info(message.into()),
+                cx,
+            );
         }
-        self.feedback = Some(message.into());
-        self.feedback_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
-            if let Err(error) = this.update(cx, |s, cx| {
-                s.feedback = None;
-                cx.notify();
-            }) {
-                eprintln!("Feedback window closed: {error}");
-            }
-        }));
-        cx.notify();
     }
 
-    fn command(&self, w: &Window, cx: &Cx, task: impl Future<Output = Job<()>> + Send + 'static) {
-        let quiet = self.route == Route::Proxy;
-        let b = self.backend.clone();
-        self.run(
-            w,
-            cx,
-            async move {
-                task.await?;
-                commands::settings::get_settings(&b.state).await
-            },
-            move |s, settings, w, cx| {
-                s.settings = settings;
-                s.refresh(w, cx);
-                if !quiet {
-                    w.push_notification(s.t("Done", "操作完成"), cx);
-                }
-            },
-        );
-    }
-    fn confirm(
-        &self,
-        question: &str,
-        w: &mut Window,
-        cx: &mut Cx,
-        task: impl Future<Output = Job<()>> + Send + 'static,
-    ) {
-        let response = w.prompt(
-            PromptLevel::Warning,
-            question,
-            None,
-            &[self.t("Cancel", "取消"), self.t("Continue", "继续")],
-            cx,
-        );
-        cx.spawn_in(w, async move |this, cx| {
-            if response.await == Ok(1)
-                && let Err(e) = this.update_in(cx, |s, w, cx| s.command(w, cx, task))
-            {
-                eprintln!("{e}")
-            }
-        })
-        .detach();
-    }
     fn listen(&mut self, w: &mut Window, cx: &mut Cx) {
         let mut rev = self.backend.revision.clone();
         self.subscriptions
@@ -374,21 +330,30 @@ impl Workspace {
                 || (self.status == "Running"
                     && requested != self.running.map_or(self.settings.network_mode, |r| r.mode))
             {
-                w.push_notification(
+                self.alert(
                     self.t(
                         "Stop the active service before switching modes.",
                         "请先停止正在运行的服务再切换模式。",
                     ),
+                    w,
                     cx,
                 );
                 return;
             }
         }
+        if self.notifications.open {
+            self.show_notifications(false, w, cx);
+        }
         if self.route != ix {
+            // An unmounted search input cannot forward Tab to the new route.
+            if w.has_focused_input(cx)
+                && !(self.query.focus_handle(cx).is_focused(w)
+                    && matches!(ix, Route::Proxy | Route::Capture))
+            {
+                w.focus(&self.menu_focus.active_route, cx);
+            }
             self.dismiss_pickers();
             self.ins.reset();
-            self.feedback = None;
-            self.feedback_timer = None;
         }
         self.route = ix;
         self.sync_query_hint(w, cx);
@@ -433,7 +398,6 @@ impl Workspace {
             routes::capture::start(self, w, cx);
         } else {
             let b = self.backend.clone();
-            let proxy = self.route == Route::Proxy;
             self.proxy_pending = Some(if stop {
                 RunAction::Stop
             } else {
@@ -460,27 +424,17 @@ impl Workspace {
                     s.toggle_finished.notify_one();
                     match result {
                         Ok(()) => {
-                            if !stop || port.is_some() {
-                                s.proxy_error = None;
-                                s.proxy_error_open = false;
-                            }
-                            if !proxy && settings.is_ok() {
-                                w.push_notification(s.t("Done", "操作完成"), cx);
+                            s.resolve(if stop { Fault::Stop } else { Fault::Start }, w, cx);
+                            if stop && port.is_some() {
+                                s.resolve(Fault::Restore, w, cx);
                             }
                         }
-                        Err(error) => {
-                            cx.emit(WorkspaceEvent::Notice(error.message().to_owned()));
-                            if stop {
-                                s.system_failure(w, cx);
-                            }
-                            s.proxy_error = Some(error);
-                        }
+                        Err(error) => s.proxy_failure(error, w, cx),
                     }
                     match settings {
                         Ok(settings) => s.settings = settings,
                         Err(error) => {
-                            cx.emit(WorkspaceEvent::Notice(error.clone()));
-                            w.push_notification(error, cx);
+                            s.failure(s.t("Couldn’t read settings", "无法读取设置"), error, w, cx);
                         }
                     }
                     s.refresh(w, cx);

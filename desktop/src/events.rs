@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::base::ElementExt as _;
 use proxy::breakpoint::{BreakpointDecision, BreakpointHit, BreakpointPhase};
 use qianlier::{
     service::{BreakpointEvent, Service, ServiceStatus},
@@ -43,6 +44,7 @@ pub struct Pending {
     recent: VecDeque<(Instant, String)>,
     message: Entity<TextareaState>,
     validating: bool,
+    invalid_json: Option<(usize, usize)>,
     collapsed: bool,
     confirming_abort: bool,
     cancel_focus: FocusHandle,
@@ -58,6 +60,7 @@ impl Pending {
         Self {
             queue: VecDeque::new(),
             validating: false,
+            invalid_json: None,
             collapsed: false,
             confirming_abort: false,
             cancel_focus: cx.focus_handle().tab_stop(true),
@@ -86,6 +89,7 @@ impl Pending {
             })
             .unwrap_or_default();
         self.validating = false;
+        self.invalid_json = None;
         self.collapsed = false;
         self.confirming_abort = false;
         self.script = None;
@@ -127,11 +131,13 @@ impl Pending {
             Action::Replace => match serde_json::from_str(&self.message.read(cx).value()) {
                 Ok(message) => BreakpointDecision::ReplaceAndForward { message },
                 Err(e) => {
-                    w.push_notification(e.to_string(), cx);
+                    self.invalid_json = Some((e.line(), e.column()));
+                    cx.notify();
                     return None;
                 }
             },
         };
+        self.invalid_json = None;
         if hit.phase == BreakpointPhase::Response && matches!(action, Action::Replace) {
             // Validation can reject a response edit while the original waiter stays live.
             self.validating = true;
@@ -259,7 +265,7 @@ impl Workspace {
                 "Breakpoint queue full. Aborting new request.",
                 "断点队列已满，正在中止新请求。",
             );
-            w.push_notification(msg, cx);
+            self.alert(msg, w, cx);
             cx.emit(WorkspaceEvent::Notice(msg.to_string()));
             self.respond(id.clone(), BreakpointDecision::Abort, w, cx);
             return;
@@ -295,23 +301,39 @@ impl Workspace {
         match event {
             Event::Hit(hit) => self.apply_hit(*hit, w, cx),
             Event::ProxyNotice(proxy::ProxyNotice::ClientCertificateUntrusted {
-                host,
-                reason,
-                ..
+                reason, ..
             }) => {
-                let help = self.t("Client rejected the certificate. Check client trust and app policy or remove this host from HTTPS inspection.",
-                    "客户端拒绝了证书。请检查客户端信任与应用策略，或将此主机移出 HTTPS 监听名单。");
-                let text = format!("{host} · {reason} · {help}");
-                cx.emit(WorkspaceEvent::Notice(text.clone()));
-                if self.route == Route::Proxy {
-                    self.proxy_feedback(text, cx);
-                } else {
-                    w.push_notification(text, cx);
+                let help = self.t(
+                    "Check client trust and app policy or remove this host from HTTPS inspection.",
+                    "请检查客户端信任与应用策略，或将此主机移出 HTTPS 监听名单。",
+                );
+                let title = self.t("Client rejected the certificate", "客户端拒绝了证书");
+                let mut issue = Issue::new(Fault::Event, title).help(help);
+                if matches!(
+                    reason.as_str(),
+                    "UnknownCA"
+                        | "UnknownIssuer"
+                        | "CertificateUnknown"
+                        | "BadCertificate"
+                        | "UnknownCertificate"
+                        | "SelfSignedCertificate"
+                ) {
+                    issue = issue.detail(reason);
                 }
+                cx.emit(WorkspaceEvent::Notice(format!("{title} · {help}")));
+                self.publish(issue, w, cx);
             }
             Event::Notice(text) => {
                 cx.emit(WorkspaceEvent::Notice(text.clone()));
-                w.push_notification(text, cx)
+                self.publish(
+                    Issue::new(
+                        Fault::Event,
+                        self.t("Some service events were missed", "部分服务事件未送达"),
+                    )
+                    .detail(text),
+                    w,
+                    cx,
+                );
             }
             Event::Dropped(n) => {
                 if self.dropped != n {
@@ -325,11 +347,26 @@ impl Workspace {
                     self.running = running;
                     cx.emit(WorkspaceEvent::ServiceChanged(status.clone()));
                     self.status = status;
-                    if self.running.is_some_and(|r| r.ports.is_some())
-                        && matches!(self.proxy_error, Some(ProxyFailure::Start(_)))
+                    if let Some(active) = self.running {
+                        self.resolve(
+                            if active.ports.is_some() {
+                                Fault::Start
+                            } else {
+                                Fault::Capture
+                            },
+                            w,
+                            cx,
+                        );
+                    } else if self.status.starts_with("Failed")
+                        && self.proxy_pending.is_none()
+                        && !self.pages.capture.is_starting()
                     {
-                        self.proxy_error = None;
-                        self.proxy_error_open = false;
+                        self.observe_fault(
+                            Issue::new(Fault::Event, self.t("Service failed", "服务故障"))
+                                .detail(safe_reason(&self.status)),
+                            w,
+                            cx,
+                        );
                     }
                     self.listener_changed(w, cx);
                     cx.notify()
@@ -367,8 +404,12 @@ impl Workspace {
             |s, (id, result), w, cx| {
                 s.pending.validated(&id, result.is_ok(), w, cx);
                 if let Err(error) = result {
-                    cx.emit(WorkspaceEvent::Notice(error.clone()));
-                    w.push_notification(error, cx);
+                    s.failure(
+                        s.t("Breakpoint response failed", "断点处理失败"),
+                        error,
+                        w,
+                        cx,
+                    );
                 }
             },
         );
@@ -573,6 +614,7 @@ impl Workspace {
                 })),
             );
         let mut pane = v_flex()
+            .on_prepaint(Self::protect_toolbar)
             .px_3()
             .py_1()
             .gap_1()
@@ -724,7 +766,16 @@ impl Workspace {
                 pane.child(hint)
             })
             .when(!collapsed, |pane| {
-                pane.child(
+                pane.when_some(self.pending.invalid_json, |pane, (line, column)| {
+                    pane.child(div().text_xs().text_color(cx.theme().danger).child(
+                        if self.chinese {
+                            format!("JSON 格式不正确，第 {line} 行，第 {column} 列")
+                        } else {
+                            format!("Invalid JSON at line {line}, column {column}")
+                        },
+                    ))
+                })
+                .child(
                     Textarea::new(&self.pending.message)
                         .small()
                         .font_family(cx.theme().mono_font_family.clone())

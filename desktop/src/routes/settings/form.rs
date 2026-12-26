@@ -283,14 +283,17 @@ impl Form {
             form.error = None;
         }
         let locale = s.locale();
+        let draft = changes.clone();
         s.patch_settings_with(
             w,
             cx,
             move |settings| apply(settings, &changes, locale),
-            |s, error| {
+            move |s, error| {
                 if let Some(form) = &mut s.pages.settings.form {
                     form.saving = false;
-                    form.error = error;
+                    // Only reproduce field validation here. The notification owns write failures.
+                    form.error =
+                        error.and_then(|_| apply(&mut s.settings.clone(), &draft, locale).err());
                 }
             },
         );
@@ -308,7 +311,7 @@ impl Form {
         let mut list = if stacked {
             v_form()
         } else {
-            h_form().label_width(w.rem_size() * 12.)
+            h_form().label_width((w.viewport_size().width * 0.36).min(w.rem_size() * 19.))
         };
         list = list.small().gap_y(crate::ui::unit(6.));
         for row in &self.rows[range] {
@@ -327,12 +330,12 @@ impl Form {
                                     .child(label)
                             })
                             .child(
-                                Input::new(input)
+                                crate::ui::field(input, 31., cx)
                                     .small()
                                     .aria_label(label)
                                     .id(id)
                                     .w_full()
-                                    .max_w_40()
+                                    .max_w(crate::ui::unit(200.))
                                     .font_family(cx.theme().mono_font_family.clone())
                                     .disabled(busy),
                             ),
@@ -400,7 +403,7 @@ impl Form {
             .child(heading(format!("{label} · {}", hosts.len())))
             .child(hint(help,cx))
             .child(h_flex().gap_2()
-                .child(div().flex_1().min_w_0().child(Input::new(&self.host).id("https-host").aria_label(s.t("Exact host","精确主机名")).small()))
+                .child(div().flex_1().min_w_0().child(crate::ui::field(&self.host,31.,cx).id("https-host").aria_label(s.t("Exact host","精确主机名")).small()))
                 .child(Button::new("add-https-host").small().ghost().label(s.t("Add host","添加主机"))
                     .disabled(s.ssl_busy || self.saving)
                     .on_click(cx.listener(|s,_,w,cx| {
@@ -451,7 +454,7 @@ impl Form {
             );
         }
         v_flex()
-            .gap_3()
+            .gap_4()
             .child(section(cx).child(allowlist))
             .child(
                 section(cx)
@@ -556,11 +559,12 @@ impl Form {
                             .on_click(cx.listener(|s, _, w, cx| {
                                 // Do not let a delayed reload replace newer typing.
                                 let Ok(snapshot) = s.backend.state.settings.try_lock() else {
-                                    w.push_notification(
+                                    s.alert(
                                         s.t(
                                             "Settings are busy. Try again.",
                                             "设置正在更新，请稍后重试。",
                                         ),
+                                        w,
                                         cx,
                                     );
                                     return;

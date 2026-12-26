@@ -185,6 +185,13 @@ both slots and bypass domains. Partial writes roll back only known values.
 A failed rollback or an intervening third-party change keeps the snapshot
 for diagnosis. macOS networksetup does not provide an atomic compare-and-set.
 
+Keep the system proxy and listener actions icon-only at all supported sizes.
+Both use 32-point targets with a 24-point mark slot. Start and stop share
+a neutral foreground. The system proxy check mark requires confirmed
+ownership and a ready listener on the current port. Waiting and recovery
+use clock and warning badges. Localized help follows hover and keyboard
+focus, including disabled controls, without reserving title-bar width.
+
 The toolbar switch and the Settings panel share the selected service,
 pending operation and diagnostic snapshot. Saved ports apply on restart.
 Stop restores managed settings before disconnecting. Switching away from
@@ -223,7 +230,22 @@ Close frames, observation stops or the relay exits. Preserve notes and tags.
 A selected provisional CONNECT or 101 can receive its terminal state without
 resetting the editor. Cold summaries omit frame payloads.
 
+## Replay failure and preview ownership
+
+A foreground failure uses the result pane and one notification history entry.
+The editor keeps the failed candidate only in memory until success, reset,
+departure or cancellation of an in-flight send. Retry uses this snapshot,
+including the original destination, with a new credential prompt for every
+attempt that includes credentials. Cancelling the prompt sends nothing.
+Resolution is scoped to the dataset and the initial send sequence. A fresh send cannot resolve a different failed snapshot.
+Background cards fold on activation. Device persistence warnings retain
+their separate recovery policy.
+
 ## Body inspection
+
+The session and replay readers receive source text separately from MIME,
+size and protocol state. Only body text gets line numbers. A partial capture
+can have both source lines and an unnumbered warning. An empty body has none.
 
 New Proxy windows open the Response tab on selection. Request and Response
 show a collapsed header count. Expand it for the scrollable table, a
@@ -326,3 +348,25 @@ Filtering and saved scopes use the original ID.
 A lock denotes recorded TLS. Explicit MITM and pass-through annotations
 come from inspection metadata. Current policy cannot establish whether a
 past request was decrypted.
+
+### Native appearance and editing
+
+The workspace installs both GPUI Kit palettes together. The appearance action
+changes the active theme without remounting the workspace or editor. A pointer
+activation returns focus to the previous control. Keyboard activation keeps
+focus on the theme command. Code colors resolve when painting each visible
+line, independently of the background text layout.
+
+Session rows use 47 logical points, or 46 through 600 points of window height.
+The initial list takes 30.5% of the area after navigation, clamped to 313–392
+points. A user drag takes precedence. The detail reader measures against the
+same clamped width. Replay rows keep their input entities when editing or
+deleting neighboring fields. The two readers own separate format, wrapping
+and scroll settings. Changing a display setting does not rewrite request bytes.
+
+Replay labels use the transport preview before dispatch and the selected
+record after completion. A retry keeps the failed method, origin and credential
+policy even when the editable draft changes. Confirmation remains per attempt.
+Only the scheme, host and effective port appear alongside the method. Credential
+values, paths and queries stay out of these labels and alerts. Navigation or URL
+edits clear the draft inclusion choice. A result retains its own identity.

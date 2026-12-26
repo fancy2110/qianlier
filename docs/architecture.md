@@ -52,8 +52,30 @@ The inspector owns tool state and computes statistics from matching summaries.
 The inspector builds replay threads from hot and cold summaries before
 filtering or grouping. A refresh revision protects the index. A separate
 selection generation protects the asynchronous difference view for a root
-and child. [Native replay](ipc-protocol.md#native-replay) covers the editor,
+and child. The replay workbench keeps the source selected. Each window
+retains its editor entities by store generation and source ID. Leaving clears
+credential opt-in, frozen candidates and response references. Store refresh
+drops drafts whose sources have expired, including sources outside visible
+filters. A separate operation sequence rejects stale completion, confirmation
+and history callbacks. Each preview checks its own revision.
+[Native replay](ipc-protocol.md#native-replay) covers the editor,
 credential filtering, direct responses and clipboard boundary.
+
+### Native body inspection
+
+Only the selected detail enters the background formatter. The inspector
+validates its generation before installing text, search hits and images.
+Pretty and Raw decode HTTP content codings and character sets on copies.
+Copy body uses decoded source. Hex and Copy hex use captured bytes before
+HTTP decoding. The list and historical links retain no extra bodies.
+
+HTML, scripts, stylesheets and XML are inert source. Static SVG goes
+through a bounded XML parser with no DTD or entity resolver, a restricted
+element set and disabled string and data image resolvers. The renderer
+uses an in-memory pixel buffer with no system font loading. Unsupported SVG
+falls back to source. Animated raster playback uses a view-local timer,
+honors reduced motion on entry and releases its timer and textures when the
+element leaves the window. See [preview limits](memory-budget.md#native-body-previews).
 
 ## Backend
 

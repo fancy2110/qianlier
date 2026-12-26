@@ -12,9 +12,49 @@ pub(crate) fn unit(n: f32) -> Rems {
     rems(n / 16.)
 }
 
+// Kit Input::h only changes multiline editors. Constrain the single-line
+// frame through Styled, leaving text selection, focus and IME to Kit.
+pub(crate) fn field(state: &Entity<InputState>, height: f32, cx: &App) -> Input {
+    let colors = palette(cx);
+    Input::new(state)
+        .min_h(unit(height))
+        .max_h(unit(height))
+        .text_size(unit(13.))
+        .bg(colors.field)
+        .border_color(colors.soft)
+        .shadow(vec![BoxShadow {
+            color: cx.theme().input,
+            inset: false,
+            offset: point(Pixels::ZERO, px(1.)),
+            blur_radius: Pixels::ZERO,
+            spread_radius: Pixels::ZERO,
+        }])
+}
+
+// Selection is persistent. Kit still owns hover, focus rings and activation.
+pub(crate) fn segment(button: Button, selected: bool, cx: &App) -> Button {
+    button
+        .selected(selected)
+        .toggled(selected)
+        .when(selected, |b| {
+            b.bg(cx.theme().accent)
+                .text_color(cx.theme().accent_foreground)
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .h_0p5()
+                        .w_4()
+                        .rounded_full()
+                        .bg(cx.theme().info),
+                )
+        })
+}
+
 pub(crate) fn toolbar(cx: &App) -> Div {
     h_flex()
-        .h_11()
+        .h_12()
         .px_3()
         .gap_2()
         .flex_shrink_0()
@@ -31,6 +71,7 @@ gpui_kit::assets::icon_assets!(
     [
         X,
         Github,
+        Bell,
         CircleAlert,
         Wifi,
         EthernetPort,
@@ -119,7 +160,8 @@ pub(super) struct MenuFocus {
     pub service: FocusHandle,
     pub system_proxy: FocusHandle,
     pub run: FocusHandle,
-    pub proxy_error: FocusHandle,
+    pub notifications: FocusHandle,
+    pub active_route: FocusHandle,
     pub clear: FocusHandle,
     pub cancel: FocusHandle,
     pub dialog: FocusHandle,
@@ -139,7 +181,8 @@ impl MenuFocus {
             service: trigger(),
             system_proxy: trigger(),
             run: trigger(),
-            proxy_error: trigger(),
+            notifications: trigger(),
+            active_route: trigger(),
             clear: trigger(),
             cancel: trigger(),
             dialog: cx.focus_handle(),
@@ -160,63 +203,110 @@ pub(crate) fn dropdown(
     trigger
         .track_focus(focus)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, w, cx| {
+            // Opening a menu takes the same overlay space as the alert.
+            // Fold the card while retaining bell history and recovery state.
+            if let Some(root) = w.root::<gpui_kit::base::Root>().flatten()
+                && let Ok(view) = root.read(cx).view().clone().downcast::<Workspace>()
+            {
+                view.update(cx, |s, cx| s.fold_notifications(w, cx));
+            }
             build(menu.action_context(target.clone()), w, cx)
         })
+}
+
+// Application roles that Kit does not expose. Resolve at paint time so
+// changing appearance never invalidates a reader, selection or draft.
+pub(crate) struct Palette {
+    pub(crate) code_key: Hsla,
+    pub(crate) code_string: Hsla,
+    pub(crate) code_number: Hsla,
+    pub(crate) code_literal: Hsla,
+    pub(crate) line_hover: Hsla,
+    pub(crate) search_hit: Hsla,
+    pub(crate) warning_surface: Hsla,
+    pub(crate) danger_surface: Hsla,
+    pub(crate) soft: Hsla,
+    pub(crate) field: Hsla,
+}
+pub(crate) fn palette(cx: &App) -> Palette {
+    let color = |day, night| rgb(if cx.theme().is_dark() { night } else { day }).into();
+    Palette {
+        code_key: color(0x6841af, 0xc5a6ff),
+        code_string: color(0x006b60, 0x79d8c3),
+        code_number: color(0x99500f, 0xffc28b),
+        code_literal: color(0x214fb8, 0x93baff),
+        line_hover: color(0xf7f8fd, 0x242630),
+        search_hit: color(0xffe7ad, 0x745024),
+        warning_surface: color(0xfff3df, 0x382a1d),
+        danger_surface: color(0xffedf0, 0x41252f),
+        soft: color(0xd7d9e2, 0x424550),
+        field: color(0xffffff, 0x22242b),
+    }
 }
 
 pub(super) fn install(cx: &mut App) {
     Theme::update(cx, |theme| {
         for config in [&mut theme.light_theme, &mut theme.dark_theme] {
             let config = Rc::make_mut(config);
-            config.radius = Some(4);
-            config.radius_lg = Some(9);
+            config.radius = Some(6);
+            config.radius_lg = Some(11);
             config.shadow = Some(false);
             let dark = config.mode.is_dark();
             let c = &mut config.colors;
             let color = |light: &'static str, night: &'static str| {
                 Some(SharedString::from(if dark { night } else { light }))
             };
-            c.sidebar = color("#f4f7fb", "#10151d");
-            c.background = color("#ffffff", "#161c24");
-            c.muted = color("#eaf0f6", "#202935");
-            c.foreground = color("#162337", "#ecf2fa");
-            c.muted_foreground = color("#4d617b", "#adc1d9");
-            c.border = color("#d9e2ed", "#303e50");
-            c.primary = color("#1267be", "#79baff");
-            c.primary_foreground = color("#ffffff", "#08213b");
-            // Kit halves the track opacity when disabled, leaving the thumb opaque.
-            c.switch = color("#68788e", "#8190a4");
-            c.switch_thumb = color("#ffffff", "#ffffff");
-            c.success = color("#137d41", "#56c37a");
-            c.warning = color("#9d6810", "#eaaf49");
-            c.danger = color("#be292d", "#f6635e");
-            c.info = color("#0d579e", "#a4d2ff");
-            c.chart_5 = color("#764eaf", "#b191ea");
-            // Kit clamps active row backgrounds to 20% alpha. Use the full tint.
-            c.list_active = c.primary.clone();
+            c.sidebar = color("#f3f4f7", "#14151a");
+            c.background = color("#ffffff", "#1b1c21");
+            c.muted = color("#eff0f5", "#282a32");
+            c.foreground = color("#20222b", "#edeef5");
+            c.muted_foreground = color("#5b606e", "#b0b3c2");
+            c.border = color("#dcdee6", "#34363f");
+            c.primary = color("#4757d6", "#a6afff");
+            c.primary_foreground = color("#ffffff", "#17193d");
+            c.primary_hover = color("#3949c7", "#b8c0ff");
+            c.primary_active = color("#303fae", "#949ffc");
+            c.switch = color("#7c8090", "#808596");
+            c.switch_thumb = c.background.clone();
+            c.success = color("#006a4b", "#6bdab2");
+            c.warning = color("#904e00", "#f7c073");
+            c.danger = color("#b22439", "#ff909b");
+            // Timing tracks: upstream and wait / overlap.
+            c.chart_1 = color("#1e40af", "#71c9d9");
+            c.chart_5 = color("#7537aa", "#cca8ff");
+            c.info = color("#3344b6", "#bcc4ff");
+            c.list = color("#fbfbfd", "#191a20");
             c.list_hover = c.muted.clone();
-            c.accent = color("#ddecff", "#203e5f");
-            c.accent_foreground = c.foreground.clone();
+            c.list_active = c.primary.clone();
+            c.list_active_border = c.info.clone();
+            c.table_row_border = color("#ebecf1", "#2b2d36");
+            c.title_bar = color("#f9f9fb", "#191a1f");
+            c.status_bar = c.title_bar.clone();
+            c.accent = color("#e9edff", "#2c3256");
+            c.accent_foreground = c.info.clone();
+            c.secondary = color("#e4e6ef", "#353845");
+            c.secondary_hover = c.muted.clone();
+            c.secondary_active = color("#dfe4ff", "#343b64");
             c.secondary_foreground = c.foreground.clone();
-            c.secondary_active = c.accent.clone();
-            c.sidebar_foreground = c.muted_foreground.clone();
+            c.sidebar_foreground = color("#505667", "#c2c5d2");
             c.sidebar_accent = c.accent.clone();
             c.sidebar_accent_foreground = c.info.clone();
-            c.popover = c.background.clone();
+            c.sidebar_border = c.border.clone();
+            c.popover = color("#ffffff", "#25262e");
             c.popover_foreground = c.foreground.clone();
-            c.tab_bar = c.background.clone();
+            c.tab_bar = c.title_bar.clone();
             c.tab_foreground = c.muted_foreground.clone();
-            c.tab_active_foreground = c.foreground.clone();
-            c.ring = c.primary.clone();
+            c.tab_active_foreground = c.info.clone();
+            c.ring = color("#4456dc", "#9faaff");
             c.drag_border = c.primary.clone();
-            c.input = color("#8190a2", "#657994");
-            c.button = c.sidebar.clone();
+            c.input = c.switch.clone();
+            c.button = color("#ffffff", "#22242b");
             c.button_foreground = c.foreground.clone();
             c.button_hover = c.muted.clone();
-            c.button_active = c.accent.clone();
+            c.button_active = c.secondary.clone();
             c.button_primary = c.primary.clone();
-            c.button_primary_hover = color("#1259a4", "#9bccff");
-            c.button_primary_active = color("#104987", "#5aa4f4");
+            c.button_primary_hover = c.primary_hover.clone();
+            c.button_primary_active = c.primary_active.clone();
             c.button_primary_foreground = c.primary_foreground.clone();
         }
         let config = if theme.is_dark() {
@@ -229,14 +319,107 @@ pub(super) fn install(cx: &mut App) {
     });
 }
 
+// Keep one live hint for pointer and keyboard. An independent hover overlay
+// would retain its old action while diagnostics or keyboard focus change.
+#[derive(Default)]
+struct ActionHint {
+    visible: bool,
+    timer: Option<Task<()>>,
+}
+
+impl ActionHint {
+    fn hover(&mut self, inside: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.visible = false;
+        self.timer = inside.then(|| {
+            cx.spawn(async move |hint, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(420))
+                    .await;
+                if let Err(error) = hint.update(cx, |hint, cx| {
+                    hint.visible = true;
+                    cx.notify();
+                }) {
+                    eprintln!("Action hint closed: {error}");
+                }
+            })
+        });
+        cx.notify();
+    }
+}
+
+// Keep a disabled action in the keyboard help order without making it
+// clickable. The help is outside the button and never affects its width.
+pub(crate) fn hinted_action(
+    id: &'static str,
+    button: Button,
+    focus: &FocusHandle,
+    disabled: bool,
+    hint: String,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> impl IntoElement + use<> {
+    use gpui_kit::base::ElementExt as _;
+    let hover = w.use_keyed_state(id, cx, |_, _| ActionHint::default());
+    let keyboard = w.last_input_was_keyboard() && focus.is_focused(w);
+    let help = keyboard || (!w.last_input_was_keyboard() && hover.read(cx).visible);
+    h_flex()
+        .id(SharedString::from(format!("{id}-target")))
+        .on_hover(w.listener_for(&hover, ActionHint::hover))
+        .relative()
+        .flex_shrink_0()
+        .when(disabled, |v| v.track_focus(focus))
+        .when(disabled && keyboard, |v| {
+            v.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(cx.theme().radius)
+                    .border_2()
+                    .border_color(cx.theme().ring),
+            )
+        })
+        .child(
+            button
+                .when(!disabled, |b| b.track_focus(focus))
+                .size_8()
+                .p_0()
+                .disabled(disabled),
+        )
+        .when(help, |v| {
+            let text = div()
+                .id(id)
+                .max_w_full()
+                .rounded(cx.theme().radius)
+                .shadow_md()
+                .p_2()
+                .text_xs()
+                .bg(cx.theme().popover)
+                .text_color(cx.theme().popover_foreground)
+                .child(hint);
+            #[cfg(test)]
+            let text = gpui_kit::test::TestSupportExt::test_support(text);
+            // Measure before the deferred overlay paints, so multiline hints
+            // and the notification stack cannot occupy the same space.
+            v.child(
+                h_flex()
+                    .absolute()
+                    .top_9()
+                    .right_0()
+                    .w_56()
+                    .justify_end()
+                    .child(deferred(text))
+                    .on_prepaint(Workspace::protect_toolbar),
+            )
+        })
+}
+
 // Same view box and optical center for both actions.
 const PLAY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6.5 3.5Q6.5 2 8 2.8L22 11Q23.5 12 22 13L8 21.2Q6.5 22 6.5 20.5Z"/></svg>"#;
 const STOP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2.5"/></svg>"#;
 
 impl Workspace {
-    pub(crate) fn run_button(&self, w: &mut Window, cx: &mut Cx) -> Button {
+    pub(crate) fn run_button(&self, w: &mut Window, cx: &mut Cx) -> impl IntoElement + use<> {
         use gpui_kit::base::motion::{Transition, transition};
-        use gpui_kit::component::Colorize;
 
         // Completion can trail the terminal status. Keep the requested action
         // until both have arrived so a late completion never reverses the hint.
@@ -256,8 +439,17 @@ impl Workspace {
             (true, false) => self.t("Stop", "停止"),
             (false, false) => self.t("Start", "开始"),
         };
+        let label = if self.in_network_tool() && !busy {
+            if stop {
+                self.t("Stop proxy", "停止代理")
+            } else {
+                self.t("Start proxy", "启动代理")
+            }
+        } else {
+            label
+        };
         let disabled = !self.can_toggle(cx);
-        let motion = Transition::new(Duration::from_millis(140));
+        let motion = Transition::new(Duration::from_millis(100));
         let progress = transition("run-action", f32::from(stop), motion.clone(), w, cx);
         let opacity = transition(
             "run-enabled",
@@ -266,23 +458,33 @@ impl Workspace {
             w,
             cx,
         );
-        let tint = cx
-            .theme()
-            .foreground
-            .mix_oklab(cx.theme().primary, progress);
+        let tint = cx.theme().foreground;
         let shortcut = if stop { "⌘." } else { "⌘↩" };
         let hint = if self.stop_blocked() {
             self.t(
                 "Restore system proxy settings before stopping",
                 "停止前请先恢复系统代理设置",
             )
+            .to_owned()
+        } else if self.system_writing() && !busy {
+            self.t("Waiting for system proxy changes…", "正在等待系统代理变更…")
+                .to_owned()
+        } else if self.route == Route::Capture
+            && !stop
+            && !busy
+            && self.pages.capture.missing_interface(cx)
+        {
+            self.t("Choose an interface first", "请先选择抓包接口")
+                .to_owned()
+        } else if busy {
+            label.to_owned()
         } else {
-            label
+            format!("{label} · {shortcut}")
         };
         let mark = |data, alpha| {
             Icon::default()
                 .data(data)
-                .size_5()
+                .size_4()
                 .absolute()
                 .opacity(alpha)
         };
@@ -296,23 +498,27 @@ impl Workspace {
             .child(mark(STOP, progress));
         #[cfg(test)]
         let slot = gpui_kit::test::TestSupportExt::test_support(slot);
-        Button::new("run")
-            .track_focus(&self.menu_focus.run)
+        let button = Button::new("run")
             .custom(
                 ButtonCustomVariant::new(cx)
                     .foreground(tint)
                     .hover(cx.theme().muted)
                     .active(cx.theme().border),
             )
-            .size_8()
-            .p_0()
             .text_color(tint)
             .opacity(opacity)
             .child(slot)
             .accessibility_label(label)
-            .tooltip(format!("{hint} · {shortcut}"))
-            .disabled(disabled)
-            .on_click(cx.listener(|s, _, w, cx| s.toggle(w, cx)))
+            .on_click(cx.listener(|s, _, w, cx| s.toggle(w, cx)));
+        hinted_action(
+            "run-hint",
+            button,
+            &self.menu_focus.run,
+            disabled,
+            hint,
+            w,
+            cx,
+        )
     }
 
     pub(super) fn title(&self, w: &mut Window, cx: &mut Cx) -> TitleBar {
@@ -328,6 +534,10 @@ impl Workspace {
                 _ => self.t(en, zh),
             })
             .unwrap_or("VPN");
+        // A pointer click on appearance should not steal the editor caret.
+        // Keyboard activation leaves focus on the command itself.
+        let prior = w.use_keyed_state("theme-return", cx, |_, _| None::<FocusHandle>);
+        let focus = prior.clone();
         let lang = self.t("切换到中文", "Switch to English");
         TitleBar::new()
             .h(unit(
@@ -339,7 +549,7 @@ impl Workspace {
             ))
             .pr_3()
             .when(compact, |v| v.pr_2())
-            .bg(cx.theme().sidebar)
+            .bg(cx.theme().title_bar)
             .border_color(cx.theme().border)
             .child(
                 h_flex()
@@ -351,6 +561,18 @@ impl Workspace {
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Qianlier"),
+                    )
+                    // Keep the session viewport at full density. Zoomed windows
+                    // move the same commands into the session pane.
+                    .when(
+                        proxy
+                            && !self.replaying()
+                            && !self.in_network_tool()
+                            && w.viewport_size().width >= w.rem_size() * 55.,
+                        |v| {
+                            v.child(div().w_px().mx_2().h_4().bg(cx.theme().border))
+                                .child(self.network_links(cx))
+                        },
                     )
                     .when(!proxy, |v| {
                         v.child(
@@ -370,18 +592,20 @@ impl Workspace {
                         self.route == Route::Capture && self.packet_detail_only(w),
                         |v| v.child(self.run_button(w, cx)),
                     )
-                    .when(proxy, |v| {
+                    .when(proxy && !self.replaying(), |v| {
                         v.child(self.system_button(w, cx))
                             .child(self.run_button(w, cx))
                             .child(div().w_px().mx_1().h_5().bg(cx.theme().border))
                     })
-                    .child(
-                        icon_button("github", Glyph::Github, "GitHub · fancy2110/qianlier")
-                            .cursor_pointer()
-                            .on_click(|_, _, cx| {
-                                cx.open_url("https://github.com/fancy2110/qianlier")
-                            }),
-                    )
+                    .when(!self.replaying(), |v| {
+                        v.child(
+                            icon_button("github", Glyph::Github, "GitHub · fancy2110/qianlier")
+                                .cursor_pointer()
+                                .on_click(|_, _, cx| {
+                                    cx.open_url("https://github.com/fancy2110/qianlier")
+                                }),
+                        )
+                    })
                     .child(
                         button("locale", self.t("中", "EN"))
                             .size_8()
@@ -390,6 +614,7 @@ impl Workspace {
                             .tooltip(lang)
                             .on_click(cx.listener(|s, _, w, cx| {
                                 s.chinese = !s.chinese;
+                                s.sync_replay_locale(cx);
                                 s.save_appearance(w, cx);
                                 s.sync_query_hint(w, cx);
                                 if s.route == Route::Proxy {
@@ -400,28 +625,44 @@ impl Workspace {
                             })),
                     )
                     .child(
-                        icon_button(
-                            "theme",
-                            if dark { Glyph::Sun } else { Glyph::Moon },
-                            if dark {
-                                self.t("Light mode", "切换到浅色模式")
-                            } else {
-                                self.t("Dark mode", "切换到深色模式")
-                            },
-                        )
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            Theme::change(
-                                if cx.theme().is_dark() {
-                                    ThemeMode::Light
-                                } else {
-                                    ThemeMode::Dark
-                                },
-                                Some(w),
-                                cx,
-                            );
-                            s.save_appearance(w, cx);
-                        })),
-                    ),
+                        div()
+                            .capture_any_mouse_down(move |_, w, cx| {
+                                let current = w.focused(cx);
+                                prior.update(cx, |old, _| *old = current);
+                            })
+                            .child(
+                                icon_button(
+                                    "theme",
+                                    if dark { Glyph::Sun } else { Glyph::Moon },
+                                    if dark {
+                                        self.t("Light mode", "切换到浅色模式")
+                                    } else {
+                                        self.t("Dark mode", "切换到深色模式")
+                                    },
+                                )
+                                .on_click(cx.listener(
+                                    move |s, event: &ClickEvent, w, cx| {
+                                        Theme::change(
+                                            if cx.theme().is_dark() {
+                                                ThemeMode::Light
+                                            } else {
+                                                ThemeMode::Dark
+                                            },
+                                            Some(w),
+                                            cx,
+                                        );
+                                        if matches!(event, ClickEvent::Mouse(_))
+                                            && let Some(handle) =
+                                                focus.update(cx, |old, _| old.take())
+                                        {
+                                            w.focus(&handle, cx);
+                                        }
+                                        s.save_appearance(w, cx);
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(self.bell(w, cx)),
             )
     }
 
@@ -429,7 +670,7 @@ impl Workspace {
         let short = short_window(w);
         let narrow = w.viewport_size().width < w.rem_size() * 45.;
         let mut rail = v_flex()
-            .w(unit(if narrow { 44. } else { 52. }))
+            .w(unit(if narrow { 44. } else { 54. }))
             .flex_shrink_0()
             .items_center()
             .py(if short { unit(4.) } else { unit(8.) })
@@ -448,17 +689,18 @@ impl Workspace {
                 Button::new(id)
                     .ghost()
                     .small()
-                    .child(icon(nav_glyph(route)).size(unit(18.)))
+                    .child(icon(nav_glyph(route)).size(unit(19.)))
                     .accessibility_label(label)
                     .tooltip(label)
                     .selected(active)
                     .toggled(active)
-                    .w(unit(if narrow { 32. } else { 40. }))
-                    .h(unit(if short || narrow { 32. } else { 40. }))
-                    .rounded(cx.theme().radius)
+                    .w(unit(if narrow { 32. } else { 38. }))
+                    .h(unit(if short || narrow { 32. } else { 38. }))
+                    .rounded(w.rem_size() * 0.625)
                     .text_color(cx.theme().sidebar_foreground)
                     .when(active, |b| {
-                        b.bg(cx.theme().sidebar_accent)
+                        b.track_focus(&self.menu_focus.active_route)
+                            .bg(cx.theme().sidebar_accent)
                             .border_l(unit(3.))
                             .border_color(cx.theme().sidebar_accent_foreground)
                             .text_color(cx.theme().sidebar_accent_foreground)
@@ -502,12 +744,6 @@ impl Workspace {
         let mut hint = format!("{label} · {address} · {status}");
         if pending {
             hint.push_str(&format!(" · {next}"));
-        }
-        if self.status.starts_with("Failed")
-            && self.proxy_error.is_none()
-            && self.proxy_pending.is_none()
-        {
-            hint.push_str(&format!(" · {}", self.status));
         }
         let trigger = Button::new("listener-state")
             .ghost()
@@ -571,8 +807,7 @@ impl Workspace {
             NetworkMode::Capture => self.t("Capture", "抓包"),
             _ => mode.label(),
         };
-        let issue = self.proxy_issue();
-        let compact = issue.is_some() && w.viewport_size().width < w.rem_size() * 45.;
+        let compact = w.viewport_size().width < w.rem_size() * 45.;
         let status = self.service_label();
         let drops = format!("{} {}", self.t("Dropped", "丢弃记录"), self.dropped);
         let tint = if self.status.starts_with("Failed") {
@@ -593,10 +828,10 @@ impl Workspace {
             label.push_str(" · ");
             label.push_str(message);
         }
-        if let Some(issue) = &issue {
-            label.push_str(" · ");
-            label.push_str(&issue.summary);
-        }
+        let show_restart = self.restart_required
+            && (matches!(self.route, Route::Breakpoints | Route::Rewrite)
+                || (self.route == Route::Scripts && self.running.is_none()));
+        let narrow_address = compact && (self.dropped > 0 || timeout.is_some());
         let footer = h_flex()
             .id("service-status")
             .role(Role::Status)
@@ -604,7 +839,8 @@ impl Workspace {
             .border_t_1()
             .border_color(cx.theme().border)
             .px_3()
-            .h(unit(if short_window(w) { 28. } else { 30. }))
+            .h(unit(30.))
+            .bg(cx.theme().status_bar)
             .flex_shrink_0()
             .gap_2()
             .text_size(unit(12.))
@@ -615,7 +851,7 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
-                        .child(self.local_address(tint, compact, cx)),
+                        .child(self.local_address(tint, narrow_address, cx)),
                 )
             })
             .when(self.route != Route::Proxy, |bar| {
@@ -649,7 +885,25 @@ impl Workspace {
                 )
             })
             .when(self.route != Route::Proxy, |v| v.child(div().flex_1()))
-            .when_some(issue, |bar, issue| bar.child(self.error_popover(issue, cx)))
+            .when(show_restart, |bar| {
+                let hint = self.t(
+                    "Restart the proxy to apply saved changes.",
+                    "请重启代理以应用已保存的更改。",
+                );
+                let notice = div()
+                    .id("rules-restart")
+                    .role(Role::Status)
+                    .aria_label(hint)
+                    .flex_shrink_0()
+                    .text_color(cx.theme().warning)
+                    .child(self.t("Restart required", "需重启代理"))
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(hint).build(w, cx)
+                    });
+                #[cfg(test)]
+                let notice = gpui_kit::test::TestSupportExt::test_support(notice);
+                bar.child(notice)
+            })
             .when_some(timeout, |bar, message| {
                 if compact {
                     return bar.child(

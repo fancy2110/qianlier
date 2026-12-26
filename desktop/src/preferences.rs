@@ -108,26 +108,32 @@ impl Workspace {
         }
     }
 
-    pub(super) fn save_favorites(&self, ids: &HashSet<String>, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn save_favorites(
+        &mut self,
+        ids: Arc<HashSet<String>>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         if self.appearance_path.is_none() {
             return;
         }
         if let Some(path) = &self.favorites_path {
-            match write_json(path, ids, FAVORITE_BYTES) {
+            match write_json(path, ids.as_ref(), FAVORITE_BYTES) {
                 Ok(()) => return,
                 Err(error) => eprintln!("Favorites not saved ({:?})", error.kind()),
             }
         }
-        w.push_notification(
+        self.alert(
             self.t(
                 "Favorites changed only in this window.",
                 "收藏仅在本窗口生效，无法保存。",
             ),
+            w,
             cx,
         )
     }
 
-    pub(super) fn save_appearance(&self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn save_appearance(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(path) = &self.appearance_path else {
             return;
         };
@@ -137,8 +143,9 @@ impl Workspace {
         };
         if let Err(error) = write_json(path, &value, 4096) {
             eprintln!("Appearance not saved ({:?})", error.kind());
-            w.push_notification(
+            self.alert(
                 self.t("Could not save language and theme.", "无法保存语言和主题。"),
+                w,
                 cx,
             )
         }

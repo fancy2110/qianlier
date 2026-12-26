@@ -11,9 +11,7 @@ impl Workspace {
             (true, "attributes", self.t("Attributes", "高级条件")),
         ] {
             tabs = tabs.child(
-                Button::new(id)
-                    .label(label)
-                    .selected(active == attributes)
+                crate::ui::segment(Button::new(id).label(label), active == attributes, cx)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if let Some(e) = &mut s.ins.editor {
                             e.attributes = active;
@@ -25,7 +23,7 @@ impl Workspace {
         }
         let header = h_flex().flex_shrink_0().gap_2().child(name).child(
             div().flex_1().min_w_0().child(
-                Input::new(&e.name)
+                crate::ui::field(&e.name, 31., cx)
                     .id("plan-name")
                     .aria_label(name)
                     .small()
@@ -76,7 +74,7 @@ impl Workspace {
             body = body.child(
                 h_flex().gap_2().flex_shrink_0().child(label).child(
                     div().flex_1().child(
-                        Input::new(q)
+                        crate::ui::field(q, 31., cx)
                             .id("plan-extra")
                             .aria_label(label)
                             .cleanable(true)
@@ -151,12 +149,15 @@ impl Workspace {
                 self.t(en, zh)
             };
             tabs = tabs.child(
-                Button::new((
-                    if choice { "any" } else { "all" },
-                    group.unwrap_or_default(),
-                ))
-                .label(label)
-                .selected(choice == any)
+                crate::ui::segment(
+                    Button::new((
+                        if choice { "any" } else { "all" },
+                        group.unwrap_or_default(),
+                    ))
+                    .label(label),
+                    choice == any,
+                    cx,
+                )
                 .when(choice == any, |b| {
                     b.text_color(cx.theme().info)
                         .font_weight(FontWeight::SEMIBOLD)
@@ -232,7 +233,7 @@ impl Workspace {
                 row = row
                     .child(
                         div().flex_1().min_w_0().child(
-                            Input::new(field)
+                            crate::ui::field(field, 31., cx)
                                 .id(("word", key))
                                 .aria_label(label)
                                 .small()

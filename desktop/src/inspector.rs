@@ -1,4 +1,5 @@
 mod list;
+mod network;
 mod replay;
 mod tree;
 use super::*;
@@ -13,6 +14,8 @@ mod body_view;
 // record at a time, retaining only the server-issued ID and summary fields.
 #[derive(Clone, Default)]
 struct Row {
+    measurement: qianlier::model::measurement::Measurement,
+    http_version: String,
     start_time: u64,
     tags: Vec<String>,
     tunnel_error: bool,
@@ -87,6 +90,8 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
             ..Default::default()
         }),
         TrafficRecord::Proxy(r) if !capture => Some(Row {
+            measurement: qianlier::model::measurement::Measurement::from_record(r),
+            http_version: r.metadata.http_version.clone(),
             id: id.into(),
             record_type: "Proxy".into(),
             method: Some(r.request.method.clone()),
@@ -115,10 +120,10 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
             .into(),
             duration_ms: r.timing.total_duration_ms,
             captured_length: None,
-            response_size: r.response.as_ref().and_then(|v| {
-                v.content_length
-                    .or_else(|| v.body.as_ref().map(|body| body.size as u64))
-            }),
+            response_size: r
+                .response
+                .as_ref()
+                .and_then(|v| v.transferred_body_size(&r.request.method)),
             replay_of: r.metadata.replay_of.clone(),
             graphql: r.request.path.contains("graphql")
                 || r.request
@@ -140,6 +145,8 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
 // Cold history only contains proxy records. Copy display fields, never frames.
 fn cold_summary(r: &TrafficListRecord) -> Row {
     Row {
+        measurement: r.measurement,
+        http_version: r.http_version.clone(),
         id: r.id.clone(),
         record_type: r.record_type.clone(),
         method: r.method.clone(),
@@ -177,6 +184,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
 
 #[derive(Default)]
 pub(super) struct Inspector {
+    tools: network::Tools,
     filters: Filters,
     devices: filters::Devices,
     scopes: filters::Scopes,
@@ -191,6 +199,7 @@ pub(super) struct Inspector {
     comparing: bool,
     show_difference: bool,
     return_to: Option<String>,
+    target_expanded: bool,
     selection_epoch: u64,
     pending_action: Option<list::RowAction>,
     reconcile_favorite: bool,
@@ -200,6 +209,11 @@ pub(super) struct Inspector {
     selected_ix: Option<usize>,
     sending: bool,
     replay_cancel: Option<Subscription>,
+    replay: Option<Entity<replay::Editor>>,
+    drafts: std::collections::HashMap<String, Entity<replay::Editor>>,
+    replay_sequence: u64,
+    dataset: u64,
+    replay_return: Option<FocusHandle>,
     rows: Vec<Row>,
     groups: tree::Tree,
     reveal_selection: bool,
@@ -222,6 +236,9 @@ pub(super) struct Inspector {
     page: usize,
     formatted: body::Page,
     navigation: body_view::Navigation,
+    no_wrap: [bool; 2],
+    body_modes: [usize; 2],
+    back_to_304: Option<String>,
     request: u64,
     lines: Vec<SharedString>,
 }
@@ -258,6 +275,7 @@ fn pretty(value: impl serde::Serialize) -> String {
 const DISPLAY_LIMIT: usize = 5000;
 #[derive(Default)]
 struct Projection {
+    report: Option<network::Report>,
     groups: tree::Tree,
     rows: Vec<Row>,
     matched: usize,
@@ -397,6 +415,7 @@ fn project(
     tree: bool,
     mut groups: tree::Tree,
     filters: &Filters,
+    analysis: Option<network::Options>,
 ) -> Projection {
     if !capture && (tree || !groups.folded.is_empty()) {
         groups.observe(&records);
@@ -421,6 +440,7 @@ fn project(
         true
     });
     let matched = records.len();
+    let report = analysis.map(|options| options.compute(&records));
     let pinned = !capture && !filters.favorites.is_empty();
     if !capture {
         records.sort_by_key(|r| {
@@ -445,6 +465,7 @@ fn project(
         records = groups.group(records, pinned);
     }
     Projection {
+        report,
         groups,
         download,
         tunnel,
@@ -456,9 +477,10 @@ fn project(
 
 fn pending_relay(record: &proxy::TrafficRecord) -> bool {
     !qianlier::model::traffic::is_relay_update(record)
-        && ((record.request.method == "CONNECT"
-            && record.metadata.inspection_mode.is_none()
-            && record.metadata.connection_id.as_deref() == Some(record.id.as_str()))
+        && (record.timing.network.as_ref().is_some_and(|n| n.streaming)
+            || (record.request.method == "CONNECT"
+                && record.metadata.inspection_mode.is_none()
+                && record.metadata.connection_id.as_deref() == Some(record.id.as_str()))
             || (record.request.method == "GET"
                 && record
                     .response
@@ -486,13 +508,21 @@ impl Inspector {
     }
 
     fn begin_detail(&mut self, id: String) -> u64 {
+        self.target_expanded = false;
         self.replay_cancel = None;
+        self.replay = None;
+        self.replay_return = None;
+        self.sending = false;
+        self.replay_sequence = self.replay_sequence.wrapping_add(1);
         if id.is_empty() {
             self.packet_expanded = false;
             self.show_details = false;
         }
         self.selected_ix = self.rows.iter().position(|r| r.id == id);
         self.selected = id;
+        self.mode = 0;
+        self.body_modes = [0; 2];
+        self.back_to_304 = None;
         self.headers_open = false;
         self.show_find = false;
         self.ssl_feedback = None;
@@ -517,6 +547,7 @@ impl Inspector {
     }
     pub(super) fn reset(&mut self) {
         self.revision += 1;
+        self.tools.reset();
         self.rows.clear();
 
         self.scroll = Default::default();
@@ -537,6 +568,9 @@ impl Inspector {
     fn apply_rows(&mut self, revision: u64, projection: Projection, expired: Option<String>) {
         if revision != self.revision {
             return;
+        }
+        if self.tools.showing_stats() {
+            self.tools.report = projection.report;
         }
         self.groups = projection.groups;
         self.rows = projection.rows;
@@ -572,7 +606,7 @@ impl Workspace {
         }
 
         self.ins.reconcile_favorite = self.ins.filters.favorites_only && id == self.ins.selected;
-        self.save_favorites(&self.ins.filters.favorites, w, cx);
+        self.save_favorites(self.ins.filters.favorites.clone(), w, cx);
         self.refresh(w, cx);
         cx.notify();
     }
@@ -591,7 +625,7 @@ impl Workspace {
         .toggled(marked)
         .when(marked, |b| {
             b.text_color(cx.theme().warning)
-                .bg(cx.theme().warning.opacity(0.14))
+                .bg(ui::palette(cx).warning_surface)
         })
         .on_click(cx.listener(move |s, _, w, cx| {
             cx.stop_propagation();
@@ -652,6 +686,7 @@ impl Workspace {
             return;
         }
         self.ins.clearing = true;
+        self.ins.drafts.clear();
         self.ins.reset();
         self.ins.library.clear_selection();
         let b = self.backend.clone();
@@ -666,7 +701,7 @@ impl Workspace {
                 s.tags.update(cx, |n, cx| n.set_value("", w, cx));
                 s.refresh(w, cx);
                 if let Err(error) = result {
-                    w.push_notification(error, cx)
+                    s.failure(s.t("Couldn’t clear sessions", "无法清空会话"), error, w, cx)
                 } else {
                     cx.emit(WorkspaceEvent::Cleared)
                 }
@@ -685,10 +720,12 @@ impl Workspace {
         let groups = self.ins.groups.clone();
         let filters = self.ins.filters.clone();
         let preview = self.preview_request(cx);
+        let analysis = self.ins.tools.analysis(capture);
         self.ins.revision += 1;
         let revision = self.ins.revision;
         let selected = self.ins.selected.clone();
         let epoch = self.ins.selection_epoch;
+        let drafts = self.ins.drafts.keys().cloned().collect::<HashSet<_>>();
         let pending = self
             .ins
             .record
@@ -699,7 +736,7 @@ impl Workspace {
             w,
             cx,
             async move {
-                let (hot, mut records, latest) = {
+                let (hot, mut records, latest, dataset) = {
                     let store = b.state.traffic_store.lock().await;
                     let hot = store.hot_records().to_vec();
                     let cold = if capture {
@@ -729,7 +766,7 @@ impl Workspace {
                     } else {
                         None
                     };
-                    (hot, cold, latest)
+                    (hot, cold, latest, store.generation())
                 };
                 let mut rows = Vec::with_capacity(hot.len() + records.len());
                 rows.extend(hot.iter().filter_map(|record| hot_summary(record, capture)));
@@ -741,29 +778,49 @@ impl Workspace {
                 // Check membership before search, grouping or the 5,000-row cap.
                 let expired = (!selected.is_empty() && !records.iter().any(|r| r.id == selected))
                     .then_some(selected);
+                let mut removed = drafts;
+                if !capture && !removed.is_empty() {
+                    for record in &records {
+                        removed.remove(&record.id);
+                    }
+                } else {
+                    removed.clear();
+                }
                 let threads = if capture {
                     replay::Threads::default()
                 } else {
                     replay::Threads::from_rows(&records)
                 };
                 Ok((
+                    dataset,
+                    removed,
                     records.len(),
                     preview.map(|request| request.evaluate(&records, &filters)),
-                    project(records, capture, query, tree, groups, &filters),
+                    project(records, capture, query, tree, groups, &filters, analysis),
                     expired,
                     threads,
                     latest,
                 ))
             },
-            move |s, (total, preview, rows, expired, threads, latest), w, cx| {
+            move |s, (dataset, removed, total, preview, rows, expired, threads, latest), w, cx| {
                 if revision != s.ins.revision {
                     return;
                 }
+                if s.ins.dataset != dataset {
+                    s.ins.dataset = dataset;
+                    s.ins.tools.reset();
+                    s.ins.drafts.clear();
+                    s.ins.begin_detail(String::new());
+                }
+                s.ins.drafts.retain(|id, _| !removed.contains(id));
                 s.ins.total = total;
                 s.receive_preview(preview);
                 s.ins.threads = threads;
                 let expired = expired.filter(|_| s.ins.selection_epoch == epoch);
                 s.ins.apply_rows(revision, rows, expired);
+                if let Some(editor) = &s.ins.replay {
+                    editor.update(cx, |e, cx| e.sync_history(&s.ins.threads, cx));
+                }
                 // Terminal CONNECT/WS updates share a row ID. Preserve the
                 // current tab, edits and selection across the replacement.
                 if epoch == s.ins.selection_epoch
@@ -808,6 +865,17 @@ impl Workspace {
     }
 
     fn open_detail(&mut self, id: String, compare_live: bool, w: &mut Window, cx: &mut Cx) {
+        self.open_checked_detail(id, compare_live, None, w, cx)
+    }
+
+    fn open_checked_detail(
+        &mut self,
+        id: String,
+        compare_live: bool,
+        history: Option<Arc<TrafficRecord>>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         if self.route == Route::Proxy {
             if let Some(ix) = self.ins.rows.iter().position(|row| row.id == id) {
                 self.ins.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
@@ -828,7 +896,14 @@ impl Workspace {
             w,
             cx,
             async move {
-                let record = load_record(&b, &id).await;
+                let record = load_record(&b, &id).await.filter(|candidate| {
+                    history.as_ref().is_none_or(|record| {
+                        record
+                            .as_proxy()
+                            .zip(candidate.as_proxy())
+                            .is_some_and(|(a, b)| body_view::history::matches(a, b))
+                    })
+                });
                 let difference = if compare_live
                     && let Some(child) = record.as_deref().and_then(TrafficRecord::as_proxy)
                 {
@@ -844,7 +919,7 @@ impl Workspace {
                 }
                 let Some(r) = r else {
                     s.ins.begin_detail(String::new());
-                    w.push_notification(s.t("Session expired", "记录已过期"), cx);
+                    s.alert(s.t("Session expired", "记录已过期"), w, cx);
                     return;
                 };
                 if let Some(r) = r.as_proxy() {
@@ -883,6 +958,11 @@ impl Workspace {
     }
 
     fn format_at(&mut self, w: &Window, cx: &Cx, target: usize) {
+        // A pending selection or language change may finish while a tool is
+        // visible. Returning to Sessions formats the current record once.
+        if self.in_network_tool() {
+            return;
+        }
         let locale = self.locale();
         let Some(record) = self.ins.record.clone() else {
             return;
@@ -898,6 +978,40 @@ impl Workspace {
         let request = self.ins.request;
         self.ins.lines.clear();
         self.ins.formatted = body::Page::default();
+        self.ins.navigation.loading = matches!(tab, 1 | 2);
+        if matches!(tab, 1 | 2) {
+            self.ins
+                .navigation
+                .focus
+                .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
+        self.ins.navigation.source = None;
+        self.ins.navigation.reflowing = false;
+        if tab == 3 {
+            self.ins.tools.decoded = None;
+            self.run(
+                w,
+                cx,
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        record
+                            .as_proxy()
+                            .and_then(qianlier::model::measurement::decoded_size)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                },
+                move |s, size, _, _| {
+                    if request == s.ins.request && s.ins.tab == 3 {
+                        s.ins.tools.decoded = size;
+                    }
+                },
+            );
+            return;
+        }
+        let metrics = body_view::source::Metrics::new(self.detail_width(w), w, cx);
+        let system = cx.text_system().clone();
+        let backend = self.backend.clone();
         self.run(
             w,
             cx,
@@ -910,6 +1024,10 @@ impl Workspace {
                         1 | 2 => {
                             view =
                                 body_view::preview(r, tab == 1, mode, &path, &query, page, locale);
+                            if tab == 2 && r.response.as_ref().is_some_and(|v| v.status_code == 304)
+                            {
+                                view.previous = body_view::history::previous(&backend, r).await;
+                            }
                             let headers = if tab == 1 {
                                 Some(&req.headers)
                             } else {
@@ -929,55 +1047,6 @@ impl Workspace {
                                     .collect();
                                 view.headers.sort_by(|a, b| a.0.cmp(&b.0));
                             }
-                            if let Some((label, text)) = view.text.split_once('\n') {
-                                view.caption = Some(label.to_owned());
-                                view.text = text.to_owned();
-                            }
-                        }
-                        3 => {
-                            let t = &r.timing;
-                            // Older records can mix offsets with timestamps. Keep the
-                            // stored fields below, but derive only ordered intervals.
-                            let interval = |start: Option<u64>, end: Option<u64>| {
-                                let start = start?;
-                                let end = end?;
-                                if start < t.start_time
-                                    || t.end_time.is_some_and(|limit| end > limit)
-                                {
-                                    return None;
-                                }
-                                end.checked_sub(start)
-                            };
-                            let phases = [
-                                ("DNS", interval(Some(t.start_time), t.dns_end)),
-                                (
-                                    locale.text("Connect", "连接"),
-                                    interval(t.dns_end.or(Some(t.start_time)), t.connect_end),
-                                ),
-                                (
-                                    "TLS",
-                                    interval(
-                                        t.connect_end.or(t.dns_end).or(Some(t.start_time)),
-                                        t.tls_end,
-                                    ),
-                                ),
-                                ("TTFB", interval(t.request_time, t.ttfb)),
-                                (
-                                    locale.text("Transfer", "传输"),
-                                    interval(t.ttfb, t.end_time),
-                                ),
-                            ];
-                            for (phase, ms) in phases {
-                                if let Some(ms) = ms {
-                                    view.text.push_str(&format!("{phase}   {ms} ms\n"));
-                                }
-                            }
-                            let mut timestamps =
-                                serde_json::to_value(t).map_err(|e| e.to_string())?;
-                            if let Some(fields) = timestamps.as_object_mut() {
-                                fields.remove("total_duration_ms");
-                            }
-                            view.text.push_str(&pretty(timestamps));
                         }
                         4 => view.text = body_view::graphql::render(r, locale),
                         5 => view = body::ws_page(r, page),
@@ -1008,10 +1077,22 @@ impl Workspace {
                         _ => {}
                     }
                 }
+                let source = matches!(tab, 1 | 2) && mode < 2 && view.caption.is_some();
                 let mut lines = vec![];
                 for line in view.text.lines() {
+                    if lines.len() >= 150_000 {
+                        view.error = Some(
+                            locale
+                                .text(
+                                    "Display limited to 150,000 rows. Refine the search.",
+                                    "仅显示前 150,000 行，请使用搜索缩小范围。",
+                                )
+                                .into(),
+                        );
+                        break;
+                    }
                     let mut part = line;
-                    while part.len() > 2048 {
+                    while !source && part.len() > 2048 {
                         let cut = part.floor_char_boundary(2048);
                         lines.push(SharedString::from(part[..cut].to_string()));
                         part = &part[cut..];
@@ -1020,9 +1101,22 @@ impl Workspace {
                 }
                 view.text.clear();
                 view.text.shrink_to_fit();
-                Ok((view, lines))
+                let layout = (source && !lines.is_empty()).then(|| {
+                    body_view::source::Layout::build(
+                        metrics,
+                        Arc::from(lines.as_slice()),
+                        system,
+                        view.match_lines.last().map(|v| v.0).unwrap_or(lines.len()),
+                    )
+                });
+                Ok((view, lines, layout))
             },
-            move |s, (view, lines), _, _| {
+            move |s, (view, lines, layout), _, _| {
+                if s.ins.request != request {
+                    return;
+                }
+                s.ins.navigation.loading = false;
+                s.ins.navigation.source = layout;
                 s.ins.install_body(request, view, lines, target);
             },
         );
@@ -1040,7 +1134,8 @@ impl Workspace {
                 multiple: false,
                 prompt: None,
             });
-            self.run(
+            self.run_named(
+                self.t("HAR import failed", "导入 HAR 失败"),
                 w,
                 cx,
                 async move {
@@ -1060,7 +1155,7 @@ impl Workspace {
                     if let Some(n) = n {
                         s.refresh(w, cx);
                         if quiet {
-                            s.proxy_feedback(format!("HAR · {n}"), cx)
+                            s.proxy_feedback(format!("HAR · {n}"), w, cx)
                         } else {
                             w.push_notification(format!("HAR · {n}"), cx)
                         }
@@ -1072,7 +1167,8 @@ impl Workspace {
                 &dirs::download_dir().unwrap_or_default(),
                 Some("Qianlier.har"),
             );
-            self.run(
+            self.run_named(
+                self.t("HAR export failed", "导出 HAR 失败"),
                 w,
                 cx,
                 async move {
@@ -1093,7 +1189,7 @@ impl Workspace {
                     if let Some(file) = saved {
                         cx.emit(WorkspaceEvent::HarExported(file));
                         if quiet {
-                            s.proxy_feedback(s.t("HAR saved", "已导出 HAR"), cx)
+                            s.proxy_feedback(s.t("HAR saved", "已导出 HAR"), w, cx)
                         } else {
                             w.push_notification(s.t("HAR saved", "已导出 HAR"), cx)
                         }
@@ -1207,11 +1303,10 @@ impl Workspace {
                 let result = match result {
                     Ok(result) => result,
                     Err(error) => {
-                        w.push_notification(
-                            format!(
-                                "{} · {error}",
-                                s.t("Could not change HTTPS inspection", "更改 HTTPS 监听失败")
-                            ),
+                        s.failure(
+                            s.t("Could not change HTTPS inspection", "更改 HTTPS 监听失败"),
+                            error,
+                            w,
                             cx,
                         );
                         return;
@@ -1222,7 +1317,7 @@ impl Workspace {
                 });
                 let message = s.ssl_message(enabled, &result);
                 if s.route == Route::Settings {
-                    w.push_notification(format!("{target} · {message}"), cx);
+                    w.push_notification(message, cx);
                 } else if s.route == Route::Proxy {
                     if s.ins.selection_epoch == epoch
                         && s.ins
@@ -1236,7 +1331,7 @@ impl Workspace {
                     {
                         s.ins.ssl_feedback = Some((enabled, result));
                     }
-                    s.proxy_feedback(format!("{target} · {message}"), cx);
+                    s.proxy_feedback(message, w, cx);
                 }
             },
         );
@@ -1264,7 +1359,14 @@ impl Workspace {
         if self.ins.tab == ix {
             return;
         }
+        if matches!(self.ins.tab, 1 | 2) {
+            self.ins.body_modes[self.ins.tab - 1] = self.ins.mode;
+        }
         self.ins.tab = ix;
+        self.ins.mode = match ix {
+            1 | 2 => self.ins.body_modes[ix - 1],
+            _ => 0,
+        };
         self.ins.show_find = false;
         self.find.update(cx, |q, cx| q.set_value("", w, cx));
         self.ins.headers_open = false;
@@ -1272,6 +1374,18 @@ impl Workspace {
         self.ins.path.clear();
         self.format(w, cx);
         cx.notify();
+    }
+
+    fn detail_width(&self, w: &Window) -> Pixels {
+        let rem = w.rem_size();
+        let compact = w.viewport_size().width < rem * 45.;
+        w.viewport_size().width
+            - rem * if compact { 2.75 } else { 3.375 }
+            - if compact {
+                Pixels::ZERO
+            } else {
+                self.session_preference(w)
+            }
     }
 
     fn details(&self, w: &Window, cx: &mut Cx) -> AnyElement {
@@ -1283,15 +1397,7 @@ impl Workspace {
         let rem = w.rem_size();
         let compact = w.viewport_size().width < rem * 45.;
         let short = w.viewport_size().height < rem * 30.;
-        let width = w.viewport_size().width
-            - rem * if compact { 2.75 } else { 3.25 }
-            - if compact {
-                Pixels::ZERO
-            } else {
-                self.ins
-                    .sidebar_width
-                    .unwrap_or_else(|| Self::session_width(w))
-            };
+        let width = self.detail_width(w);
         let wide = width >= rem * 43.;
 
         let Some(record) = &self.ins.record else {
@@ -1483,7 +1589,9 @@ impl Workspace {
                 menu.scrollable(true)
                     .max_h(window.viewport_size().height - window.rem_size() * 2.)
             });
+            use gpui_kit::base::ElementExt as _;
             let tools = h_flex()
+                .on_prepaint(Self::protect_toolbar)
                 .gap_1()
                 .flex_shrink_0()
                 .child(
@@ -1505,18 +1613,6 @@ impl Workspace {
                             s.run_row_action(list::RowAction::CopyUrl, w, cx)
                         })),
                 )
-                .when(sending, |tools| {
-                    let label = self.t("Cancel replay", "取消重放");
-                    let stop = button("cancel-replay", label);
-                    tools.child(
-                        stop.text_color(cx.theme().danger)
-                            .disabled(self.ins.replay_cancel.is_none())
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.ins.replay_cancel = None;
-                                cx.notify();
-                            })),
-                    )
-                })
                 .when(!condensed && !sending, |tools| {
                     tools.child(
                         icon_button("replay", Glyph::RotateCw, self.t("Replay…", "重放…"))
@@ -1529,7 +1625,7 @@ impl Workspace {
                     tools.child(self.favorite_button("favorite", self.ins.selected.clone(), cx))
                 })
                 .child(more);
-            let tabs = tabs.suffix(tools);
+            let tabs = tabs.when(!short, |t| t.h_11()).suffix(tools);
             if compact || self.ins.selected_ix.is_none() {
                 let status = r.response.as_ref().map(|v| v.status_code);
                 let method = list::method_color(&r.request.method, cx);
@@ -1629,6 +1725,80 @@ impl Workspace {
                     });
                 pane = pane.child(heading.h(unit(36.)).px_2().flex_shrink_0());
             }
+            if !compact && self.ins.selected_ix.is_some() {
+                let url = request_url(r);
+                let authority = without_http_scheme(&url)
+                    .split(['/', '?', '#'])
+                    .next()
+                    .unwrap_or_default();
+                let origin = self
+                    .ins
+                    .selected_ix
+                    .and_then(|ix| self.ins.rows.get(ix))
+                    .map(|row| row.origin(self.locale()))
+                    .unwrap_or_default();
+                let full = format!("{} {}\n{}", r.request.method, url, origin);
+                let expanded = self.ins.target_expanded;
+                let label = if expanded {
+                    self.t("Collapse target", "收起目标")
+                } else {
+                    self.t("Show full target", "展开完整目标")
+                };
+                pane = pane.child(
+                    h_flex()
+                        .h_7()
+                        .flex_shrink_0()
+                        .px_3()
+                        .gap_2()
+                        .text_xs()
+                        .child(
+                            Button::new("session-target")
+                                .ghost()
+                                .xsmall()
+                                .accessibility_label(format!("{label} · {full}"))
+                                .tooltip(full.clone())
+                                .toggled(expanded)
+                                .icon(ui::icon(if expanded {
+                                    Glyph::ChevronDown
+                                } else {
+                                    Glyph::ChevronRight
+                                }))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.ins.target_expanded = !s.ins.target_expanded;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(authority.to_owned()),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(origin),
+                        ),
+                );
+                if expanded {
+                    pane = pane.child(
+                        div()
+                            .id("session-target-value")
+                            .max_h(unit(78.))
+                            .overflow_y_scroll()
+                            .flex_shrink_0()
+                            .px_3()
+                            .pb_1()
+                            .text_xs()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(full),
+                    );
+                }
+            }
             pane = pane.child(tabs);
             if let Some((enabled, result)) = &self.ins.ssl_feedback {
                 let message = self.ssl_message(*enabled, result);
@@ -1641,6 +1811,9 @@ impl Workspace {
                 #[cfg(test)]
                 let status = status.test_support();
                 pane = pane.child(status);
+            }
+            if self.ins.tab == 3 {
+                return pane.child(self.waterfall(r, cx)).into_any_element();
             }
             if self.ins.tab == 6 || self.ins.tab == 7 {
                 let tags = self.ins.tab == 6;
@@ -1668,7 +1841,8 @@ impl Workspace {
                                 .filter(|v| !v.is_empty())
                                 .map(str::to_owned)
                                 .collect();
-                            s.run(
+                            s.run_named(
+                                s.t("Couldn’t update the session", "无法更新会话"),
                                 w,
                                 cx,
                                 async move {
@@ -1722,7 +1896,7 @@ impl Workspace {
                     .into_any_element();
             }
         }
-        self.body_view(pane, short, cx)
+        self.body_view(pane, short, width, w, cx)
     }
 }
 
@@ -1764,6 +1938,7 @@ mod tests {
             false,
             Default::default(),
             &Default::default(),
+            None,
         );
         assert_eq!(
             (result.matched, result.secure_packets, result.rows.len()),
@@ -1789,7 +1964,8 @@ mod tests {
                 "https".into(),
                 false,
                 Default::default(),
-                &Default::default()
+                &Default::default(),
+                None,
             )
             .matched,
             1
@@ -1829,6 +2005,7 @@ mod tests {
                 ..Default::default()
             },
             &Default::default(),
+            None,
         );
         assert_eq!(projected.matched, 5001);
         assert_eq!(projected.rows.len(), 1);
@@ -1875,6 +2052,7 @@ mod tests {
             false,
             Default::default(),
             &Default::default(),
+            None,
         );
         assert!(hidden.rows.is_empty());
         state.apply_rows(state.revision, hidden, None);
@@ -1904,6 +2082,7 @@ mod interactions {
         time::{Duration, Instant},
     };
 
+    mod network_ui;
     mod replay_ui;
 
     struct Harness {
@@ -2191,29 +2370,34 @@ mod interactions {
         cx.update_window(app.window, |_, w, cx| {
             w.render_frame(cx);
             assert!(
-                w.find("proxy-error")
+                w.find("notifications")
                     .label()
                     .unwrap()
                     .contains(&format!("端口 {https} 已被占用"))
             );
             w.click("locale", cx);
             assert!(
-                w.find("proxy-error")
+                w.find("notifications")
                     .label()
                     .unwrap()
                     .contains(&format!("Port {https} in use"))
             );
             w.click("locale", cx);
             w.click("Proxy", cx);
-            w.click("proxy-error", cx);
+            w.click("notifications", cx);
             assert!(w.find("proxy-retry").visible());
             w.press("escape", cx);
             assert!(w.try_find("proxy-retry").is_none());
-            assert_eq!(w.find("proxy-error").focused(), Some(true));
+            assert_eq!(w.find("notifications").focused(), Some(true));
             w.press("enter", cx);
             drop(owner);
             w.click("proxy-retry", cx);
-            assert!(w.find("proxy-error").visible());
+            assert!(
+                w.find("notifications")
+                    .label()
+                    .unwrap()
+                    .contains(&https.to_string())
+            );
             assert_eq!(w.find("run").disabled(), Some(true));
         })
         .unwrap();
@@ -2224,7 +2408,7 @@ mod interactions {
         });
         cx.update_window(app.window, |_, w, cx| {
             w.render_frame(cx);
-            assert!(w.try_find("proxy-error").is_none());
+            assert_eq!(w.find("notifications").label(), Some("通知"));
         })
         .unwrap();
         assert_eq!(gateway_owner.state().as_str(), "listening");

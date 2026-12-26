@@ -216,14 +216,22 @@ pending work. Switching detail tabs keeps it running. Cancellation cannot
 undo a request already received by the server. A failed read yields no
 partial session. On success the command inserts once and the desktop
 signals a revision. Only a still-current selection on Proxy can open the
-result automatically.
+result automatically. The workbench keeps the source selected, shows
+comparisons in the second pane and limits history navigation to its thread.
+Sending the original bypasses draft overrides. Both paths apply the same
+validation and credential rules. Query rows edit encoded components in order,
+including bare flags and empty segments. Header values preserve same-name
+order across repeated rows, JSON members and arrays.
 
 `include_sensitive_headers` defaults to false each time the editor opens.
 It controls **known** credential header names and decoded query names, such
 as Authorization, Cookie, X-API-Key and access_token. The list in
 `backend/src/commands/proxy.rs` cannot identify arbitrary secrets. Review
 custom headers, URL paths, other query parameters and body bytes before
-sending or copying. The opt-in requires confirmation. The clipboard action
+sending or copying. URL edits and leaving the editor reset opt-in. Confirmation
+shows only the destination scheme and authority. Each send or retry freezes a
+fresh candidate and prompts again when opted in. Cancelling the prompt discards
+that candidate and restores focus without starting network work. The clipboard action
 also asks for confirmation, always filters known credentials and skips
 binary bodies. `body::curl` returns a Result. Conversion failure or
 cancellation leaves the clipboard unchanged. An incomplete request is rejected

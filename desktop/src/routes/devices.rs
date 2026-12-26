@@ -315,24 +315,37 @@ impl State {
         match result {
             Ok(snapshot) => {
                 state.refresh_failed = false;
+                let unsaved = snapshot.status.unsaved_devices;
                 if let Some(Certificate::Ready { pem: previous, .. }) =
                     state.snapshot.as_ref().map(|old| &old.certificate)
                     && !matches!(&snapshot.certificate, Certificate::Ready{pem,..} if previous==pem)
                 {
-                    w.push_notification(
+                    s.alert(
                         locale.text(
                             "Public certificate changed. Check it before sharing.",
                             "公开证书已更改，请核对后再分享。",
                         ),
+                        w,
                         cx,
                     );
                 }
-                state.apply(snapshot, w, cx);
+                s.pages.devices.apply(snapshot, w, cx);
+                s.resolve(Fault::Devices, w, cx);
+                if unsaved {
+                    s.observe_fault(Self::unsaved_access(), w, cx);
+                } else {
+                    s.resolve(Fault::DeviceSave, w, cx);
+                }
             }
             Err(_) => {
                 state.clear_certificate(w, cx);
                 // Last known rows are useful for diagnosis, never for destructive actions.
                 state.refresh_failed = true;
+                s.observe_fault(
+                    Issue::localized(Fault::Devices, "Couldn’t refresh devices", "刷新设备失败"),
+                    w,
+                    cx,
+                );
             }
         }
         cx.notify();
@@ -385,6 +398,18 @@ impl State {
         self.snapshot = Some(snapshot);
     }
 
+    fn unsaved_access() -> Issue {
+        Issue::localized(
+            Fault::DeviceSave,
+            "Revoked access was not saved",
+            "撤销授权未能保存",
+        )
+        .guidance(
+            "Restarting may restore access. Retry saving in Devices before quitting.",
+            "重启可能恢复旧授权。请在退出前前往设备页重试保存。",
+        )
+    }
+
     fn perform(s: &mut Workspace, w: &Window, cx: &mut Cx, action: Action) {
         if s.route != Route::Devices
             || s.pages.devices.busy.is_some()
@@ -428,14 +453,43 @@ impl State {
             cx,
             async move { Ok(action.execute(b, locale).await) },
             move |s, result, w, cx| {
-                let state = &mut s.pages.devices;
-                state.busy = None;
-                if s.route != Route::Devices || state.visit != visit {
+                // Registry writes outlive the originating page. Report their
+                // result before discarding a stale visit's UI updates.
+                s.pages.devices.busy = None;
+                if matches!(operation, Operation::Revoke | Operation::RetrySave) {
+                    if s.backend.gateway.session_manager().has_unsaved_devices() {
+                        s.publish(Self::unsaved_access(), w, cx);
+                    } else if result.is_ok() {
+                        s.resolve(Fault::DeviceSave, w, cx);
+                    }
+                }
+                if s.route != Route::Devices || s.pages.devices.visit != visit {
                     if s.route == Route::Devices {
                         Self::refresh(s, w, cx);
                     }
                     return;
                 }
+                if operation == Operation::Start {
+                    if let Err(error) = &result {
+                        s.publish(
+                            Issue::localized(
+                                Fault::Gateway,
+                                "Gateway start failed",
+                                "网关启动失败",
+                            )
+                            .detail(safe_reason(error))
+                            .guidance(
+                                "Check the bind address and port in Devices, then retry.",
+                                "请在设备页检查绑定地址和端口占用后重试。",
+                            ),
+                            w,
+                            cx,
+                        );
+                    } else {
+                        s.resolve(Fault::Gateway, w, cx);
+                    }
+                }
+                let state = &mut s.pages.devices;
                 match result {
                     Ok(Some(lease)) if lease.active() => {
                         state.scroll.set_offset(point(px(0.), px(0.)));
@@ -477,11 +531,23 @@ impl State {
                             w.focus(&pair.id.focus_handle(cx), cx);
                             pair.validation = Some(message);
                         } else {
-                            state.error = Some(message);
+                            if state.save_failed {
+                                state.error = Some(message);
+                            } else if operation != Operation::Start {
+                                // The gateway may return a dynamic OS error on stop.
+                                let message = if operation == Operation::Stop {
+                                    locale
+                                        .text("Couldn’t stop the gateway", "无法停止网关")
+                                        .to_owned()
+                                } else {
+                                    message
+                                };
+                                s.publish(Issue::new(Fault::Event, message), w, cx);
+                            }
                         }
                     }
                 }
-                state.check_pair(w, cx);
+                s.pages.devices.check_pair(w, cx);
                 Self::refresh(s, w, cx);
             },
         );
@@ -596,14 +662,7 @@ impl Action {
         let m = g.session_manager();
         match self {
             Self::Start(input) => {
-                tunnel::start_tunnel_gateway(input, g, &m)
-                    .await
-                    .map_err(|_| {
-                        locale.text(
-                            "Cannot start. Check the address and port availability.",
-                            "无法启动，请检查绑定地址和端口占用。",
-                        )
-                    })?;
+                tunnel::start_tunnel_gateway(input, g, &m).await?;
             }
             Self::Stop => {
                 tunnel::stop_tunnel_gateway(g, &m).await?;

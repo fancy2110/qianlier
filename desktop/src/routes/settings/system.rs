@@ -96,34 +96,6 @@ async fn execute(b: Arc<Backend>, request: Request, locale: Locale) -> Job<Snaps
     }
 }
 
-// Keep one live hint for pointer and keyboard. An independent hover overlay
-// would retain its old action while diagnostics or keyboard focus change.
-#[derive(Default)]
-struct SystemHint {
-    visible: bool,
-    timer: Option<Task<()>>,
-}
-
-impl SystemHint {
-    fn hover(&mut self, inside: &bool, _: &mut Window, cx: &mut Context<Self>) {
-        self.visible = false;
-        self.timer = inside.then(|| {
-            cx.spawn(async move |hint, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(420))
-                    .await;
-                if let Err(error) = hint.update(cx, |hint, cx| {
-                    hint.visible = true;
-                    cx.notify();
-                }) {
-                    eprintln!("System proxy hint closed: {error}");
-                }
-            })
-        });
-        cx.notify();
-    }
-}
-
 #[derive(Default)]
 pub(super) struct System {
     pub(super) snapshot: Option<Snapshot>,
@@ -254,6 +226,16 @@ impl System {
                 if panel.revision != revision {
                     return;
                 }
+                let fault = match panel.pending {
+                    Some(Request::Enable(..)) => Fault::Enable,
+                    Some(Request::Restore) => Fault::Restore,
+                    _ => Fault::SystemRead,
+                };
+                let failed = failure
+                    .as_deref()
+                    .or_else(|| result.as_ref().err().map(String::as_str))
+                    .map(safe_reason);
+                let read_failed = result.is_err();
                 if failure.is_some() && matches!(panel.pending, Some(Request::Restore)) {
                     panel.restore_failed = true;
                     panel.error = None;
@@ -268,19 +250,37 @@ impl System {
                     result,
                     s.running.and_then(|r| r.ports).map(|p| p.0),
                 );
-                if restored && matches!(s.proxy_error, Some(ProxyFailure::Stop { .. })) {
-                    s.proxy_error = None;
-                }
-                if panel.unreachable.is_none() && s.proxy_error.is_none() {
-                    s.proxy_error_open = false;
-                }
                 if let Some(error) = failure {
                     panel.error = Some(match panel.error.take() {
                         Some(read) => format!("{error} · {read}"),
                         None => error,
                     });
                 }
-                if std::mem::take(&mut panel.reread) {
+                let reread = std::mem::take(&mut panel.reread);
+                if let Some(reason) = failed {
+                    let (en, zh) = match fault {
+                        Fault::Enable => ("Couldn’t enable the system proxy", "接管系统代理失败"),
+                        Fault::Restore => ("Couldn’t restore the system proxy", "恢复系统代理失败"),
+                        _ => ("Couldn’t read network services", "无法读取网络服务"),
+                    };
+                    let issue = Issue::localized(fault, en, zh).detail(reason);
+                    if fault == Fault::SystemRead {
+                        s.observe_fault(issue, w, cx);
+                    } else {
+                        s.publish(issue, w, cx);
+                    }
+                } else if fault == Fault::Enable {
+                    s.resolve(Fault::Enable, w, cx);
+                }
+                if restored {
+                    s.resolve(Fault::Restore, w, cx);
+                    s.resolve(Fault::Stop, w, cx);
+                }
+                if !read_failed {
+                    s.resolve(Fault::SystemRead, w, cx);
+                    s.observe_network(w, cx);
+                }
+                if reread {
                     Self::refresh(s, w, cx);
                 }
             },
@@ -343,16 +343,10 @@ impl System {
             .child(heading(s.t("macOS network service", "macOS 网络服务")))
             .child(div().flex_1())
             .child(refresh);
-        let mut content = v_flex()
-            .gap_3()
-            .child(header)
-            .when(
-                busy && (self.snapshot.is_none() || self.writing() || self.confirming),
-                |v| v.child(s.t("Working…", "处理中…")),
-            )
-            .when_some(self.error.as_ref(), |v, e| {
-                v.child(div().text_color(cx.theme().danger).child(e.clone()))
-            });
+        let mut content = v_flex().gap_3().child(header).when(
+            busy && (self.snapshot.is_none() || self.writing() || self.confirming),
+            |v| v.child(s.t("Working…", "处理中…")),
+        );
         let Some(snapshot) = &self.snapshot else {
             return content;
         };
@@ -519,6 +513,7 @@ impl Workspace {
         self.pages.settings.system.invalidate_listener();
         if self.status == "Idle" {
             self.pages.settings.system.unreachable = None;
+            self.resolve(Fault::Probe, w, cx);
         }
         self.refresh_system(true, w, cx);
     }
@@ -549,10 +544,6 @@ impl Workspace {
             return;
         }
         System::refresh(self, w, cx);
-    }
-
-    pub(crate) fn unreachable_port(&self) -> Option<u16> {
-        self.pages.settings.system.unreachable
     }
 
     pub(crate) fn system_failure(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -683,7 +674,7 @@ impl Workspace {
             .size_6()
             .justify_center()
             .text_color(color)
-            .child(Icon::default().data(MONITOR).size_5())
+            .child(Icon::default().data(MONITOR).size_4())
             .when_some(badge, |d, glyph| {
                 d.child(
                     h_flex()
@@ -699,47 +690,15 @@ impl Workspace {
             });
         let button = Button::new("system-proxy")
             .ghost()
-            .size_8()
-            .p_0()
-            .track_focus(focus)
             .child(mark)
             .accessibility_label(hint.clone())
             .toggled(on)
-            .disabled(disabled)
             .on_click(cx.listener(move |s, _, w, cx| match action.clone() {
                 Some(enable @ Request::Enable(..)) => System::confirm_enable(s, enable, w, cx),
                 Some(Request::Restore) => System::run(s, Request::Restore, w, cx),
                 _ => {}
             }));
-        let hover = w.use_keyed_state("system-proxy-hint", cx, |_, _| SystemHint::default());
-        let help = if w.last_input_was_keyboard() {
-            focus.is_focused(w)
-        } else {
-            hover.read(cx).visible
-        };
-        h_flex()
-            .id("system-proxy-target")
-            .on_hover(w.listener_for(&hover, SystemHint::hover))
-            .relative()
-            .flex_shrink_0()
-            .when(disabled && !focus.is_focused(w), |v| v.track_focus(focus))
-            .child(button)
-            .when(help, |v| {
-                v.child(deferred(
-                    div()
-                        .absolute()
-                        .top_9()
-                        .right_0()
-                        .w_56()
-                        .rounded(cx.theme().radius)
-                        .shadow_md()
-                        .p_2()
-                        .text_xs()
-                        .bg(cx.theme().popover)
-                        .text_color(cx.theme().popover_foreground)
-                        .child(hint),
-                ))
-            })
+        ui::hinted_action("system-proxy-hint", button, focus, disabled, hint, w, cx)
     }
     pub(crate) fn system_confirming(&self) -> bool {
         self.pages.settings.system.confirming
@@ -972,77 +931,97 @@ impl Workspace {
         )
     }
 
-    pub(crate) fn system_warning(&self, cx: &Cx) -> Option<Div> {
+    fn observe_network(&mut self, w: &mut Window, cx: &mut Cx) {
         let panel = &self.pages.settings.system;
-        let snapshot = panel.snapshot.as_ref();
-        let restore = snapshot.is_some_and(|v| v.stale || v.managed.is_some());
-        let message = if let Some(error) = &panel.error {
-            error.as_str()
-        } else {
-            let v = snapshot?;
-            if v.stale {
-                self.t(
-                    "Recovery snapshot differs. Restore the original settings.",
-                    "恢复快照异常，请恢复原设置。",
-                )
-            } else if v.conflict || v.competing {
-                if v.managed.is_none() {
-                    self.t(
-                        "Proxy conflict. Not managed by Qianlier.",
-                        "系统代理冲突，未接管。",
-                    )
-                } else {
-                    self.t(
-                        "Proxy conflict. Check network settings.",
-                        "系统代理冲突，请检查网络设置。",
-                    )
-                }
-            } else if v.services.is_empty() {
-                self.t("No enabled network services", "没有已启用的网络服务")
-            } else if v.managed_mismatch
-                || (v.managed.is_some() && v.ready == Some(false) && panel.unreachable.is_none())
-            {
-                self.t("Managed proxy endpoint unavailable", "接管端口不可用")
-            } else {
-                return None;
-            }
+        let Some(v) = panel.snapshot.as_ref() else {
+            return;
         };
-        let message = SharedString::from(message.to_owned());
-        let busy = panel.pending.is_some() || panel.confirming || self.proxy_pending.is_some();
-        Some(
-            h_flex()
-                .px_3()
-                .gap_2()
-                .h_8()
-                .flex_shrink_0()
-                .text_xs()
-                .bg(cx.theme().warning.opacity(0.09))
-                .child(
-                    div()
-                        .id("system-warning")
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(message.clone())
-                        .tooltip(move |w, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(message.clone()).build(w, cx)
-                        }),
+        let probe = panel.unreachable;
+        let message = if v.stale {
+            Some((
+                "Recovery snapshot differs. Restore the original settings.",
+                "恢复快照异常，请恢复原设置。",
+            ))
+        } else if v.conflict || v.competing {
+            Some(if v.managed.is_none() {
+                (
+                    "Proxy conflict. Not managed by Qianlier.",
+                    "系统代理冲突，未接管。",
                 )
-                .when(restore, |d| {
-                    d.child(
-                        button("retry-restore", self.t("Restore", "恢复"))
-                            .disabled(busy)
-                            .on_click(
-                                cx.listener(|s, _, w, cx| System::run(s, Request::Restore, w, cx)),
-                            ),
-                    )
-                })
-                .child(
-                    button("system-retry", self.t("Retry", "重试"))
+            } else {
+                (
+                    "Proxy conflict. Check network settings.",
+                    "系统代理冲突，请检查网络设置。",
+                )
+            })
+        } else if v.services.is_empty() {
+            Some(("No enabled network services", "没有已启用的网络服务"))
+        } else if v.managed_mismatch
+            || (v.managed.is_some() && v.ready == Some(false) && probe.is_none())
+        {
+            Some(("Managed proxy endpoint unavailable", "接管端口不可用"))
+        } else {
+            None
+        };
+        if let Some((en, zh)) = message {
+            self.observe_fault(Issue::localized(Fault::Network, en, zh), w, cx);
+        } else {
+            self.resolve(Fault::Network, w, cx);
+        }
+        if let Some(port) = probe {
+            self.observe_fault(
+                Issue::localized(Fault::Probe, format!("Port {port} unreachable"), format!("端口 {port} 无法连接"))
+                    .detail(format!("HTTP · 127.0.0.1:{port}"))
+                    .guidance(
+                        "Local check failed. Refresh diagnostics. If still unreachable, restart the proxy.",
+                        "本机连接检查失败，请刷新诊断。若仍无法连接，请重启代理。",
+                    ),
+                w,
+                cx,
+            );
+        } else {
+            self.resolve(Fault::Probe, w, cx);
+        }
+    }
+
+    pub(crate) fn system_recovery(&self, actions: Div, fault: Fault, cx: &Cx) -> Div {
+        let panel = &self.pages.settings.system;
+        let busy = panel.pending.is_some()
+            || panel.confirming
+            || self.proxy_pending.is_some()
+            || self.transitioning();
+        let restore = panel
+            .snapshot
+            .as_ref()
+            .is_some_and(|v| v.stale || v.managed.is_some());
+        actions
+            .child(
+                Button::new(("proxy-diagnostics", fault as usize))
+                    .small()
+                    .ghost()
+                    .label(self.t("Diagnostics…", "系统代理诊断…"))
+                    .on_click(cx.listener(|s, _, w, cx| s.open_system_proxy(w, cx))),
+            )
+            .child(
+                Button::new(("system-retry", fault as usize))
+                    .small()
+                    .ghost()
+                    .label(self.t("Refresh", "刷新"))
+                    .disabled(busy)
+                    .on_click(cx.listener(|s, _, w, cx| System::refresh(s, w, cx))),
+            )
+            .when(restore, |v| {
+                v.child(
+                    Button::new(("retry-restore", fault as usize))
+                        .small()
+                        .ghost()
+                        .label(self.t("Restore", "恢复"))
                         .disabled(busy)
-                        .on_click(cx.listener(|s, _, w, cx| System::refresh(s, w, cx))),
-                ),
-        )
+                        .on_click(
+                            cx.listener(|s, _, w, cx| System::run(s, Request::Restore, w, cx)),
+                        ),
+                )
+            })
     }
 }
 
