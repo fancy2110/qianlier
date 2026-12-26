@@ -370,18 +370,20 @@ impl Workspace {
                         self.route == Route::Capture && self.packet_detail_only(w),
                         |v| v.child(self.run_button(w, cx)),
                     )
-                    .when(proxy, |v| {
+                    .when(proxy && !self.replaying(), |v| {
                         v.child(self.system_button(w, cx))
                             .child(self.run_button(w, cx))
                             .child(div().w_px().mx_1().h_5().bg(cx.theme().border))
                     })
-                    .child(
-                        icon_button("github", Glyph::Github, "GitHub · fancy2110/qianlier")
-                            .cursor_pointer()
-                            .on_click(|_, _, cx| {
-                                cx.open_url("https://github.com/fancy2110/qianlier")
-                            }),
-                    )
+                    .when(!self.replaying(), |v| {
+                        v.child(
+                            icon_button("github", Glyph::Github, "GitHub · fancy2110/qianlier")
+                                .cursor_pointer()
+                                .on_click(|_, _, cx| {
+                                    cx.open_url("https://github.com/fancy2110/qianlier")
+                                }),
+                        )
+                    })
                     .child(
                         button("locale", self.t("中", "EN"))
                             .size_8()
@@ -390,6 +392,7 @@ impl Workspace {
                             .tooltip(lang)
                             .on_click(cx.listener(|s, _, w, cx| {
                                 s.chinese = !s.chinese;
+                                s.sync_replay_locale(cx);
                                 s.save_appearance(w, cx);
                                 s.sync_query_hint(w, cx);
                                 if s.route == Route::Proxy {
@@ -604,7 +607,13 @@ impl Workspace {
             .border_t_1()
             .border_color(cx.theme().border)
             .px_3()
-            .h(unit(if short_window(w) { 28. } else { 30. }))
+            .h(unit(if self.replaying() {
+                31.
+            } else if short_window(w) {
+                28.
+            } else {
+                30.
+            }))
             .flex_shrink_0()
             .gap_2()
             .text_size(unit(12.))

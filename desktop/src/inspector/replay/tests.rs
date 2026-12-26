@@ -156,3 +156,14 @@ fn incomplete_upload_never_exports_a_partial_curl() {
     record.request.body = Some(proxy::BodyRecord::new_text("prefix".into(), true));
     assert!(body::curl(&record).is_err());
 }
+
+#[test]
+fn duplicate_json_header_members_and_arrays_follow_input_order() {
+    use super::editor::parse_headers;
+    let fields =
+        parse_headers(r#"{"x-test":"one","X-Test":["two","three"],"x-test":"four"}"#).unwrap();
+    assert_eq!(fields["x-test"], ["one", "two", "three", "four"]);
+    for invalid in [r#"{"a":[]}"#, r#"{"a":"x\n"}"#, r#"{"a":"ok"} extra"#] {
+        assert!(parse_headers(invalid).is_none());
+    }
+}

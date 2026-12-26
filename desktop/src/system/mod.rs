@@ -62,13 +62,15 @@ impl Global for System {}
 
 impl System {
     fn menu_state(&self, workspace: &Workspace, cx: &App) -> menu::State {
-        menu::State::new(
+        let mut state = menu::State::new(
             workspace.locale(),
             workspace.route(),
             workspace.status(),
             workspace.can_toggle(cx),
             self.export.is_some(),
-        )
+        );
+        state.replay = workspace.replaying();
+        state
     }
 }
 

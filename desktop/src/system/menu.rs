@@ -48,6 +48,7 @@ pub(super) struct State {
     pub(super) locale: Locale,
     pub(super) route: Route,
     pub(super) start: bool,
+    pub(super) replay: bool,
     pub(super) stop: bool,
     pub(super) exported: bool,
 }
@@ -63,6 +64,7 @@ impl State {
         Self {
             locale,
             route,
+            replay: false,
             start: can_toggle && (status == "Idle" || status.starts_with("Failed")),
             stop: can_toggle && status == "Running",
             exported,
@@ -84,7 +86,11 @@ impl State {
         let file = t("File", "文件");
         let capture = t("Capture", "抓包");
         let view = t("View", "显示");
-        let start = t("Start", "开始");
+        let start = if self.replay {
+            t("Send edited", "发送修改稿")
+        } else {
+            t("Start", "开始")
+        };
         let item = |en, zh, cmd| {
             let intent = Dispatch(cmd);
             MenuItem::action(t(en, zh), intent).disabled(!self.enabled(intent))
@@ -122,7 +128,7 @@ impl State {
                 ),
             ]),
             Menu::new(capture).items([
-                MenuItem::action(start, Dispatch(Start)).disabled(!self.start),
+                MenuItem::action(start, Dispatch(Start)).disabled(!self.start && !self.replay),
                 item("Stop", "停止", Stop),
                 MenuItem::separator(),
                 item("Proxy", "代理", Navigate(Route::Proxy)).checked(self.route == Route::Proxy),

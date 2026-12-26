@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Edit replay requests alongside their responses. Keep per-source drafts in memory, preserve repeated query and header values, compare related results and retry without losing edits. Confirm credentials on every send. Cancellation restores focus and sends nothing when confirmation is still pending.
+
 ## [0.3.2](docs/release-0.3.2.zh.md) - 2026-12-25
 
 - Adapt the Proxy session toolbar to its pane width, group search and filters, and show matching session counts. Use a neutral stop square and a separate system proxy icon with confirmed status and recovery hints.

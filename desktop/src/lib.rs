@@ -200,11 +200,17 @@ impl Workspace {
 }
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let nav = self.rail(window, cx);
+        let nav = (!self.replaying()).then(|| self.rail(window, cx));
         let bar = self.title(window, cx);
         // Each route owns scrolling within the actual remaining viewport.
         let decisions = self.decisions(window, cx);
-        let content = (!self.hit_fills_view(window)).then(|| self.content(window, cx));
+        let content = (!self.hit_fills_view(window)).then(|| {
+            if let Some(editor) = self.active_replay() {
+                editor.into_any_element()
+            } else {
+                self.content(window, cx)
+            }
+        });
         let footer = self.footer(window, cx);
         v_flex()
             .on_action(
@@ -221,7 +227,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(nav)
+                    .children(nav)
                     .child(
                         v_flex()
                             .flex_1()
@@ -306,48 +312,6 @@ impl Workspace {
         cx.notify();
     }
 
-    fn command(&self, w: &Window, cx: &Cx, task: impl Future<Output = Job<()>> + Send + 'static) {
-        let quiet = self.route == Route::Proxy;
-        let b = self.backend.clone();
-        self.run(
-            w,
-            cx,
-            async move {
-                task.await?;
-                commands::settings::get_settings(&b.state).await
-            },
-            move |s, settings, w, cx| {
-                s.settings = settings;
-                s.refresh(w, cx);
-                if !quiet {
-                    w.push_notification(s.t("Done", "操作完成"), cx);
-                }
-            },
-        );
-    }
-    fn confirm(
-        &self,
-        question: &str,
-        w: &mut Window,
-        cx: &mut Cx,
-        task: impl Future<Output = Job<()>> + Send + 'static,
-    ) {
-        let response = w.prompt(
-            PromptLevel::Warning,
-            question,
-            None,
-            &[self.t("Cancel", "取消"), self.t("Continue", "继续")],
-            cx,
-        );
-        cx.spawn_in(w, async move |this, cx| {
-            if response.await == Ok(1)
-                && let Err(e) = this.update_in(cx, |s, w, cx| s.command(w, cx, task))
-            {
-                eprintln!("{e}")
-            }
-        })
-        .detach();
-    }
     fn listen(&mut self, w: &mut Window, cx: &mut Cx) {
         let mut rev = self.backend.revision.clone();
         self.subscriptions
