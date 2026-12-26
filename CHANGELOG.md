@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Add proxy timing waterfalls, API statistics with adjacent time windows, captured and live DNS details, upstream Server-Timing, and a guarded single-target HTTP/1 load test for authorized local or private endpoints.
+
 ## [0.3.2](docs/release-0.3.2.zh.md) - 2026-12-25
 
 - Adapt the Proxy session toolbar to its pane width, group search and filters, and show matching session counts. Use a neutral stop square and a separate system proxy icon with confirmed status and recovery hints.

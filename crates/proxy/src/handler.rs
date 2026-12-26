@@ -9,12 +9,10 @@ use crate::config::ProxyConfig;
 use crate::constants::RESPONSE_HEADER_SERVER;
 use crate::dns_spoof::DnsSpoofEngine;
 use crate::error::{ProxyError, ProxyResult};
-use crate::forwarder::{ForwardRequest, HttpsForwarder};
+use crate::forwarder::HttpsForwarder;
 use crate::map::MapEngine;
 use crate::no_cache::apply_no_caching;
-use crate::record::{
-    BodyRecord, RequestRecord, ResponseRecord, TrafficRecord, current_timestamp_millis,
-};
+use crate::record::{BodyRecord, RequestRecord, ResponseRecord, TrafficRecord};
 use crate::request_script::{Failure, Message, RequestScript};
 use crate::rewrite::RewriteEngine;
 use crate::source_app::SourceApp;
@@ -229,10 +227,12 @@ impl HttpMessageHandler {
         });
         traffic_record.set_http_version(&req.version());
 
+        let mut timing = crate::timing::Exchange::new(started_at);
         let result = self
             .handle_request_inner(
                 req,
                 &mut traffic_record,
+                &mut timing,
                 tls_enabled,
                 upgrade
                     .as_ref()
@@ -285,6 +285,7 @@ impl HttpMessageHandler {
             }
         };
 
+        timing.finish(&mut traffic_record, &self.traffic_sender);
         if let Some((key, protocols, client)) = upgrade
             && response.status() == StatusCode::SWITCHING_PROTOCOLS
             && ws_upgrade::accepted(response.headers(), &key)
@@ -464,6 +465,7 @@ impl HttpMessageHandler {
         &self,
         req: Request<Incoming>,
         traffic_record: &mut TrafficRecord,
+        timing: &mut crate::timing::Exchange,
         tls_enabled: bool,
         upgrade_key: Option<(&str, &[String])>,
     ) -> ProxyResult<Response<ResponseBody>> {
@@ -507,6 +509,7 @@ impl HttpMessageHandler {
                     method = %method_str,
                     "proxy.breakpoint.request_hit"
                 );
+                let pause_at = timing.now();
                 let decision = self
                     .breakpoint_coordinator
                     .pause(BreakpointHit {
@@ -522,6 +525,7 @@ impl HttpMessageHandler {
                         },
                     })
                     .await;
+                timing.data.request_pause = Some(timing.span(pause_at));
                 match decision {
                     BreakpointDecision::Forward => {}
                     BreakpointDecision::Script { script } => selected = Some((*script, original)),
@@ -878,21 +882,20 @@ impl HttpMessageHandler {
                 delay_ms = upload_delay.as_millis(),
                 "proxy.throttle.upload_delay"
             );
+            let delay_at = timing.now();
             tokio::time::sleep(upload_delay).await;
+            timing.data.upload_delay = Some(timing.span(delay_at));
         }
 
-        traffic_record.set_request_time(current_timestamp_millis());
-
-        let response = self
-            .forwarder
-            .request(forward_req)
+        let response = timing
+            .request(&self.forwarder, forward_req)
             .await
             .map_err(|e| ProxyError::FailedToGetResponseFromBackend(e.to_string()))?;
 
         if empty_stream.is_some_and(|empty| empty.load(std::sync::atomic::Ordering::Acquire)) {
             traffic_record.request.set_body(BodyRecord::empty());
         }
-        traffic_record.set_ttfb(current_timestamp_millis());
+
         let switched = response.status() == StatusCode::SWITCHING_PROTOCOLS
             && response.version() == http::Version::HTTP_11;
         let negotiated =
@@ -926,7 +929,9 @@ impl HttpMessageHandler {
                 delay_ms = download_delay.as_millis(),
                 "proxy.throttle.download_delay"
             );
+            let delay_at = timing.now();
             tokio::time::sleep(download_delay).await;
+            timing.data.download_delay = Some(timing.span(delay_at));
         }
 
         // Header/status actions operate on parts alone. SetBody is an explicit
@@ -989,6 +994,7 @@ impl HttpMessageHandler {
                     }
                     _ => None,
                 };
+                let pause_at = timing.now();
                 let decision = self
                     .breakpoint_coordinator
                     .pause(BreakpointHit {
@@ -1004,6 +1010,7 @@ impl HttpMessageHandler {
                         },
                     })
                     .await;
+                timing.data.response_pause = Some(timing.span(pause_at));
                 match decision {
                     BreakpointDecision::Forward => {}
                     BreakpointDecision::ReplaceAndForward { message } => {

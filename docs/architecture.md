@@ -45,6 +45,10 @@ coalesces store changes. Event subscribers handle status, lag and pending
 breakpoint decisions even when no new traffic arrives. Settings patches merge
 owned fields against the latest snapshot and report restart requirements.
 
+[Network analysis](network-analysis.md) decorates the proxy connector and
+body streams. The backend projects measurements and runs explicit diagnostics.
+The inspector owns tool state and computes statistics from matching summaries.
+
 The inspector builds replay threads from hot and cold summaries before
 filtering or grouping. A refresh revision protects the index. A separate
 selection generation protects the asynchronous difference view for a root

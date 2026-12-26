@@ -19,6 +19,7 @@ pcap = "2.3.0"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 dirs = "5.0"
 base64.workspace = true
+flate2 = "1"
 reqwest.workspace = true
 uuid.workspace = true
 tempfile.workspace = true

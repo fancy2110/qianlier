@@ -185,3 +185,12 @@ and compare [memory](memory-budget.md), [startup](startup-performance.md) and
 
 When a gap here becomes testable, add a scenario or a tier rather than reverting
 to manual observation.
+
+## Network analysis
+
+Use isolated HOME and loopback listeners for the proxy server, MITM HTTP/2,
+traffic limits, diagnostics and inspector network tests. Verify split first
+read and response headers, reuse, streamed completion after clearing, gzip
+and conditional 304, DNS result invalidation, load pacing and cancellation.
+Exercise the [native tools](network-analysis.md) at 1220×790 and 880×540.
+Use only a test-owned local origin for load tests.

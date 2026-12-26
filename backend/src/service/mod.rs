@@ -17,6 +17,7 @@ pub mod capture_context;
 pub(crate) mod capture_parser;
 pub mod capture_source;
 pub(crate) mod device;
+pub mod diagnostics;
 #[cfg(target_os = "macos")]
 pub(crate) mod ne_activation;
 #[cfg(target_os = "macos")]

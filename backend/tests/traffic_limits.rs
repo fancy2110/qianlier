@@ -366,3 +366,70 @@ fn failed_restore_spill_leaves_session_intact_without_phantom_summary() -> Resul
     assert_eq!(fs::read(path)?, json);
     Ok(())
 }
+
+#[test]
+fn network_summary_and_selected_decoding_survive_spill_and_clear() -> Result<()> {
+    use flate2::{Compression, write::GzEncoder};
+    use proxy::timing::{NetworkTiming, Span};
+    use qianlier::model::measurement::decoded_size;
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let mut store = TrafficStore::new_in(dir.path(), false, true);
+    let TrafficRecord::Proxy(mut r) = proxy("stream", 1) else {
+        unreachable!()
+    };
+    assert!(r.timing.network.is_none());
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+    gzip.write_all(&[b'a'; 65536])?;
+    let bytes = gzip.finish()?;
+    r.request.method = "GET".into();
+    let res = r.response.as_mut().unwrap();
+    res.status_code = 200;
+    res.headers
+        .insert("Content-Encoding".into(), vec!["gzip".into()]);
+    res.body = Some(proxy::BodyRecord::new_base64(&bytes, false));
+    assert_eq!(decoded_size(&r), Some(65536));
+    r.response
+        .as_mut()
+        .unwrap()
+        .body
+        .as_mut()
+        .unwrap()
+        .truncated = true;
+    assert_eq!(decoded_size(&r), None);
+    r.timing.network = Some(Box::new(NetworkTiming {
+        total: 1000,
+        dns: Some(Span {
+            start: 20,
+            end: 110,
+        }),
+        download_bytes: Some(bytes.len() as u64),
+        encoded: true,
+        ..Default::default()
+    }));
+    store.add_traffic_record(TrafficRecord::Proxy(r.clone()));
+    store.add_traffic_record(proxy("evict", LIMIT + 1));
+    let m = store.cold_summaries()[0].measurement;
+    assert_eq!(m.phases[2], Some(90));
+    assert_eq!(m.download, Some(bytes.len() as u64));
+    assert!(m.truncated && m.encoded);
+    assert_eq!(
+        store
+            .get_by_id("stream")
+            .unwrap()
+            .as_proxy()
+            .unwrap()
+            .timing
+            .network
+            .as_ref()
+            .unwrap()
+            .total,
+        1000
+    );
+    r.timing.network.as_mut().unwrap().finished_stream = true;
+    store.clear();
+    store.add_traffic_record(TrafficRecord::Proxy(r));
+    assert!(store.get_by_id("stream").is_none());
+    assert!(store.cold_summaries().is_empty());
+    Ok(())
+}

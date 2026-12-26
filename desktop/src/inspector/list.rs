@@ -1152,6 +1152,9 @@ impl Workspace {
         if self.route == Route::Capture {
             return self.packets(w, cx);
         }
+        if let Some(panel) = self.network_panel(w, cx) {
+            return panel;
+        }
         let rem = w.rem_size();
         let compact = w.viewport_size().width <= rem * 45.;
         let details = compact && self.ins.show_details && !self.ins.selected.is_empty();
@@ -1281,6 +1284,7 @@ impl Workspace {
         let query = self.query_picker(w, cx);
         let summary = self.filter_summary(cx);
         let sessions = self.sessions(short, cx);
+        let tools = self.network_links(cx);
         let actions = h_flex()
             .flex_shrink_0()
             .child(self.toggle_details(details, cx))
@@ -1373,7 +1377,7 @@ impl Workspace {
             v_flex()
                 .size_full()
                 .bg(cx.theme().background)
-                .child(controls.children(summary))
+                .child(controls.children(summary).child(tools))
                 .child(sessions)
         });
         let panel = if compact {

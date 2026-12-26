@@ -44,7 +44,7 @@ async fn free_port() -> u16 {
 async fn spawn_origin() -> (SocketAddr, mpsc::Receiver<http::request::Parts>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let (tx, received) = mpsc::channel(1);
+    let (tx, received) = mpsc::channel(2);
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let service = service_fn(move |req: hyper::Request<Incoming>| {
@@ -110,7 +110,12 @@ async fn h2_via_connect(
         .uri(format!("https://{HOST}/"))
         .header("host", HOST)
         .body(Empty::<Bytes>::new())?;
-    let resp = sender.send_request(req).await?;
+    let other = http::Request::builder()
+        .uri(format!("https://{HOST}/"))
+        .header("host", HOST)
+        .body(Empty::<Bytes>::new())?;
+    let (resp, second) = tokio::try_join!(sender.send_request(req), sender.send_request(other))?;
+    assert_eq!(second.collect().await?.to_bytes(), "h2-body");
     assert_eq!(resp.version(), http::Version::HTTP_2);
     let status = resp.status();
     let bytes = resp.collect().await?.to_bytes();
@@ -189,6 +194,7 @@ async fn mitm_negotiates_and_serves_http2() {
         assert_eq!(opening.request.method, "CONNECT");
         let established = records.recv().await.unwrap();
         assert_eq!(opening.id, established.id);
+        assert!(established.timing.network.unwrap().client_tls.is_some());
         assert_eq!(
             established.metadata.inspection_mode,
             Some(proxy::InspectionMode::HttpsMitm)
@@ -197,6 +203,20 @@ async fn mitm_negotiates_and_serves_http2() {
     })
     .await
     .expect("missing decrypted session");
+    let second = timeout(Duration::from_secs(3), records.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let samples = [
+        get.timing.network.as_deref().unwrap(),
+        second.timing.network.as_deref().unwrap(),
+    ];
+    assert_eq!(samples.iter().filter(|n| n.tcp.is_some()).count(), 1);
+    assert_eq!(samples.iter().filter(|n| n.reused == Some(true)).count(), 1);
+    assert!(samples.iter().all(|n| n.headers.is_some()
+        && n.wait.is_none()
+        && n.send.is_none()
+        && n.download_bytes == Some(7)));
     assert_eq!(get.request.method, "GET");
     assert_eq!(get.request.uri, format!("https://{HOST}/"));
     assert!(get.metadata.tls_enabled);

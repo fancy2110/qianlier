@@ -29,6 +29,12 @@ Failed. See [capture lifecycle and statistics](network-extension.md#gpui-抓包�
 
 ### Native sessions and HTTPS
 
+Native [network analysis](network-analysis.md) calls the typed diagnostics
+service and uses the existing Notice event for operation errors. The optional
+detail field `timing.network` holds monotonic offsets. Measurement and HTTP
+version fields added to native list projections are skipped by serde. Frozen
+WebView bindings are unchanged.
+
 The inspector filters hot and cold summaries, counts matches and sorts
 favorites and timestamps before taking 5,000 sessions. Host and optional
 path headings do not consume session slots. Repeated URLs keep distinct

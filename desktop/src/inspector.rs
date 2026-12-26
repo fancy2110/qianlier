@@ -1,4 +1,5 @@
 mod list;
+mod network;
 mod replay;
 mod tree;
 use super::*;
@@ -13,6 +14,8 @@ mod body_view;
 // record at a time, retaining only the server-issued ID and summary fields.
 #[derive(Clone, Default)]
 struct Row {
+    measurement: qianlier::model::measurement::Measurement,
+    http_version: String,
     start_time: u64,
     tags: Vec<String>,
     tunnel_error: bool,
@@ -87,6 +90,8 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
             ..Default::default()
         }),
         TrafficRecord::Proxy(r) if !capture => Some(Row {
+            measurement: qianlier::model::measurement::Measurement::from_record(r),
+            http_version: r.metadata.http_version.clone(),
             id: id.into(),
             record_type: "Proxy".into(),
             method: Some(r.request.method.clone()),
@@ -140,6 +145,8 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
 // Cold history only contains proxy records. Copy display fields, never frames.
 fn cold_summary(r: &TrafficListRecord) -> Row {
     Row {
+        measurement: r.measurement,
+        http_version: r.http_version.clone(),
         id: r.id.clone(),
         record_type: r.record_type.clone(),
         method: r.method.clone(),
@@ -177,6 +184,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
 
 #[derive(Default)]
 pub(super) struct Inspector {
+    tools: network::Tools,
     filters: Filters,
     devices: filters::Devices,
     scopes: filters::Scopes,
@@ -258,6 +266,7 @@ fn pretty(value: impl serde::Serialize) -> String {
 const DISPLAY_LIMIT: usize = 5000;
 #[derive(Default)]
 struct Projection {
+    report: Option<network::Report>,
     groups: tree::Tree,
     rows: Vec<Row>,
     matched: usize,
@@ -397,6 +406,7 @@ fn project(
     tree: bool,
     mut groups: tree::Tree,
     filters: &Filters,
+    analysis: Option<network::Options>,
 ) -> Projection {
     if !capture && (tree || !groups.folded.is_empty()) {
         groups.observe(&records);
@@ -421,6 +431,7 @@ fn project(
         true
     });
     let matched = records.len();
+    let report = analysis.map(|options| options.compute(&records));
     let pinned = !capture && !filters.favorites.is_empty();
     if !capture {
         records.sort_by_key(|r| {
@@ -445,6 +456,7 @@ fn project(
         records = groups.group(records, pinned);
     }
     Projection {
+        report,
         groups,
         download,
         tunnel,
@@ -456,9 +468,10 @@ fn project(
 
 fn pending_relay(record: &proxy::TrafficRecord) -> bool {
     !qianlier::model::traffic::is_relay_update(record)
-        && ((record.request.method == "CONNECT"
-            && record.metadata.inspection_mode.is_none()
-            && record.metadata.connection_id.as_deref() == Some(record.id.as_str()))
+        && (record.timing.network.as_ref().is_some_and(|n| n.streaming)
+            || (record.request.method == "CONNECT"
+                && record.metadata.inspection_mode.is_none()
+                && record.metadata.connection_id.as_deref() == Some(record.id.as_str()))
             || (record.request.method == "GET"
                 && record
                     .response
@@ -517,6 +530,7 @@ impl Inspector {
     }
     pub(super) fn reset(&mut self) {
         self.revision += 1;
+        self.tools.reset();
         self.rows.clear();
 
         self.scroll = Default::default();
@@ -538,6 +552,7 @@ impl Inspector {
         if revision != self.revision {
             return;
         }
+        self.tools.report = projection.report;
         self.groups = projection.groups;
         self.rows = projection.rows;
         self.selected_ix = self.rows.iter().position(|row| row.id == self.selected);
@@ -685,6 +700,7 @@ impl Workspace {
         let groups = self.ins.groups.clone();
         let filters = self.ins.filters.clone();
         let preview = self.preview_request(cx);
+        let analysis = self.ins.tools.analysis(capture);
         self.ins.revision += 1;
         let revision = self.ins.revision;
         let selected = self.ins.selected.clone();
@@ -749,7 +765,7 @@ impl Workspace {
                 Ok((
                     records.len(),
                     preview.map(|request| request.evaluate(&records, &filters)),
-                    project(records, capture, query, tree, groups, &filters),
+                    project(records, capture, query, tree, groups, &filters, analysis),
                     expired,
                     threads,
                     latest,
@@ -898,6 +914,28 @@ impl Workspace {
         let request = self.ins.request;
         self.ins.lines.clear();
         self.ins.formatted = body::Page::default();
+        if tab == 3 {
+            self.ins.tools.decoded = None;
+            self.run(
+                w,
+                cx,
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        record
+                            .as_proxy()
+                            .and_then(qianlier::model::measurement::decoded_size)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                },
+                move |s, size, _, _| {
+                    if request == s.ins.request && s.ins.tab == 3 {
+                        s.ins.tools.decoded = size;
+                    }
+                },
+            );
+            return;
+        }
         self.run(
             w,
             cx,
@@ -933,51 +971,6 @@ impl Workspace {
                                 view.caption = Some(label.to_owned());
                                 view.text = text.to_owned();
                             }
-                        }
-                        3 => {
-                            let t = &r.timing;
-                            // Older records can mix offsets with timestamps. Keep the
-                            // stored fields below, but derive only ordered intervals.
-                            let interval = |start: Option<u64>, end: Option<u64>| {
-                                let start = start?;
-                                let end = end?;
-                                if start < t.start_time
-                                    || t.end_time.is_some_and(|limit| end > limit)
-                                {
-                                    return None;
-                                }
-                                end.checked_sub(start)
-                            };
-                            let phases = [
-                                ("DNS", interval(Some(t.start_time), t.dns_end)),
-                                (
-                                    locale.text("Connect", "连接"),
-                                    interval(t.dns_end.or(Some(t.start_time)), t.connect_end),
-                                ),
-                                (
-                                    "TLS",
-                                    interval(
-                                        t.connect_end.or(t.dns_end).or(Some(t.start_time)),
-                                        t.tls_end,
-                                    ),
-                                ),
-                                ("TTFB", interval(t.request_time, t.ttfb)),
-                                (
-                                    locale.text("Transfer", "传输"),
-                                    interval(t.ttfb, t.end_time),
-                                ),
-                            ];
-                            for (phase, ms) in phases {
-                                if let Some(ms) = ms {
-                                    view.text.push_str(&format!("{phase}   {ms} ms\n"));
-                                }
-                            }
-                            let mut timestamps =
-                                serde_json::to_value(t).map_err(|e| e.to_string())?;
-                            if let Some(fields) = timestamps.as_object_mut() {
-                                fields.remove("total_duration_ms");
-                            }
-                            view.text.push_str(&pretty(timestamps));
                         }
                         4 => view.text = body_view::graphql::render(r, locale),
                         5 => view = body::ws_page(r, page),
@@ -1642,6 +1635,9 @@ impl Workspace {
                 let status = status.test_support();
                 pane = pane.child(status);
             }
+            if self.ins.tab == 3 {
+                return pane.child(self.waterfall(r, cx)).into_any_element();
+            }
             if self.ins.tab == 6 || self.ins.tab == 7 {
                 let tags = self.ins.tab == 6;
                 let editor = if tags {
@@ -1764,6 +1760,7 @@ mod tests {
             false,
             Default::default(),
             &Default::default(),
+            None,
         );
         assert_eq!(
             (result.matched, result.secure_packets, result.rows.len()),
@@ -1789,7 +1786,8 @@ mod tests {
                 "https".into(),
                 false,
                 Default::default(),
-                &Default::default()
+                &Default::default(),
+                None,
             )
             .matched,
             1
@@ -1829,6 +1827,7 @@ mod tests {
                 ..Default::default()
             },
             &Default::default(),
+            None,
         );
         assert_eq!(projected.matched, 5001);
         assert_eq!(projected.rows.len(), 1);
@@ -1875,6 +1874,7 @@ mod tests {
             false,
             Default::default(),
             &Default::default(),
+            None,
         );
         assert!(hidden.rows.is_empty());
         state.apply_rows(state.revision, hidden, None);
@@ -1904,6 +1904,7 @@ mod interactions {
         time::{Duration, Instant},
     };
 
+    mod network_ui;
     mod replay_ui;
 
     struct Harness {

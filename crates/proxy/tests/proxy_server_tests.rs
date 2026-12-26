@@ -371,6 +371,9 @@ async fn test_connect_passthrough_relays_bytes() {
         .expect("traffic record should arrive")
         .expect("traffic receiver should stay open");
     assert_eq!(record.request.method, "CONNECT");
+    let n = record.timing.network.as_ref().unwrap();
+    assert!(n.dial.is_some() && n.dns.is_none() && n.tls.is_none() && n.client_tls.is_none());
+    assert_eq!(n.peer, Some(origin_addr.ip()));
     assert_eq!(record.response.as_ref().map(|r| r.status_code), Some(200));
 
     runtime.shutdown();
@@ -482,6 +485,15 @@ async fn test_response_metadata_is_recorded_when_body_capture_is_disabled() {
     assert_eq!(response.status_code, 200);
     assert_eq!(response.content_type.as_deref(), Some("text/plain"));
     assert!(response.body.is_none());
+    assert!(record.timing.network.unwrap().streaming);
+    let final_row = timeout(Duration::from_secs(2), receiver.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(final_row.id, record.id);
+    let measured = final_row.timing.network.unwrap();
+    assert!(measured.finished_stream && !measured.streaming);
+    assert_eq!(measured.download_bytes, Some(18));
 
     runtime.shutdown();
 }
@@ -968,6 +980,11 @@ async fn capture_cap_preserves_full_upload_and_echo() {
                 .unwrap()
                 .to_bytes();
             assert!(echo == payload);
+            let measured = record.timing.network.as_ref().unwrap();
+            assert_eq!(measured.upload_bytes,Some(size as u64));
+            if !measured.streaming {
+                assert_eq!(measured.download_bytes,Some(size as u64));
+            }
             if !capture {
                 assert_eq!(record.request.body_omitted(), size != 0);
                 return;
@@ -1184,7 +1201,10 @@ async fn response_case(size: usize, chunked: bool, binary: bool, action: Policy)
         if action == Policy::Abort { 502 } else { 200 }
     );
     let received = response.into_body().collect().await.unwrap().to_bytes();
-    let result = records.recv().await.unwrap().response.unwrap();
+    let record = records.recv().await.unwrap();
+    let timing = record.timing.network.as_ref().unwrap();
+    assert_eq!(timing.response_pause.is_some(), !rewrite);
+    let result = record.response.unwrap();
     runtime.shutdown();
     // Immediate replacements and aborts can close the upstream socket early.
     if let Err(error) = origin_task.await.unwrap() {
@@ -1211,4 +1231,160 @@ async fn response_case(size: usize, chunked: bool, binary: bool, action: Policy)
         BodyContent::Empty => vec![],
     };
     assert!(prefix == payload[..size.min(cap)]);
+}
+
+#[tokio::test]
+async fn timing_separates_first_read_headers_slow_body_reuse_and_failure() {
+    ensure_crypto_provider();
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = origin.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = origin.accept().await.unwrap();
+        for _ in 0..2 {
+            let mut buffer = [0; 1024];
+            assert!(stream.read(&mut buffer).await.unwrap() > 0);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            stream.write_all(b"HTTP/1.1 200 OK\r\n").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            stream
+                .write_all(b"Content-Length: 4\r\nServer-Timing: cache;dur=2.5\r\n\r\nAB")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            stream.write_all(b"CD").await.unwrap();
+        }
+    });
+    let proxy = ephemeral_port().await;
+    let (runtime, mut rx) = start_test_proxy(proxy).await;
+    let addr = ([127, 0, 0, 1], proxy).into();
+    for reused in [false, true] {
+        let (_, body) = timeout(
+            Duration::from_secs(3),
+            send_via_proxy(addr, &format!("http://localhost:{port}/")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(body, "ABCD");
+        let record = rx.recv().await.unwrap();
+        let n = record.timing.network.as_ref().unwrap();
+        eprintln!("HTTP/1 {n:?}");
+        let json = proxy::har::export_har(&[&record]).unwrap();
+        let har: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let timings = &har["log"]["entries"][0]["timings"];
+        assert!(timings["wait"].as_f64().unwrap() >= 18.);
+        assert!(!json.contains("addresses_truncated"));
+        assert!(
+            proxy::har::import_har(&json).unwrap()[0]
+                .timing
+                .network
+                .is_none()
+        );
+        assert_eq!(n.reused, Some(reused));
+        assert_eq!(n.dns.is_some(), !reused);
+        assert_eq!(n.tcp.is_some(), !reused);
+        assert_eq!(n.peer.unwrap().to_string(), "127.0.0.1");
+        assert_eq!(n.addresses.is_empty(), reused);
+        assert!(n.send.is_some());
+        let wait = n.wait.unwrap();
+        assert!(wait.duration().unwrap() >= 18_000);
+        assert!(n.headers.unwrap().end >= wait.end + 20_000);
+        assert!(n.download.unwrap().duration().unwrap() >= 25_000);
+        assert_eq!(n.download_bytes, Some(4));
+        assert_eq!(n.server, vec![("cache".into(), 2.5)]);
+        let dir = tempfile::tempdir().unwrap();
+        let storage = proxy::TrafficStorage::new(proxy::StorageConfig {
+            enabled: true,
+            storage_path: dir.path().to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        storage.save(&record).await.unwrap();
+        assert_eq!(
+            storage
+                .get(&record.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .timing
+                .network
+                .unwrap()
+                .wait,
+            Some(wait)
+        );
+    }
+    server.await.unwrap();
+    let _response = send_via_proxy(addr, &format!("http://127.0.0.1:{port}/"))
+        .await
+        .unwrap();
+    let n = rx.recv().await.unwrap().timing.network.unwrap();
+    assert!(n.dns.is_none() && n.wait.is_none() && n.tcp.is_some());
+    assert_eq!(n.failure, Some(proxy::timing::Failure::Tcp));
+    runtime.shutdown();
+}
+
+#[tokio::test]
+async fn gzip_and_conditional_304_measure_transferred_body_only() {
+    ensure_crypto_provider();
+    // gzip("sample" repeated 4096 times). Compare every transferred byte.
+    const GZIP: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 237, 196, 161, 9, 0, 0, 8, 0, 176, 91, 13, 54, 5, 193,
+        255, 193, 35, 172, 91, 216, 70, 79, 229, 218, 182, 109, 219, 182, 109, 219, 182, 109, 219,
+        182, 109, 219, 182, 109, 219, 182, 109, 219, 182, 109, 219, 182, 109, 219, 182, 109, 219,
+        182, 109, 219, 182, 109, 219, 182, 237, 199, 7, 218, 15, 42, 151, 0, 96, 0, 0,
+    ];
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for conditional in [false, true] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert_eq!(request.contains("if-none-match"), conditional);
+            let status = if conditional {
+                "304 Not Modified"
+            } else {
+                "200 OK"
+            };
+            socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",GZIP.len()).as_bytes()).await.unwrap();
+            if !conditional {
+                socket.write_all(GZIP).await.unwrap();
+            }
+        }
+    });
+    let port = ephemeral_port().await;
+    let (runtime, mut rx) = start_test_proxy(port).await;
+    for conditional in [false, true] {
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let header = if conditional {
+            "If-None-Match: \"v1\"\r\n"
+        } else {
+            ""
+        };
+        client.write_all(format!("GET http://{origin}/sample HTTP/1.1\r\nHost: {origin}\r\n{header}Connection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        timeout(Duration::from_secs(3), client.read_to_end(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let body = &buf[buf.windows(4).position(|v| v == b"\r\n\r\n").unwrap() + 4..];
+        assert_eq!(body, if conditional { &[][..] } else { GZIP });
+        let r = timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let n = r.timing.network.as_ref().unwrap();
+        assert_eq!(n.download_bytes, Some(body.len() as u64));
+        assert_eq!(n.revalidated, conditional);
+        assert_eq!(n.encoded, !conditional);
+        if conditional {
+            assert!(n.download.is_none());
+        }
+    }
+    server.await.unwrap();
+    runtime.shutdown();
 }
