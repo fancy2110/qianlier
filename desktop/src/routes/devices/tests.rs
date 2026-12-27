@@ -447,8 +447,19 @@ fn pairing_certificate_view_shows_qr_and_link_without_losing_pairing(cx: &mut Te
         assert!(w.try_find(qr_label).is_none());
     });
     lab.click(cx, "cert-toggle");
+    let back_label = cx.update(|cx| {
+        lab.view
+            .read(cx)
+            .locale()
+            .text("Back to pairing", "返回配对")
+    });
     lab.window(cx, |w, cx| {
-        assert!(w.find("cert-back").visible());
+        let back = w.find("cert-back");
+        assert!(back.visible());
+        assert_eq!(back.label(), Some(back_label));
+        assert_eq!(back.bounds().size.width, gpui_kit::px(32.));
+        assert_eq!(back.bounds().size.height, gpui_kit::px(32.));
+        w.hover("cert-back", cx);
         assert!(w.find("cert-url").visible());
         assert_eq!(w.find("cert-url").value(), Some(second.as_str()));
         assert!(w.find("cert-copy").visible());

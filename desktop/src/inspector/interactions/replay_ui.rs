@@ -274,6 +274,30 @@ fn edit_echo_replay_child_and_navigate_differences(cx: &mut TestAppContext) {
     });
     app.click(cx, "replay-root");
     app.wait(cx, |s| s.ins.selected == root && s.ins.record.is_some());
+    let return_label = cx.update(|cx| {
+        app.view
+            .read(cx)
+            .locale()
+            .text("Back to replay", "返回重放")
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let back = w.find("replay-return");
+        assert!(back.visible());
+        assert_eq!(back.label(), Some(return_label));
+        assert_eq!(back.bounds().size.width, px(32.));
+        assert_eq!(back.bounds().size.height, px(32.));
+        w.hover("replay-return", cx);
+    })
+    .unwrap();
+    app.click(cx, "replay-return");
+    app.wait(cx, |s| {
+        s.ins.selected == second && s.ins.record.is_some() && s.ins.return_to.is_none()
+    });
+    app.click(cx, "replay-root");
+    app.wait(cx, |s| {
+        s.ins.selected == root && s.ins.record.is_some() && s.ins.return_to.is_some()
+    });
     app.dispatch(cx, DesktopCommand::ClearSearch);
     app.wait(cx, |s| s.ins.matched == 2 && s.ins.selected == root);
     app.click(cx, "reset-filters");

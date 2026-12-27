@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Use icon-only back buttons with localized tooltips and accessible labels across device diagnostics, pairing certificates, Proxy tools, replay history and kept drafts.
+
 - Make the public root certificate link selectable and copyable with inline "Copied" feedback, and show its QR code by default in the certificate card and in the pairing certificate view.
 
 - Move API stats, DNS lookup and load test from the title bar into a Tools

@@ -235,9 +235,12 @@ impl Workspace {
             Panel::Dns => self.lookup_view(tools.field.as_ref()?, cx),
             Panel::Load => self.load_view(tools.field.as_ref()?, cx),
         };
-        let back = button("network-back", self.t("Sessions", "会话"))
-            .icon(ui::icon(ui::Glyph::ArrowLeft))
-            .on_click(cx.listener(|s, _, w, cx| s.show_panel(Panel::Sessions, None, w, cx)));
+        let back = ui::icon_button(
+            "network-back",
+            ui::Glyph::ArrowLeft,
+            self.t("Back to sessions", "返回会话"),
+        )
+        .on_click(cx.listener(|s, _, w, cx| s.show_panel(Panel::Sessions, None, w, cx)));
         Some(
             v_flex()
                 .size_full()

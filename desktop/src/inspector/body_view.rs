@@ -954,14 +954,18 @@ impl Workspace {
                     .px_2()
                     .gap_2()
                     .flex_wrap()
+                    .items_center()
                     .child(
-                        button("return-304", self.t("Back to 304", "返回 304")).on_click(
-                            cx.listener(move |s, _, w, cx| {
-                                if epoch == s.ins.selection_epoch {
-                                    s.open_detail(id.clone(), false, w, cx);
-                                }
-                            }),
-                        ),
+                        icon_button(
+                            "return-304",
+                            Glyph::ArrowLeft,
+                            self.t("Back to 304", "返回 304"),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if epoch == s.ins.selection_epoch {
+                                s.open_detail(id.clone(), false, w, cx);
+                            }
+                        })),
                     )
                     .child(
                         div()

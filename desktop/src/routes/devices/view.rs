@@ -1018,11 +1018,13 @@ impl State {
         let mut actions = h_flex().gap_2().flex_wrap();
         if let Some((pair, _)) = &resume {
             actions = actions.child(
-                Button::new("cert-back")
-                    .h_8()
-                    .track_focus(&pair.switch_focus)
-                    .label(s.t("Back to pairing", "返回配对"))
-                    .on_click(cx.listener(|s, _, w, cx| s.pages.devices.toggle_certificate(w, cx))),
+                crate::ui::icon_button(
+                    "cert-back",
+                    crate::ui::Glyph::ArrowLeft,
+                    s.t("Back to pairing", "返回配对"),
+                )
+                .track_focus(&pair.switch_focus)
+                .on_click(cx.listener(|s, _, w, cx| s.pages.devices.toggle_certificate(w, cx))),
             );
         }
         match &snapshot.certificate {

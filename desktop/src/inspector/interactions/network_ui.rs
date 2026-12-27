@@ -228,6 +228,38 @@ fn sidebar_tools_open_panels_toggle_and_leave_title_bar_clean(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn network_tool_back_icon_returns_to_sessions(cx: &mut TestAppContext) {
+    let app = Harness::sized(cx, 1220., 790.);
+    let back_label = cx.update(|cx| {
+        app.view
+            .read(cx)
+            .locale()
+            .text("Back to sessions", "返回会话")
+    });
+    for tool in crate::inspector::NetworkTool::ALL {
+        app.click(cx, tool.id());
+        app.wait(cx, |s| s.network_tool_active(tool));
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let back = w.find("network-back");
+            assert!(back.visible(), "{tool:?}");
+            assert_eq!(back.label(), Some(back_label));
+            assert_eq!(back.bounds().size.width, px(32.));
+            assert_eq!(back.bounds().size.height, px(32.));
+            w.hover("network-back", cx);
+        })
+        .unwrap();
+        app.click(cx, "network-back");
+        app.wait(cx, |s| s.route == Route::Proxy && !s.in_network_tool());
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("network-back").is_none());
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn narrow_rail_keeps_tools_reachable(cx: &mut TestAppContext) {
     use crate::inspector::NetworkTool;
     let app = Harness::sized(cx, 480., 320.);

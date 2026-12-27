@@ -362,8 +362,13 @@ impl Workspace {
                             .text_xs()
                             .child(self.t("Draft kept", "草稿已保留"))
                             .child(
-                                button("return-draft", self.t("Return to draft", "返回草稿"))
-                                    .on_click(cx.listener(|s, _, w, cx| {
+                                icon_button(
+                                    "return-draft",
+                                    Glyph::ArrowLeft,
+                                    self.t("Return to draft", "返回草稿"),
+                                )
+                                .on_click(cx.listener(
+                                    |s, _, w, cx| {
                                         let tag = s
                                             .ins
                                             .record
@@ -377,7 +382,8 @@ impl Workspace {
                                         s.reset_filter(w, cx);
                                         s.ins.show_details = true;
                                         s.select_detail_tab(if tag { 6 } else { 7 }, w, cx);
-                                    })),
+                                    },
+                                )),
                             ),
                     )
                 })

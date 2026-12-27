@@ -2083,6 +2083,7 @@ mod interactions {
         time::{Duration, Instant},
     };
 
+    mod body_ui;
     mod network_ui;
     mod replay_ui;
 
