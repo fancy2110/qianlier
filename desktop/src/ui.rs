@@ -37,18 +37,9 @@ pub(crate) fn segment(button: Button, selected: bool, cx: &App) -> Button {
         .selected(selected)
         .toggled(selected)
         .when(selected, |b| {
-            b.bg(cx.theme().accent)
-                .text_color(cx.theme().accent_foreground)
-                .relative()
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .h_0p5()
-                        .w_4()
-                        .rounded_full()
-                        .bg(cx.theme().info),
-                )
+            b.bg(cx.theme().secondary)
+                .text_color(cx.theme().foreground)
+                .rounded(cx.theme().radius)
         })
 }
 
@@ -231,6 +222,7 @@ pub(crate) struct Palette {
     pub(crate) danger_surface: Hsla,
     pub(crate) soft: Hsla,
     pub(crate) field: Hsla,
+    pub(crate) diff_surface: Hsla,
 }
 pub(crate) fn palette(cx: &App) -> Palette {
     let color = |day, night| rgb(if cx.theme().is_dark() { night } else { day }).into();
@@ -245,6 +237,7 @@ pub(crate) fn palette(cx: &App) -> Palette {
         danger_surface: color(0xffedf0, 0x41252f),
         soft: color(0xd7d9e2, 0x424550),
         field: color(0xffffff, 0x22242b),
+        diff_surface: color(0xe9edff, 0x2c3256),
     }
 }
 
@@ -281,26 +274,29 @@ pub(super) fn install(cx: &mut App) {
             c.info = color("#3344b6", "#bcc4ff");
             c.list = color("#fbfbfd", "#191a20");
             c.list_hover = c.muted.clone();
-            c.list_active = c.primary.clone();
-            c.list_active_border = c.info.clone();
+            c.secondary = color("#e4e6ef", "#353845");
+            // Kit clamps list/table selection to 20% opacity, so seed a darker
+            // neutral that blends to a visible gray on both list surfaces.
+            c.list_active = color("#5a5c64", "#b0b2ba");
+            c.list_active_border = c.border.clone();
             c.table_row_border = color("#ebecf1", "#2b2d36");
             c.title_bar = color("#f9f9fb", "#191a1f");
             c.status_bar = c.title_bar.clone();
-            c.accent = color("#e9edff", "#2c3256");
-            c.accent_foreground = c.info.clone();
-            c.secondary = color("#e4e6ef", "#353845");
+            c.accent = color("#eceef2", "#2c2e38");
+            c.accent_foreground = c.foreground.clone();
             c.secondary_hover = c.muted.clone();
-            c.secondary_active = color("#dfe4ff", "#343b64");
+            c.secondary_active = color("#d5d8e2", "#414451");
             c.secondary_foreground = c.foreground.clone();
             c.sidebar_foreground = color("#505667", "#c2c5d2");
-            c.sidebar_accent = c.accent.clone();
-            c.sidebar_accent_foreground = c.info.clone();
+            c.sidebar_accent = c.secondary.clone();
+            c.sidebar_accent_foreground = c.foreground.clone();
             c.sidebar_border = c.border.clone();
             c.popover = color("#ffffff", "#25262e");
             c.popover_foreground = c.foreground.clone();
             c.tab_bar = c.title_bar.clone();
             c.tab_foreground = c.muted_foreground.clone();
-            c.tab_active_foreground = c.info.clone();
+            c.tab_active = c.secondary.clone();
+            c.tab_active_foreground = c.foreground.clone();
             c.ring = color("#4456dc", "#9faaff");
             c.drag_border = c.primary.clone();
             c.input = c.switch.clone();

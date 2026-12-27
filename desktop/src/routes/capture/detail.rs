@@ -260,7 +260,7 @@ impl Decoder {
                         .truncate()
                         .text_size(unit(12.))
                         .text_color(if selected {
-                            cx.theme().info
+                            cx.theme().foreground
                         } else {
                             cx.theme().muted_foreground
                         })
@@ -318,7 +318,11 @@ impl Decoder {
                     .tab_stop(false)
                     .selected(selected)
                     .toggled(selected)
-                    .when(selected, |b| b.bg(cx.theme().accent))
+                    .when(selected, |b| {
+                        b.bg(cx.theme().secondary)
+                            .text_color(cx.theme().foreground)
+                            .rounded(cx.theme().radius)
+                    })
                     .accessibility_label(label.clone())
                     .tooltip(label)
                     .child(body)
@@ -394,11 +398,11 @@ impl Decoder {
                         .tab_stop(false)
                         .pressed(selected)
                         .when(selected, |b| {
-                            b.bg(cx.theme().accent).text_color(cx.theme().foreground)
+                            b.bg(cx.theme().secondary).text_color(cx.theme().foreground)
                         })
                         .when(focus && state.offset == Some(offset), |b| {
-                            b.bg(cx.theme().primary)
-                                .text_color(cx.theme().primary_foreground)
+                            b.bg(cx.theme().secondary_active)
+                                .text_color(cx.theme().foreground)
                         })
                         .when(!selected && !(focus && state.offset == Some(offset)), |b| {
                             b.hover(|b| {

@@ -870,6 +870,9 @@ impl Workspace {
                     .accessibility_label(service.clone())
                     .tooltip(service.clone())
                     .toggled(checked)
+                    .when(checked, |b| {
+                        b.bg(cx.theme().secondary).text_color(cx.theme().foreground)
+                    })
                     .when(p.cursor == ix, |b| {
                         b.border_1().border_color(cx.theme().ring)
                     })

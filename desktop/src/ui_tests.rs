@@ -552,3 +552,68 @@ fn title_bar_keeps_global_proxy_controls_on_every_route(cx: &mut TestAppContext)
         .unwrap();
     }
 }
+
+#[gpui_kit::test]
+fn selected_tokens_stay_neutral_in_light_and_dark_themes(cx: &mut TestAppContext) {
+    use gpui_kit::component::{ActiveTheme, Theme, ThemeMode};
+    cx.update(gpui_kit::init);
+    cx.update(super::ui::install);
+    // HSL saturation spikes near white even for near-gray tints; chroma keeps
+    // the perceived color distance comparable between light and dark themes.
+    let chroma = |c: gpui_kit::Hsla| c.s * (1. - (2. * c.l - 1.).abs());
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        cx.update(|cx| {
+            Theme::change(mode, None, cx);
+            let t = cx.theme();
+            assert_eq!(t.is_dark(), matches!(mode, ThemeMode::Dark));
+            // Selection surfaces read as neutral gray: no blue-tinted highlight
+            // or blue selected-state border. Hover and selected+press stay
+            // distinguishable through luminance.
+            for (name, color) in [
+                ("accent", t.accent),
+                ("secondary", t.secondary),
+                ("secondary_active", t.secondary_active),
+                ("list_hover", t.list_hover),
+                ("list_active", t.list_active),
+                ("sidebar_accent", t.sidebar_accent),
+                ("tab_active", t.tab_active),
+            ] {
+                assert!(
+                    chroma(color) < 0.07,
+                    "{name} should be neutral in {mode:?}: {color:?}"
+                );
+                assert_ne!(
+                    color, t.primary,
+                    "{name} should not use primary in {mode:?}"
+                );
+                assert_ne!(color, t.info, "{name} should not use info in {mode:?}");
+            }
+            assert_eq!(t.list_active_border, t.border, "{mode:?}");
+            // Kit clamps list/table selection to 20% opacity; verify the blend
+            // stays neutral and visibly separates from the list surface.
+            assert!(
+                t.list_active.a > 0.15 && t.list_active.a <= 0.2,
+                "{mode:?}: {:?}",
+                t.list_active
+            );
+            let blended =
+                t.list_active.l * t.list_active.a + t.background.l * (1. - t.list_active.a);
+            assert!(
+                (blended - t.background.l).abs() > 0.03,
+                "{mode:?}: selection {} vs surface {}",
+                blended,
+                t.background.l
+            );
+            assert_eq!(t.sidebar_accent, t.secondary, "{mode:?}");
+            assert_eq!(t.sidebar_accent_foreground, t.foreground, "{mode:?}");
+            assert_eq!(t.tab_active, t.secondary, "{mode:?}");
+            assert_eq!(t.tab_active_foreground, t.foreground, "{mode:?}");
+            assert_eq!(t.accent_foreground, t.foreground, "{mode:?}");
+            assert_ne!(t.accent, t.secondary, "{mode:?}");
+            assert_ne!(t.secondary, t.secondary_active, "{mode:?}");
+            // Primary actions, links and focus rings keep their blue accent.
+            assert!(t.ring.s > 0.4, "focus ring stays blue in {mode:?}");
+            assert!(t.primary.s > 0.4, "primary stays blue in {mode:?}");
+        });
+    }
+}

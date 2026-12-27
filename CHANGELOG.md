@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Use neutral rounded gray backgrounds for selected states across the desktop app instead of blue borders and blue highlights. Selection remains distinct from hover and keyboard focus in both light and dark themes; primary actions, links, status indicators and diff highlighting keep their blue accents.
+
 - Keep the global proxy start/stop and system proxy controls in the title bar across every primary route instead of only Proxy. Capture keeps its own capture control in the toolbar, while the title bar always starts or stops the proxy; replay still shows only appearance and notification controls.
 
 - Use icon-only back buttons with localized tooltips and accessible labels across device diagnostics, pairing certificates, Proxy tools, replay history and kept drafts.

@@ -894,7 +894,7 @@ impl State {
                     .p_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .when(selected.is_some(), |v| v.bg(cx.theme().accent)),
+                    .when(selected.is_some(), |v| v.bg(cx.theme().secondary)),
             );
         }
         list.child(table.on_prepaint(Workspace::protect_toolbar))

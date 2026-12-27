@@ -158,10 +158,7 @@ impl Workspace {
                     choice == any,
                     cx,
                 )
-                .when(choice == any, |b| {
-                    b.text_color(cx.theme().info)
-                        .font_weight(FontWeight::SEMIBOLD)
-                })
+                .when(choice == any, |b| b.font_weight(FontWeight::SEMIBOLD))
                 .on_click(cx.listener(move |s, _, w, cx| {
                     if let Some(e) = &mut s.ins.editor {
                         if let Some(id) = group {
@@ -307,8 +304,8 @@ impl Workspace {
                         .tooltip(text.clone())
                         .toggled(active)
                         .when(active, |b| {
-                            b.bg(cx.theme().accent)
-                                .text_color(cx.theme().info)
+                            b.bg(cx.theme().secondary)
+                                .text_color(cx.theme().foreground)
                                 .icon(icon(Glyph::Check))
                         })
                         .child(div().min_w_0().truncate().child(text))

@@ -166,10 +166,7 @@ impl Workspace {
         ] {
             tabs = tabs.child(
                 crate::ui::segment(Button::new(id).label(title), saved == all, cx)
-                    .when(saved == all, |b| {
-                        b.text_color(cx.theme().info)
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
+                    .when(saved == all, |b| b.font_weight(FontWeight::SEMIBOLD))
                     .on_click(cx.listener(move |s, _, w, cx| s.show_recent(saved, w, cx))),
             );
         }
@@ -214,7 +211,7 @@ impl Workspace {
                 .accessibility_label(name.clone())
                 .tooltip(name)
                 .when(selected, |b| {
-                    b.bg(cx.theme().accent).text_color(cx.theme().info)
+                    b.bg(cx.theme().secondary).text_color(cx.theme().foreground)
                 })
                 .child(
                     h_flex()
@@ -397,8 +394,8 @@ impl Workspace {
                                     .small()
                                     .min_w_0()
                                     .flex_1()
-                                    .bg(cx.theme().accent)
-                                    .text_color(cx.theme().info)
+                                    .bg(cx.theme().secondary)
+                                    .text_color(cx.theme().foreground)
                                     .accessibility_label(label.clone())
                                     .tooltip(label.clone())
                                     .child(
