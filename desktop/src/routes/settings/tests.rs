@@ -405,6 +405,7 @@ fn selected_service_conflicts_and_recovery_failure(cx: &mut TestAppContext) {
     });
     app.click(cx, "system-restore");
     app.wait(cx, |s| s.pages.settings.system.error.is_some());
+    app.inspect(cx, |w, _| assert!(w.find("system-error").visible()));
     assert_eq!(
         *log.lock().unwrap(),
         [

@@ -44,7 +44,7 @@ impl ProxyEnvironmentState {
     }
 
     pub fn has_competing_proxy(&self) -> bool {
-        self.socks_enabled || self.pac_enabled
+        self.socks_enabled || self.pac_enabled || self.auto_discovery_enabled
     }
 
     /// Returns a copy with Qianlier's loopback bypass entries merged into the

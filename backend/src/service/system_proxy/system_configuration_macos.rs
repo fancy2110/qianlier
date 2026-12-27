@@ -105,11 +105,15 @@ impl SystemConfigurationBackend {
                 return Ok(None);
             }
             let config = SCNetworkProtocolGetConfiguration(protocol);
-            CFRelease(protocol as CFTypeRef);
             if config.is_null() {
+                CFRelease(protocol as CFTypeRef);
                 return Ok(None);
             }
-            Ok(Some(CFDictionary::wrap_under_get_rule(config)))
+            // The protocol owns the borrowed configuration, so retain the
+            // dictionary before releasing the protocol.
+            let dictionary = CFDictionary::wrap_under_get_rule(config);
+            CFRelease(protocol as CFTypeRef);
+            Ok(Some(dictionary))
         }
     }
 

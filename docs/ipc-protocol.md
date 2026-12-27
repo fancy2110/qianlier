@@ -303,7 +303,7 @@ not hand-written:
 | Command | Request | Response | Owner | Notes |
 |---|---|---|---|---|
 | `start_proxy` | none | `()` | `commands/proxy.rs` | Starts the proxy service using loaded settings. It never changes the macOS system proxy; that is controlled independently via `enable_system_proxy` / `disable_system_proxy`. |
-| `stop_proxy` | none | `()` | `commands/proxy.rs` | Disconnects the proxy service. It does not restore or clear the macOS system proxy, which is an independent user-controlled switch. |
+| `stop_proxy` | none | `()` | `commands/proxy.rs` | Disconnects the proxy service. In Proxy mode it restores managed macOS system proxy settings before disconnecting; Capture stops skip this step. |
 | `get_proxy_status` | none | `String` | `commands/proxy.rs` | Temporary debug shape; should become typed status DTO. |
 | `breakpoint_respond` | `{ id: string, decision: BreakpointDecision }` | `()` | `commands/proxy.rs` | Resolves exactly one pending hit; rejects stale or duplicate IDs. Decisions are `forward`, `replace_and_forward`, or `abort`. |
 | `copy_cert_to_downloads` | none | `String` | `commands/proxy.rs` | Returns a user-facing message. |
@@ -329,7 +329,7 @@ not hand-written:
 | `stop_vpn` | none | error | `commands/vpn.rs` | Compatibility command; there is no VPN capture agent to stop. |
 | `get_vpn_status` | none | `VpnStatus` | `commands/vpn.rs` | Read-only macOS system tunnel scan. It does not claim packet capture or measured throughput. |
 | `get_system_proxy_status` | none | `SystemProxyStatus` | `commands/system_proxy.rs` | Lists enabled macOS network services, the currently Qianlier-managed proxy state, and backend diagnostics. |
-| `enable_system_proxy` | `{ service: string }` | `SystemProxyStatus` | `commands/system_proxy.rs` | Verifies local proxy ports, rejects competing PAC/SOCKS modes, snapshots state, and sets Web/Secure Web Proxy for one explicitly selected service. Preserves the user's bypass domains and adds loopback entries (`127.0.0.1`, `localhost`, `::1`, `*.local`, `169.254/16`). |
+| `enable_system_proxy` | `{ service: string }` | `SystemProxyStatus` | `commands/system_proxy.rs` | Verifies local proxy ports, rejects competing PAC, SOCKS and automatic proxy discovery modes, snapshots state, and sets Web/Secure Web Proxy for one explicitly selected service. Preserves the user's bypass domains and adds loopback entries (`127.0.0.1`, `localhost`, `::1`, `*.local`, `169.254/16`). |
 | `disable_system_proxy` | none | `()` | `commands/system_proxy.rs` | Conflict-checks and restores the saved proxy snapshot. |
 | `get_tunnel_gateway_status` | none | `TunnelGatewayStatus` | `commands/tunnel.rs` | Returns derived gateway state, reachable endpoint, and paired device summaries. |
 | `get_local_lan_ip` | none | `string \| null` | `commands/tunnel.rs` | Best-effort primary LAN IPv4 of this machine (OS route lookup via an unconnected UDP socket; no traffic sent), used to build the device cert URL/QR. `null` when offline/loopback-only. |

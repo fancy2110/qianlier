@@ -343,10 +343,22 @@ impl System {
             .child(heading(s.t("macOS network service", "macOS 网络服务")))
             .child(div().flex_1())
             .child(refresh);
-        let mut content = v_flex().gap_3().child(header).when(
-            busy && (self.snapshot.is_none() || self.writing() || self.confirming),
-            |v| v.child(s.t("Working…", "处理中…")),
-        );
+        let mut content = v_flex()
+            .gap_3()
+            .child(header)
+            .when(
+                busy && (self.snapshot.is_none() || self.writing() || self.confirming),
+                |v| v.child(s.t("Working…", "处理中…")),
+            )
+            .when_some(self.error.as_deref(), |v, error| {
+                let text = div()
+                    .id("system-error")
+                    .text_color(cx.theme().danger)
+                    .child(error.to_owned());
+                #[cfg(test)]
+                let text = gpui_kit::test::TestSupportExt::test_support(text);
+                v.child(text)
+            });
         let Some(snapshot) = &self.snapshot else {
             return content;
         };
@@ -455,8 +467,8 @@ impl System {
             ),
             (
                 snapshot.competing,
-                "PAC or SOCKS is enabled. Resolve the conflict first.",
-                "PAC 或 SOCKS 已启用，请先解决冲突。",
+                "PAC, SOCKS, or automatic proxy discovery is enabled. Resolve the conflict first.",
+                "PAC、SOCKS 或自动代理发现已启用，请先解决冲突。",
             ),
             (
                 snapshot.stale,
