@@ -48,14 +48,23 @@ fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppC
         w.render_frame(cx);
         w.click("Capture", cx);
         assert_eq!(w.find("capture-interface").disabled(), Some(true));
-        assert_eq!(w.find("run").disabled(), Some(true));
+        assert_eq!(w.find("capture-run").disabled(), Some(true));
+        // The title-bar run control is the global proxy toggle, not capture.
+        assert_ne!(w.find("run").disabled(), Some(true));
+        w.click("capture-run", cx);
         view.update(cx, |s, cx| {
-            s.dispatch(DesktopCommand::Start, w, cx);
             assert!(!s.pages.capture.starting.get());
             s.pages.capture.loaded(Ok(vec![]), w, cx);
             assert!(!s.can_toggle(cx));
-            s.dispatch(DesktopCommand::Start, w, cx);
+            assert!(s.can_toggle_proxy());
             assert!(!s.pages.capture.starting.get());
+        });
+        w.render_frame(cx);
+        assert_eq!(w.find("capture-run").disabled(), Some(true));
+        w.click("capture-run", cx);
+        view.update(cx, |s, _| {
+            assert!(!s.pages.capture.starting.get());
+            assert!(s.proxy_pending.is_none());
         });
         let picker = w.find("capture-interface").bounds();
         let bpf = w.find("capture-bpf").bounds();
@@ -75,7 +84,8 @@ fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppC
     cx.update_window(window.into(), |_, w, cx| {
         w.render_frame(cx);
         assert!(w.find("capture-bpf").visible());
-        assert_eq!(w.find("run").disabled(), Some(true));
+        assert_eq!(w.find("capture-run").disabled(), Some(true));
+        assert_ne!(w.find("run").disabled(), Some(true));
         w.click("capture-bpf", cx);
         w.input("  tcp port 80  ", cx);
         w.click("traffic-query", cx);
@@ -98,14 +108,17 @@ fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppC
         assert_eq!(request.filter.as_deref(), Some("tcp port 80"));
         assert_eq!(request.promiscuous, Some(false));
         assert!(state.pages.capture.can_start(cx));
+        assert_ne!(w.find("capture-run").disabled(), Some(true));
         assert_ne!(w.find("run").disabled(), Some(true));
         // A second window won the race to start a service.
         backend.state.service.blocking_lock().is_active = true;
-        w.click("run", cx);
-        assert_eq!(w.find("run").disabled(), Some(true));
+        w.click("capture-run", cx);
+        assert_eq!(w.find("capture-run").disabled(), Some(true));
         view.update(cx, |s, cx| {
             assert!(!s.can_toggle(cx));
+            assert!(!s.can_toggle_proxy());
             s.dispatch(DesktopCommand::Start, w, cx);
+            assert!(s.proxy_pending.is_none());
         });
         assert_eq!(w.find("capture-promiscuous").disabled(), Some(true));
         w.click("capture-promiscuous", cx);
@@ -140,7 +153,7 @@ fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppC
             assert!(s.pages.capture.can_start(cx));
             // Exercise the actual preflight with the fake active service.
             // Do not dispatch to any real capture device.
-            s.dispatch(DesktopCommand::Start, w, cx);
+            s.toggle_capture(w, cx);
             assert!(s.pages.capture.starting.get());
         });
     })
@@ -160,7 +173,8 @@ fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppC
             page.loaded(Ok(vec![unavailable.clone(), device("test0")]), w, cx);
             assert!(!page.can_start(cx));
             assert!(page.controls.as_ref().unwrap().selected(cx).is_none());
-            s.dispatch(DesktopCommand::Start, w, cx);
+            assert!(s.can_toggle_proxy());
+            s.toggle_capture(w, cx);
             assert!(!s.pages.capture.starting.get());
             s.pages.capture.loaded(Ok(vec![unavailable]), w, cx);
             assert!(!s.can_toggle(cx));
@@ -176,8 +190,8 @@ fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppC
         assert_eq!(w.find("capture-interface").disabled(), Some(true));
         assert!(w.find("capture-extension-unavailable").visible());
         assert!(w.find("capture-no-interfaces").visible());
-        assert_ne!(w.find("run").disabled(), Some(true));
-        w.click("run", cx);
+        assert_ne!(w.find("capture-run").disabled(), Some(true));
+        w.click("capture-run", cx);
     })
     .unwrap();
     for _ in 0..5 {
@@ -185,6 +199,126 @@ fn capture_controls_separate_filters_and_reject_active_service(cx: &mut TestAppC
         cx.run_until_parked();
     }
     assert!(!backend.state.service.blocking_lock().is_active);
+}
+
+#[gpui_kit::test]
+fn capture_title_run_controls_proxy_not_capture(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let backend = runtime.block_on(async { Arc::new(Backend::for_ui_tests()) });
+    cx.update(gpui_kit::init);
+    let mut workspace = None;
+    let window = cx.open_window(size(px(880.), px(540.)), |w, cx| {
+        let view = mount(
+            backend.clone(),
+            runtime.handle().clone(),
+            DaoSettings::default(),
+            w,
+            cx,
+        );
+        view.update(cx, |s, cx| {
+            s.pages.capture.loading = true;
+            s.chinese = false;
+            cx.notify();
+        });
+        workspace = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let view = workspace.unwrap();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("Capture", cx);
+        view.update(cx, |s, cx| {
+            s.pages.capture.loaded(
+                Ok(vec![device("test0"), device(SYSTEM_EXTENSION_DEVICE)]),
+                w,
+                cx,
+            );
+            cx.notify();
+        });
+        w.render_frame(cx);
+        w.within("capture-interface").click("input", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(view.read(cx).pages.capture.can_start(cx));
+        assert_eq!(w.find("run").label(), Some("Start proxy"));
+        assert_eq!(w.find("capture-run").label(), Some("Start capture"));
+        // A second service is active, so starting capture would fail and set
+        // the capture error. The title-bar run control must start the proxy.
+        backend.state.service.blocking_lock().is_active = true;
+        w.click("run", cx);
+        view.update(cx, |s, cx| {
+            assert_eq!(s.proxy_pending, Some(crate::RunAction::Start));
+            assert!(!s.pages.capture.starting.get());
+            assert!(s.pages.capture.error.is_none());
+            cx.notify();
+        });
+        w.render_frame(cx);
+        assert_eq!(w.find("run").label(), Some("Starting…"));
+    })
+    .unwrap();
+    for _ in 0..5 {
+        runtime.block_on(tokio::task::yield_now());
+        cx.run_until_parked();
+    }
+    cx.update_window(window.into(), |_, w, cx| {
+        use gpui_kit::component::WindowExt;
+        w.clear_notifications(cx);
+        w.render_frame(cx);
+        let page = &view.read(cx).pages.capture;
+        assert!(!page.starting.get());
+        assert!(page.error.is_none());
+        assert!(view.read(cx).proxy_pending.is_none());
+        view.update(cx, |s, cx| {
+            s.status = "Running".into();
+            s.running = Some(crate::events::Running {
+                mode: qianlier::settings::NetworkMode::Proxy,
+                ports: Some((58035, 58036)),
+            });
+            cx.notify();
+        });
+        w.render_frame(cx);
+        assert_eq!(w.find("run").label(), Some("Stop proxy"));
+        assert_eq!(w.find("capture-run").label(), Some("Stop capture"));
+        assert_ne!(w.find("run").disabled(), Some(true));
+        w.click("run", cx);
+        view.update(cx, |s, cx| {
+            assert!(matches!(
+                s.proxy_pending,
+                None | Some(crate::RunAction::Stop)
+            ));
+            assert!(!s.pages.capture.starting.get());
+            assert!(s.pages.capture.error.is_none());
+            cx.notify();
+        });
+    })
+    .unwrap();
+    for _ in 0..5 {
+        runtime.block_on(tokio::task::yield_now());
+        cx.run_until_parked();
+    }
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let page = &view.read(cx).pages.capture;
+        assert!(!page.starting.get());
+        assert!(page.error.is_none());
+        assert!(
+            !backend.state.service.blocking_lock().is_active,
+            "status={} pending={:?} writing={} blocked={}",
+            view.read(cx).status,
+            view.read(cx).proxy_pending,
+            view.read(cx).system_writing(),
+            view.read(cx).stop_blocked(),
+        );
+    })
+    .unwrap();
 }
 
 fn sample(bytes: &[u8]) -> RawTraffic {

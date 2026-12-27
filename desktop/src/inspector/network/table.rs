@@ -310,7 +310,6 @@ impl Workspace {
                     .disabled(slow.is_none())
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if let Some((id, _)) = &slow {
-                            s.ins.tools.previous = true;
                             s.show_panel(Panel::Sessions, None, w, cx);
                             s.select_detail(id.clone(), w, cx);
                             s.ins.show_details = true;

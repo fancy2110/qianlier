@@ -58,12 +58,12 @@ struct System {
 impl Global for System {}
 
 impl System {
-    fn menu_state(&self, workspace: &Workspace, cx: &App) -> menu::State {
+    fn menu_state(&self, workspace: &Workspace) -> menu::State {
         let mut state = menu::State::new(
             workspace.locale(),
             workspace.route(),
             workspace.status(),
-            workspace.can_toggle(cx),
+            workspace.can_toggle_proxy(),
             self.export.is_some(),
         );
         state.replay = workspace.replaying();
@@ -78,7 +78,7 @@ fn sync(cx: &mut App) {
     let Some(view) = system.view.upgrade() else {
         return;
     };
-    let state = system.menu_state(view.read(cx), cx);
+    let state = system.menu_state(view.read(cx));
     if system.menu == Some(state) {
         return;
     }
@@ -178,7 +178,7 @@ fn perform(intent: Intent, source: Source, cx: &mut App) {
         }
         return;
     }
-    if !system.menu_state(s, cx).enabled(intent) {
+    if !system.menu_state(s).enabled(intent) {
         return;
     }
     match intent {

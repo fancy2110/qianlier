@@ -335,7 +335,7 @@ impl State {
                             .into_any_element()
                     }),
             )
-            .child(s.run_button(w, cx));
+            .child(s.capture_run_button(w, cx));
         let mut messages = v_flex().text_xs().px_3();
         if s.system_writing() || s.proxy_pending.is_some() {
             messages = messages.child(caption(

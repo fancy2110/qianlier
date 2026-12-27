@@ -166,10 +166,7 @@ impl Workspace {
         ] {
             tabs = tabs.child(
                 crate::ui::segment(Button::new(id).label(title), saved == all, cx)
-                    .when(saved == all, |b| {
-                        b.text_color(cx.theme().info)
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
+                    .when(saved == all, |b| b.font_weight(FontWeight::SEMIBOLD))
                     .on_click(cx.listener(move |s, _, w, cx| s.show_recent(saved, w, cx))),
             );
         }
@@ -214,7 +211,7 @@ impl Workspace {
                 .accessibility_label(name.clone())
                 .tooltip(name)
                 .when(selected, |b| {
-                    b.bg(cx.theme().accent).text_color(cx.theme().info)
+                    b.bg(cx.theme().secondary).text_color(cx.theme().foreground)
                 })
                 .child(
                     h_flex()
@@ -362,8 +359,13 @@ impl Workspace {
                             .text_xs()
                             .child(self.t("Draft kept", "草稿已保留"))
                             .child(
-                                button("return-draft", self.t("Return to draft", "返回草稿"))
-                                    .on_click(cx.listener(|s, _, w, cx| {
+                                icon_button(
+                                    "return-draft",
+                                    Glyph::ArrowLeft,
+                                    self.t("Return to draft", "返回草稿"),
+                                )
+                                .on_click(cx.listener(
+                                    |s, _, w, cx| {
                                         let tag = s
                                             .ins
                                             .record
@@ -377,7 +379,8 @@ impl Workspace {
                                         s.reset_filter(w, cx);
                                         s.ins.show_details = true;
                                         s.select_detail_tab(if tag { 6 } else { 7 }, w, cx);
-                                    })),
+                                    },
+                                )),
                             ),
                     )
                 })
@@ -391,8 +394,8 @@ impl Workspace {
                                     .small()
                                     .min_w_0()
                                     .flex_1()
-                                    .bg(cx.theme().accent)
-                                    .text_color(cx.theme().info)
+                                    .bg(cx.theme().secondary)
+                                    .text_color(cx.theme().foreground)
                                     .accessibility_label(label.clone())
                                     .tooltip(label.clone())
                                     .child(

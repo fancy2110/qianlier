@@ -1,5 +1,5 @@
 use crate::{Route, routes::devices::tests::Lab};
-use gpui_kit::{TestAppContext, test::TestWindowExt};
+use gpui_kit::{TestAppContext, px, test::TestWindowExt};
 use qianlier::commands::vpn::VpnInterface;
 use std::time::Duration;
 
@@ -42,11 +42,26 @@ fn diagnostics_refresh_error_and_leave(cx: &mut TestAppContext) {
         let rows = state.result.as_ref().unwrap().as_ref().unwrap();
         assert_eq!(rows[0].name, "utun9");
     });
-    lab.window(cx, |w, _| assert!(w.try_find("vpn-start").is_none()));
+    let back_label = cx.update(|cx| {
+        lab.view
+            .read(cx)
+            .locale()
+            .text("Back to devices", "返回设备")
+    });
+    lab.window(cx, |w, cx| {
+        assert!(w.try_find("vpn-start").is_none());
+        let back = w.find("vpn-back");
+        assert!(back.visible());
+        assert_eq!(back.label(), Some(back_label));
+        assert_eq!(back.bounds().size.width, px(32.));
+        assert_eq!(back.bounds().size.height, px(32.));
+        w.hover("vpn-back", cx);
+    });
     lab.click(cx, "vpn-back");
     cx.executor().advance_clock(Duration::from_secs(4));
     lab.settle(cx);
     cx.update(|cx| {
+        assert_eq!(lab.view.read(cx).route(), Route::Devices);
         let state = &lab.view.read(cx).pages.vpn;
         assert!(state.polling.is_none() && state.result.is_none());
     });

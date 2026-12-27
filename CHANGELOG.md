@@ -5,6 +5,20 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Use neutral rounded gray backgrounds for selected states across the desktop app instead of blue borders and blue highlights. Selection remains distinct from hover and keyboard focus in both light and dark themes; primary actions, links, status indicators and diff highlighting keep their blue accents.
+
+- Keep the global proxy start/stop and system proxy controls in the title bar across every primary route instead of only Proxy. Capture keeps its own capture control in the toolbar, while the title bar always starts or stops the proxy; replay still shows only appearance and notification controls.
+
+- Use icon-only back buttons with localized tooltips and accessible labels across device diagnostics, pairing certificates, Proxy tools, replay history and kept drafts.
+
+- Make the public root certificate link selectable and copyable with inline "Copied" feedback, and show its QR code by default in the certificate card and in the pairing certificate view.
+
+- Move API stats, DNS lookup and load test from the title bar into a Tools
+  section of the navigation rail. Selecting a tool opens it in the Proxy pane
+  and selecting it again, or selecting Proxy, returns to sessions. Active rail
+  entries use a neutral rounded background, and tool toolbars keep only the
+  session back action.
+
 - Detect macOS automatic proxy discovery as a competing system-proxy mode and
   show inline failures and actionable errors when `networksetup` is denied or
   fails. Reject system-proxy writes explicitly in the sandboxed App Store build.

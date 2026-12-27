@@ -37,18 +37,9 @@ pub(crate) fn segment(button: Button, selected: bool, cx: &App) -> Button {
         .selected(selected)
         .toggled(selected)
         .when(selected, |b| {
-            b.bg(cx.theme().accent)
-                .text_color(cx.theme().accent_foreground)
-                .relative()
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .h_0p5()
-                        .w_4()
-                        .rounded_full()
-                        .bg(cx.theme().info),
-                )
+            b.bg(cx.theme().secondary)
+                .text_color(cx.theme().foreground)
+                .rounded(cx.theme().radius)
         })
 }
 
@@ -120,6 +111,8 @@ gpui_kit::assets::icon_assets!(
         Globe,
         Settings,
         ArrowUp,
+        ChartColumn,
+        Gauge,
     ]
 );
 
@@ -160,6 +153,7 @@ pub(super) struct MenuFocus {
     pub service: FocusHandle,
     pub system_proxy: FocusHandle,
     pub run: FocusHandle,
+    pub capture_run: FocusHandle,
     pub notifications: FocusHandle,
     pub active_route: FocusHandle,
     pub clear: FocusHandle,
@@ -181,6 +175,7 @@ impl MenuFocus {
             service: trigger(),
             system_proxy: trigger(),
             run: trigger(),
+            capture_run: trigger(),
             notifications: trigger(),
             active_route: trigger(),
             clear: trigger(),
@@ -227,6 +222,7 @@ pub(crate) struct Palette {
     pub(crate) danger_surface: Hsla,
     pub(crate) soft: Hsla,
     pub(crate) field: Hsla,
+    pub(crate) diff_surface: Hsla,
 }
 pub(crate) fn palette(cx: &App) -> Palette {
     let color = |day, night| rgb(if cx.theme().is_dark() { night } else { day }).into();
@@ -241,6 +237,7 @@ pub(crate) fn palette(cx: &App) -> Palette {
         danger_surface: color(0xffedf0, 0x41252f),
         soft: color(0xd7d9e2, 0x424550),
         field: color(0xffffff, 0x22242b),
+        diff_surface: color(0xe9edff, 0x2c3256),
     }
 }
 
@@ -277,26 +274,29 @@ pub(super) fn install(cx: &mut App) {
             c.info = color("#3344b6", "#bcc4ff");
             c.list = color("#fbfbfd", "#191a20");
             c.list_hover = c.muted.clone();
-            c.list_active = c.primary.clone();
-            c.list_active_border = c.info.clone();
+            c.secondary = color("#e4e6ef", "#353845");
+            // Kit clamps list/table selection to 20% opacity, so seed a darker
+            // neutral that blends to a visible gray on both list surfaces.
+            c.list_active = color("#5a5c64", "#b0b2ba");
+            c.list_active_border = c.border.clone();
             c.table_row_border = color("#ebecf1", "#2b2d36");
             c.title_bar = color("#f9f9fb", "#191a1f");
             c.status_bar = c.title_bar.clone();
-            c.accent = color("#e9edff", "#2c3256");
-            c.accent_foreground = c.info.clone();
-            c.secondary = color("#e4e6ef", "#353845");
+            c.accent = color("#eceef2", "#2c2e38");
+            c.accent_foreground = c.foreground.clone();
             c.secondary_hover = c.muted.clone();
-            c.secondary_active = color("#dfe4ff", "#343b64");
+            c.secondary_active = color("#d5d8e2", "#414451");
             c.secondary_foreground = c.foreground.clone();
             c.sidebar_foreground = color("#505667", "#c2c5d2");
-            c.sidebar_accent = c.accent.clone();
-            c.sidebar_accent_foreground = c.info.clone();
+            c.sidebar_accent = c.secondary.clone();
+            c.sidebar_accent_foreground = c.foreground.clone();
             c.sidebar_border = c.border.clone();
             c.popover = color("#ffffff", "#25262e");
             c.popover_foreground = c.foreground.clone();
             c.tab_bar = c.title_bar.clone();
             c.tab_foreground = c.muted_foreground.clone();
-            c.tab_active_foreground = c.info.clone();
+            c.tab_active = c.secondary.clone();
+            c.tab_active_foreground = c.foreground.clone();
             c.ring = color("#4456dc", "#9faaff");
             c.drag_border = c.primary.clone();
             c.input = c.switch.clone();
@@ -436,19 +436,22 @@ impl Workspace {
         let label = match (stop, busy) {
             (false, true) => self.t("Starting…", "正在启动…"),
             (true, true) => self.t("Stopping…", "正在停止…"),
-            (true, false) => self.t("Stop", "停止"),
-            (false, false) => self.t("Start", "开始"),
-        };
-        let label = if self.in_network_tool() && !busy {
-            if stop {
-                self.t("Stop proxy", "停止代理")
-            } else {
-                self.t("Start proxy", "启动代理")
+            _ if self.route == Route::Proxy && !self.in_network_tool() => {
+                if stop {
+                    self.t("Stop", "停止")
+                } else {
+                    self.t("Start", "开始")
+                }
             }
-        } else {
-            label
+            _ => {
+                if stop {
+                    self.t("Stop proxy", "停止代理")
+                } else {
+                    self.t("Start proxy", "启动代理")
+                }
+            }
         };
-        let disabled = !self.can_toggle(cx);
+        let disabled = !self.can_toggle_proxy();
         let motion = Transition::new(Duration::from_millis(100));
         let progress = transition("run-action", f32::from(stop), motion.clone(), w, cx);
         let opacity = transition(
@@ -468,13 +471,6 @@ impl Workspace {
             .to_owned()
         } else if self.system_writing() && !busy {
             self.t("Waiting for system proxy changes…", "正在等待系统代理变更…")
-                .to_owned()
-        } else if self.route == Route::Capture
-            && !stop
-            && !busy
-            && self.pages.capture.missing_interface(cx)
-        {
-            self.t("Choose an interface first", "请先选择抓包接口")
                 .to_owned()
         } else if busy {
             label.to_owned()
@@ -509,11 +505,104 @@ impl Workspace {
             .opacity(opacity)
             .child(slot)
             .accessibility_label(label)
-            .on_click(cx.listener(|s, _, w, cx| s.toggle(w, cx)));
+            .on_click(cx.listener(|s, _, w, cx| s.toggle_proxy(w, cx)));
         hinted_action(
             "run-hint",
             button,
             &self.menu_focus.run,
+            disabled,
+            hint,
+            w,
+            cx,
+        )
+    }
+
+    pub(crate) fn capture_run_button(
+        &self,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> impl IntoElement + use<> {
+        use gpui_kit::base::motion::{Transition, transition};
+
+        let stop = match self.proxy_pending {
+            Some(action) => action == RunAction::Stop,
+            None => {
+                !self.pages.capture.is_starting()
+                    && matches!(self.status.as_str(), "Running" | "Stopping")
+            }
+        };
+        let busy = self.transitioning()
+            || self.proxy_pending.is_some()
+            || self.pages.capture.is_starting();
+        let label = match (stop, busy) {
+            (false, true) => self.t("Starting…", "正在启动…"),
+            (true, true) => self.t("Stopping…", "正在停止…"),
+            (true, false) => self.t("Stop capture", "停止抓包"),
+            (false, false) => self.t("Start capture", "开始抓包"),
+        };
+        let disabled = !self.can_toggle(cx);
+        let motion = Transition::new(Duration::from_millis(100));
+        let progress = transition("capture-run-action", f32::from(stop), motion.clone(), w, cx);
+        let opacity = transition(
+            "capture-run-enabled",
+            if disabled { 0.62 } else { 1.0 },
+            motion,
+            w,
+            cx,
+        );
+        let tint = cx.theme().foreground;
+        let hint = if self.stop_blocked() {
+            self.t(
+                "Restore system proxy settings before stopping",
+                "停止前请先恢复系统代理设置",
+            )
+            .to_owned()
+        } else if self.system_writing() && !busy {
+            self.t("Waiting for system proxy changes…", "正在等待系统代理变更…")
+                .to_owned()
+        } else if self.route == Route::Capture
+            && !stop
+            && !busy
+            && self.pages.capture.missing_interface(cx)
+        {
+            self.t("Choose an interface first", "请先选择抓包接口")
+                .to_owned()
+        } else {
+            label.to_owned()
+        };
+        let mark = |data, alpha| {
+            Icon::default()
+                .data(data)
+                .size_4()
+                .absolute()
+                .opacity(alpha)
+        };
+        let slot = h_flex()
+            .id("capture-run-slot")
+            .relative()
+            .size_6()
+            .flex_shrink_0()
+            .justify_center()
+            .child(mark(PLAY, 1.0 - progress))
+            .child(mark(STOP, progress));
+        #[cfg(test)]
+        let slot = gpui_kit::test::TestSupportExt::test_support(slot);
+        let button = Button::new("capture-run")
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .foreground(tint)
+                    .hover(cx.theme().muted)
+                    .active(cx.theme().border),
+            )
+            .text_color(tint)
+            .opacity(opacity)
+            .child(slot)
+            .accessibility_label(label)
+            .on_click(cx.listener(|s, _, w, cx| s.toggle_capture(w, cx)));
+        hinted_action(
+            "capture-run-hint",
+            button,
+            &self.menu_focus.capture_run,
             disabled,
             hint,
             w,
@@ -539,6 +628,104 @@ impl Workspace {
         let prior = w.use_keyed_state("theme-return", cx, |_, _| None::<FocusHandle>);
         let focus = prior.clone();
         let lang = self.t("切换到中文", "Switch to English");
+        let brand = h_flex()
+            .id("title-brand")
+            .gap_1()
+            .text_size(unit(13.))
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Qianlier"),
+            )
+            .when(!proxy, |v| {
+                v.child(
+                    div()
+                        .truncate()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("· {route}")),
+                )
+            });
+        #[cfg(test)]
+        let brand = gpui_kit::test::TestSupportExt::test_support(brand);
+        let controls = h_flex()
+            .id("title-controls")
+            .gap_1()
+            .when(compact, |v| v.gap_0p5())
+            .flex_shrink_0()
+            .when(!self.replaying(), |v| {
+                v.child(self.system_button(w, cx))
+                    .child(self.run_button(w, cx))
+                    .child(div().w_px().mx_1().h_5().bg(cx.theme().border))
+            })
+            .when(!self.replaying(), |v| {
+                v.child(
+                    icon_button("github", Glyph::Github, "GitHub · fancy2110/qianlier")
+                        .cursor_pointer()
+                        .on_click(|_, _, cx| cx.open_url("https://github.com/fancy2110/qianlier")),
+                )
+            })
+            .child(
+                button("locale", self.t("中", "EN"))
+                    .size_8()
+                    .px_0()
+                    .accessibility_label(lang)
+                    .tooltip(lang)
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.chinese = !s.chinese;
+                        s.sync_replay_locale(cx);
+                        s.save_appearance(w, cx);
+                        s.sync_query_hint(w, cx);
+                        if s.route == Route::Proxy {
+                            s.refresh_detail_locale(w, cx);
+                        }
+                        cx.emit(WorkspaceEvent::LocaleChanged(s.locale()));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .capture_any_mouse_down(move |_, w, cx| {
+                        let current = w.focused(cx);
+                        prior.update(cx, |old, _| *old = current);
+                    })
+                    .child(
+                        icon_button(
+                            "theme",
+                            if dark { Glyph::Sun } else { Glyph::Moon },
+                            if dark {
+                                self.t("Light mode", "切换到浅色模式")
+                            } else {
+                                self.t("Dark mode", "切换到深色模式")
+                            },
+                        )
+                        .on_click(cx.listener(
+                            move |s, event: &ClickEvent, w, cx| {
+                                Theme::change(
+                                    if cx.theme().is_dark() {
+                                        ThemeMode::Light
+                                    } else {
+                                        ThemeMode::Dark
+                                    },
+                                    Some(w),
+                                    cx,
+                                );
+                                if matches!(event, ClickEvent::Mouse(_))
+                                    && let Some(handle) = focus.update(cx, |old, _| old.take())
+                                {
+                                    w.focus(&handle, cx);
+                                }
+                                s.save_appearance(w, cx);
+                            },
+                        )),
+                    ),
+            )
+            .child(self.bell(w, cx));
+        #[cfg(test)]
+        let controls = gpui_kit::test::TestSupportExt::test_support(controls);
         TitleBar::new()
             .h(unit(
                 if short_window(w) || w.viewport_size().width < w.rem_size() * 45. {
@@ -551,161 +738,121 @@ impl Workspace {
             .when(compact, |v| v.pr_2())
             .bg(cx.theme().title_bar)
             .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .text_size(unit(13.))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Qianlier"),
-                    )
-                    // Keep the session viewport at full density. Zoomed windows
-                    // move the same commands into the session pane.
-                    .when(
-                        proxy
-                            && !self.replaying()
-                            && !self.in_network_tool()
-                            && w.viewport_size().width >= w.rem_size() * 55.,
-                        |v| {
-                            v.child(div().w_px().mx_2().h_4().bg(cx.theme().border))
-                                .child(self.network_links(cx))
-                        },
-                    )
-                    .when(!proxy, |v| {
-                        v.child(
-                            div()
-                                .truncate()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("· {route}")),
-                        )
-                    }),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .when(compact, |v| v.gap_0p5())
-                    .flex_shrink_0()
-                    .when(
-                        self.route == Route::Capture && self.packet_detail_only(w),
-                        |v| v.child(self.run_button(w, cx)),
-                    )
-                    .when(proxy && !self.replaying(), |v| {
-                        v.child(self.system_button(w, cx))
-                            .child(self.run_button(w, cx))
-                            .child(div().w_px().mx_1().h_5().bg(cx.theme().border))
-                    })
-                    .when(!self.replaying(), |v| {
-                        v.child(
-                            icon_button("github", Glyph::Github, "GitHub · fancy2110/qianlier")
-                                .cursor_pointer()
-                                .on_click(|_, _, cx| {
-                                    cx.open_url("https://github.com/fancy2110/qianlier")
-                                }),
-                        )
-                    })
-                    .child(
-                        button("locale", self.t("中", "EN"))
-                            .size_8()
-                            .px_0()
-                            .accessibility_label(lang)
-                            .tooltip(lang)
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                s.chinese = !s.chinese;
-                                s.sync_replay_locale(cx);
-                                s.save_appearance(w, cx);
-                                s.sync_query_hint(w, cx);
-                                if s.route == Route::Proxy {
-                                    s.refresh_detail_locale(w, cx);
-                                }
-                                cx.emit(WorkspaceEvent::LocaleChanged(s.locale()));
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .capture_any_mouse_down(move |_, w, cx| {
-                                let current = w.focused(cx);
-                                prior.update(cx, |old, _| *old = current);
-                            })
-                            .child(
-                                icon_button(
-                                    "theme",
-                                    if dark { Glyph::Sun } else { Glyph::Moon },
-                                    if dark {
-                                        self.t("Light mode", "切换到浅色模式")
-                                    } else {
-                                        self.t("Dark mode", "切换到深色模式")
-                                    },
-                                )
-                                .on_click(cx.listener(
-                                    move |s, event: &ClickEvent, w, cx| {
-                                        Theme::change(
-                                            if cx.theme().is_dark() {
-                                                ThemeMode::Light
-                                            } else {
-                                                ThemeMode::Dark
-                                            },
-                                            Some(w),
-                                            cx,
-                                        );
-                                        if matches!(event, ClickEvent::Mouse(_))
-                                            && let Some(handle) =
-                                                focus.update(cx, |old, _| old.take())
-                                        {
-                                            w.focus(&handle, cx);
-                                        }
-                                        s.save_appearance(w, cx);
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(self.bell(w, cx)),
-            )
+            .child(brand)
+            .child(controls)
     }
 
     pub(super) fn rail(&self, w: &Window, cx: &Cx) -> Div {
+        use crate::inspector::NetworkTool;
         let short = short_window(w);
         let narrow = w.viewport_size().width < w.rem_size() * 45.;
+        let scale = f32::from(w.rem_size()) / 16.;
+        let compact = short || narrow;
+        let title_h = if compact { 38. } else { 44. };
+        let footer_h = 30.;
+        let viewport_h = f32::from(w.viewport_size().height);
+        let pad_y = if short { 4. } else { 8. };
+        let gap = if short { 1. } else { 2. };
+        let section_h = 15.;
+        let slots = 10.;
+        let gaps = slots + 1.;
+        let base_h = if compact { 32. } else { 38. };
+        // Ten icon buttons, the tools heading and the footer/title bars must
+        // share short windows without pushing Settings out of reach.
+        let available = viewport_h - (title_h + footer_h) * scale;
+        let button_h = ((available - (pad_y * 2. + gap * gaps + section_h) * scale - 2. * scale)
+            / slots)
+            .clamp(18. * scale, base_h * scale);
+        let button_w = (if narrow { 32. } else { 38. }) as f32 * scale;
+        let glyph_size = (button_h * 0.62).min(19. * scale);
+        let radius = w.rem_size() * 0.625;
+        let idle_fg = cx.theme().sidebar_foreground;
+        let active_bg = cx.theme().secondary;
+        let active_fg = cx.theme().foreground;
+        let rail_button = |id: &'static str,
+                           glyph: Glyph,
+                           label: &'static str,
+                           active: bool,
+                           track_route: bool| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .child(icon(glyph).size(px(glyph_size)))
+                .accessibility_label(label)
+                .tooltip(label)
+                .selected(active)
+                .toggled(active)
+                .w(px(button_w))
+                .h(px(button_h))
+                .rounded(radius)
+                .text_color(idle_fg)
+                .when(active, |b| {
+                    let b = b.bg(active_bg).text_color(active_fg);
+                    if track_route {
+                        b.track_focus(&self.menu_focus.active_route)
+                    } else {
+                        b
+                    }
+                })
+        };
         let mut rail = v_flex()
             .w(unit(if narrow { 44. } else { 54. }))
             .flex_shrink_0()
             .items_center()
-            .py(if short { unit(4.) } else { unit(8.) })
-            .gap_0p5()
+            .py(unit(pad_y))
+            .gap(unit(gap))
             .bg(cx.theme().sidebar)
             .border_r_1()
             .border_color(cx.theme().border);
         for (route, id, zh) in ROUTES {
-            let label = self.t(id, zh);
-            let active =
-                route == self.route || (route == Route::Devices && self.route == Route::Vpn);
             if route == Route::Settings {
+                rail = rail.child(
+                    v_flex()
+                        .items_center()
+                        .gap(unit(2.))
+                        .child(div().w(unit(20.)).h_px().bg(cx.theme().border))
+                        .child(
+                            div()
+                                .text_size(unit(10.))
+                                .line_height(unit(12.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(self.t("Tools", "工具")),
+                        ),
+                );
+                for tool in NetworkTool::ALL {
+                    let (en, zh) = tool.label();
+                    let label = self.t(en, zh);
+                    rail = rail.child(
+                        rail_button(
+                            tool.id(),
+                            tool_glyph(tool),
+                            label,
+                            self.network_tool_active(tool),
+                            false,
+                        )
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.toggle_network_tool(tool, w, cx)),
+                        ),
+                    );
+                }
                 rail = rail.child(div().flex_1());
             }
+            let label = self.t(id, zh);
+            let active = if route == Route::Proxy {
+                self.route == Route::Proxy && !self.in_network_tool()
+            } else {
+                route == self.route || (route == Route::Devices && self.route == Route::Vpn)
+            };
             rail = rail.child(
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .child(icon(nav_glyph(route)).size(unit(19.)))
-                    .accessibility_label(label)
-                    .tooltip(label)
-                    .selected(active)
-                    .toggled(active)
-                    .w(unit(if narrow { 32. } else { 38. }))
-                    .h(unit(if short || narrow { 32. } else { 38. }))
-                    .rounded(w.rem_size() * 0.625)
-                    .text_color(cx.theme().sidebar_foreground)
-                    .when(active, |b| {
-                        b.track_focus(&self.menu_focus.active_route)
-                            .bg(cx.theme().sidebar_accent)
-                            .border_l(unit(3.))
-                            .border_color(cx.theme().sidebar_accent_foreground)
-                            .text_color(cx.theme().sidebar_accent_foreground)
-                    })
-                    .on_click(cx.listener(move |s, _, w, cx| s.navigate(route, w, cx))),
+                rail_button(id, nav_glyph(route), label, active, true).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        if route == Route::Proxy {
+                            s.open_proxy(w, cx);
+                        } else {
+                            s.navigate(route, w, cx);
+                        }
+                    },
+                )),
             );
         }
         rail
@@ -971,5 +1118,14 @@ fn nav_glyph(route: Route) -> Glyph {
         Route::Scripts => Glyph::CodeXml,
         Route::Devices => Glyph::Smartphone,
         Route::Settings => Glyph::Settings,
+    }
+}
+
+fn tool_glyph(tool: crate::inspector::NetworkTool) -> Glyph {
+    use crate::inspector::NetworkTool;
+    match tool {
+        NetworkTool::Stats => Glyph::ChartColumn,
+        NetworkTool::Dns => Glyph::Globe,
+        NetworkTool::Load => Glyph::Gauge,
     }
 }

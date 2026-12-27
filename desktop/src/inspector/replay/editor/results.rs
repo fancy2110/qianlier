@@ -293,7 +293,10 @@ impl Editor {
         let heading = v_flex().gap_1().child(
             h_flex()
                 .child(col(l.text("Source", "原会话"), source, ""))
-                .child(col(l.text("Replay", "重放"), r, &delta).bg(cx.theme().accent)),
+                .child(
+                    col(l.text("Replay", "重放"), r, &delta)
+                        .bg(crate::ui::palette(cx).diff_surface),
+                ),
         );
         let mut links = h_flex().flex_wrap().gap_1();
         let names = [
@@ -386,10 +389,10 @@ impl Editor {
                         .child(format!("{}    {state}", names[i])),
                 )
                 .child(
-                    h_flex()
-                        .items_start()
-                        .child(value(&left[i], source))
-                        .child(value(&right[i], r).when(changed, |v| v.bg(cx.theme().accent))),
+                    h_flex().items_start().child(value(&left[i], source)).child(
+                        value(&right[i], r)
+                            .when(changed, |v| v.bg(crate::ui::palette(cx).diff_surface)),
+                    ),
                 );
         }
         (heading.child(links), pane)
@@ -471,7 +474,6 @@ impl Editor {
             );
         }
         let tabs = TabBar::new("replay-result-tabs")
-            .underline()
             .small()
             .selected_index(self.result_tab)
             .children(
@@ -499,6 +501,8 @@ impl Editor {
                 .map(|(ix, (id, title))| {
                     Tab::new()
                         .aria_label(title)
+                        .mr(unit(4.))
+                        .rounded(cx.theme().radius)
                         .child(label(id, title))
                         .disabled(ix == 2 && self.result.is_none())
                         .on_click(cx.listener(move |s, _, _, cx| {

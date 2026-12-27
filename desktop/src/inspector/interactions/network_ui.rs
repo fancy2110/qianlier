@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::test::TestQueryExt;
 
 #[gpui_kit::test]
 fn slow_request_lookup_edit_return_and_clear(cx: &mut TestAppContext) {
@@ -139,4 +140,164 @@ fn confirmed_clear_rejects_inflight_lookup_and_hidden_preview(cx: &mut TestAppCo
         assert!(s.ins.record.is_none() && s.ins.tools.report.is_none());
         assert_eq!(s.notifications.event_count(), 0);
     });
+}
+
+#[gpui_kit::test]
+fn sidebar_tools_open_panels_toggle_and_leave_title_bar_clean(cx: &mut TestAppContext) {
+    use crate::inspector::NetworkTool;
+    let app = Harness::sized(cx, 1220., 790.);
+    let labels = cx.update(|cx| {
+        let locale = app.view.read(cx).locale();
+        NetworkTool::ALL.map(|tool| {
+            let (en, zh) = tool.label();
+            locale.text(en, zh).to_string()
+        })
+    });
+    let check = |cx: &mut TestAppContext, tool: NetworkTool, active: bool| {
+        let expected = &labels[NetworkTool::ALL.iter().position(|t| *t == tool).unwrap()];
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let all = w.find_all(tool.id());
+            assert_eq!(all.len(), 1, "{tool:?} must be registered once");
+            let snap = &all[0];
+            let bounds = snap.bounds();
+            assert!(snap.visible(), "{tool:?} hidden");
+            assert!(
+                bounds.right() <= px(54.) && bounds.top() >= px(44.),
+                "{tool:?} not in rail: {bounds:?}"
+            );
+            assert_eq!(snap.label(), Some(expected.as_str()));
+            assert_eq!(snap.checked(), Some(active), "{tool:?}");
+            for hit in w.find_all_by_label(expected) {
+                let title_bar = hit.bounds().top() < px(44.) && hit.bounds().left() >= px(54.);
+                assert!(
+                    !title_bar,
+                    "{expected} leaked into the title bar: {:?}",
+                    hit.bounds()
+                );
+            }
+        })
+        .unwrap();
+    };
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("Proxy").checked(), Some(true));
+    })
+    .unwrap();
+    for tool in NetworkTool::ALL {
+        check(cx, tool, false);
+    }
+    for tool in NetworkTool::ALL {
+        app.click(cx, tool.id());
+        app.wait(cx, |s| s.network_tool_active(tool));
+        check(cx, tool, true);
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("Proxy").checked(), Some(false));
+        })
+        .unwrap();
+        // Clicking the active tool returns to the session list.
+        app.click(cx, tool.id());
+        app.wait(cx, |s| s.route == Route::Proxy && !s.in_network_tool());
+        check(cx, tool, false);
+    }
+    // Switching between active tools and returning through the Proxy entry.
+    app.click(cx, "network-stats");
+    app.wait(cx, |s| s.network_tool_active(NetworkTool::Stats));
+    app.click(cx, "network-dns");
+    app.wait(cx, |s| s.network_tool_active(NetworkTool::Dns));
+    check(cx, NetworkTool::Stats, false);
+    check(cx, NetworkTool::Dns, true);
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| s.route == Route::Proxy && !s.in_network_tool());
+    // Tool entries switch from another route to the Proxy workbench.
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "network-load");
+    app.wait(cx, |s| {
+        s.route == Route::Proxy && s.network_tool_active(NetworkTool::Load)
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("load-url").value(), Some("http://127.0.0.1:8081/"));
+    })
+    .unwrap();
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    check(cx, NetworkTool::Load, false);
+}
+
+#[gpui_kit::test]
+fn network_tool_back_icon_returns_to_sessions(cx: &mut TestAppContext) {
+    let app = Harness::sized(cx, 1220., 790.);
+    let back_label = cx.update(|cx| {
+        app.view
+            .read(cx)
+            .locale()
+            .text("Back to sessions", "返回会话")
+    });
+    for tool in crate::inspector::NetworkTool::ALL {
+        app.click(cx, tool.id());
+        app.wait(cx, |s| s.network_tool_active(tool));
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let back = w.find("network-back");
+            assert!(back.visible(), "{tool:?}");
+            assert_eq!(back.label(), Some(back_label));
+            assert_eq!(back.bounds().size.width, px(32.));
+            assert_eq!(back.bounds().size.height, px(32.));
+            w.hover("network-back", cx);
+        })
+        .unwrap();
+        app.click(cx, "network-back");
+        app.wait(cx, |s| s.route == Route::Proxy && !s.in_network_tool());
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("network-back").is_none());
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn narrow_rail_keeps_tools_reachable(cx: &mut TestAppContext) {
+    use crate::inspector::NetworkTool;
+    let app = Harness::sized(cx, 480., 320.);
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        for (_, id, _) in crate::ROUTES {
+            let snap = w.find(id);
+            let bounds = snap.bounds();
+            assert!(
+                snap.visible()
+                    && bounds.left() >= px(0.)
+                    && bounds.right() <= px(44.)
+                    && bounds.bottom() <= px(320.),
+                "{id}: {bounds:?}"
+            );
+            assert!(bounds.size.height >= px(18.), "{id} too short: {bounds:?}");
+        }
+        for tool in NetworkTool::ALL {
+            let snap = w.find(tool.id());
+            let bounds = snap.bounds();
+            assert!(
+                snap.visible()
+                    && bounds.left() >= px(0.)
+                    && bounds.right() <= px(44.)
+                    && bounds.bottom() <= px(320.),
+                "{tool:?}: {bounds:?}"
+            );
+            assert!(
+                bounds.size.height >= px(18.),
+                "{tool:?} too short: {bounds:?}"
+            );
+        }
+    })
+    .unwrap();
+    for tool in NetworkTool::ALL {
+        app.click(cx, tool.id());
+        app.wait(cx, |s| s.network_tool_active(tool));
+        app.click(cx, tool.id());
+        app.wait(cx, |s| s.route == Route::Proxy && !s.in_network_tool());
+    }
 }

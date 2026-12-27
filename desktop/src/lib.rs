@@ -42,7 +42,7 @@ pub fn mount(
     cx.new(|cx| Workspace::new(backend, runtime, settings, window, cx))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RunAction {
     Start,
     Stop,
@@ -379,68 +379,83 @@ impl Workspace {
     fn transitioning(&self) -> bool {
         matches!(self.status.as_str(), "Starting" | "Stopping")
     }
-    pub fn can_toggle(&self, cx: &App) -> bool {
+    /// Global proxy start/stop. Starting always selects proxy mode; stopping
+    /// ends whichever service is running, including capture.
+    pub fn can_toggle_proxy(&self) -> bool {
         !self.transitioning()
             && self.proxy_pending.is_none()
             && !self.pages.capture.is_starting()
             && !self.system_writing()
             && !self.stop_blocked()
+    }
+    /// Capture toolbar control. Starting requires a valid capture interface.
+    pub fn can_toggle(&self, cx: &App) -> bool {
+        self.can_toggle_proxy()
             && (self.status == "Running"
                 || self.route != Route::Capture
                 || self.pages.capture.can_start(cx))
     }
-    fn toggle(&mut self, w: &mut Window, cx: &mut Cx) {
-        if !self.can_toggle(cx) {
+    pub(crate) fn toggle_proxy(&mut self, w: &mut Window, cx: &mut Cx) {
+        if !self.can_toggle_proxy() {
             return;
         }
         let stop = self.status == "Running";
-        if !stop && self.route == Route::Capture {
-            routes::capture::start(self, w, cx);
-        } else {
-            let b = self.backend.clone();
-            self.proxy_pending = Some(if stop {
-                RunAction::Stop
-            } else {
-                RunAction::Start
-            });
-            let port = self.running.and_then(|r| r.ports).map(|p| p.0);
-            cx.notify();
-            self.run(
-                w,
-                cx,
-                async move {
-                    let result = if stop {
-                        commands::proxy::stop_proxy(&b.state)
-                            .await
-                            .map_err(|message| ProxyFailure::Stop { port, message })
-                    } else {
-                        commands::proxy::start_proxy(&b.state)
-                            .await
-                            .map_err(ProxyFailure::Start)
-                    };
-                    Ok((result, commands::settings::get_settings(&b.state).await))
-                },
-                move |s, (result, settings), w, cx| {
-                    s.toggle_finished.notify_one();
-                    match result {
-                        Ok(()) => {
-                            s.resolve(if stop { Fault::Stop } else { Fault::Start }, w, cx);
-                            if stop && port.is_some() {
-                                s.resolve(Fault::Restore, w, cx);
-                            }
-                        }
-                        Err(error) => s.proxy_failure(error, w, cx),
-                    }
-                    match settings {
-                        Ok(settings) => s.settings = settings,
-                        Err(error) => {
-                            s.failure(s.t("Couldn’t read settings", "无法读取设置"), error, w, cx);
-                        }
-                    }
-                    s.refresh(w, cx);
-                },
-            );
+        self.run_proxy_action(stop, w, cx);
+    }
+    pub(crate) fn toggle_capture(&mut self, w: &mut Window, cx: &mut Cx) {
+        if !self.can_toggle(cx) {
+            return;
         }
+        if self.status == "Running" {
+            self.run_proxy_action(true, w, cx);
+        } else {
+            routes::capture::start(self, w, cx);
+        }
+    }
+    fn run_proxy_action(&mut self, stop: bool, w: &mut Window, cx: &mut Cx) {
+        let b = self.backend.clone();
+        self.proxy_pending = Some(if stop {
+            RunAction::Stop
+        } else {
+            RunAction::Start
+        });
+        let port = self.running.and_then(|r| r.ports).map(|p| p.0);
+        cx.notify();
+        self.run(
+            w,
+            cx,
+            async move {
+                let result = if stop {
+                    commands::proxy::stop_proxy(&b.state)
+                        .await
+                        .map_err(|message| ProxyFailure::Stop { port, message })
+                } else {
+                    commands::proxy::start_proxy(&b.state)
+                        .await
+                        .map_err(ProxyFailure::Start)
+                };
+                Ok((result, commands::settings::get_settings(&b.state).await))
+            },
+            move |s, (result, settings), w, cx| {
+                s.toggle_finished.notify_one();
+                match result {
+                    Ok(()) => {
+                        s.resolve(if stop { Fault::Stop } else { Fault::Start }, w, cx);
+                        if stop && port.is_some() {
+                            s.resolve(Fault::Restore, w, cx);
+                        }
+                    }
+                    Err(error) => s.proxy_failure(error, w, cx),
+                }
+                match settings {
+                    Ok(settings) => s.settings = settings,
+                    Err(error) => {
+                        s.failure(s.t("Couldn’t read settings", "无法读取设置"), error, w, cx);
+                    }
+                }
+                s.refresh(w, cx);
+            },
+        );
     }
 }
 

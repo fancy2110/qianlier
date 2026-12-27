@@ -87,15 +87,15 @@ impl Workspace {
         }
         match action {
             DesktopCommand::Navigate(route) => self.navigate(route, w, cx),
-            DesktopCommand::Toggle => self.toggle(w, cx),
+            DesktopCommand::Toggle => self.toggle_proxy(w, cx),
             DesktopCommand::Start => {
                 if self.status != "Running" && !self.transitioning() {
-                    self.toggle(w, cx);
+                    self.toggle_proxy(w, cx);
                 }
             }
             DesktopCommand::Stop => {
                 if self.status == "Running" {
-                    self.toggle(w, cx);
+                    self.toggle_proxy(w, cx);
                 }
             }
             DesktopCommand::ToggleTree => self.toggle_tree(w, cx),

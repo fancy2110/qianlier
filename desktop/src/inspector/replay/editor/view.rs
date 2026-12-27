@@ -381,7 +381,6 @@ impl Editor {
     fn request(&self, short: bool, pad: f32, w: &Window, cx: &mut Context<Self>) -> Div {
         let l = self.locale;
         let tabs = TabBar::new("replay-request-tabs")
-            .underline()
             .small()
             .selected_index(self.request_tab)
             .children(
@@ -401,6 +400,8 @@ impl Editor {
                     };
                     Tab::new()
                         .aria_label(name)
+                        .mr(unit(4.))
+                        .rounded(cx.theme().radius)
                         .child(label(id, text))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.request_tab = ix;

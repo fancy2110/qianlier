@@ -170,8 +170,8 @@ impl Workspace {
                         .text_xs()
                         .toggled(active)
                         .when(active, |b| {
-                            b.bg(cx.theme().accent)
-                                .text_color(cx.theme().info)
+                            b.bg(cx.theme().secondary)
+                                .text_color(cx.theme().foreground)
                                 .icon(ui::icon(ui::Glyph::Check))
                         })
                         .on_click(cx.listener(move |s, _, w, cx| {
@@ -267,11 +267,11 @@ impl Workspace {
                 );
                 b.accessibility_label(message.clone())
                     .tooltip(message)
-                    .bg(cx.theme().accent)
+                    .bg(cx.theme().secondary)
                     .text_color(if offline {
                         cx.theme().warning
                     } else {
-                        cx.theme().info
+                        cx.theme().foreground
                     })
             })
             .toggled(count > 0)
@@ -411,8 +411,8 @@ impl Workspace {
                 } else {
                     title.to_owned()
                 })
-                .bg(cx.theme().accent)
-                .text_color(cx.theme().info)
+                .bg(cx.theme().secondary)
+                .text_color(cx.theme().foreground)
             })
             .toggled(!filters.conditions.empty())
             .selected(filters.open);

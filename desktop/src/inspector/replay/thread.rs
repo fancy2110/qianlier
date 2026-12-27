@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::{Glyph, icon_button};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -223,11 +224,28 @@ impl Workspace {
             .as_ref()
             .filter(|id| children.contains(id))
         {
-            bar = bar.child(jump(
-                "replay-return",
-                self.t("Back to replay", "返回重放"),
-                Some(back),
-            ));
+            let target = Some(back.clone());
+            bar = bar.child(
+                icon_button(
+                    "replay-return",
+                    Glyph::ArrowLeft,
+                    self.t("Back to replay", "返回重放"),
+                )
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if let Some(id) = &target {
+                        let back = s
+                            .ins
+                            .record
+                            .as_ref()
+                            .and_then(|r| r.as_proxy())
+                            .filter(|r| r.metadata.replay_of.as_ref() == Some(id))
+                            .map(|r| r.id.clone());
+                        let compare_live = back.is_none() && s.ins.show_difference;
+                        s.open_detail(id.clone(), compare_live, w, cx);
+                        s.ins.return_to = back;
+                    }
+                })),
+            );
         }
         if !thread.has_root {
             bar = bar.child(self.t("Original expired", "原请求已过期"));

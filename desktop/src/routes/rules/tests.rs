@@ -84,7 +84,9 @@ fn kit_scripts_are_readonly_and_restart_hint_tracks_events(cx: &mut TestAppConte
             w.input("modify", cx);
             assert_eq!(code.read(cx).value(), original);
             assert!(w.try_find("save-rule").is_none());
-            assert!(w.try_find("run").is_none());
+            // Only the global title-bar proxy control remains; the editor adds no run button.
+            assert_eq!(w.find_all("run").len(), 1);
+            assert!(w.find("run").visible());
         }
         w.click("Rewrite", cx);
         w.click("locale", cx);

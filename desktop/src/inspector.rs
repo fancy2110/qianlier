@@ -1,5 +1,6 @@
 mod list;
 mod network;
+pub(crate) use network::NetworkTool;
 mod replay;
 mod tree;
 use super::*;
@@ -1455,7 +1456,6 @@ impl Workspace {
             // The fifth slot represents a different domain tab for each request.
             // Kit keys its tabs by position, so keep the stable IDs on their labels.
             let tabs = TabBar::new("detail-tabs")
-                .underline()
                 .when(short || condensed, |tabs| tabs.small())
                 .w_full()
                 .px_3()
@@ -1473,6 +1473,8 @@ impl Workspace {
                     let label = label.test_support();
                     Tab::new()
                         .aria_label(title)
+                        .mr(unit(4.))
+                        .rounded(cx.theme().radius)
                         .child(label)
                         .on_click(cx.listener(move |s, _, w, cx| s.select_detail_tab(ix, w, cx)))
                 }));
@@ -2082,6 +2084,7 @@ mod interactions {
         time::{Duration, Instant},
     };
 
+    mod body_ui;
     mod network_ui;
     mod replay_ui;
 

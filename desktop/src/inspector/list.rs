@@ -229,7 +229,9 @@ impl Workspace {
                     }),
                 )
             })
-            .when(selected, |d| d.bg(cx.theme().accent))
+            .when(selected, |d| {
+                d.bg(cx.theme().secondary).rounded(cx.theme().radius)
+            })
             .when(!selected, |d| d.hover(|v| v.bg(cx.theme().list_hover)))
             .on_click(cx.listener(move |s, _, w, cx| {
                 w.focus(&s.list_focus, cx);
@@ -271,14 +273,8 @@ impl Workspace {
                     raw.source, raw.destination, r.protocol
                 ))
                 .child(
-                    div()
-                        .w(unit(2.))
-                        .h_full()
-                        .when(selected, |v| v.bg(cx.theme().primary)),
-                )
-                .child(
                     v_flex()
-                        .pl(unit(10.))
+                        .pl(unit(12.))
                         .pr_3()
                         .flex_1()
                         .min_w_0()
@@ -301,14 +297,8 @@ impl Workspace {
                 .rounded(unit(8.))
                 .when(selected, |v| v.hover(|v| v.bg(cx.theme().secondary_active)))
                 .h(unit(session_height(w)))
-                .border_l(unit(3.))
-                .border_color(if selected {
-                    cx.theme().primary
-                } else {
-                    cx.theme().transparent
-                })
                 .pr_3()
-                .pl_2()
+                .pl(unit(11.))
                 .text_xs()
                 .aria_label(format!(
                     "{method} {status} {url} · {}",
@@ -334,7 +324,7 @@ impl Workspace {
                     .aria_expanded(!closed)
                     .aria_label(title.clone())
                     .pl(unit(8. + 14. * r.depth as f32))
-                    .when(r.depth == 0, |v| v.bg(cx.theme().sidebar))
+                    .when(r.depth == 0 && !selected, |v| v.bg(cx.theme().sidebar))
                     .focus_visible(|v| v.border_1().border_color(cx.theme().ring))
                     .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
                         let key = e.keystroke.key.as_str();
@@ -403,7 +393,7 @@ impl Workspace {
                                 })
                                 .toggled(enabled)
                                 .when(enabled, |b| {
-                                    b.bg(cx.theme().accent).text_color(cx.theme().info)
+                                    b.bg(cx.theme().secondary).text_color(cx.theme().foreground)
                                 })
                                 .accessibility_label(tip.clone())
                                 .tooltip(tip)
@@ -1145,7 +1135,7 @@ impl Workspace {
                         .selected(selected)
                         .when(selected, |b| {
                             b.bg(cx.theme().background)
-                                .text_color(cx.theme().primary)
+                                .text_color(cx.theme().foreground)
                                 .shadow_sm()
                         })
                         .on_click(cx.listener(move |s, _, w, cx| {
@@ -1300,7 +1290,6 @@ impl Workspace {
         let query = self.query_picker(w, cx);
         let summary = self.filter_summary(cx);
         let sessions = self.sessions(short, cx);
-        let tools = (w.viewport_size().width < w.rem_size() * 55.).then(|| self.network_links(cx));
         let actions = h_flex()
             .flex_shrink_0()
             .child(self.toggle_details(details, cx))
@@ -1396,7 +1385,6 @@ impl Workspace {
                 .child(
                     controls
                         .children(summary)
-                        .children(tools)
                         .on_prepaint(Self::protect_toolbar),
                 )
                 .child(sessions)

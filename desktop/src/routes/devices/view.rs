@@ -1,7 +1,7 @@
 use super::*;
 use crate::ui::{Glyph, icon, icon_button, unit};
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::empty::Empty;
+use gpui_kit::component::{empty::Empty, label::Label};
 
 fn group_bytes(n: u64) -> String {
     let digits = n.to_string();
@@ -79,7 +79,7 @@ fn qr_image(
     w: &Window,
 ) -> impl IntoElement + use<> {
     let side = qr::display_size(&image, target, w);
-    div()
+    let view = div()
         .id(label)
         .role(Role::Image)
         .aria_label(label)
@@ -87,7 +87,10 @@ fn qr_image(
         .size(side)
         .rounded(unit(8.))
         .overflow_hidden()
-        .child(img(image).size(side))
+        .child(img(image).size(side));
+    #[cfg(test)]
+    let view = gpui_kit::test::TestSupportExt::test_support(view);
+    view
 }
 
 impl State {
@@ -224,9 +227,7 @@ impl State {
                             return;
                         }
                         let state = &mut s.pages.devices;
-                        if state.pair.as_ref().is_some_and(|p| p.show_certificate)
-                            || state.cert_open
-                        {
+                        if state.pair.as_ref().is_some_and(|p| p.show_certificate) {
                             state.toggle_certificate(w, cx);
                         } else if state.pair.is_some() || state.expired {
                             Self::dismiss(s, w, cx);
@@ -893,7 +894,7 @@ impl State {
                     .p_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .when(selected.is_some(), |v| v.bg(cx.theme().accent)),
+                    .when(selected.is_some(), |v| v.bg(cx.theme().secondary)),
             );
         }
         list.child(table.on_prepaint(Workspace::protect_toolbar))
@@ -1017,11 +1018,13 @@ impl State {
         let mut actions = h_flex().gap_2().flex_wrap();
         if let Some((pair, _)) = &resume {
             actions = actions.child(
-                Button::new("cert-back")
-                    .h_8()
-                    .track_focus(&pair.switch_focus)
-                    .label(s.t("Back to pairing", "返回配对"))
-                    .on_click(cx.listener(|s, _, w, cx| s.pages.devices.toggle_certificate(w, cx))),
+                crate::ui::icon_button(
+                    "cert-back",
+                    crate::ui::Glyph::ArrowLeft,
+                    s.t("Back to pairing", "返回配对"),
+                )
+                .track_focus(&pair.switch_focus)
+                .on_click(cx.listener(|s, _, w, cx| s.pages.devices.toggle_certificate(w, cx))),
             );
         }
         match &snapshot.certificate {
@@ -1048,21 +1051,48 @@ impl State {
             }
             Certificate::Ready { pem, url } => {
                 if let Some(url) = url {
+                    let copy_label = if self.cert_copied {
+                        s.t("Copied", "已复制")
+                    } else {
+                        s.t("Copy link", "复制链接")
+                    };
                     description = description.child(
-                        div()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(unit(13.))
-                            .child(url.clone()),
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .child(
+                                Label::new(url.clone())
+                                    .id("cert-url")
+                                    .selectable(true)
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_size(unit(13.))
+                                    .line_height(unit(20.))
+                                    .min_w_0()
+                                    .flex_1(),
+                            )
+                            .child(
+                                Button::new("cert-copy")
+                                    .ghost()
+                                    .size_8()
+                                    .icon(if self.cert_copied {
+                                        icon(Glyph::Check).size_4().text_color(cx.theme().success)
+                                    } else {
+                                        icon(Glyph::Copy).size_4()
+                                    })
+                                    .tooltip_show_delay(Duration::from_millis(420))
+                                    .accessibility_label(copy_label)
+                                    .tooltip(copy_label)
+                                    .on_click(
+                                        cx.listener(|s, _, w, cx| Self::copy_certificate(s, w, cx)),
+                                    ),
+                            ),
                     );
-                    if local && self.cert_image.is_some() {
+                    if local && self.pair.is_some() && self.cert_image.is_some() {
                         actions = actions.child(
                             Button::new("cert-toggle")
                                 .h_8()
-                                .label(if self.cert_open {
-                                    s.t("Hide QR code", "收起下载码")
-                                } else {
-                                    s.t("Certificate QR", "证书下载码")
-                                })
+                                .label(s.t("View certificate", "查看证书"))
                                 .disabled(self.busy.is_some())
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     s.pages.devices.toggle_certificate(w, cx)
@@ -1105,8 +1135,10 @@ impl State {
         let mut row = h_flex().items_start().gap_3().when(local, |v| {
             v.pt_3().border_t_1().border_color(cx.theme().border)
         });
-        if (!local || self.cert_open)
-            && let Some(image) = &self.cert_image
+        // While the pairing QR is on screen, keep one scannable code at a time;
+        // the link, copy button and "View certificate" entry stay available here.
+        if let Some(image) = &self.cert_image
+            && (!local || self.pair.is_none())
         {
             row = row.child(qr_image(
                 image.clone(),

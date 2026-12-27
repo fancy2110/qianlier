@@ -113,10 +113,13 @@ impl Panel for State {
         );
         let tools = command_bar(w, cx)
             .child(
-                button("vpn-back", s.t("Back to devices", "返回设备"))
-                    .h_8()
-                    .when_some(self.back.as_ref(), |b, f| b.track_focus(f))
-                    .on_click(cx.listener(|s, _, w, cx| devices::State::return_from_vpn(s, w, cx))),
+                crate::ui::icon_button(
+                    "vpn-back",
+                    crate::ui::Glyph::ArrowLeft,
+                    s.t("Back to devices", "返回设备"),
+                )
+                .when_some(self.back.as_ref(), |b, f| b.track_focus(f))
+                .on_click(cx.listener(|s, _, w, cx| devices::State::return_from_vpn(s, w, cx))),
             )
             .when(!narrow, |row| row.child(caption(note, cx)))
             .child(div().flex_1())

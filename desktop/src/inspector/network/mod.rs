@@ -15,6 +15,36 @@ enum Panel {
     Dns,
     Load,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NetworkTool {
+    Stats,
+    Dns,
+    Load,
+}
+impl NetworkTool {
+    pub(crate) const ALL: [Self; 3] = [Self::Stats, Self::Dns, Self::Load];
+    fn panel(self) -> Panel {
+        match self {
+            Self::Stats => Panel::Stats,
+            Self::Dns => Panel::Dns,
+            Self::Load => Panel::Load,
+        }
+    }
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Stats => "network-stats",
+            Self::Dns => "network-dns",
+            Self::Load => "network-load",
+        }
+    }
+    pub(crate) fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Stats => ("API stats", "API 统计"),
+            Self::Dns => ("DNS lookup", "DNS 查询"),
+            Self::Load => ("Load test", "压测"),
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Tools {
     panel: Panel,
@@ -34,7 +64,6 @@ pub(super) struct Tools {
     authorized: bool,
     run: Option<diag::Run>,
     progress: Option<diag::Report>,
-    previous: bool,
     pub(super) decoded: Option<u64>,
 }
 impl Tools {
@@ -108,6 +137,30 @@ impl Workspace {
     pub(crate) fn in_network_tool(&self) -> bool {
         self.ins.tools.panel != Panel::Sessions
     }
+    pub(crate) fn network_tool_active(&self, tool: NetworkTool) -> bool {
+        self.route == Route::Proxy && self.ins.tools.panel == tool.panel()
+    }
+    pub(crate) fn toggle_network_tool(&mut self, tool: NetworkTool, w: &mut Window, cx: &mut Cx) {
+        if self.route != Route::Proxy {
+            self.navigate(Route::Proxy, w, cx);
+        }
+        if self.route != Route::Proxy {
+            return;
+        }
+        let panel = if self.ins.tools.panel == tool.panel() {
+            Panel::Sessions
+        } else {
+            tool.panel()
+        };
+        self.show_panel(panel, None, w, cx);
+    }
+    pub(crate) fn open_proxy(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.route == Route::Proxy && self.in_network_tool() {
+            self.show_panel(Panel::Sessions, None, w, cx);
+        } else {
+            self.navigate(Route::Proxy, w, cx);
+        }
+    }
 
     pub(crate) fn network_search(&mut self, w: &mut Window, cx: &mut Cx) -> bool {
         if let Some(field) = self.ins.tools.field.as_ref() {
@@ -170,40 +223,6 @@ impl Workspace {
         self.refresh(w, cx);
         cx.notify();
     }
-    pub(crate) fn network_links(&self, cx: &Cx) -> Div {
-        let current = self.ins.tools.panel;
-        let mut links = h_flex().gap_1().flex_wrap();
-        for (id, panel, en, zh) in [
-            ("network-stats", Panel::Stats, "API stats", "API 统计"),
-            ("network-dns", Panel::Dns, "DNS lookup", "DNS 查询"),
-            ("network-load", Panel::Load, "Load test", "压测"),
-        ] {
-            let active = panel == current;
-            let label =
-                if panel == Panel::Stats && current == Panel::Sessions && self.ins.tools.previous {
-                    self.t("Back to stats", "返回统计")
-                } else {
-                    self.t(en, zh)
-                };
-            links = links.child(
-                button(id, label)
-                    .h_7()
-                    .toggled(active)
-                    .when(active, |b| {
-                        b.bg(cx.theme().accent)
-                            .text_color(cx.theme().accent_foreground)
-                            .border_b_2()
-                            .border_color(cx.theme().primary)
-                    })
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if panel != s.ins.tools.panel {
-                            s.show_panel(panel, None, w, cx)
-                        }
-                    })),
-            );
-        }
-        links
-    }
     pub(in crate::inspector) fn network_panel(
         &self,
         w: &Window,
@@ -216,9 +235,12 @@ impl Workspace {
             Panel::Dns => self.lookup_view(tools.field.as_ref()?, cx),
             Panel::Load => self.load_view(tools.field.as_ref()?, cx),
         };
-        let back = button("network-back", self.t("Sessions", "会话"))
-            .icon(ui::icon(ui::Glyph::ArrowLeft))
-            .on_click(cx.listener(|s, _, w, cx| s.show_panel(Panel::Sessions, None, w, cx)));
+        let back = ui::icon_button(
+            "network-back",
+            ui::Glyph::ArrowLeft,
+            self.t("Back to sessions", "返回会话"),
+        )
+        .on_click(cx.listener(|s, _, w, cx| s.show_panel(Panel::Sessions, None, w, cx)));
         Some(
             v_flex()
                 .size_full()
@@ -227,8 +249,6 @@ impl Workspace {
                 .child(
                     ui::toolbar(cx)
                         .child(back)
-                        .child(div().w_px().h_4().bg(cx.theme().border))
-                        .child(self.network_links(cx))
                         .on_prepaint(Self::protect_toolbar),
                 )
                 .child(body)

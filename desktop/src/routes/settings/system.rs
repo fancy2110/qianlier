@@ -531,11 +531,6 @@ impl Workspace {
     }
 
     pub(crate) fn refresh_system(&mut self, force: bool, w: &mut Window, cx: &mut Cx) {
-        if self.route != Route::Proxy
-            && !(self.route == Route::Settings && self.pages.settings.page == Page::System)
-        {
-            return;
-        }
         let panel = &self.pages.settings.system;
         #[cfg(test)]
         if panel.fake.is_none() {
@@ -875,6 +870,9 @@ impl Workspace {
                     .accessibility_label(service.clone())
                     .tooltip(service.clone())
                     .toggled(checked)
+                    .when(checked, |b| {
+                        b.bg(cx.theme().secondary).text_color(cx.theme().foreground)
+                    })
                     .when(p.cursor == ix, |b| {
                         b.border_1().border_color(cx.theme().ring)
                     })
