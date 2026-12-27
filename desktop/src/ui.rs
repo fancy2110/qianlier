@@ -120,6 +120,8 @@ gpui_kit::assets::icon_assets!(
         Globe,
         Settings,
         ArrowUp,
+        ChartColumn,
+        Gauge,
     ]
 );
 
@@ -562,18 +564,6 @@ impl Workspace {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Qianlier"),
                     )
-                    // Keep the session viewport at full density. Zoomed windows
-                    // move the same commands into the session pane.
-                    .when(
-                        proxy
-                            && !self.replaying()
-                            && !self.in_network_tool()
-                            && w.viewport_size().width >= w.rem_size() * 55.,
-                        |v| {
-                            v.child(div().w_px().mx_2().h_4().bg(cx.theme().border))
-                                .child(self.network_links(cx))
-                        },
-                    )
                     .when(!proxy, |v| {
                         v.child(
                             div()
@@ -667,45 +657,116 @@ impl Workspace {
     }
 
     pub(super) fn rail(&self, w: &Window, cx: &Cx) -> Div {
+        use crate::inspector::NetworkTool;
         let short = short_window(w);
         let narrow = w.viewport_size().width < w.rem_size() * 45.;
+        let scale = f32::from(w.rem_size()) / 16.;
+        let compact = short || narrow;
+        let title_h = if compact { 38. } else { 44. };
+        let footer_h = 30.;
+        let viewport_h = f32::from(w.viewport_size().height);
+        let pad_y = if short { 4. } else { 8. };
+        let gap = if short { 1. } else { 2. };
+        let section_h = 15.;
+        let slots = 10.;
+        let gaps = slots + 1.;
+        let base_h = if compact { 32. } else { 38. };
+        // Ten icon buttons, the tools heading and the footer/title bars must
+        // share short windows without pushing Settings out of reach.
+        let available = viewport_h - (title_h + footer_h) * scale;
+        let button_h = ((available - (pad_y * 2. + gap * gaps + section_h) * scale - 2. * scale)
+            / slots)
+            .clamp(18. * scale, base_h * scale);
+        let button_w = (if narrow { 32. } else { 38. }) as f32 * scale;
+        let glyph_size = (button_h * 0.62).min(19. * scale);
+        let radius = w.rem_size() * 0.625;
+        let idle_fg = cx.theme().sidebar_foreground;
+        let active_bg = cx.theme().secondary;
+        let active_fg = cx.theme().foreground;
+        let rail_button = |id: &'static str,
+                           glyph: Glyph,
+                           label: &'static str,
+                           active: bool,
+                           track_route: bool| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .child(icon(glyph).size(px(glyph_size)))
+                .accessibility_label(label)
+                .tooltip(label)
+                .selected(active)
+                .toggled(active)
+                .w(px(button_w))
+                .h(px(button_h))
+                .rounded(radius)
+                .text_color(idle_fg)
+                .when(active, |b| {
+                    let b = b.bg(active_bg).text_color(active_fg);
+                    if track_route {
+                        b.track_focus(&self.menu_focus.active_route)
+                    } else {
+                        b
+                    }
+                })
+        };
         let mut rail = v_flex()
             .w(unit(if narrow { 44. } else { 54. }))
             .flex_shrink_0()
             .items_center()
-            .py(if short { unit(4.) } else { unit(8.) })
-            .gap_0p5()
+            .py(unit(pad_y))
+            .gap(unit(gap))
             .bg(cx.theme().sidebar)
             .border_r_1()
             .border_color(cx.theme().border);
         for (route, id, zh) in ROUTES {
-            let label = self.t(id, zh);
-            let active =
-                route == self.route || (route == Route::Devices && self.route == Route::Vpn);
             if route == Route::Settings {
+                rail = rail.child(
+                    v_flex()
+                        .items_center()
+                        .gap(unit(2.))
+                        .child(div().w(unit(20.)).h_px().bg(cx.theme().border))
+                        .child(
+                            div()
+                                .text_size(unit(10.))
+                                .line_height(unit(12.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(self.t("Tools", "工具")),
+                        ),
+                );
+                for tool in NetworkTool::ALL {
+                    let (en, zh) = tool.label();
+                    let label = self.t(en, zh);
+                    rail = rail.child(
+                        rail_button(
+                            tool.id(),
+                            tool_glyph(tool),
+                            label,
+                            self.network_tool_active(tool),
+                            false,
+                        )
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.toggle_network_tool(tool, w, cx)),
+                        ),
+                    );
+                }
                 rail = rail.child(div().flex_1());
             }
+            let label = self.t(id, zh);
+            let active = if route == Route::Proxy {
+                self.route == Route::Proxy && !self.in_network_tool()
+            } else {
+                route == self.route || (route == Route::Devices && self.route == Route::Vpn)
+            };
             rail = rail.child(
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .child(icon(nav_glyph(route)).size(unit(19.)))
-                    .accessibility_label(label)
-                    .tooltip(label)
-                    .selected(active)
-                    .toggled(active)
-                    .w(unit(if narrow { 32. } else { 38. }))
-                    .h(unit(if short || narrow { 32. } else { 38. }))
-                    .rounded(w.rem_size() * 0.625)
-                    .text_color(cx.theme().sidebar_foreground)
-                    .when(active, |b| {
-                        b.track_focus(&self.menu_focus.active_route)
-                            .bg(cx.theme().sidebar_accent)
-                            .border_l(unit(3.))
-                            .border_color(cx.theme().sidebar_accent_foreground)
-                            .text_color(cx.theme().sidebar_accent_foreground)
-                    })
-                    .on_click(cx.listener(move |s, _, w, cx| s.navigate(route, w, cx))),
+                rail_button(id, nav_glyph(route), label, active, true).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        if route == Route::Proxy {
+                            s.open_proxy(w, cx);
+                        } else {
+                            s.navigate(route, w, cx);
+                        }
+                    },
+                )),
             );
         }
         rail
@@ -971,5 +1032,14 @@ fn nav_glyph(route: Route) -> Glyph {
         Route::Scripts => Glyph::CodeXml,
         Route::Devices => Glyph::Smartphone,
         Route::Settings => Glyph::Settings,
+    }
+}
+
+fn tool_glyph(tool: crate::inspector::NetworkTool) -> Glyph {
+    use crate::inspector::NetworkTool;
+    match tool {
+        NetworkTool::Stats => Glyph::ChartColumn,
+        NetworkTool::Dns => Glyph::Globe,
+        NetworkTool::Load => Glyph::Gauge,
     }
 }

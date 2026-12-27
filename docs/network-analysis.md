@@ -4,7 +4,8 @@
 
 Proxy sessions open **Timing** for a single record or **API stats** for the
 current session scope. **DNS lookup** and **Load test** are explicit tools in
-the same inspector. The Capture packet route has no HTTP timing model.
+the same inspector, opened from the navigation rail's Tools section. The
+Capture packet route has no HTTP timing model.
 
 The optional `TimingRecord.network` stores monotonic microsecond offsets.
 Only `start_time` anchors an observation to the wall clock. A missing interval
@@ -53,7 +54,7 @@ Compute from filtered hot and cold summaries on a background task, before the
 Compare with the immediately preceding equal interval. The UTC window stays
 fixed across dimension drill-down. Click **Filter** to add a dimension and
 **Remove filter** to undo. **Slowest** opens the selected phase maximum by
-stored ID. **Back to stats** preserves the choices.
+stored ID. Returning to **API stats** from the sidebar preserves the choices.
 
 API groups use the method, lowercase hostname, effective port and literal
 path without query or fragment. Remove matrix parameters per segment. Absolute HTTP(S)

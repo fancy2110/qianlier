@@ -1300,7 +1300,6 @@ impl Workspace {
         let query = self.query_picker(w, cx);
         let summary = self.filter_summary(cx);
         let sessions = self.sessions(short, cx);
-        let tools = (w.viewport_size().width < w.rem_size() * 55.).then(|| self.network_links(cx));
         let actions = h_flex()
             .flex_shrink_0()
             .child(self.toggle_details(details, cx))
@@ -1396,7 +1395,6 @@ impl Workspace {
                 .child(
                     controls
                         .children(summary)
-                        .children(tools)
                         .on_prepaint(Self::protect_toolbar),
                 )
                 .child(sessions)

@@ -24,6 +24,14 @@ the list and the selected detail. The detail includes a back button. Wide editor
 own viewport. The standalone host calls `Workspace::restore_appearance` once
 after mounting. See the [persistence policy](persistence-policy.md).
 
+The navigation rail lists the primary routes and, under a **Tools** section,
+**API stats**, **DNS lookup** and **Load test**. Selecting a tool opens it in
+the Proxy pane, switching to Proxy when needed; selecting the active tool or
+the Proxy entry returns to the session list. Active entries use a rounded
+neutral fill without a colored edge or bar. The rail keeps every entry
+reachable at narrow and short window sizes. The title bar carries no
+network-tool entries.
+
 The title bar uses one fixed-size play or stop button with a localized
 accessible name and shortcut hint. The same 32 px target keeps a 24 px slot
 and a centered 20 px icon box. The neutral stop square and play symbol crossfade in place
