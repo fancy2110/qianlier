@@ -80,12 +80,16 @@ port change takes effect on restart. A reachable unrelated port, a stopped
 service or Capture mode cannot authorize enabling. Restore remains available.
 
 `SystemProxyManager` rejects enabled external proxies, authenticated proxies,
-PAC and SOCKS on the chosen service. It persists a private
+PAC, SOCKS and automatic proxy discovery on the chosen service. It persists a private
 `system_proxy_recovery.json` before changing preferences, checks the original
 state again, preserves external bypass entries, adds loopback exclusions and
 verifies the applied state. It only rolls back known values. The panel shows
 `external_conflict`, competing modes, readiness and `recovery_stale`. An error
 with no usable read-back requires a refresh before another write.
+Write failures and authorization denials are reported inline as well as in
+notifications. The sandboxed App Store build cannot change macOS network
+settings and is rejected explicitly; use the Developer ID build or configure
+the macOS network proxy manually.
 
 Explicit restore, stopping Proxy, leaving Proxy mode, startup recovery
 and host shutdown use the same manager. A failed restore blocks manual stop

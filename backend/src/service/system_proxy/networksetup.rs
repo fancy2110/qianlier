@@ -1,11 +1,16 @@
 use std::process::Command;
 
-use tracing::debug;
+use tracing::warn;
 
 use super::backend::SystemProxyBackend;
 use super::model::{
     NetworkServiceProxyState, ProxyEndpointState, ProxyEnvironmentState, SystemProxyBackendKind,
 };
+
+pub(super) const DENIED_MESSAGE: &str = "macOS denied access to network settings; check application permissions or managed network policy";
+pub(super) const FAILED_MESSAGE: &str =
+    "networksetup failed; check macOS permissions or managed network policy";
+pub(super) const SANDBOX_MESSAGE: &str = "System proxy changes are unavailable in the sandboxed App Store build; use the Developer ID build or configure the macOS network proxy manually";
 
 pub trait CommandRunner: Send + Sync {
     fn run(&self, args: &[String]) -> anyhow::Result<String>;
@@ -15,46 +20,90 @@ pub struct NetworkSetupRunner;
 
 impl CommandRunner for NetworkSetupRunner {
     fn run(&self, args: &[String]) -> anyhow::Result<String> {
-        let output = Command::new("/usr/sbin/networksetup").args(args).output()?;
-        if !output.status.success() {
-            let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            debug!(
-                target: "qianlier_system_proxy",
-                args = ?args,
-                exit = ?output.status.code(),
-                stderr = %error,
-                "system_proxy.networksetup_failed"
-            );
-            anyhow::bail!(if error.is_empty() {
-                "networksetup failed; check macOS permissions or managed network policy".to_string()
-            } else {
-                error
-            });
+        let output = match Command::new("/usr/sbin/networksetup").args(args).output() {
+            Ok(output) => output,
+            Err(error) => {
+                warn!(
+                    target: "qianlier_system_proxy",
+                    args = ?args,
+                    %error,
+                    "system_proxy.networksetup_failed"
+                );
+                anyhow::bail!(FAILED_MESSAGE);
+            }
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        match interpret_output(output.status.success(), &stdout, &stderr) {
+            Ok(stdout) => Ok(stdout),
+            Err(message) => {
+                if message == DENIED_MESSAGE {
+                    warn!(
+                        target: "qianlier_system_proxy",
+                        args = ?args,
+                        exit = ?output.status.code(),
+                        %stdout,
+                        %stderr,
+                        "system_proxy.networksetup_denied"
+                    );
+                } else {
+                    warn!(
+                        target: "qianlier_system_proxy",
+                        args = ?args,
+                        exit = ?output.status.code(),
+                        %stdout,
+                        %stderr,
+                        "system_proxy.networksetup_failed"
+                    );
+                }
+                Err(anyhow::anyhow!(message))
+            }
         }
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        if stdout.contains("AuthorizationCreate() failed") || stdout.contains("You must be root") {
-            debug!(
-                target: "qianlier_system_proxy",
-                args = ?args,
-                "system_proxy.networksetup_denied"
-            );
-            anyhow::bail!(
-                "macOS denied access to network settings; check application permissions or managed network policy"
-            );
-        }
-        Ok(stdout)
     }
+}
+
+fn interpret_output(success: bool, stdout: &str, stderr: &str) -> Result<String, &'static str> {
+    let combined = format!("{stdout}\n{stderr}");
+    // networksetup reports its own failures on stdout, including authorization
+    // denials. Treat either stream and the exit status as authoritative.
+    if [
+        "AuthorizationCreate() failed",
+        "SCPreferencesCreateWithAuthorization() failed",
+        "Command requires admin privileges",
+        "You must be root",
+    ]
+    .iter()
+    .any(|marker| combined.contains(marker))
+    {
+        return Err(DENIED_MESSAGE);
+    }
+    if !success || combined.contains("** Error:") {
+        return Err(FAILED_MESSAGE);
+    }
+    Ok(stdout.to_string())
 }
 
 pub struct NetworkSetupBackend {
     runner: Box<dyn CommandRunner>,
+    sandboxed: bool,
 }
 
 impl NetworkSetupBackend {
     pub fn new() -> Self {
         Self {
             runner: Box::new(NetworkSetupRunner),
+            sandboxed: running_in_app_sandbox(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_runner(runner: Box<dyn CommandRunner>, sandboxed: bool) -> Self {
+        Self { runner, sandboxed }
+    }
+
+    fn ensure_writable(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.sandboxed, SANDBOX_MESSAGE);
+        Ok(())
     }
 
     fn query_endpoint(&self, operation: &str, service: &str) -> anyhow::Result<ProxyEndpointState> {
@@ -164,6 +213,7 @@ impl SystemProxyBackend for NetworkSetupBackend {
     }
 
     fn apply_state(&self, state: &NetworkServiceProxyState) -> anyhow::Result<()> {
+        self.ensure_writable()?;
         self.apply_endpoint("web", &state.service, &state.web, false)?;
         self.apply_endpoint("secureweb", &state.service, &state.secure_web, false)?;
         self.apply_bypass(&state.service, &state.environment.bypass_domains)?;
@@ -175,6 +225,7 @@ impl SystemProxyBackend for NetworkSetupBackend {
         expected: &NetworkServiceProxyState,
         state: &NetworkServiceProxyState,
     ) -> anyhow::Result<()> {
+        self.ensure_writable()?;
         let service = &state.service;
         for (kind, before, after) in [
             ("web", &expected.web, &state.web),
@@ -198,6 +249,10 @@ impl SystemProxyBackend for NetworkSetupBackend {
         }
         Ok(())
     }
+}
+
+fn running_in_app_sandbox() -> bool {
+    std::env::var_os("APP_SANDBOX_CONTAINER_ID").is_some()
 }
 
 pub fn parse_services(output: &str) -> Vec<String> {
@@ -237,6 +292,7 @@ fn parse_enabled(output: &str) -> bool {
         let trimmed = line.trim();
         trimmed
             .strip_prefix("Enabled:")
+            .or_else(|| trimmed.strip_prefix("Auto Proxy Discovery:"))
             .or_else(|| trimmed.strip_prefix("Proxy Auto Discovery:"))
             .map(str::trim)
             .map(parse_bool)
@@ -301,7 +357,15 @@ mod tests {
         assert!(parse_enabled(
             "URL: http://proxy.local/proxy.pac\nEnabled: Yes\n"
         ));
-        assert!(parse_enabled("Proxy Auto Discovery: On\n"));
+        assert!(parse_enabled("Auto Proxy Discovery: On\n"));
+        assert!(!parse_enabled("Auto Proxy Discovery: Off\n"));
+        assert!(
+            ProxyEnvironmentState {
+                auto_discovery_enabled: true,
+                ..ProxyEnvironmentState::clean()
+            }
+            .has_competing_proxy()
+        );
         assert_eq!(
             parse_bypass_domains("Exceptions List:\n*.local\n127.0.0.1\n"),
             vec!["*.local".to_string(), "127.0.0.1".to_string()]
@@ -311,6 +375,39 @@ mod tests {
     #[test]
     fn parses_empty_bypass_list() {
         assert!(parse_bypass_domains("There aren't any bypass domains set.\n").is_empty());
+    }
+
+    #[test]
+    fn interprets_stdout_errors_and_authorization_denials() {
+        assert_eq!(
+            interpret_output(true, "Enabled: Yes\nServer: 127.0.0.1\n", "").unwrap(),
+            "Enabled: Yes\nServer: 127.0.0.1\n"
+        );
+        assert_eq!(
+            interpret_output(false, "** Error: The parameters were not valid.\n", "").unwrap_err(),
+            FAILED_MESSAGE
+        );
+        assert_eq!(
+            interpret_output(false, "Command requires admin privileges.\n", "").unwrap_err(),
+            DENIED_MESSAGE
+        );
+        assert_eq!(
+            interpret_output(true, "AuthorizationCreate() failed: -60008\n", "").unwrap_err(),
+            DENIED_MESSAGE
+        );
+        assert_eq!(
+            interpret_output(
+                false,
+                "",
+                "SCPreferencesCreateWithAuthorization() failed: denied\n"
+            )
+            .unwrap_err(),
+            DENIED_MESSAGE
+        );
+        assert_eq!(
+            interpret_output(false, "", "networksetup: operation failed\n").unwrap_err(),
+            FAILED_MESSAGE
+        );
     }
 
     struct RecordingRunner {
@@ -327,11 +424,12 @@ mod tests {
     #[test]
     fn apply_state_writes_web_secure_and_bypass_in_order() {
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let backend = NetworkSetupBackend {
-            runner: Box::new(RecordingRunner {
+        let backend = NetworkSetupBackend::with_runner(
+            Box::new(RecordingRunner {
                 calls: Arc::clone(&calls),
             }),
-        };
+            false,
+        );
         let state = NetworkServiceProxyState {
             service: "Wi-Fi".to_string(),
             web: ProxyEndpointState {
@@ -376,5 +474,234 @@ mod tests {
                 "-setproxybypassdomains Wi-Fi 127.0.0.1 localhost *.local".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn sandboxed_backend_refuses_writes_before_calling_networksetup() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let backend = NetworkSetupBackend::with_runner(
+            Box::new(RecordingRunner {
+                calls: Arc::clone(&calls),
+            }),
+            true,
+        );
+        let state = NetworkServiceProxyState {
+            service: "Wi-Fi".to_string(),
+            web: ProxyEndpointState {
+                enabled: true,
+                server: "127.0.0.1".to_string(),
+                port: 8080,
+                authenticated: false,
+            },
+            secure_web: ProxyEndpointState {
+                enabled: true,
+                server: "127.0.0.1".to_string(),
+                port: 8080,
+                authenticated: false,
+            },
+            environment: ProxyEnvironmentState::clean(),
+        };
+
+        let error = backend.apply_state(&state).expect_err("sandbox must deny");
+
+        assert!(error.to_string().contains("sandboxed App Store build"));
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    struct MockState {
+        web: ProxyEndpointState,
+        secure_web: ProxyEndpointState,
+        socks: ProxyEndpointState,
+        pac_enabled: bool,
+        auto_discovery: bool,
+        bypass: Vec<String>,
+        calls: Vec<Vec<String>>,
+    }
+
+    impl MockState {
+        fn owner_machine() -> Self {
+            Self {
+                web: ProxyEndpointState {
+                    enabled: false,
+                    server: "127.0.0.1".to_string(),
+                    port: 18099,
+                    authenticated: false,
+                },
+                secure_web: ProxyEndpointState {
+                    enabled: false,
+                    server: "127.0.0.1".to_string(),
+                    port: 18443,
+                    authenticated: false,
+                },
+                socks: ProxyEndpointState {
+                    enabled: false,
+                    server: String::new(),
+                    port: 0,
+                    authenticated: false,
+                },
+                pac_enabled: false,
+                auto_discovery: false,
+                bypass: vec!["*.local".to_string(), "169.254/16".to_string()],
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    struct MockNetworkSetup {
+        state: Arc<std::sync::Mutex<MockState>>,
+    }
+
+    fn endpoint_output(state: &ProxyEndpointState) -> String {
+        format!(
+            "Enabled: {}\nServer: {}\nPort: {}\nAuthenticated Proxy Enabled: {}\n",
+            if state.enabled { "Yes" } else { "No" },
+            state.server,
+            state.port,
+            if state.authenticated { "1" } else { "0" }
+        )
+    }
+
+    impl CommandRunner for MockNetworkSetup {
+        fn run(&self, args: &[String]) -> anyhow::Result<String> {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            state.calls.push(args.to_vec());
+            let service = args.get(1).map(String::as_str).unwrap_or_default();
+            match args.first().map(String::as_str) {
+                Some("-listallnetworkservices") => Ok(
+                    "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n".into(),
+                ),
+                Some("-getwebproxy") => Ok(endpoint_output(&state.web)),
+                Some("-getsecurewebproxy") => Ok(endpoint_output(&state.secure_web)),
+                Some("-getsocksfirewallproxy") => Ok(endpoint_output(&state.socks)),
+                Some("-getautoproxyurl") => Ok(format!(
+                    "URL: (null)\nEnabled: {}\n",
+                    if state.pac_enabled { "Yes" } else { "No" }
+                )),
+                Some("-getproxyautodiscovery") => Ok(format!(
+                    "Auto Proxy Discovery: {}\n",
+                    if state.auto_discovery { "On" } else { "Off" }
+                )),
+                Some("-getproxybypassdomains") => Ok(if state.bypass.is_empty() {
+                    "There aren't any bypass domains set.\n".into()
+                } else {
+                    format!("{}\n", state.bypass.join("\n"))
+                }),
+                Some("-setwebproxy") | Some("-setsecurewebproxy") => {
+                    let target = if args[0] == "-setwebproxy" {
+                        &mut state.web
+                    } else {
+                        &mut state.secure_web
+                    };
+                    target.enabled = true;
+                    target.server = args.get(2).cloned().unwrap_or_default();
+                    target.port = args.get(3).and_then(|port| port.parse().ok()).unwrap_or(0);
+                    target.authenticated = args.get(4).is_some_and(|value| value == "on");
+                    Ok(String::new())
+                }
+                Some("-setwebproxystate") | Some("-setsecurewebproxystate") => {
+                    let target = if args[0] == "-setwebproxystate" {
+                        &mut state.web
+                    } else {
+                        &mut state.secure_web
+                    };
+                    target.enabled = args.get(2).is_some_and(|value| value == "on");
+                    Ok(String::new())
+                }
+                Some("-setproxybypassdomains") => {
+                    state.bypass = if args.get(2).is_some_and(|value| value == "Empty") {
+                        Vec::new()
+                    } else {
+                        args[2..].to_vec()
+                    };
+                    Ok(String::new())
+                }
+                other => {
+                    anyhow::bail!("unsupported mock networksetup call: {other:?} for {service}")
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mock_networksetup_enables_and_restores_residual_slots_and_bypass() {
+        let state = Arc::new(std::sync::Mutex::new(MockState::owner_machine()));
+        let backend = NetworkSetupBackend::with_runner(
+            Box::new(MockNetworkSetup {
+                state: Arc::clone(&state),
+            }),
+            false,
+        );
+        let original = backend.query_service("Wi-Fi").expect("query original");
+        assert_eq!(
+            (original.web.port, original.secure_web.port),
+            (18099, 18443)
+        );
+        assert!(!original.environment.auto_discovery_enabled);
+        let applied = NetworkServiceProxyState {
+            service: "Wi-Fi".to_string(),
+            web: ProxyEndpointState {
+                enabled: true,
+                server: "127.0.0.1".to_string(),
+                port: 8080,
+                authenticated: false,
+            },
+            secure_web: ProxyEndpointState {
+                enabled: true,
+                server: "127.0.0.1".to_string(),
+                port: 8080,
+                authenticated: false,
+            },
+            environment: original.environment.with_managed_bypass(),
+        };
+
+        backend
+            .apply_checked(&original, &applied)
+            .expect("enable against mock networksetup");
+        assert_eq!(
+            backend.query_service("Wi-Fi").expect("query enabled state"),
+            applied
+        );
+        backend
+            .apply_checked(&applied, &original)
+            .expect("restore against mock networksetup");
+        assert_eq!(
+            backend
+                .query_service("Wi-Fi")
+                .expect("query restored state"),
+            original
+        );
+
+        let calls: Vec<String> = state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .map(|args| args.join(" "))
+            .collect();
+        assert!(calls.contains(&"-setwebproxy Wi-Fi 127.0.0.1 8080 off".to_string()));
+        assert!(calls.contains(&"-setsecurewebproxy Wi-Fi 127.0.0.1 8080 off".to_string()));
+        assert!(calls.contains(
+            &"-setproxybypassdomains Wi-Fi *.local 169.254/16 127.0.0.1 localhost ::1".to_string()
+        ));
+        assert!(calls.contains(&"-setwebproxy Wi-Fi 127.0.0.1 18099 off".to_string()));
+        assert!(calls.contains(&"-setwebproxystate Wi-Fi off".to_string()));
+        assert!(calls.contains(&"-setsecurewebproxy Wi-Fi 127.0.0.1 18443 off".to_string()));
+        assert!(calls.contains(&"-setsecurewebproxystate Wi-Fi off".to_string()));
+    }
+
+    #[test]
+    fn mock_networksetup_auto_discovery_on_is_a_competing_proxy() {
+        let mut state = MockState::owner_machine();
+        state.auto_discovery = true;
+        let state = Arc::new(std::sync::Mutex::new(state));
+        let backend = NetworkSetupBackend::with_runner(Box::new(MockNetworkSetup { state }), false);
+
+        let service = backend.query_service("Wi-Fi").expect("query service");
+
+        assert!(service.environment.auto_discovery_enabled);
+        assert!(service.environment.has_competing_proxy());
     }
 }

@@ -281,7 +281,7 @@ impl SystemProxyManager {
         }
         if original.environment.has_competing_proxy() {
             anyhow::bail!(
-                "This network service already has PAC or SOCKS proxy enabled; disable it manually before Qianlier manages HTTP/HTTPS proxy"
+                "This network service already has PAC, SOCKS or automatic proxy discovery enabled; disable it manually before Qianlier manages HTTP/HTTPS proxy"
             );
         }
         anyhow::ensure!(
@@ -344,10 +344,22 @@ impl SystemProxyManager {
                 );
                 Ok(status)
             });
-        if let Err(error) = &result
-            && let Err(rollback) = self.rollback(&snapshot)
-        {
-            anyhow::bail!("{error}. Rollback failed: {rollback}. Recovery snapshot retained");
+        if let Err(error) = &result {
+            warn!(
+                target: "qianlier_system_proxy",
+                service = %service,
+                %error,
+                "system_proxy.apply_failed_rolling_back"
+            );
+            if let Err(rollback) = self.rollback(&snapshot) {
+                warn!(
+                    target: "qianlier_system_proxy",
+                    service = %service,
+                    %rollback,
+                    "system_proxy.rollback_failed"
+                );
+                anyhow::bail!("{error}. Rollback failed: {rollback}. Recovery snapshot retained");
+            }
         }
         result
     }
@@ -551,24 +563,30 @@ mod tests {
 
     #[test]
     fn refuses_competing_proxy_modes() {
-        let mut original = original_state();
-        original.environment.pac_enabled = true;
-        let state = Arc::new(Mutex::new(original));
-        let path = recovery_path("competing");
-        let mut manager = manager_with_state(state, path.clone());
+        for competing in 0..3 {
+            let mut original = original_state();
+            match competing {
+                0 => original.environment.pac_enabled = true,
+                1 => original.environment.socks_enabled = true,
+                _ => original.environment.auto_discovery_enabled = true,
+            }
+            let state = Arc::new(Mutex::new(original));
+            let path = recovery_path("competing");
+            let mut manager = manager_with_state(state, path.clone());
 
-        let error = manager
-            .enable_validated(EnableSystemProxyRequest {
-                service: "Wi-Fi".to_string(),
-                endpoint: AppliedProxyEndpoint {
-                    host: "127.0.0.1".to_string(),
-                    http_port: 8080,
-                },
-            })
-            .expect_err("PAC should be preserved instead of replaced");
+            let error = manager
+                .enable_validated(EnableSystemProxyRequest {
+                    service: "Wi-Fi".to_string(),
+                    endpoint: AppliedProxyEndpoint {
+                        host: "127.0.0.1".to_string(),
+                        http_port: 8080,
+                    },
+                })
+                .expect_err("competing proxy mode should be preserved instead of replaced");
 
-        assert!(error.to_string().contains("PAC or SOCKS"));
-        let _ = std::fs::remove_file(path);
+            assert!(error.to_string().contains("automatic proxy discovery"));
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     #[test]

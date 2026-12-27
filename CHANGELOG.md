@@ -5,6 +5,10 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Detect macOS automatic proxy discovery as a competing system-proxy mode and
+  show inline failures and actionable errors when `networksetup` is denied or
+  fails. Reject system-proxy writes explicitly in the sandboxed App Store build.
+
 - Warn that a replay may have been processed when no response arrives. Distinguish local rejection, incomplete responses and stopping a wait.
 
 - Label the previous or selected replay and its destination while a new request is pending.
