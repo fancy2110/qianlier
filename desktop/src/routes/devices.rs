@@ -111,7 +111,8 @@ pub(crate) struct State {
     cert_image: Option<Arc<RenderImage>>,
     error: Option<String>,
     busy: Option<Operation>,
-    cert_open: bool,
+    cert_copied: bool,
+    cert_copy_reset: Option<Task<()>>,
     expired: bool,
     refresh_failed: bool,
     save_failed: bool,
@@ -224,21 +225,52 @@ impl State {
 
     // This only switches the view. The same lease, inputs and timer remain mounted in State.
     fn toggle_certificate(&mut self, w: &mut Window, cx: &mut Cx) {
-        if let Some(pair) = &mut self.pair {
-            if !pair.lease.active() {
-                self.check_pair(w, cx);
-                return;
-            }
-            pair.show_certificate = !pair.show_certificate;
-            self.scroll.set_offset(point(px(0.), px(0.)));
-            if pair.show_certificate {
-                w.focus(&pair.switch_focus, cx);
-            } else {
-                w.focus(&pair.id.focus_handle(cx), cx);
-            }
-        } else {
-            self.cert_open = !self.cert_open && self.cert_image.is_some();
+        let Some(pair) = &mut self.pair else {
+            return;
+        };
+        if !pair.lease.active() {
+            self.check_pair(w, cx);
+            return;
         }
+        pair.show_certificate = !pair.show_certificate;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        if pair.show_certificate {
+            w.focus(&pair.switch_focus, cx);
+        } else {
+            w.focus(&pair.id.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    fn copy_certificate(s: &mut Workspace, w: &Window, cx: &mut Cx) {
+        const COPIED_FEEDBACK: Duration = Duration::from_millis(1600);
+        let Some(url) =
+            s.pages
+                .devices
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| match &snapshot.certificate {
+                    Certificate::Ready { url: Some(url), .. } => Some(url.clone()),
+                    _ => None,
+                })
+        else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(url));
+        let state = &mut s.pages.devices;
+        state.cert_copied = true;
+        state.cert_copy_reset = Some(cx.spawn_in(w, async move |this, cx| {
+            cx.background_executor().timer(COPIED_FEEDBACK).await;
+            if let Err(error) = this.update_in(cx, |s, _w, cx| {
+                let state = &mut s.pages.devices;
+                if s.route == Route::Devices && state.cert_copied {
+                    state.cert_copied = false;
+                    cx.notify();
+                }
+            }) {
+                eprintln!("Devices window closed: {error}");
+            }
+        }));
         cx.notify();
     }
 
@@ -250,7 +282,8 @@ impl State {
     }
 
     fn clear_certificate(&mut self, w: &mut Window, cx: &mut Cx) {
-        self.cert_open = false;
+        self.cert_copied = false;
+        self.cert_copy_reset = None;
         if let Some(image) = self.cert_image.take() {
             cx.drop_image(image, Some(w));
         }
@@ -425,7 +458,6 @@ impl State {
                 {
                     return;
                 }
-                state.cert_open = false;
                 state.expired = false;
                 state.authorized = None;
                 Operation::Pair

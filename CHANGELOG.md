@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Make the public root certificate link selectable and copyable with inline "Copied" feedback, and show its QR code by default in the certificate card and in the pairing certificate view.
+
 - Detect macOS automatic proxy discovery as a competing system-proxy mode and
   show inline failures and actionable errors when `networksetup` is denied or
   fails. Reject system-proxy writes explicitly in the sandboxed App Store build.

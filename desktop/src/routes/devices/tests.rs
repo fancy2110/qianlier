@@ -311,3 +311,198 @@ fn stale_results_cannot_restore_old_devices_or_certificate(cx: &mut TestAppConte
     lab.click(cx, "Settings");
     cx.update(|cx| assert!(lab.view.read(cx).pages.devices.snapshot.is_none()));
 }
+
+fn certificate_snapshot(url: Option<String>, port: u16) -> super::Snapshot {
+    use qianlier::commands::tunnel::{Certificate, TunnelGatewayStatusDto};
+    super::Snapshot {
+        status: TunnelGatewayStatusDto {
+            unsaved_devices: false,
+            state: "listening".into(),
+            host: "0.0.0.0".into(),
+            port,
+            error: None,
+            devices: Vec::new(),
+        },
+        lan: Some("192.0.2.10".parse().unwrap()),
+        certificate: Certificate::Ready {
+            pem: Arc::from(&b"sample"[..]),
+            url,
+        },
+    }
+}
+
+fn qr_matches(image: Option<&Arc<super::RenderImage>>, text: &str) -> bool {
+    let expected = super::qr::encode(text).unwrap();
+    image.is_some_and(|image| image.as_bytes(0) == expected.as_bytes(0))
+}
+
+fn show_snapshot(lab: &Lab, cx: &mut TestAppContext, snapshot: super::Snapshot) {
+    lab.window(cx, |w, cx| {
+        lab.view.update(cx, |s, cx| {
+            let old = s.pages.devices.request;
+            super::State::receive(s, old, Ok(snapshot), w, cx);
+            s.pages.devices.request = old.wrapping_add(1);
+            s.pages.devices.timer = None;
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn certificate_link_copy_feedback_and_default_qr(cx: &mut TestAppContext) {
+    let lab = Lab::new(cx, 1220., 790.);
+    lab.click(cx, "Devices");
+    let url = "http://192.0.2.10:8080/cert".to_string();
+    show_snapshot(&lab, cx, certificate_snapshot(Some(url.clone()), 8080));
+    let qr_label = cx.update(|cx| {
+        lab.view
+            .read(cx)
+            .locale()
+            .text("Certificate download QR code", "证书下载码")
+    });
+    let copy_label = cx.update(|cx| lab.view.read(cx).locale().text("Copy link", "复制链接"));
+    let copied_label = cx.update(|cx| lab.view.read(cx).locale().text("Copied", "已复制"));
+    lab.window(cx, |w, _| {
+        assert!(w.find("cert-url").visible());
+        assert_eq!(w.find("cert-url").value(), Some(url.as_str()));
+        assert!(w.find("cert-copy").visible());
+        assert_eq!(w.find("cert-copy").label(), Some(copy_label));
+        assert!(w.find(qr_label).visible());
+        assert!(w.try_find("cert-toggle").is_none());
+    });
+    lab.click(cx, "cert-copy");
+    lab.window(cx, |w, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(url.as_str())
+        );
+        assert!(w.find("cert-copy").visible());
+        assert_eq!(w.find("cert-copy").label(), Some(copied_label));
+    });
+    cx.update(|cx| assert!(lab.view.read(cx).pages.devices.cert_copied));
+    cx.background_executor
+        .advance_clock(Duration::from_millis(1600));
+    cx.executor().advance_clock(Duration::from_millis(1600));
+    lab.settle(cx);
+    cx.update(|cx| assert!(!lab.view.read(cx).pages.devices.cert_copied));
+    lab.window(cx, |w, _| {
+        assert_eq!(w.find("cert-copy").label(), Some(copy_label));
+    });
+}
+
+#[gpui_kit::test]
+fn pairing_certificate_view_shows_qr_and_link_without_losing_pairing(cx: &mut TestAppContext) {
+    use super::{Lease, Pairing};
+    use gpui_kit::component::input::InputState;
+    let lab = Lab::new(cx, 880., 540.);
+    lab.click(cx, "Devices");
+    let first = "http://192.0.2.10:8080/cert".to_string();
+    show_snapshot(&lab, cx, certificate_snapshot(Some(first.clone()), 8080));
+    let qr_label = cx.update(|cx| {
+        lab.view
+            .read(cx)
+            .locale()
+            .text("Certificate download QR code", "证书下载码")
+    });
+    cx.update(|cx| {
+        let state = &lab.view.read(cx).pages.devices;
+        assert!(qr_matches(state.cert_image.as_ref(), &first));
+    });
+    lab.window(cx, |w, _| assert!(w.find(qr_label).visible()));
+    let second = "http://192.0.2.10:8090/cert".to_string();
+    show_snapshot(&lab, cx, certificate_snapshot(Some(second.clone()), 8090));
+    cx.update(|cx| {
+        let state = &lab.view.read(cx).pages.devices;
+        assert!(state.cert_image.is_some());
+        assert!(!qr_matches(state.cert_image.as_ref(), &first));
+        assert!(qr_matches(state.cert_image.as_ref(), &second));
+    });
+
+    let session = lab.owner.gateway.session_manager().start_pairing().unwrap();
+    let code = session.code.clone();
+    let deadline = session.expires_at;
+    lab.window(cx, |w, cx| {
+        lab.view.update(cx, |s, cx| {
+            s.pages.devices.pair = Some(Pairing {
+                lease: Lease {
+                    backend: lab.owner.clone(),
+                    code: code.clone(),
+                    deadline,
+                },
+                id: cx.new(|cx| InputState::new(w, cx)),
+                name: cx.new(|cx| InputState::new(w, cx)),
+                code: cx.new(|cx| InputState::new(w, cx)),
+                image: None,
+                validation: None,
+                show_certificate: false,
+                switch_focus: cx.focus_handle().tab_stop(true),
+            });
+            cx.notify();
+        });
+    });
+    lab.window(cx, |w, _| {
+        assert!(w.try_find("pair-id").is_some() || w.try_find("pair-start").is_some());
+        assert!(w.find("cert-url").visible());
+        assert!(w.find("cert-copy").visible());
+        assert!(w.find("cert-toggle").visible());
+        assert!(w.try_find(qr_label).is_none());
+    });
+    lab.click(cx, "cert-toggle");
+    lab.window(cx, |w, cx| {
+        assert!(w.find("cert-back").visible());
+        assert!(w.find("cert-url").visible());
+        assert_eq!(w.find("cert-url").value(), Some(second.as_str()));
+        assert!(w.find("cert-copy").visible());
+        assert!(w.find(qr_label).visible());
+        assert!(w.try_find("cert-toggle").is_none());
+        assert!(w.try_find("pair-id").is_none());
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            None
+        );
+    });
+    lab.click(cx, "cert-copy");
+    lab.window(cx, |_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(second.as_str())
+        );
+    });
+    cx.update(|cx| {
+        let state = &lab.view.read(cx).pages.devices;
+        let pair = state.pair.as_ref().unwrap();
+        assert!(pair.show_certificate);
+        assert!(pair.lease.active());
+        assert!(state.cert_copied);
+    });
+    lab.window(cx, |w, cx| w.press("escape", cx));
+    lab.settle(cx);
+    cx.update(|cx| {
+        let state = &lab.view.read(cx).pages.devices;
+        assert!(state.pair.as_ref().is_some_and(|p| !p.show_certificate));
+        assert!(state.pair.as_ref().is_some_and(|p| p.lease.active()));
+        assert!(state.cert_copied);
+        assert_eq!(
+            lab.owner
+                .gateway
+                .session_manager()
+                .active_pairings()
+                .iter()
+                .filter(|p| p.code == code && p.expires_at == deadline)
+                .count(),
+            1
+        );
+    });
+    lab.window(cx, |w, _| {
+        assert!(w.find("pair-id").visible());
+        assert!(w.find("cert-url").visible());
+        assert!(w.try_find("cert-back").is_none());
+    });
+    lab.click(cx, "cert-toggle");
+    lab.click(cx, "cert-back");
+    lab.window(cx, |w, _| {
+        assert!(w.find("pair-id").visible());
+        assert!(w.try_find("cert-back").is_none());
+    });
+}
