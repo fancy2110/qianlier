@@ -738,7 +738,10 @@ fn replay_failure_retry_reconfirms_and_cancellation_rejects_late_result(cx: &mut
             stream.write_all(
                 b"HTTP/1.1 201 Created\r\nServer-Timing: backend;dur=7.1\r\nContent-Length: 2\r\nConnection: close\r\n\r\na",
             ).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(28)).await;
+            // Keep ample margin over the 23ms download assertion so scheduler
+            // stalls between writing headers and observing them cannot shrink
+            // the measured body transfer below the threshold.
+            tokio::time::sleep(Duration::from_millis(100)).await;
             stream.write_all(b"b").await.unwrap();
         }
     });
@@ -785,6 +788,33 @@ fn replay_failure_retry_reconfirms_and_cancellation_rejects_late_result(cx: &mut
     app.click(cx, "replay-retry");
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("继续");
+    cx.run_until_parked();
+    // Drive the runtime continuously until the replay record is stored. Polling
+    // through Harness::wait only runs one yield_now per 2ms UI poll, which adds
+    // enough observation lag to mask the upstream body delay.
+    app.runtime.block_on(async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            let recorded = app
+                .owner
+                .state
+                .traffic_store
+                .lock()
+                .await
+                .hot_records()
+                .iter()
+                .filter_map(|r| r.as_proxy())
+                .any(|r| r.metadata.replay_of.is_some());
+            if recorded {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for retry replay record"
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    });
     app.wait(cx, |s| s.ins.rows.len() == 3 && !s.ins.sending);
     {
         let store = app.owner.state.traffic_store.blocking_lock();
