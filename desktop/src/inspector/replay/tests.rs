@@ -167,3 +167,30 @@ fn duplicate_json_header_members_and_arrays_follow_input_order() {
         assert!(parse_headers(invalid).is_none());
     }
 }
+
+#[test]
+fn replay_notices_distinguish_local_rejection_from_unknown_delivery() {
+    use super::{ReplayFailure::*, failure_notice};
+    for edited in [false, true] {
+        let failed = failure_notice(NoResponse, edited);
+        assert_eq!(
+            failed.guidance[1],
+            "未收到响应。服务器可能已处理请求，请核对后再重试。"
+        );
+        assert!(failed.guidance[0].contains("may have processed"));
+        for reason in [NoResponse, IncompleteResponse, Interrupted] {
+            let notice = failure_notice(reason, edited);
+            assert!(notice.title[0].contains("unknown"));
+            assert!(notice.title[1].contains("待核对"));
+            assert!(notice.guidance[0].contains("before retrying"));
+            assert!(notice.guidance[1].contains("核对"));
+        }
+        let partial = failure_notice(IncompleteResponse, edited);
+        assert_ne!(partial.guidance, failed.guidance);
+        assert!(partial.guidance[0].contains("incomplete"));
+        for reason in [SourceUnavailable, InvalidRequest, ClientSetup] {
+            assert!(failure_notice(reason, edited).guidance[1].contains("未发送"));
+        }
+        assert!(failure_notice(SourceChanged, edited).guidance[1].contains("已收到响应"));
+    }
+}

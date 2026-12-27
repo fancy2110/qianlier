@@ -39,6 +39,7 @@ mod server;
 pub mod source_app;
 mod storage;
 mod throttle;
+pub mod timing;
 mod transport;
 pub mod tunnel;
 pub mod types;

@@ -1,5 +1,6 @@
 // Shares the inspector's in-memory Workspace harness. No service is started.
 use super::*;
+use gpui_kit::component::WindowExt as _;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -690,6 +691,9 @@ fn replay_failure_retry_reconfirms_and_cancellation_rejects_late_result(cx: &mut
             let mut data = [0; 4096];
             assert!(stream.read(&mut data).await.unwrap() > 0);
             accepts.fetch_add(1, SeqCst);
+            if i <= 1 {
+                assert!(data.starts_with(b"PATCH "));
+            }
             if i == 0 {
                 continue;
             }
@@ -700,12 +704,12 @@ fn replay_failure_retry_reconfirms_and_cancellation_rejects_late_result(cx: &mut
                     .await;
                 break;
             }
-            stream
-                .write_all(
-                    b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
-                .await
-                .unwrap();
+            tokio::time::sleep(Duration::from_millis(18)).await;
+            stream.write_all(
+                b"HTTP/1.1 201 Created\r\nServer-Timing: backend;dur=7.1\r\nContent-Length: 2\r\nConnection: close\r\n\r\na",
+            ).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(28)).await;
+            stream.write_all(b"b").await.unwrap();
         }
     });
     replace(&app, cx, "replay-method", "PATCH");
@@ -714,7 +718,10 @@ fn replay_failure_retry_reconfirms_and_cancellation_rejects_late_result(cx: &mut
     cx.simulate_prompt_answer("继续");
     app.wait(cx, |s| !s.ins.sending);
     assert_eq!(count.load(SeqCst), 1);
-    press(&app, cx, "escape");
+    cx.update_window(app.window, |_, w, cx| {
+        assert!(w.notifications(cx).is_empty())
+    })
+    .unwrap();
     cx.background_executor
         .advance_clock(Duration::from_millis(500));
     cx.run_until_parked();
@@ -729,12 +736,57 @@ fn replay_failure_retry_reconfirms_and_cancellation_rejects_late_result(cx: &mut
     cx.simulate_prompt_answer("取消");
     app.wait(cx, |s| !s.ins.sending);
     assert_eq!(count.load(SeqCst), 1);
-    app.click(cx, "replay-edited");
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("replay-retry").focused(), Some(true));
+    })
+    .unwrap();
+    replace(&app, cx, "replay-method", "PUT");
+    app.click(cx, "replay-credentials");
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let retry = w.find("replay-retry");
+        let name = retry.label().unwrap();
+        assert!(name.contains("PATCH") && name.contains(&format!("http://{addr}")));
+        assert!(!name.contains("PUT"));
+        assert_eq!(w.find("replay-credentials").checked(), Some(false));
+    })
+    .unwrap();
+    app.click(cx, "replay-retry");
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("继续");
     app.wait(cx, |s| s.ins.rows.len() == 3 && !s.ins.sending);
+    {
+        let store = app.owner.state.traffic_store.blocking_lock();
+        let child = store
+            .hot_records()
+            .iter()
+            .filter_map(|r| r.as_proxy())
+            .find(|r| r.metadata.replay_of.is_some())
+            .unwrap();
+        let n = child.timing.network.as_ref().unwrap();
+        let head = n.headers.unwrap();
+        let download = n.download.unwrap();
+        assert!(head.end >= 15_000 && download.duration().unwrap() >= 23_000);
+        assert_eq!((head.end, download.end), (download.start, n.total));
+        assert_eq!(child.timing.total_duration_ms, Some(n.total / 1000));
+        assert_eq!(
+            child.timing.response_time,
+            Some(child.timing.start_time + head.end / 1000)
+        );
+        assert_eq!(n.server, vec![("backend".into(), 7.1)]);
+        assert!(n.download_bytes.is_none() && n.wait.is_none() && n.dns.is_none());
+        assert_eq!(
+            child.response.as_ref().unwrap().body.as_ref().unwrap().size,
+            2
+        );
+        eprintln!(
+            "retry headers={}us, EOF={}us, observed body=2, upstream transfer unknown",
+            head.end, n.total
+        );
+    }
     assert_eq!(count.load(SeqCst), 2);
-    app.click(cx, "replay-credentials");
+    // The draft remains unchecked after retrying the frozen credentialed request.
     app.click(cx, "replay-edited");
     app.wait(cx, |s| s.ins.sending && count.load(SeqCst) == 3);
     app.click(cx, "replay-stop");
@@ -822,4 +874,141 @@ fn late_results_after_resend_switch_and_close_never_publish(cx: &mut TestAppCont
     eprintln!(
         "accepted=4 resend_published=1 late_after_cancel=0 late_after_switch=0 late_after_close=0"
     );
+}
+
+#[gpui_kit::test]
+fn joint_copy_once_and_stale_selection_does_not_receive_clipboard(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+    let app = Harness::sized(cx, 1220., 790.);
+    let original = format!("safe text {}\r\nEND", "联验".repeat(320));
+    for id in ["copy-ok", "copy-binary"] {
+        let mut r = proxy::mock::create_mock_traffic_records().remove(0);
+        r.id = id.into();
+        r.request.headers.clear();
+        r.request.content_type = Some("text/plain".into());
+        r.request.body = Some(if id == "copy-ok" {
+            proxy::BodyRecord::new_text(original.clone(), false)
+        } else {
+            proxy::BodyRecord::new_base64(&[0, 255, 0], false)
+        });
+        r.request.content_length = Some(r.request.body.as_ref().unwrap().size as u64);
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(r)));
+    }
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+    for (ix, id) in ["copy-ok", "copy-binary", "copy-ok"]
+        .into_iter()
+        .enumerate()
+    {
+        app.click(cx, id);
+        app.wait(cx, |s| s.ins.selected == id && s.ins.record.is_some());
+        app.click(cx, "Request");
+        app.wait(cx, |s| {
+            s.ins.tab == 1 && (!s.ins.lines.is_empty() || s.ins.formatted.error.is_some())
+        });
+        cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into())));
+        if ix == 0 {
+            app.click(cx, "body-wrap");
+            app.click(cx, "body-wrap");
+            eprintln!(
+                "copy after wrapping twice, original bytes={}",
+                original.len()
+            );
+        }
+        let total = app.events.borrow().len();
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("Copy body", cx);
+            if ix == 2 {
+                app.view
+                    .update(cx, |s, cx| s.select_detail("copy-binary".into(), w, cx));
+            }
+        })
+        .unwrap();
+        let mut cards = 0;
+        for _ in 0..50 {
+            app.runtime.block_on(tokio::task::yield_now());
+            cx.run_until_parked();
+            cards = cx
+                .update_window(app.window, |_, w, cx| {
+                    w.render_frame(cx);
+                    w.notifications(cx).len()
+                })
+                .unwrap();
+            if cards > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        assert_eq!(cards, usize::from(ix != 2));
+        let observed = app.events.borrow();
+        let notices = observed[total..]
+            .iter()
+            .filter_map(|e| {
+                if let WorkspaceEvent::Notice(message) = e {
+                    Some(message)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(notices.len(), usize::from(ix == 1));
+        assert!(notices.iter().all(|msg| !msg.contains("safe text")
+            && !msg.contains("copy-binary")
+            && !msg.contains("255")));
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(if ix == 0 { original.as_str() } else { "before" })
+        );
+        eprintln!(
+            "copy_case={ix} toast_count={cards} error_event_count={}",
+            notices.len()
+        );
+        drop(observed);
+        cx.update_window(app.window, |_, w, cx| w.clear_notifications(cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.background_executor.advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
+fn replay_table_focus_and_geometry_survive_appearance_switch(cx: &mut TestAppContext) {
+    for (width, height) in [(880., 540.), (1024., 640.), (1220., 790.)] {
+        let app = Harness::sized(cx, width, height);
+        replay_fixture(&app, cx, "127.0.0.1:3000".parse().unwrap());
+        app.click(cx, "header-key-1");
+        press(&app, cx, "tab");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("header-value-1").focused(), Some(true));
+            let method = w.find("replay-method").bounds();
+            assert_eq!(method.size.height, px(37.));
+            for id in ["replay-edited", "replay-url"] {
+                let bounds = w.find(id).bounds();
+                assert_eq!(
+                    (bounds.top(), bounds.bottom()),
+                    (method.top(), method.bottom())
+                );
+            }
+            let cell = w.find("header-value-1").bounds();
+            assert_eq!(
+                w.find("header-value-2").bounds().top() - cell.top(),
+                px(39.)
+            );
+            let value = w.find("header-value-1").value().unwrap().to_owned();
+            w.click("theme", cx);
+            w.render_frame(cx);
+            let input = w.find("header-value-1");
+            assert_eq!(input.focused(), Some(true));
+            assert_eq!(input.value(), Some(value.as_str()));
+            assert_eq!(input.bounds(), cell);
+        })
+        .unwrap();
+    }
 }

@@ -4,7 +4,7 @@ mod tests;
 use super::*;
 
 impl Workspace {
-    pub(super) fn copy_curl(&self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn copy_curl(&mut self, w: &mut Window, cx: &mut Cx) {
         let Some(record) = self.ins.record.as_ref().and_then(|r| r.as_proxy()) else {
             return;
         };
@@ -33,7 +33,7 @@ impl Workspace {
                     "HTTP 请求无效，未复制。",
                 )
             };
-            w.push_notification(reason, cx);
+            self.alert(reason, w, cx);
             return;
         };
         let epoch = self.ins.selection_epoch;
@@ -50,12 +50,12 @@ impl Workspace {
         );
         cx.spawn_in(w, async move |this, cx| {
             if answer.await == Ok(1)
-                && let Err(error) = this.update_in(cx, |s, _, cx| {
+                && let Err(error) = this.update_in(cx, |s, w, cx| {
                     if s.ins.selection_epoch != epoch || s.replaying() {
                         return;
                     }
                     cx.write_to_clipboard(ClipboardItem::new_string(command));
-                    s.proxy_feedback(s.t("Copied cURL", "已复制 cURL"), cx);
+                    s.proxy_feedback(s.t("Copied cURL", "已复制 cURL"), w, cx);
                 })
             {
                 eprintln!("Clipboard window closed: {error}");
@@ -71,7 +71,39 @@ mod thread;
 pub(super) use editor::Editor;
 pub(super) use thread::{Difference, Threads};
 
+use commands::proxy::ReplayFailure;
 use editor::{Action, Phase};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FailureNotice {
+    title: [&'static str; 2],
+    guidance: [&'static str; 2],
+}
+
+fn failure_notice(reason: ReplayFailure, edited: bool) -> FailureNotice {
+    use ReplayFailure::*;
+    let uncertain = matches!(reason, NoResponse | IncompleteResponse | Interrupted);
+    let title = match (edited, uncertain) {
+        (true, true) => ["Edited replay outcome unknown", "修改稿重放结果待核对"],
+        (false, true) => ["Original replay outcome unknown", "原件重放结果待核对"],
+        (true, false) => ["Edited replay failed", "修改稿重放失败"],
+        (false, false) => ["Original replay failed", "原件重放失败"],
+    };
+    let zh = match reason {
+        SourceUnavailable => "原会话不可用，未发送请求。",
+        InvalidRequest => "未发送请求。请检查方法、地址、请求头和正文大小。",
+        ClientSetup => "无法初始化重放客户端，未发送请求。",
+        Connection => "未能连接到服务器。请检查地址和网络连接。",
+        NoResponse => "未收到响应。服务器可能已处理请求，请核对后再重试。",
+        IncompleteResponse => "响应未接收完整。请核对处理结果后再重试。",
+        SourceChanged => "已收到响应，但原会话已过期。请核对处理结果后再重试。",
+        Interrupted => "重放中断，处理结果未知。请核对后再重试。",
+    };
+    FailureNotice {
+        title,
+        guidance: [reason.message(), zh],
+    }
+}
 
 impl Workspace {
     pub fn replaying(&self) -> bool {
@@ -92,7 +124,8 @@ impl Workspace {
     }
 
     pub(crate) fn replay_selected(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.ins.sending || self.replaying() || w.has_active_dialog(cx) {
+        if self.in_network_tool() || self.ins.sending || self.replaying() || w.has_active_dialog(cx)
+        {
             return;
         }
         let Some(record) = self
@@ -102,8 +135,9 @@ impl Workspace {
             .and_then(|r| r.as_proxy())
             .filter(|r| r.id == self.ins.selected)
         else {
-            w.push_notification(
+            self.alert(
                 self.t("Select a proxy session first.", "请先选择代理会话。"),
+                w,
                 cx,
             );
             return;
@@ -130,7 +164,8 @@ impl Workspace {
                             s.ins.replay_return = target;
                         }
                     }
-                    Action::Send(edited) => s.submit_replay(edited, w, cx),
+                    Action::Send(edited) => s.submit_replay(Some(edited), w, cx),
+                    Action::Retry => s.submit_replay(None, w, cx),
                     Action::Cancel => s.cancel_replay(w, cx),
                     Action::History(id) => s.load_replay(id, w, cx),
                 }
@@ -171,9 +206,13 @@ impl Workspace {
     }
 
     pub(crate) fn replay_escape(&mut self, w: &mut Window, cx: &mut Cx) {
-        if !w.notifications(cx).is_empty() {
-            w.clear_notifications(cx);
-            self.restore_retry(w, cx);
+        if self.notifications.open {
+            self.show_notifications(false, w, cx);
+        } else if !w.notifications(cx).is_empty() {
+            self.fold_notifications(w, cx);
+            if !w.has_focused_input(cx) && !self.menu_focus.notifications.is_focused(w) {
+                self.restore_retry(w, cx);
+            }
         } else if self.ins.sending {
             self.cancel_replay(w, cx);
         } else {
@@ -194,7 +233,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|e| e.update(cx, |e, cx| e.editing(w, cx)))
         {
-            self.submit_replay(true, w, cx);
+            self.submit_replay(Some(true), w, cx);
         }
     }
 
@@ -242,7 +281,7 @@ impl Workspace {
         );
     }
 
-    fn submit_replay(&mut self, edited: bool, w: &mut Window, cx: &mut Cx) {
+    fn submit_replay(&mut self, edited: Option<bool>, w: &mut Window, cx: &mut Cx) {
         if self.ins.sending {
             return;
         }
@@ -258,13 +297,29 @@ impl Workspace {
         else {
             return;
         };
-        let Some((input, address)) = editor.update(cx, |e, cx| {
-            e.prepare(record, edited, self.settings.max_body_capture_size, w, cx)
+        let next = self.ins.replay_sequence.wrapping_add(1);
+        let retry = edited.is_none();
+        let Some(attempt) = editor.update(cx, |e, cx| match edited {
+            Some(edited) => e
+                .prepare(record, edited, self.settings.max_body_capture_size, w, cx)
+                .map(|(input, identity)| editor::Attempt {
+                    chain: next,
+                    input,
+                    identity,
+                    edited,
+                }),
+            None => e.retry(cx),
         }) else {
             return;
         };
+        let editor::Attempt {
+            chain,
+            input,
+            identity,
+            edited,
+        } = attempt.clone();
         let dataset = self.ins.dataset;
-        self.ins.replay_sequence = self.ins.replay_sequence.wrapping_add(1);
+        self.ins.replay_sequence = next;
         let seq = self.ins.replay_sequence;
         self.ins.sending = true;
         let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
@@ -276,10 +331,24 @@ impl Workspace {
             }
         }));
         let prompt = input.include_sensitive_headers.then(|| {
-            let question = match self.locale() {
-                Locale::En => format!("Send credentials to {address}?"),
-                Locale::ZhCn => format!("将凭据发送至 {address}？"),
+            // Identify the frozen candidate without exposing headers, paths or queries.
+            let l = self.locale();
+            let action = match (retry, edited) {
+                (true, true) => l.text("Retry previous edit", "重试上次修改稿"),
+                (true, false) => l.text("Retry original", "重试上次原件"),
+                (false, true) => l.text("Send edited request", "发送修改稿"),
+                (false, false) => l.text("Send original", "发送原件"),
             };
+            let question = format!(
+                "{action} · {}\n{}\n{}\n{}",
+                identity.method,
+                identity.address,
+                identity.policy(l),
+                l.text(
+                    "Check custom fields and body before sending.",
+                    "发送前请核对自定义字段和正文。"
+                )
+            );
             confirm::ask(&question, self.locale(), w, cx)
         });
         let b = self.backend.clone();
@@ -315,9 +384,7 @@ impl Workspace {
                     }
                 }
             });
-            let response = job
-                .await
-                .unwrap_or_else(|_| Some(Err("Replay stopped".into())));
+            let response = job.await.unwrap_or(Some(Err(ReplayFailure::Interrupted)));
             if let Err(error) = this.update_in(cx, |s, w, cx| {
                 if s.ins.replay_sequence != seq || s.ins.replay.as_ref() != Some(&editor) {
                     return;
@@ -326,23 +393,18 @@ impl Workspace {
                 s.ins.replay_cancel = None;
                 match response {
                     Some(Ok(record)) => {
+                        s.resolve_replay(dataset, chain, w, cx);
                         editor.update(cx, |e, cx| e.show_result(Some(Arc::new(record)), w, cx));
                         s.refresh(w, cx);
                     }
                     Some(Err(reason)) => {
-                        let error = if reason.contains("expired") || reason.contains("not found") {
-                            ["Replay source expired.", "重放来源已过期。"]
-                        } else if reason.contains("timed out") {
-                            ["Replay timed out.", "重放请求超时。"]
-                        } else if reason.contains("read replay") {
-                            ["Could not read the replay response.", "无法读取重放响应。"]
-                        } else {
-                            ["Could not send replay request.", "无法发送重放请求。"]
-                        };
-                        editor.update(cx, |e, cx| e.failed(error, w, cx));
-                        let message = s.t(error[0], error[1]);
-                        cx.emit(WorkspaceEvent::Notice(message.into()));
-                        w.push_notification(message, cx);
+                        let notice = failure_notice(reason, edited);
+                        editor.update(cx, |e, cx| e.failed(attempt, notice, w, cx));
+                        let [en, zh] = notice.title;
+                        let issue = Issue::localized(Fault::Event, en, zh)
+                            .guidance(notice.guidance[0], notice.guidance[1])
+                            .for_replay(dataset, chain);
+                        s.record_issue(issue, s.route == Route::Proxy && s.replaying(), w, cx);
                     }
                     None => {}
                 }

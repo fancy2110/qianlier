@@ -76,6 +76,15 @@ impl Workspace {
         if self.inspector_modal() || w.has_active_dialog(cx) || self.system_confirming() {
             return;
         }
+        if self.in_network_tool() {
+            match action {
+                DesktopCommand::ReplaySelected
+                | DesktopCommand::FindBody
+                | DesktopCommand::ToggleTree => return,
+                DesktopCommand::Search if self.network_search(w, cx) => return,
+                _ => {}
+            }
+        }
         match action {
             DesktopCommand::Navigate(route) => self.navigate(route, w, cx),
             DesktopCommand::Toggle => self.toggle(w, cx),
@@ -187,8 +196,7 @@ impl Workspace {
                 complete(s, outcome, w, cx);
                 cx.notify();
                 if let Some(error) = error {
-                    cx.emit(WorkspaceEvent::Notice(error.clone()));
-                    w.push_notification(error, cx);
+                    s.failure(s.t("Couldn’t save settings", "保存设置失败"), error, w, cx);
                     return;
                 }
                 cx.emit(WorkspaceEvent::SettingsSaved { restart_required });

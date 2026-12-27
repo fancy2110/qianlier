@@ -133,6 +133,10 @@ fn exercise(cx: &mut TestAppContext) {
     lab.input(cx, "gateway-port", &addr.port().to_string());
     lab.click(cx, "gateway-start");
     assert_eq!(gateway.state().as_str(), "failed");
+    lab.click(cx, "notifications");
+    lab.window(cx, |w, cx| w.press("escape", cx));
+    cx.executor().advance_clock(Duration::from_millis(500));
+    lab.settle(cx);
     drop(occupied);
     lab.click(cx, "gateway-start");
     assert_eq!(gateway.state().as_str(), "listening");
@@ -186,6 +190,10 @@ fn exercise(cx: &mut TestAppContext) {
     });
     lab.click(cx, "Settings");
     lab.click(cx, "Devices");
+    lab.click(cx, "notifications");
+    lab.window(cx, |w, cx| w.press("escape", cx));
+    cx.executor().advance_clock(Duration::from_millis(500));
+    lab.settle(cx);
     lab.click(cx, "devices-retry-save");
     assert!(sessions.has_unsaved_devices());
     std::fs::remove_dir(&path).unwrap();

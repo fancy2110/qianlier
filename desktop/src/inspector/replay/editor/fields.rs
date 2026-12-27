@@ -87,6 +87,10 @@ impl Editor {
         if let Some(ix) = remove {
             if ix < fields.len() {
                 fields.remove(ix);
+                // Removing a focused row must leave Tab on a surviving field.
+                let next = fields.get(ix).or_else(|| fields.last());
+                let target = next.map_or(&self.url, |row| &row.key);
+                w.focus(&target.focus_handle(cx), cx);
             }
         } else {
             let row = if params {
@@ -305,7 +309,7 @@ impl Editor {
         max: usize,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<(ReplayRequestInput, String)> {
+    ) -> Option<(ReplayRequestInput, Identity)> {
         let (input, request) = match self.candidate(record, edited, max, cx) {
             Ok(value) => value,
             Err((tab, message)) => {
@@ -313,13 +317,10 @@ impl Editor {
                 return None;
             }
         };
-        let address = request.uri.split_once("://").map(|(scheme, rest)| {
-            format!(
-                "{scheme}://{}",
-                rest.split(['/', '?', '#']).next().unwrap_or_default()
-            )
-        })?;
+        let identity = Identity::from_request(&request)?;
+        self.pending = Some(identity.clone());
         self.error = None;
+        self.retrying = false;
         self.edited = edited;
         self.phase = if self.sensitive {
             Phase::Confirming
@@ -327,6 +328,6 @@ impl Editor {
             Phase::Sending
         };
         cx.notify();
-        Some((input, address))
+        Some((input, identity))
     }
 }

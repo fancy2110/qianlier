@@ -425,16 +425,20 @@ impl HarEntry {
         } else {
             tls_end.or(connect_end).unwrap_or(base)
         };
-        let request_time = end(sent_from, duration(t.send)?)?;
-        let ttfb = end(request_time, duration(t.wait)?)?;
-        let received = end(ttfb, duration(t.receive)?)?;
+        let send = phase(Some(t.send))?;
+        let wait = phase(Some(t.wait))?;
+        let receive = phase(Some(t.receive))?;
+        let request_time = end(sent_from, send.unwrap_or_default())?;
+        let ttfb = end(request_time, wait.unwrap_or_default())?;
+        let received = end(ttfb, receive.unwrap_or_default())?;
         Ok(TimingRecord {
+            network: None,
             start_time: start,
             dns_end,
             connect_end,
             tls_end,
-            request_time: Some(request_time),
-            ttfb: Some(ttfb),
+            request_time: send.map(|_| request_time),
+            ttfb: wait.map(|_| ttfb),
             response_time: Some(if legacy.is_some() { end_time } else { received }),
             end_time: Some(end_time),
             total_duration_ms: Some(total),
@@ -467,6 +471,33 @@ impl HarEntry {
         let send = elapsed(t.request_time).unwrap_or_default();
         let wait = elapsed(t.ttfb).unwrap_or_default();
         let receive = (finish - cursor) as f64;
+        // HAR connect includes TLS. Never convert gaps, overlap or an
+        // unobserved stream into send/receive time. -1 is unavailable.
+        let timings = if let Some(n) = &t.network {
+            let ms = |span: Option<crate::timing::Span>| {
+                span.and_then(|s| s.duration()).map(|us| us as f64 / 1000.)
+            };
+            let ssl = ms(n.tls);
+            HarTimings {
+                dns: ms(n.dns),
+                connect: ms(n.tcp).map(|tcp| tcp + ssl.unwrap_or_default()),
+                ssl,
+                send: ms(n.send).unwrap_or(-1.),
+                wait: ms(n.wait).unwrap_or(-1.),
+                receive: ms(n.download).unwrap_or(-1.),
+                blocked: None,
+            }
+        } else {
+            HarTimings {
+                send,
+                wait,
+                receive,
+                dns,
+                connect,
+                ssl,
+                blocked: None,
+            }
+        };
         let req = &rec.request;
         let resp = rec.response.as_ref();
         field(&req.uri)?;
@@ -517,7 +548,11 @@ impl HarEntry {
                 .format(format_description!(
                     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
                 ))?,
-            time: total as f64,
+            time: t
+                .network
+                .as_ref()
+                .filter(|n| !n.streaming)
+                .map_or(total as f64, |n| n.total as f64 / 1000.),
             request: HarRequest {
                 method: req.method.clone(),
                 url: req.uri.clone(),
@@ -544,15 +579,7 @@ impl HarEntry {
                 body_size: size(length.or_else(|| body.map(|b| b.size as u64)))?,
             },
             cache: Default::default(),
-            timings: HarTimings {
-                send,
-                wait,
-                receive,
-                dns,
-                connect,
-                ssl,
-                blocked: None,
-            },
+            timings,
         })
     }
 

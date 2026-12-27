@@ -354,17 +354,22 @@ impl ProxyServer {
                                     let io = TokioIo::new(stream);
                                     crate::metrics::inc_connections();
 
+                                    // Socket addresses can be reused after a disconnect. Give
+                                    // ordinary keep-alive requests a durable scope for revalidation.
+                                    let connection_id = uuid::Uuid::new_v4().to_string();
                                     let service = service_fn(move |req: Request<Incoming>| {
+                                        let connection_id = connection_id.clone();
                                         let handler = handler.clone();
                                         let source_app = source_app.clone();
                                         async move {
                                             handler
-                                                .handle_request(
+                                                .handle_on_connection(
                                                     req,
                                                     peer_addr,
                                                     server_addr,
                                                     tls_enabled,
                                                     source_app,
+                                                    Some(connection_id),
                                                 )
                                                 .await
                                         }

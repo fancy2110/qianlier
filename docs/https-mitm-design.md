@@ -10,6 +10,10 @@ A different destination uses a new empty request and cannot downgrade TLS.
 
 ## Flow
 
+[Connection observations](network-analysis.md) separate client TLS on the
+parent CONNECT from upstream TLS on a selected new socket. A passthrough
+dial stays opaque. No diagnostic lookup runs on capture.
+
 1. The client sends `CONNECT host:port` to the HTTP proxy listener.
 2. Snapshot the explicit `ssl_proxying_hosts` list at CONNECT. The historical
    `ssl_proxying_enabled` field grants no access. Normalize exact ASCII DNS

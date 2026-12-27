@@ -489,7 +489,7 @@ impl Workspace {
                     .child(label)
                     .child(
                         div().flex_1().min_w_0().child(
-                            Input::new(&self.scope_name)
+                            crate::ui::field(&self.scope_name, 31., cx)
                                 .id("scope-name")
                                 .aria_label(label)
                                 .small(),

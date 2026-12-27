@@ -244,6 +244,7 @@ async fn passthrough_relay<I>(
     let upstream_addr = format!("{}:{}", hostname, upstream_port);
     let connect_id = connect_record_id(&hostname, client_addr);
     let start = crate::record::current_timestamp_millis();
+    let began = std::time::Instant::now();
     let mut upstream_tcp = match tokio::time::timeout(
         std::time::Duration::from_secs(30),
         TcpStream::connect(&upstream_addr),
@@ -264,6 +265,7 @@ async fn passthrough_relay<I>(
                 client_addr,
                 server_addr,
                 ConnectStatus::DialFailed(start, err.kind()),
+                Some((crate::timing::micros(began), None)),
                 &traffic_sender,
                 source_app,
             );
@@ -278,6 +280,10 @@ async fn passthrough_relay<I>(
         client_addr,
         server_addr,
         ConnectStatus::TunnelPassthrough,
+        Some((
+            crate::timing::micros(began),
+            upstream_tcp.peer_addr().ok().map(|a| a.ip()),
+        )),
         &traffic_sender,
         source_app,
     );
@@ -314,11 +320,13 @@ async fn mitm_relay<I>(
         client_addr,
         server_addr,
         ConnectStatus::Accepted,
+        None,
         &traffic_sender,
         source_app.clone(),
     );
 
     // ── Step 1: Accept TLS from client with our signed cert ──
+    let began = std::time::Instant::now();
     let handshake = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         acceptor.accept(client_io),
@@ -339,6 +347,7 @@ async fn mitm_relay<I>(
                 client_addr,
                 server_addr,
                 ConnectStatus::TlsFailed(format!("{e}")),
+                Some((crate::timing::micros(began), None)),
                 &traffic_sender,
                 source_app.clone(),
             );
@@ -366,6 +375,7 @@ async fn mitm_relay<I>(
         client_addr,
         server_addr,
         ConnectStatus::Decrypted,
+        Some((crate::timing::micros(began), None)),
         &traffic_sender,
         source_app.clone(),
     );
@@ -437,6 +447,7 @@ fn send_connect_record(
     client_addr: SocketAddr,
     server_addr: SocketAddr,
     status: ConnectStatus,
+    observation: Option<(u64, Option<std::net::IpAddr>)>,
     traffic_sender: &mpsc::UnboundedSender<TrafficRecord>,
     source_app: Option<SourceApp>,
 ) {
@@ -524,6 +535,41 @@ fn send_connect_record(
         traffic.add_tag("error".into());
     }
     traffic.set_response(response_record);
+    if let Some((total, peer)) = observation {
+        use crate::timing::{Failure, NetworkTiming, Span};
+        let mut data = NetworkTiming {
+            total,
+            peer,
+            ..Default::default()
+        };
+        let span = Some(Span {
+            start: 0,
+            end: total,
+        });
+        match &status {
+            ConnectStatus::TunnelPassthrough | ConnectStatus::DialFailed(..) => {
+                data.dial = span;
+                data.host = Some(hostname.to_owned());
+                if let ConnectStatus::DialFailed(_, kind) = status {
+                    data.failure = Some(Failure::Dial);
+                    data.error = Some(format!("{kind:?}"));
+                }
+            }
+            _ => {
+                data.client_tls = span;
+                if matches!(status, ConnectStatus::TlsFailed(_)) {
+                    data.failure = Some(Failure::ClientTls);
+                }
+            }
+        }
+        if !matches!(status, ConnectStatus::DialFailed(..)) {
+            traffic.timing.start_time = traffic.timing.start_time.saturating_sub(total / 1000);
+        }
+        data.install(&mut traffic.timing);
+    } else {
+        traffic.timing.end_time = None;
+        traffic.timing.total_duration_ms = None;
+    }
     // Mark the tunnel row with TLS intent regardless of outcome; the response
     // status above distinguishes decrypted from failed/passthrough.
     traffic.set_tls_info(true, None);

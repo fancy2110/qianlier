@@ -86,6 +86,7 @@ fn native_sheet(
             && tx.send(answer == 1).is_err()
         {
             // The owning selection or window is already gone.
+            eprintln!("Replay confirmation expired before delivery");
         }
     });
     alert.beginSheetModalForWindow_completionHandler(&parent, Some(&done));

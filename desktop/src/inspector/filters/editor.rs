@@ -253,15 +253,14 @@ impl Workspace {
         if save {
             // A bounded, synchronous atomic replacement commits both the plan and MRU.
             if self.ins.library.remember(&mut plan).is_err() {
-                editor.error = Some(
-                    locale
-                        .text(
-                            "Couldn’t save. Retry or apply once.",
-                            "保存失败，请重试或临时应用。",
-                        )
-                        .into(),
+                self.alert(
+                    locale.text(
+                        "Couldn’t save the filter. Retry or apply once.",
+                        "保存方案失败，请重试或临时应用。",
+                    ),
+                    w,
+                    cx,
                 );
-                cx.notify();
                 return;
             }
         } else {

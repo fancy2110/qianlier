@@ -1,5 +1,12 @@
 use super::*;
+use gpui_kit::base::ElementExt as _;
+fn field_count(locale: Locale, count: usize) -> String {
+    let noun = if count == 1 { "field" } else { "fields" };
+    format!("{count} {}", locale.text(noun, "个字段"))
+}
+
 fn area(
+    cx: &App,
     id: &'static str,
     label: &'static str,
     state: &Entity<TextareaState>,
@@ -21,6 +28,8 @@ fn area(
         })
         .child(
             Textarea::new(state)
+                .bg(cx.theme().background)
+                .border_color(cx.theme().input)
                 .disabled(busy)
                 .aria_label(label)
                 .h(rems(height)),
@@ -105,23 +114,25 @@ impl Editor {
                     .w(unit(if short { 80. } else { 94. }))
                     .flex_shrink_0()
                     .child(
-                        Input::new(&self.method)
+                        ui::field(&self.method, 37., cx)
                             .id("replay-method")
+                            .font_family(cx.theme().mono_font_family.clone())
                             .aria_label(l.text("Method", "方法"))
                             .disabled(self.busy()),
                     ),
             )
             .child(
                 div().min_w_0().flex_1().child(
-                    Input::new(&self.url)
+                    ui::field(&self.url, 37., cx)
                         .id("replay-url")
+                        .font_family(cx.theme().mono_font_family.clone())
                         .aria_label("URL")
                         .disabled(self.busy()),
                 ),
             )
-            .child(action)
+            .child(action.h(unit(37.)))
     }
-    fn fields_view(&self, cx: &mut Context<Self>) -> Div {
+    fn fields_view(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let l = self.locale;
         let params = self.request_tab == 0;
         let fields = if params { &self.params } else { &self.rows };
@@ -142,7 +153,11 @@ impl Editor {
                 div()
                     .flex_1()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+                    .child(if json {
+                        title.to_owned()
+                    } else {
+                        field_count(l, fields.len())
+                    }),
             )
             .when(!params, |v| {
                 v.child(
@@ -151,7 +166,7 @@ impl Editor {
                         if json {
                             l.text("Edit as rows", "按行编辑")
                         } else {
-                            "JSON"
+                            l.text("Edit JSON", "编辑 JSON")
                         },
                     )
                     .disabled(self.busy())
@@ -168,6 +183,7 @@ impl Editor {
         let mut pane = v_flex().gap_2().child(top);
         if json {
             return pane.child(area(
+                cx,
                 "replay-headers",
                 title,
                 &self.headers,
@@ -177,47 +193,99 @@ impl Editor {
         }
         let key = l.text("Name", "名称");
         let value = l.text("Value", "值");
-        pane = pane.child(
+        let colors = ui::palette(cx);
+        // Both rows and header divide the space left after the remove lane.
+        let columns = |left: AnyElement, right: AnyElement| {
             h_flex()
-                .gap_2()
-                .text_xs()
-                .px_1()
-                .text_color(cx.theme().muted_foreground)
-                .child(div().w(relative(0.34)).child(key))
-                .child(value),
-        );
+                .items_stretch()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(
+                    div()
+                        .w(relative(0.37))
+                        .min_w_0()
+                        .border_r_1()
+                        .border_color(cx.theme().table_row_border)
+                        .child(left),
+                )
+                .child(div().flex_1().min_w_0().child(right))
+        };
+        let heading = |text: &'static str| h_flex().h_full().px_2().child(text).into_any_element();
+        let mut table = v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .rounded(unit(8.))
+            .border_1()
+            .border_color(colors.soft)
+            .bg(colors.field)
+            .child(
+                h_flex()
+                    .h(unit(30.))
+                    .rounded_t(unit(8.))
+                    .bg(cx.theme().title_bar)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(columns(heading(key), heading(value)))
+                    .child(div().w(unit(34.))),
+            );
         for (ix, row) in fields.iter().enumerate() {
             let name = if params { "param" } else { "header" };
-            pane = pane.child(
+            let cell = |input: &Entity<InputState>, part: &str, label: &'static str| {
+                // Retain the input's own selection, IME and Tab behavior.
+                div()
+                    .id(("replay-cell", input.entity_id()))
+                    .size_full()
+                    .border_2()
+                    .border_color(cx.theme().transparent)
+                    .when(!self.busy(), |v| v.hover(|v| v.bg(cx.theme().muted)))
+                    .when(input.focus_handle(cx).is_focused(w), |v| {
+                        v.border_color(cx.theme().ring).bg(colors.field)
+                    })
+                    .child(
+                        Input::new(input)
+                            .id(SharedString::from(format!("{name}-{part}-{ix}")))
+                            .appearance(false)
+                            .size_full()
+                            .px_2()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_size(unit(13.))
+                            .aria_label(format!("{label} {}", ix + 1))
+                            .disabled(self.busy()),
+                    )
+                    .into_any_element()
+            };
+            table = table.child(
                 h_flex()
-                    .gap_2()
+                    .h(unit(39.))
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(cx.theme().table_row_border)
+                    .child(columns(
+                        cell(&row.key, "key", key),
+                        cell(&row.value, "value", value),
+                    ))
                     .child(
-                        div().w(relative(0.34)).min_w_0().child(
-                            Input::new(&row.key)
-                                .id(SharedString::from(format!("{name}-key-{ix}")))
-                                .aria_label(key)
-                                .disabled(self.busy()),
-                        ),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&row.value)
-                                .id(SharedString::from(format!("{name}-value-{ix}")))
-                                .aria_label(value)
-                                .disabled(self.busy()),
-                        ),
-                    )
-                    .child(
-                        icon_button(
-                            ("replay-remove", ix),
-                            Glyph::Trash,
-                            l.text("Remove", "删除"),
-                        )
-                        .disabled(self.busy())
-                        .on_click(cx.listener(move |s, _, w, cx| s.change_rows(Some(ix), w, cx))),
+                        h_flex()
+                            .justify_center()
+                            .w(unit(34.))
+                            .flex_shrink_0()
+                            .child(
+                                icon_button(
+                                    ("replay-remove", row.key.entity_id()),
+                                    Glyph::Trash,
+                                    l.text("Remove", "删除"),
+                                )
+                                .size_7()
+                                .disabled(self.busy())
+                                .on_click(
+                                    cx.listener(move |s, _, w, cx| s.change_rows(Some(ix), w, cx)),
+                                ),
+                            ),
                     ),
             );
         }
+        pane = pane.child(table);
         pane.child(
             div()
                 .pt_2()
@@ -308,9 +376,9 @@ impl Editor {
                     .on_click(cx.listener(|s, _, w, cx| s.toggle_encoding(w, cx))),
                 ),
         )
-        .child(area("replay-body", title, &self.body, 12., self.busy()))
+        .child(area(cx, "replay-body", title, &self.body, 12., self.busy()))
     }
-    fn request(&self, short: bool, pad: f32, cx: &mut Context<Self>) -> Div {
+    fn request(&self, short: bool, pad: f32, w: &Window, cx: &mut Context<Self>) -> Div {
         let l = self.locale;
         let tabs = TabBar::new("replay-request-tabs")
             .underline()
@@ -349,19 +417,24 @@ impl Editor {
         let pane = match self.request_tab {
             2 => self.body_view(cx),
             3 => self.preview_view(true, cx),
-            _ => self.fields_view(cx),
+            _ => self.fields_view(w, cx),
         };
-        let help = l.text(
-            "Known credentials are removed by default. Check custom fields and body for secrets.",
-            "默认去除已知凭据，请核对自定义字段和正文中的敏感信息。",
-        );
+        let help = if self.sensitive {
+            l.text(
+                "Include known credentials. Confirm each send. Check custom fields and body.",
+                "将携带已知凭据，每次发送前需确认。请核对自定义字段和正文。",
+            )
+        } else {
+            l.text(
+                "Remove known credentials on send. Check custom fields and body.",
+                "发送时移除已知凭据。请核对自定义字段和正文。",
+            )
+        };
         let footer = h_flex()
             .h(unit(if short { 46. } else { 47. }))
             .px(unit(pad))
             .flex_shrink_0()
             .gap_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
             .child(
                 Checkbox::new("replay-credentials")
                     .label(l.text("Include credentials", "携带凭据"))
@@ -394,7 +467,8 @@ impl Editor {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .child(strip(42., pad - 6., cx).bg(cx.theme().muted).child(tabs))
+            .bg(cx.theme().colors.list)
+            .child(strip(44., pad - 6., cx).bg(cx.theme().tab_bar).child(tabs))
             .child(
                 v_flex()
                     .id(("replay-form", self.request_tab))
@@ -405,15 +479,23 @@ impl Editor {
                     .px(unit(pad))
                     .py_2()
                     .gap_2()
-                    .child(pane.flex_shrink_0())
+                    .child(pane.flex_shrink_0()),
+            )
+            .child(
+                v_flex()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_1()
                     .child(
                         div()
+                            .px(unit(pad))
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(help),
-                    ),
+                    )
+                    .child(footer),
             )
-            .child(footer)
     }
 }
 
@@ -423,10 +505,12 @@ pub(super) fn short_id(id: &str) -> String {
 
 impl Render for Editor {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.install_code(w, cx);
+        self.install_code(cx);
         let size = w.viewport_size();
+        self.reader_height =
+            w.rem_size() * (21. / 16.) * if size.height < px(620.) { 7. } else { 10. };
         let compact = size.width <= px(930.);
-        let pad = if compact { 12. } else { 18. };
+        let pad = 18.;
         let fraction = self.split.unwrap_or(if compact { 0.51 } else { 0.54 });
         let max_left = (size.width - px(344.)).max(px(360.));
         let left = (size.width * fraction).round().clamp(px(360.), max_left);
@@ -453,7 +537,7 @@ impl Render for Editor {
                     .size(left)
                     .fixed()
                     .size_range(px(360.)..max_left)
-                    .child(self.request(compact, pad, cx)),
+                    .child(self.request(compact, pad, w, cx)),
             )
             .child(
                 resizable_panel()
@@ -469,7 +553,10 @@ impl Render for Editor {
             .line_height(unit(22.))
             .bg(cx.theme().background)
             .child(self.context(cx))
-            .child(self.command(compact, pad, cx))
+            .child(
+                self.command(compact, pad, cx)
+                    .on_prepaint(Workspace::protect_toolbar),
+            )
             .when_some(self.error, |v, msg| {
                 v.child(
                     div()
@@ -497,5 +584,18 @@ impl Render for Editor {
                 )
             })
             .child(div().flex_1().min_h_0().min_w_0().child(center))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Locale, field_count};
+
+    #[test]
+    fn field_count_uses_singular_only_for_one_in_english() {
+        for (count, label) in ["0 fields", "1 field", "2 fields"].into_iter().enumerate() {
+            assert_eq!(field_count(Locale::En, count), label);
+            assert_eq!(field_count(Locale::ZhCn, count), format!("{count} 个字段"));
+        }
     }
 }

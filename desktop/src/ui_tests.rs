@@ -240,9 +240,9 @@ fn run_button_keeps_geometry_and_action_during_late_completion(cx: &mut TestAppC
         .unwrap();
     let backend = runtime.block_on(async { Arc::new(Backend::for_ui_tests()) });
     cx.update(gpui_kit::init);
-    for width in [480., 1220.] {
+    for (width, height) in [(480., 320.), (880., 540.), (1024., 640.), (1220., 790.)] {
         let mut view = None;
-        let window = cx.open_window(size(px(width), px(320.)), |w, cx| {
+        let window = cx.open_window(size(px(width), px(height)), |w, cx| {
             let workspace = super::mount(
                 backend.clone(),
                 runtime.handle().clone(),
@@ -263,9 +263,20 @@ fn run_button_keeps_geometry_and_action_during_late_completion(cx: &mut TestAppC
             let expected = frames(w);
             assert_eq!(expected[0].size, size(px(32.), px(32.)));
             assert_eq!(expected[1].size, size(px(24.), px(24.)));
+            assert_eq!(expected[2].size, expected[0].size);
             assert_eq!(expected[0].center(), expected[1].center());
             w.hover("run", cx);
             w.focus(&view.read(cx).menu_focus.run.clone(), cx);
+            w.press("shift-tab", cx);
+            w.render_frame(cx);
+            assert!(view.read(cx).menu_focus.system_proxy.is_focused(w));
+            assert!(w.find("system-proxy-hint").visible());
+            assert_eq!(w.find("system-proxy").disabled(), Some(true));
+            w.press("enter", cx);
+            assert!(!view.read(cx).system_confirming());
+            w.press("tab", cx);
+            w.render_frame(cx);
+            assert!(w.find("run-hint").visible());
             for (status, pending, label) in [
                 ("Idle", None, "开始"),
                 ("Starting", Some(RunAction::Start), "正在启动…"),
@@ -288,23 +299,37 @@ fn run_button_keeps_geometry_and_action_during_late_completion(cx: &mut TestAppC
             }
             view.update(cx, |s, cx| {
                 use qianlier::commands::proxy::{ListenerFailure, ProxyStartError};
-                s.proxy_error = Some(ProxyFailure::Start(ProxyStartError {
-                    message: "Synthetic bind error".into(),
-                    listener: Some(ListenerFailure {
-                        address: ([127, 0, 0, 1], 8080).into(),
-                        kind: std::io::ErrorKind::PermissionDenied,
-                        reason: "Permission denied".into(),
+                s.proxy_failure(
+                    ProxyFailure::Start(ProxyStartError {
+                        message: "Synthetic bind error".into(),
+                        listener: Some(ListenerFailure {
+                            address: ([127, 0, 0, 1], 8080).into(),
+                            kind: std::io::ErrorKind::PermissionDenied,
+                            reason: "Permission denied".into(),
+                        }),
                     }),
-                }));
-                cx.notify();
+                    w,
+                    cx,
+                );
             });
             w.render_frame(cx);
             assert!(
-                w.find("proxy-error")
+                w.find("notifications")
                     .label()
                     .unwrap()
-                    .contains("无权监听端口 8080")
+                    .contains("1 条未读")
             );
+            w.hover("notifications", cx);
+            w.render_frame(cx);
+            w.click("notifications", cx);
+            w.render_frame(cx);
+            assert!(
+                w.try_find("proxy-retry").is_some_and(|e| e.visible()),
+                "retry at {width}, panel open {}",
+                view.read(cx).notifications.open
+            );
+            w.press("escape", cx);
+            assert_eq!(w.find("notifications").focused(), Some(true));
             assert_eq!(frames(w), expected);
             view.update(cx, |s, cx| {
                 s.status = "Running".into();
@@ -314,28 +339,26 @@ fn run_button_keeps_geometry_and_action_during_late_completion(cx: &mut TestAppC
                 });
                 s.dropped = 87;
                 s.pending.last_timeout = Some(std::time::Instant::now());
-                s.proxy_error = Some(ProxyFailure::Stop {
-                    port: Some(58035),
-                    message: "Synthetic restoration failure".into(),
-                });
-                cx.notify();
+                s.resolve(super::Fault::Start, w, cx);
+                s.publish(
+                    super::Issue::new(super::Fault::Stop, "代理停止失败 · 58035"),
+                    w,
+                    cx,
+                );
             });
             w.render_frame(cx);
-            assert!(w.find("proxy-error").label().unwrap().contains("58035"));
             let address = w.find("listener-state").bounds();
-            let error = w.find("proxy-error").bounds();
             let services = w.find("system-service").bounds();
-            assert!(
-                address.size.width >= px(125.),
-                "{address:?} {error:?} {services:?}"
-            );
-            assert!(address.right() <= error.left());
-            assert!(error.right() <= services.left());
+            assert!(address.size.width >= px(125.), "{address:?} {services:?}");
+            assert!(address.right() <= services.left());
             assert!(services.right() <= px(width));
-            w.click("proxy-error", cx);
-            assert!(w.find("proxy-diagnostics").visible());
+            w.click("notifications", cx);
+            assert!(
+                w.find(("proxy-diagnostics", super::Fault::Stop as usize))
+                    .visible()
+            );
             w.press("escape", cx);
-            assert_eq!(w.find("proxy-error").focused(), Some(true));
+            assert_eq!(w.find("notifications").focused(), Some(true));
             assert_eq!(frames(w), expected);
         })
         .unwrap();

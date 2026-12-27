@@ -581,3 +581,92 @@ fn missing_root_stays_absent_until_confirmed_and_rotation_requires_idle(cx: &mut
         ]
     );
 }
+
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn title_proxy_uses_confirmed_snapshot_and_requires_permission(cx: &mut TestAppContext) {
+    let app = Harness::new(cx, 880., 540.);
+    let writes = Arc::new(Mutex::new(vec![]));
+    let requests = writes.clone();
+    cx.update(|cx| {
+        app.view.update(cx, |s, cx| {
+            s.chinese = false;
+            let panel = &mut s.pages.settings.system;
+            panel.fake = Some(Arc::new(move |request| {
+                let mut state = service("Ethernet");
+                if !matches!(request, Request::Read(_)) {
+                    if let Request::Enable(name, 8080) = &request {
+                        state.managed = Some(name.clone());
+                    }
+                    requests.lock().unwrap().push(request);
+                }
+                Ok(state)
+            }));
+            cx.notify();
+        });
+    });
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| s.pages.settings.system.snapshot.is_some());
+    cx.update(|cx| {
+        app.view.update(cx, |s, cx| {
+            s.status = "Running".into();
+            s.running = Some(crate::events::Running {
+                mode: qianlier::settings::NetworkMode::Proxy,
+                ports: Some((8080, 8443)),
+            });
+            cx.notify();
+        })
+    });
+    app.inspect(cx, |w, cx| {
+        let button = w.find("system-proxy");
+        assert_eq!(button.checked(), Some(false));
+        assert!(button.label().unwrap().contains("Off"));
+        w.focus(&app.view.read(cx).menu_focus.run.clone(), cx);
+        w.press("shift-tab", cx);
+        w.render_frame(cx);
+        assert!(app.view.read(cx).menu_focus.system_proxy.is_focused(w));
+        assert!(w.find("system-proxy-hint").visible());
+        w.press("enter", cx);
+    });
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    app.wait(cx, |s| !s.system_confirming());
+    assert!(writes.lock().unwrap().is_empty());
+    app.click(cx, "system-proxy");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Enable");
+    app.wait(cx, |s| {
+        s.pages
+            .settings
+            .system
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .managed
+            .is_some()
+    });
+    app.inspect(cx, |w, cx| {
+        let button = w.find("system-proxy");
+        assert_eq!(button.checked(), Some(true));
+        assert!(button.label().unwrap().contains("On · Restore"));
+        w.press("tab", cx);
+        w.render_frame(cx);
+        assert!(w.find("run-hint").visible());
+        assert!(w.try_find("system-proxy-hint").is_none());
+    });
+    app.click(cx, "system-proxy");
+    app.wait(cx, |s| {
+        s.pages
+            .settings
+            .system
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .managed
+            .is_none()
+    });
+    assert_eq!(
+        *writes.lock().unwrap(),
+        vec![Request::Enable("Ethernet".into(), 8080), Request::Restore]
+    );
+}

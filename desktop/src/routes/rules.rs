@@ -103,42 +103,6 @@ impl Panel for State {
         let page = self.page(bp);
         let compact = w.viewport_size().width < w.rem_size() * 43.;
         let mut pane = v_flex().size_full().min_h_0().min_w_0();
-        if s.restart_required {
-            let hint = s.t(
-                "Restart the proxy to apply saved changes.",
-                "请重启代理以应用已保存的更改。",
-            );
-            let notice = div()
-                .id("rules-restart")
-                .px_3()
-                .py_1()
-                .text_xs()
-                .flex_shrink_0()
-                .role(Role::Status)
-                .aria_label(hint)
-                .text_color(cx.theme().warning)
-                .child(hint);
-            #[cfg(test)]
-            let notice = gpui_kit::test::TestSupportExt::test_support(notice);
-            pane = pane.child(notice);
-        }
-        if let Some(error) = &page.error {
-            pane = pane.child(
-                div()
-                    .id("rule-error")
-                    .role(Role::Status)
-                    .aria_label(error.clone())
-                    .max_h_16()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .px_3()
-                            .py_1()
-                            .text_color(cx.theme().danger)
-                            .child(error.clone()),
-                    ),
-            );
-        }
         if let Some(editor) = &page.editor {
             return pane
                 .child(editor.render(s, page.saving, w, cx))
@@ -175,7 +139,7 @@ impl Panel for State {
         if let Some(input) = &page.search {
             tools = tools.child(
                 div().flex_1().min_w_32().child(
-                    Input::new(input)
+                    crate::ui::field(input, 31., cx)
                         .id("rule-search")
                         .prefix(ui::icon(ui::Glyph::Search))
                         .cleanable(true)
@@ -309,29 +273,32 @@ impl State {
                 Filter::Network => s.t("Throttle & cache", "限速与缓存"),
             };
             filters = filters.child(
-                Button::new(format!("filter-{kind:?}"))
-                    .selected(self.filter == kind)
-                    .label(if narrow {
-                        match kind {
-                            Filter::Rules(Kind::Local) => s.t("Local", "本地"),
-                            Filter::Rules(Kind::Remote) => s.t("Remote", "远程"),
-                            Filter::Network => s.t("Network", "网络"),
-                            _ => label,
-                        }
-                    } else {
-                        label
-                    })
-                    .accessibility_label(label)
-                    .when(narrow, |b| b.tooltip(label))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.pages.rules.filter = kind;
-                        s.pages
-                            .rules
-                            .policies
-                            .scroll
-                            .scroll_to_item(0, ScrollStrategy::Top);
-                        cx.notify();
-                    })),
+                crate::ui::segment(
+                    Button::new(format!("filter-{kind:?}")),
+                    self.filter == kind,
+                    cx,
+                )
+                .label(if narrow {
+                    match kind {
+                        Filter::Rules(Kind::Local) => s.t("Local", "本地"),
+                        Filter::Rules(Kind::Remote) => s.t("Remote", "远程"),
+                        Filter::Network => s.t("Network", "网络"),
+                        _ => label,
+                    }
+                } else {
+                    label
+                })
+                .accessibility_label(label)
+                .when(narrow, |b| b.tooltip(label))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.pages.rules.filter = kind;
+                    s.pages
+                        .rules
+                        .policies
+                        .scroll
+                        .scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                })),
             );
         }
         command_bar(w, cx).child(filters)
@@ -350,7 +317,7 @@ fn new_rule(s: &mut Workspace, kind: Kind, w: &mut Window, cx: &mut Cx) {
     }
     match Rule::new(kind) {
         Ok(rule) => open_editor(s, rule, true, w, cx),
-        Err(error) => w.push_notification(error, cx),
+        Err(error) => s.failure(s.t("Couldn’t create rule", "无法创建规则"), error, w, cx),
     }
 }
 
@@ -390,15 +357,18 @@ fn network(s: &Workspace, w: &Window, cx: &mut Cx) -> Div {
             _ => profile,
         };
         profiles = profiles.child(
-            Button::new(profile)
-                .selected(s.settings.throttle_profile == profile)
-                .label(label)
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    s.patch_settings(w, cx, move |cfg| {
-                        cfg.throttle_profile = profile.into();
-                        Ok(())
-                    });
-                })),
+            crate::ui::segment(
+                Button::new(profile),
+                s.settings.throttle_profile == profile,
+                cx,
+            )
+            .label(label)
+            .on_click(cx.listener(move |s, _, w, cx| {
+                s.patch_settings(w, cx, move |cfg| {
+                    cfg.throttle_profile = profile.into();
+                    Ok(())
+                });
+            })),
         );
     }
     v_flex().child(row).child(
@@ -429,7 +399,7 @@ fn rule_header(s: &Workspace, bp: bool, cx: &App) -> Div {
         .flex_shrink_0()
         .bg(cx.theme().sidebar)
         .border_b_1()
-        .border_color(cx.theme().border)
+        .border_color(cx.theme().table_row_border)
         .child(div().w_4())
         .child(
             caption(
@@ -508,7 +478,7 @@ fn rule_row(s: &Workspace, row: Row<'_>, compact: bool, cx: &mut Cx) -> Div {
         .h(if compact { rems(3.) } else { rems(2.5) })
         .gap_2()
         .border_b_1()
-        .border_color(cx.theme().border)
+        .border_color(cx.theme().table_row_border)
         .child(
             div().w_4().flex_shrink_0().child(
                 Checkbox::new(format!("toggle-{key}"))
@@ -593,7 +563,7 @@ fn save(s: &mut Workspace, delete: bool, w: &mut Window, cx: &mut Cx) {
             page.saving = false;
             match result {
                 Ok(snapshot) if change.committed(&snapshot) => page.close_editor(active, w, cx),
-                Err(e) => page.error = Some(e),
+                Err(_) => page.error = Some(l.text("Draft not saved", "草稿未保存").to_owned()),
                 Ok(_) => {
                     page.error = Some(
                         l.text(

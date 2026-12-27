@@ -67,7 +67,6 @@ pub(crate) struct State {
     // Includes authorization and delivery of the resulting service events.
     starting: Cell<bool>,
     error: Option<String>,
-    enumeration_warning: Option<String>,
 }
 
 struct Start {
@@ -126,6 +125,14 @@ impl State {
         self.starting.set(false);
     }
 
+    pub(crate) fn missing_interface(&self, cx: &App) -> bool {
+        !self.loading
+            && self
+                .controls
+                .as_ref()
+                .is_some_and(|c| c.interfaces > 0 && c.selected(cx).is_none())
+    }
+
     pub(crate) fn can_start(&self, cx: &App) -> bool {
         !self.loading
             && !self.starting.get()
@@ -146,7 +153,6 @@ impl State {
             return;
         }
         state.loading = true;
-        state.enumeration_warning = None;
         state.error = None;
         cx.notify();
         s.run(
@@ -170,8 +176,21 @@ impl State {
                     Ok((rows, warning)) => (Ok(rows), warning),
                     Err(error) => (Err(error), None),
                 };
+                if let Some(reason) = rows.as_ref().err().or(warning.as_ref()) {
+                    s.observe_fault(
+                        Issue::localized(
+                            Fault::Interfaces,
+                            "Cannot list interfaces. Refresh to retry.",
+                            "无法列出网卡，请刷新重试。",
+                        )
+                        .detail(safe_reason(reason)),
+                        w,
+                        cx,
+                    );
+                } else {
+                    s.resolve(Fault::Interfaces, w, cx);
+                }
                 s.pages.capture.loaded(rows, w, cx);
-                s.pages.capture.enumeration_warning = warning;
             },
         );
     }
@@ -211,7 +230,9 @@ impl State {
         let narrow = w.viewport_size().width < w.rem_size() * 46.;
         let wide = w.viewport_size().width >= w.rem_size() * 64.;
         let promisc = s.t("Promiscuous mode", "混杂模式");
+        use gpui_kit::base::ElementExt as _;
         let bar = toolbar(cx)
+            .on_prepaint(Workspace::protect_toolbar)
             .when(narrow, |b| b.px_2().gap_1())
             .child(
                 div()
@@ -223,7 +244,7 @@ impl State {
                             .icon(icon(Glyph::ChevronDown))
                             .small()
                             .h_8()
-                            .bg(cx.theme().sidebar)
+                            .bg(ui::palette(cx).field)
                             .menu_width(rems(22.))
                             .accessibility_label(s.t("Capture interface", "抓包接口"))
                             .placeholder(if self.loading {
@@ -297,7 +318,7 @@ impl State {
                             .w_full()
                             .max_w(unit(460.))
                             .child(
-                                Input::new(&c.bpf)
+                                crate::ui::field(&c.bpf, 31., cx)
                                     .id("capture-bpf")
                                     .aria_label(s.t("BPF capture filter", "BPF 抓包过滤器"))
                                     .prefix(
@@ -308,16 +329,13 @@ impl State {
                                     )
                                     .small()
                                     .h_8()
-                                    .bg(cx.theme().sidebar)
+                                    .bg(ui::palette(cx).field)
                                     .disabled(locked),
                             )
                             .into_any_element()
                     }),
             )
-            .child(s.run_button(w, cx).when(
-                !locked && c.interfaces > 0 && c.selected(cx).is_none(),
-                |b| b.tooltip(s.t("Choose an interface first", "请先选择抓包接口")),
-            ));
+            .child(s.run_button(w, cx));
         let mut messages = v_flex().text_xs().px_3();
         if s.system_writing() || s.proxy_pending.is_some() {
             messages = messages.child(caption(
@@ -335,25 +353,7 @@ impl State {
                 .text_color(cx.theme().muted_foreground),
             );
         }
-        if let Some(reason) = &self.enumeration_warning {
-            let message = format!(
-                "{} · {reason}",
-                s.t(
-                    "Cannot list interfaces. Refresh to retry.",
-                    "无法列出网卡，请刷新重试。"
-                )
-            );
-            messages = messages.child(
-                div()
-                    .id("capture-enumeration-warning")
-                    .text_color(cx.theme().danger)
-                    .truncate()
-                    .child(message.clone())
-                    .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(message.clone()).build(w, cx)
-                    }),
-            );
-        } else if !self.loading && c.interfaces == 0 && self.error.is_none() {
+        if !self.loading && c.interfaces == 0 && self.error.is_none() {
             messages = messages.child(
                 Label::new(s.t(
                     "No capture interfaces available. Check permissions and refresh.",
@@ -407,27 +407,6 @@ impl Panel for State {
                         .child(s.t("Starting capture…", "正在启动抓包…")),
                 )
             })
-            .when_some(
-                self.error.as_ref().filter(|_| !self.starting.get()),
-                |v, error| {
-                    v.child(
-                        div()
-                            .px_3()
-                            .text_xs()
-                            .id("capture-start-error")
-                            .text_color(cx.theme().danger)
-                            .truncate()
-                            .tooltip({
-                                let error = error.clone();
-                                move |w, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(error.clone())
-                                        .build(w, cx)
-                                }
-                            })
-                            .child(error.clone()),
-                    )
-                },
-            )
             .child(div().flex_1().min_h_0().child(s.workbench(w, cx)))
             .into_any_element()
     }
@@ -483,12 +462,22 @@ pub(crate) fn start(s: &Workspace, w: &mut Window, cx: &mut Cx) {
             s.toggle_finished.notify_one();
             page.error = result.err();
             s.settings = settings;
-            if let Some(error) = &page.error {
-                w.push_notification(error.clone(), cx);
+            if let Some(reason) = page.error.as_deref().map(safe_reason) {
+                s.publish(
+                    Issue::new(Fault::Capture, s.t("Capture start failed", "抓包启动失败"))
+                        .detail(reason)
+                        .help(s.t(
+                            "Check interface permissions and the capture filter, then retry.",
+                            "请检查网卡权限和抓包过滤条件后重试。",
+                        )),
+                    w,
+                    cx,
+                );
             } else {
                 if system && let Some(c) = &mut page.controls {
                     c.extension_enabled = true;
                 }
+                s.resolve(Fault::Capture, w, cx);
                 s.refresh(w, cx);
             }
         },
@@ -538,7 +527,7 @@ pub(crate) fn metrics(s: &Workspace, compact: bool, cx: &App) -> impl IntoElemen
         .id("capture-metrics")
         .items_stretch()
         .flex_shrink_0()
-        .h_10()
+        .h_11()
         .when(compact, |row| {
             row.w_full().border_b_1().border_color(cx.theme().border)
         })

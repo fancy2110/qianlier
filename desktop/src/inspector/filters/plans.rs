@@ -332,8 +332,9 @@ impl Workspace {
             return;
         };
         if self.ins.library.remember(&mut plan).is_err() {
-            w.push_notification(
+            self.alert(
                 self.t("Couldn’t update recent filters.", "无法更新最近方案。"),
+                w,
                 cx,
             );
         }
@@ -346,7 +347,11 @@ impl Workspace {
         saved.plans.retain(|p| p.id != id);
         saved.recent.retain(|&v| v != id);
         if self.ins.library.write(saved).is_err() {
-            w.push_notification(self.t("Couldn’t remove the filter.", "无法移除方案。"), cx);
+            self.alert(
+                self.t("Couldn’t remove the filter.", "无法移除方案。"),
+                w,
+                cx,
+            );
             return;
         }
         if self.ins.filters.active_id == Some(id) {

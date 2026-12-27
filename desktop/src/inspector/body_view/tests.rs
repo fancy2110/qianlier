@@ -54,7 +54,9 @@ fn empty_omitted_partial_and_legacy_lengths_are_distinct() {
     let page = preview(&r, true, 3, "", "", 0, Locale::En);
     assert!(page.error.is_some());
     assert!(
-        page.text
+        page.caption
+            .as_deref()
+            .unwrap()
             .contains("Captured 2097152 B · Original 2097159 B · Truncated")
     );
     assert!(
@@ -64,8 +66,8 @@ fn empty_omitted_partial_and_legacy_lengths_are_distinct() {
     r.request.body = Some(BodyRecord::empty());
     assert!(
         preview(&r, true, 0, "", "", 0, Locale::En)
-            .text
-            .contains("Empty body")
+            .notice
+            .is_some_and(|(_, reason)| reason == "Empty body")
     );
     r.request.body = Some(BodyRecord {
         truncated: true,
@@ -73,26 +75,34 @@ fn empty_omitted_partial_and_legacy_lengths_are_distinct() {
     });
     r.request.content_length = None;
     let missing = preview(&r, true, 0, "", "", 0, Locale::En);
-    assert!(missing.text.contains("not retained") && missing.text.contains("Original unknown"));
+    assert!(
+        missing.notice.unwrap().1.contains("not retained")
+            && missing.caption.unwrap().contains("Original unknown")
+    );
     let response = r.response.as_mut().unwrap();
     response.status_code = 204;
     response.content_length = None;
     response.body = None;
     assert!(
         preview(&r, false, 0, "", "", 0, Locale::En)
-            .text
+            .caption
+            .unwrap()
             .contains("Empty body")
     );
     assert!(graphql::render(&r, Locale::En).ends_with("Empty response"));
     r.request.body = Some(BodyRecord::new_binary(vec![0xff, 0xfe], false));
     assert!(
         preview(&r, true, 0, "", "", 0, Locale::En)
-            .text
+            .error
+            .unwrap()
             .contains("Binary body")
     );
     r.response = None;
     assert_eq!(
-        preview(&r, false, 0, "", "", 0, Locale::En).text,
+        preview(&r, false, 0, "", "", 0, Locale::En)
+            .notice
+            .unwrap()
+            .0,
         "No response"
     );
 }
@@ -170,4 +180,40 @@ fn late_body_cannot_repopulate_reselected_or_cleared_detail() {
     state.reset();
     state.install_body(current, body::Page::default(), vec!["old".into()], 0);
     assert!(state.lines.is_empty());
+}
+
+#[test]
+fn body_page_keeps_offsets_and_copy_free_of_metadata() {
+    let mut r = fixture();
+    let text = r#"{"count":14}"#;
+    let response = r.response.as_mut().unwrap();
+    response.status_code = 200;
+    response.headers.clear();
+    response.content_type = Some("application/json".into());
+    response.body = Some(BodyRecord::new_text(text.into(), false));
+    let pretty = preview(&r, false, 0, "", "", 0, Locale::ZhCn);
+    assert_eq!(pretty.text.lines().next(), Some("{"));
+    let raw = preview(&r, false, 1, "", "", 0, Locale::En);
+    assert_eq!(raw.text, text);
+    assert!(raw.caption.unwrap().contains("12 B · application/json"));
+    assert!(
+        preview(&r, false, 2, "", "", 0, Locale::En)
+            .text
+            .starts_with("00000000")
+    );
+    assert_eq!(
+        super::content::clipboard(
+            &crate::TrafficRecord::Proxy(Box::new(r.clone())),
+            false,
+            1,
+            Locale::En
+        )
+        .unwrap(),
+        text
+    );
+    for status in [204, 304] {
+        r.response.as_mut().unwrap().status_code = status;
+        let page = preview(&r, false, 0, "", "", 0, Locale::En);
+        assert!(page.text.is_empty() && page.notice.is_some());
+    }
 }

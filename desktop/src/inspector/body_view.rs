@@ -20,47 +20,84 @@ fn size_label(body: &proxy::BodyRecord, captured: usize, locale: Locale) -> Stri
     }
 }
 
-fn image_preview(bytes: &[u8], mime: &str) -> Option<Arc<RenderImage>> {
-    use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
-    if bytes.len() > body::LIMIT {
+use std::sync::LazyLock;
+static SYNTAX: LazyLock<Result<regex::Regex, regex::Error>> =
+    LazyLock::new(|| regex::Regex::new(r#""(?:[^"\\]|\\.)*"|\b(?:true|false|null|[0-9]+)\b"#));
+static CODE: LazyLock<Result<regex::Regex, regex::Error>> = LazyLock::new(|| {
+    regex::Regex::new(
+        r##"(?i)<!--.*?-->|//.*|/\*.*?\*/|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|</?[a-z!][\w:-]*|[\w-]+\s*[:=]|#[a-f0-9]{3,8}\b|\b(?:async|await|const|function|import|export|from|return|let|var|new|if|else|true|false|null|[0-9]+)\b"##,
+    )
+});
+
+mod content;
+pub(super) mod history;
+mod media;
+pub(super) use media::Preview as MediaPreview;
+pub(super) mod source;
+use media::image_preview;
+
+fn protocol(record: &proxy::TrafficRecord, locale: Locale) -> Option<(&'static str, &'static str)> {
+    Some(match record.response.as_ref()?.status_code {
+        304 => (
+            locale.text("304 · Not modified", "304 · 资源未修改"),
+            locale.text(
+                "No body was transferred. The client can use its cached copy.",
+                "本次未传输正文，客户端可使用已缓存的资源。",
+            ),
+        ),
+        100..=199 => (
+            locale.text("Informational response", "信息性响应"),
+            locale.text(
+                "A 1xx response carries no HTTP body.",
+                "1xx 响应不携带 HTTP 正文。",
+            ),
+        ),
+        204 => (
+            "204 · No Content",
+            locale.text(
+                "The server completed the request without a body.",
+                "服务器已完成请求，未返回正文。",
+            ),
+        ),
+        205 => (
+            "205 · Reset Content",
+            locale.text(
+                "The server asked the client to reset the view. No body was sent.",
+                "服务器要求重置视图，未返回正文。",
+            ),
+        ),
+        _ if record.request.method == "HEAD" => (
+            "HEAD",
+            locale.text(
+                "Headers describe the resource. A HEAD response carries no body.",
+                "头字段描述资源，HEAD 响应不传输正文。",
+            ),
+        ),
+        _ => return None,
+    })
+}
+
+fn captured(r: &proxy::TrafficRecord, request: bool, locale: Locale) -> Option<&proxy::BodyRecord> {
+    if !request && protocol(r, locale).is_some() {
         return None;
     }
-    let format = image::guess_format(bytes).ok()?;
-    if !matches!(
-        format,
-        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP
-    ) || ImageFormat::from_mime_type(mime) != Some(format)
-    {
-        return None;
-    }
-    let mut reader = ImageReader::with_format(std::io::Cursor::new(bytes), format);
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(32 * 1024 * 1024);
-    reader.limits(limits.clone());
-    let mut decoder = reader.into_decoder().ok()?;
-    let (width, height) = decoder.dimensions();
-    // ImageReader::decode budgets the source buffer only. Conversion to
-    // RGBA can keep that buffer live alongside a larger destination.
-    limits.reserve(decoder.total_bytes()).ok()?;
-    if decoder.color_type() != ColorType::Rgba8 {
-        limits
-            .reserve_buffer(width, height, ColorType::Rgba8)
-            .ok()?;
-    }
-    decoder.set_limits(limits).ok()?;
-    let mut pixels = DynamicImage::from_decoder(decoder).ok()?.into_rgba8();
-    // GPUI textures use BGRA. Only the first raster frame reaches the renderer.
-    for pixel in pixels.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
+    let body = if request {
+        r.request
+            .body
+            .as_ref()
+            .filter(|_| !r.request.body_omitted())
+    } else {
+        r.response
+            .as_ref()
+            .filter(|r| !r.body_omitted)
+            .and_then(|r| r.body.as_ref())
+    };
+    body.filter(|b| body::stored_len(b) > 0)
 }
 
 fn empty_response(record: &proxy::TrafficRecord, r: &proxy::ResponseRecord) -> bool {
     r.content_length == Some(0)
-        || matches!(r.status_code, 204 | 205 | 304)
+        || matches!(r.status_code, 100..=199 | 204 | 205 | 304)
         || record.request.method.eq_ignore_ascii_case("HEAD")
 }
 
@@ -73,6 +110,22 @@ pub(super) fn preview(
     page: usize,
     locale: Locale,
 ) -> body::Page {
+    if !request && let Some(notice) = protocol(record, locale) {
+        let caption = if record
+            .response
+            .as_ref()
+            .is_some_and(|r| matches!(r.status_code, 204 | 205))
+        {
+            locale.text("Empty body · 0 B", "无正文 · 0 B")
+        } else {
+            locale.text("Transferred 0 B", "本次传输 0 B")
+        };
+        return body::Page {
+            notice: Some(notice),
+            caption: Some(caption.to_owned()),
+            ..Default::default()
+        };
+    }
     let (headers, body, mime, length, omitted) = if request {
         let r = &record.request;
         (
@@ -92,7 +145,10 @@ pub(super) fn preview(
         )
     } else {
         return body::Page {
-            text: locale.text("No response", "未收到响应").into(),
+            notice: Some((
+                locale.text("No response", "未收到响应"),
+                locale.text("No response body is available.", "无可用响应正文。"),
+            )),
             ..Default::default()
         };
     };
@@ -116,95 +172,96 @@ pub(super) fn preview(
         } else if empty {
             (locale.text("Empty body", "正文为空"), Some(0))
         } else {
-            (locale.text("Body unavailable", "正文不可用"), length)
+            (locale.text("Body not captured", "未采集正文"), length)
         };
         let size = original
             .map(|n| format!("{n} B"))
             .unwrap_or_else(|| locale.text("unknown", "未知").into());
-        view.text = format!("{state} · {} {size}", locale.text("Original", "原长"));
+        view.caption = Some(format!("{} {size}", locale.text("Original", "原长")));
+        view.notice = Some((locale.text("Body", "正文"), state));
         return view;
     };
-    let mime = mime
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            headers
-                .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case("content-type"))?
-                .1
-                .first()
-                .map(String::as_str)
-        })
-        .unwrap_or_default()
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    let image = mode == 0 && mime.starts_with("image/");
-    let stored = body::stored_len(data);
-    if image && stored > body::LIMIT {
-        view.error = Some(
-            locale
-                .text("Image > 2 MiB. Use Hex.", "图片超过 2 MiB，请查看 Hex。")
-                .into(),
-        );
-        view.text = format!("{}\n", size_label(data, stored, locale));
-        return view;
+    content::Format {
+        mode,
+        path,
+        query,
+        page,
+        locale,
     }
-    let bytes = match body::bytes(data) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            view.error = Some(locale.text("Invalid body encoding", "正文编码损坏").into());
-            return view;
-        }
-    };
-    let mut label = size_label(data, bytes.len(), locale);
-    if bytes.is_empty() {
-        view.text = if data.truncated || data.size > 0 {
-            locale.text("No bytes retained", "未保留正文字节")
-        } else {
-            locale.text("Empty body", "正文为空")
-        }
-        .into();
-    } else if image {
-        if !data.truncated && data.size == bytes.len() {
-            view.image = image_preview(&bytes, &mime);
-        }
-        if let Some(image) = &view.image {
-            let size = image.size(0);
-            label = format!("{mime} · {} × {} · {label}", size.width.0, size.height.0);
-        } else {
-            view.error = Some(
-                locale
-                    .text("Image unavailable. Use Hex.", "无法预览图片，请查看 Hex。")
-                    .into(),
-            );
-        }
-    } else if mode == 0 && std::str::from_utf8(&bytes).is_err() {
-        view.text = locale
-            .text(
-                "Binary body. Open Hex to inspect bytes.",
-                "二进制正文，请切换到 Hex 查看字节。",
-            )
-            .into();
-    } else {
-        view = body::format_bytes(data, &bytes, mode, path, query, page).unwrap_or_else(|error| {
-            body::Page {
-                error: Some(error),
-                ..Default::default()
-            }
-        });
-    }
-    view.text = format!("{label}\n{}", view.text);
-    view
+    .render(headers, mime, data)
 }
 
 #[derive(Default)]
 pub(super) struct Navigation {
     longest_header: Option<usize>,
     longest_line: Option<usize>,
+    pub(super) source: Option<source::Layout>,
+    pub(super) reflowing: bool,
+    pub(super) focus: Option<FocusHandle>,
+    reveal: Option<(u64, usize, usize)>,
     pub(super) current: usize,
+    pub(super) loading: bool,
     pub(super) scroll: UniformListScrollHandle,
+}
+
+fn styled_line(
+    page: &body::Page,
+    len: usize,
+    current: usize,
+    ix: usize,
+    line: SharedString,
+    start: usize,
+    cx: &App,
+) -> StyledText {
+    let palette = ui::palette(cx);
+    let mut text = StyledText::new(line.clone());
+    let hits = &page.highlights;
+    let hit = ix.checked_sub(len.saturating_sub(hits.len()));
+    if let Some((hit, range)) = hit.and_then(|n| hits.get(n).map(|range| (n, range))) {
+        let range =
+            range.start.saturating_sub(start)..range.end.saturating_sub(start).min(line.len());
+        if range.is_empty() {
+            return text;
+        }
+        let active = hit == current % body::PAGE;
+        text = text.with_highlights([(
+            range,
+            HighlightStyle {
+                color: Some(if active {
+                    cx.theme().primary_foreground
+                } else {
+                    cx.theme().foreground
+                }),
+                background_color: Some(if active {
+                    cx.theme().primary
+                } else {
+                    palette.search_hit
+                }),
+                ..Default::default()
+            },
+        )]);
+    } else if let Ok(re) = if page.code { &*CODE } else { &*SYNTAX } {
+        text = text.with_highlights(re.find_iter(line.as_ref()).map(|m| {
+            (
+                m.range(),
+                HighlightStyle {
+                    color: Some(
+                        if line[m.end()..].starts_with(':') || m.as_str().ends_with([':', '=']) {
+                            palette.code_key
+                        } else if m.as_str().starts_with(['"', '\'']) {
+                            palette.code_string
+                        } else if m.as_str().starts_with(|ch: char| ch.is_ascii_digit()) {
+                            palette.code_number
+                        } else {
+                            palette.code_literal
+                        },
+                    ),
+                    ..Default::default()
+                },
+            )
+        }))
+    }
+    text
 }
 
 impl Inspector {
@@ -232,7 +289,13 @@ impl Inspector {
         self.lines = lines;
         self.formatted = view;
         self.navigation.current = target.min(self.formatted.hits.saturating_sub(1));
-        self.focus_match();
+        if let Some((generation, line, byte)) = self.navigation.reveal.take()
+            && generation == request
+        {
+            self.move_to(line, byte, ScrollStrategy::Center);
+        } else {
+            self.focus_match();
+        }
     }
 
     fn focus_match(&self) {
@@ -244,9 +307,12 @@ impl Inspector {
         } else {
             0
         };
-        self.navigation
-            .scroll
-            .scroll_to_item_strict(row, ScrollStrategy::Center);
+        let byte = self
+            .formatted
+            .highlights
+            .get(self.navigation.current % body::PAGE)
+            .map_or(0, |hit| hit.start);
+        self.move_to(row, byte, ScrollStrategy::Center);
     }
 }
 
@@ -282,6 +348,28 @@ impl Workspace {
         h_flex()
             .gap_1()
             .flex_wrap()
+            .when_some(
+                page.match_lines
+                    .get(self.ins.navigation.current % body::PAGE)
+                    .copied(),
+                |bar, (line, byte)| {
+                    let generation = self.ins.request;
+                    bar.child(
+                        Button::new("show-source-line")
+                            .small()
+                            .ghost()
+                            .label(format!("{} {line}", self.t("Go to line", "转到行")))
+                            .tooltip(self.t("Show this match in context", "在正文中定位此匹配"))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if generation != s.ins.request {
+                                    return;
+                                }
+                                s.close_find(w, cx);
+                                s.ins.navigation.reveal = Some((s.ins.request, line - 1, byte));
+                            })),
+                    )
+                },
+            )
             .child(
                 icon_button(
                     "match-prev",
@@ -319,6 +407,23 @@ impl Workspace {
         if !matches!(self.ins.tab, 1 | 2) {
             self.select_detail_tab(2, w, cx);
         }
+        if self
+            .ins
+            .record
+            .as_ref()
+            .and_then(|r| r.as_proxy())
+            .and_then(|r| captured(r, self.ins.tab == 1, self.locale()))
+            .is_none()
+        {
+            cx.notify();
+            return;
+        }
+        // Search the captured bytes when the preview has no source text.
+        if self.ins.formatted.image.is_some() && !self.ins.formatted.code {
+            self.ins.mode = 2;
+            self.ins.page = 0;
+            self.format(w, cx);
+        }
         self.ins.show_find = true;
         self.ins.headers_open = false;
         self.find.update(cx, |q, cx| q.focus(w, cx));
@@ -355,7 +460,16 @@ impl Workspace {
         }
     }
 
-    pub(super) fn body_view(&self, frame: Div, short: bool, cx: &mut Cx) -> AnyElement {
+    pub(super) fn body_view(
+        &self,
+        frame: Div,
+        short: bool,
+        width: Pixels,
+        w: &Window,
+        cx: &mut Cx,
+    ) -> AnyElement {
+        use gpui_kit::base::ElementExt as _;
+        use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
         let card = || {
             v_flex()
                 .min_h_0()
@@ -366,20 +480,10 @@ impl Workspace {
         let mut extended_caption = false;
         let mut pane = card().flex_1();
 
-        use std::sync::LazyLock;
         if let Some(r) = self.ins.record.as_ref().and_then(|r| r.as_proxy()) {
             if matches!(self.ins.tab, 1 | 2) {
-                let body = if self.ins.tab == 1 {
-                    r.request
-                        .body
-                        .as_ref()
-                        .filter(|_| !r.request.body_omitted())
-                } else {
-                    r.response
-                        .as_ref()
-                        .filter(|r| !r.body_omitted)
-                        .and_then(|r| r.body.as_ref())
-                };
+                let protocol_only = self.ins.tab == 2 && protocol(r, self.locale()).is_some();
+                let body = captured(r, self.ins.tab == 1, self.locale());
                 let count = self.ins.formatted.headers.len();
                 let open = self.ins.headers_open;
                 let label = format!(
@@ -411,6 +515,14 @@ impl Workspace {
                         cx.notify();
                     }));
                 extended_caption = self.ins.formatted.image.is_some()
+                    || (body.is_some()
+                        && (width < w.rem_size() * 27.
+                            || self
+                                .ins
+                                .formatted
+                                .caption
+                                .as_ref()
+                                .is_some_and(|label| label.len() > 16)))
                     || body.is_some_and(|b| b.truncated || b.size > body::stored_len(b));
                 let size = self
                     .ins
@@ -430,9 +542,16 @@ impl Workspace {
                     .small()
                     .h_8()
                     .label(MODES[mode])
-                    .tooltip(self.t("Choose body format", "选择正文格式"))
+                    .disabled(body.is_none())
+                    .tooltip(if body.is_some() {
+                        self.t("Choose body format", "选择正文格式")
+                    } else {
+                        self.t("No captured bytes to format", "没有可格式化的采集字节")
+                    })
                     .accessibility_label(self.t("Body format", "正文格式"));
-                let format =
+                let format = if body.is_none() {
+                    format.into_any_element()
+                } else {
                     ui::dropdown(format, &self.menu_focus.format, move |mut menu, _, _| {
                         for (ix, name) in MODES.iter().enumerate() {
                             let owner = owner.clone();
@@ -459,13 +578,17 @@ impl Workspace {
                             );
                         }
                         menu
-                    });
+                    })
+                    .into_any_element()
+                };
                 let mut modes = h_flex()
                     .flex_shrink_0()
                     .px_2()
                     .gap_1()
-                    .h(unit(if short { 32. } else { 36. }))
-                    .bg(cx.theme().sidebar)
+                    .h(unit(if short { 32. } else { 44. }))
+                    .bg(cx.theme().title_bar)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .child(toggle);
                 let mut copies = h_flex().gap_1();
                 for (kind, en, zh) in [
@@ -487,47 +610,39 @@ impl Workspace {
                     .disabled(if kind == 0 {
                         count == 0
                     } else {
-                        body.is_none()
+                        body.is_none_or(|b| {
+                            body::stored_len(b) > body::LIMIT
+                                || b.truncated
+                                || b.size != body::stored_len(b)
+                        })
                     })
                     .on_click(cx.listener(move |s, _, w, cx| {
                         let Some(record) = s.ins.record.clone() else {
                             return;
                         };
                         let request = s.ins.tab == 1;
+                        let locale = s.locale();
                         let generation = s.ins.request;
                         s.run(
                             w,
                             cx,
-                            async move {
-                                let r = record.as_proxy().ok_or("Session expired")?;
-                                let (headers, body) = if request {
-                                    (&r.request.headers, r.request.body.as_ref())
-                                } else {
-                                    let res = r.response.as_ref().ok_or("No response")?;
-                                    (&res.headers, res.body.as_ref())
-                                };
-                                if kind == 0 {
-                                    return Ok(headers
-                                        .iter()
-                                        .flat_map(|(k, vs)| {
-                                            vs.iter().map(move |v| format!("{k}: {v}"))
-                                        })
-                                        .collect::<Vec<_>>()
-                                        .join("\r\n"));
-                                }
-                                let bytes = body::bytes(body.ok_or("No body")?)?;
-                                if kind == 2 {
-                                    return Ok(body::hex(&bytes));
-                                }
-                                String::from_utf8(bytes)
-                                    .map_err(|_| "Binary data. Use Copy hex.".to_string())
-                            },
-                            move |s, text, _, cx| {
-                                if generation != s.ins.request {
+                            async move { Ok(content::clipboard(&record, request, kind, locale)) },
+                            move |s, result, w, cx| {
+                                if generation != s.ins.request
+                                    || s.replaying()
+                                    || s.in_network_tool()
+                                {
                                     return;
                                 }
-                                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                s.proxy_feedback(s.t("Copied", "已复制"), cx)
+                                match result {
+                                    Ok(text) => {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                        s.proxy_feedback(s.t("Copied", "已复制"), w, cx);
+                                    }
+                                    Err(error) => {
+                                        s.failure(s.t("Copy failed", "复制失败"), error, w, cx)
+                                    }
+                                }
                             },
                         );
                     }));
@@ -576,25 +691,54 @@ impl Workspace {
                             .text_xs()
                             .children(size.map(str::to_owned)),
                     )
-                    .child(format)
-                    .child(
-                        icon_button(
-                            "toggle-find",
-                            Glyph::Search,
-                            self.t("Find in body · ⇧⌘F", "查找正文 · ⇧⌘F"),
+                    .when(!protocol_only, |bar| {
+                        bar.when(
+                            body.is_some()
+                                && self.ins.navigation.source.is_some()
+                                && (!self.ins.formatted.offer_hex
+                                    || self.ins.formatted.code
+                                    || body.is_some_and(|b| b.truncated)),
+                            |bar| {
+                                let on = self.ins.wrapping();
+                                bar.child(
+                                    button("body-wrap", self.t("Wrap", "换行"))
+                                        .selected(on)
+                                        .toggled(on)
+                                        .tooltip(self.t(
+                                            "Soft wrap · When off, focus the body and use ⌘← / ⌘→",
+                                            "软换行 · 关闭后聚焦正文，按 ⌘← / ⌘→ 到行首或行尾",
+                                        ))
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            let anchor = s.ins.source_anchor();
+                                            let side = usize::from(s.ins.tab == 2);
+                                            s.ins.no_wrap[side] = !s.ins.no_wrap[side];
+                                            s.ins.restore_anchor(anchor);
+                                            cx.notify();
+                                        })),
+                                )
+                            },
                         )
-                        .track_focus(&self.find_button)
-                        .selected(self.ins.show_find)
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            if s.ins.show_find {
-                                s.close_find(w, cx)
-                            } else {
-                                s.find_body(w, cx)
-                            }
-                        })),
-                    )
-                    .child(copies);
-                pane = pane.child(modes);
+                        .child(format)
+                        .child(
+                            icon_button(
+                                "toggle-find",
+                                Glyph::Search,
+                                self.t("Find in body · ⇧⌘F", "查找正文 · ⇧⌘F"),
+                            )
+                            .disabled(body.is_none())
+                            .track_focus(&self.find_button)
+                            .selected(self.ins.show_find)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                if s.ins.show_find {
+                                    s.close_find(w, cx)
+                                } else {
+                                    s.find_body(w, cx)
+                                }
+                            })),
+                        )
+                        .child(copies)
+                    });
+                pane = pane.child(modes.on_prepaint(Self::protect_body_tools));
                 if open {
                     let headers = uniform_list(
                         format!("headers-{}-{tab}", self.ins.selected),
@@ -666,7 +810,7 @@ impl Workspace {
                             .border_color(cx.theme().border.opacity(0.6))
                             .child(
                                 div().flex_1().min_w_0().child(
-                                    Input::new(&self.find)
+                                    crate::ui::field(&self.find, 31., cx)
                                         .id("body-query")
                                         .small()
                                         .aria_label(self.t("Search body", "搜索正文"))
@@ -696,7 +840,9 @@ impl Workspace {
             if self.ins.formatted.searching && (!short || !self.ins.show_find) {
                 pane = pane.child(self.matches_bar(cx));
             }
-            let tree = matches!(self.ins.tab, 1 | 2) && self.ins.mode == 3;
+            let tree = matches!(self.ins.tab, 1 | 2)
+                && self.ins.mode == 3
+                && self.ins.formatted.notice.is_none();
             if (tree && !self.ins.formatted.searching) || self.ins.tab == 5 {
                 let mut nav = h_flex();
                 if tree {
@@ -736,71 +882,206 @@ impl Workspace {
                 pane = pane.child(nav);
             }
         }
-        if let Some(e) = &self.ins.formatted.error {
-            pane = pane.child(div().text_color(cx.theme().danger).child(e.clone()))
-        }
-        if let Some(image) = &self.ins.formatted.image {
+        if self.ins.navigation.loading {
             pane = pane.child(
-                img(image.clone())
-                    .w_full()
-                    .h_40()
-                    .object_fit(ObjectFit::Contain),
+                div()
+                    .p_3()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.t("Loading…", "正在加载…")),
             );
         }
-        let count = self.ins.lines.len() + self.ins.formatted.nodes.len();
+        if let Some((title, description)) = self.ins.formatted.notice {
+            let mut note = v_flex()
+                .p_3()
+                .gap_2()
+                .items_start()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().w_full().child(description));
+            if let Some(id) = self.ins.formatted.previous.clone() {
+                let generation = self.ins.request;
+                note = note.child(
+                    Button::new("previous-response")
+                        .small()
+                        .outline()
+                        .label(self.t("View earlier 200 response", "查看历史 200 响应"))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if s.ins.request != generation {
+                                return;
+                            }
+                            let from = s.ins.selected.clone();
+                            s.open_checked_detail(id.clone(), false, s.ins.record.clone(), w, cx);
+                            s.ins.back_to_304 = Some(from);
+                        })),
+                );
+            } else if self
+                .ins
+                .record
+                .as_ref()
+                .and_then(|r| r.as_proxy())
+                .and_then(|r| r.response.as_ref())
+                .is_some_and(|r| r.status_code == 304)
+            {
+                let hint = self.t(
+                    "No verified earlier response. Disable browser caching and reload to capture the body.",
+                    "未找到可确认的历史响应。可禁用浏览器缓存后重新加载，以采集正文。",
+                );
+                note = note.child(
+                    div()
+                        .w_full()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(hint),
+                );
+            }
+            pane = pane.child(note.flex_1().min_h_0().overflow_y_scrollbar());
+            return frame.child(pane).into_any_element();
+        }
+        if self.ins.tab == 2
+            && let Some(id) = self.ins.back_to_304.clone()
+        {
+            let epoch = self.ins.selection_epoch;
+            let captured_at = self
+                .ins
+                .record
+                .as_ref()
+                .and_then(|r| r.as_proxy())
+                .map(|r| r.timing.start_time)
+                // HTTP dates are defined through year 9999. Imports may carry invalid timestamps.
+                .filter(|ms| (1..253_402_300_800_000).contains(ms))
+                .and_then(|ms| std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
+                .map(httpdate::fmt_http_date);
+            pane = pane.child(
+                h_flex()
+                    .px_2()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        button("return-304", self.t("Back to 304", "返回 304")).on_click(
+                            cx.listener(move |s, _, w, cx| {
+                                if epoch == s.ins.selection_epoch {
+                                    s.open_detail(id.clone(), false, w, cx);
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(self.t("Earlier 200", "历史 200"))
+                            .when_some(captured_at, |v, date| v.child(format!(" · {date}"))),
+                    ),
+            );
+        }
+        if self.ins.formatted.offer_hex {
+            let request = self.ins.request;
+            pane = pane.child(h_flex().px_2().child(
+                button("view-hex", self.t("View Hex", "查看 Hex")).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        if request != s.ins.request {
+                            return;
+                        }
+                        s.ins.mode = 2;
+                        s.ins.path.clear();
+                        s.ins.page = 0;
+                        if s.ins.show_find {
+                            s.close_find(w, cx)
+                        } else {
+                            s.format(w, cx)
+                        }
+                        cx.notify();
+                    },
+                )),
+            ));
+        }
+        if let Some(e) = &self.ins.formatted.error {
+            pane = pane.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(cx.theme().danger)
+                    .child(e.clone()),
+            )
+        }
+        if self
+            .ins
+            .navigation
+            .source
+            .as_ref()
+            .is_some_and(|layout| layout.limited)
+        {
+            pane = pane.child(div().text_xs().px_2().child(self.t(
+                "Display limit reached. Search to narrow results.",
+                "已达显示上限，请使用搜索缩小范围。",
+            )));
+        }
+        let compact_image =
+            short && self.ins.formatted.image.is_some() && self.ins.navigation.source.is_some();
+        if let Some(image) = &self.ins.formatted.image
+            && !(self.ins.formatted.searching
+                || (short && (self.ins.show_find || self.ins.headers_open)))
+        {
+            let source = !self.ins.lines.is_empty() || self.ins.formatted.searching;
+            pane = pane.child(
+                v_flex()
+                    .min_h_0()
+                    .when_else(
+                        source,
+                        |v| {
+                            if short {
+                                v.h(unit(42.)).p_1()
+                            } else if width < w.rem_size() * 36. {
+                                v.h(unit(112.)).p_2()
+                            } else {
+                                v.h(unit(164.)).p_2()
+                            }
+                        },
+                        |v| v.flex_1().p_2(),
+                    )
+                    .when(compact_image, |v| {
+                        v.relative().child(
+                            div()
+                                .absolute()
+                                .left_3()
+                                .top_1()
+                                .text_xs()
+                                .max_w(width / 3.)
+                                .truncate()
+                                .text_color(cx.theme().muted_foreground)
+                                .children(self.ins.formatted.caption.clone()),
+                        )
+                    })
+                    .child(media::Preview {
+                        request: self.ins.request,
+                        image: image.clone(),
+                        locale: self.locale(),
+                    }),
+            );
+        }
+        let source = self.ins.navigation.source.as_ref();
+        let count = source.map_or_else(
+            || self.ins.lines.len() + self.ins.formatted.nodes.len(),
+            |layout| layout.count(self.ins.wrapping()),
+        );
+        let horizontal = self.ins.mode == 2
+            || (!self.ins.wrapping() && source.is_some_and(|layout| layout.overflows()));
         let rows = uniform_list(
             "body",
             count,
             cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
                 range
                     .map(|ix| {
-                        if let Some(line) = s.ins.lines.get(ix) {
-                            static SYNTAX: LazyLock<Result<regex::Regex, regex::Error>> =
-                                LazyLock::new(|| {
-                                    regex::Regex::new(
-                                        r#""(?:[^"\\]|\\.)*"|\b(?:true|false|null|[0-9]+)\b"#,
-                                    )
-                                });
-                            let mut text = StyledText::new(line.clone());
-                            let hits = &s.ins.formatted.highlights;
-                            let hit = ix.checked_sub(s.ins.lines.len().saturating_sub(hits.len()));
-                            if let Some((hit, range)) =
-                                hit.and_then(|n| hits.get(n).map(|range| (n, range)))
-                            {
-                                let active = hit == s.ins.navigation.current % body::PAGE;
-                                text = text.with_highlights([(
-                                    range.clone(),
-                                    HighlightStyle {
-                                        color: Some(if active {
-                                            cx.theme().primary_foreground
-                                        } else {
-                                            cx.theme().foreground
-                                        }),
-                                        background_color: Some(if active {
-                                            cx.theme().primary
-                                        } else {
-                                            cx.theme().muted
-                                        }),
-                                        ..Default::default()
-                                    },
-                                )]);
-                            } else if let Ok(re) = &*SYNTAX {
-                                text = text.with_highlights(re.find_iter(line.as_ref()).map(|m| {
-                                    (
-                                        m.range(),
-                                        HighlightStyle {
-                                            color: Some(if line[m.end()..].starts_with(':') {
-                                                cx.theme().chart_5
-                                            } else if m.as_str().starts_with('"') {
-                                                cx.theme().success
-                                            } else {
-                                                cx.theme().info
-                                            }),
-                                            ..Default::default()
-                                        },
-                                    )
-                                }))
-                            }
+                        if let Some(layout) = &s.ins.navigation.source {
+                            layout.row(ix, &s.ins, cx)
+                        } else if let Some(line) = s.ins.lines.get(ix) {
+                            let text = styled_line(
+                                &s.ins.formatted,
+                                s.ins.lines.len(),
+                                s.ins.navigation.current,
+                                ix,
+                                line.clone(),
+                                0,
+                                cx,
+                            );
                             h_flex()
                                 .h(unit(21.))
                                 .line_height(unit(21.))
@@ -808,23 +1089,6 @@ impl Workspace {
                                 .px_3()
                                 .text_size(unit(13.))
                                 .whitespace_nowrap()
-                                .when(
-                                    matches!(s.ins.tab, 1 | 2)
-                                        && s.ins.formatted.caption.is_some()
-                                        && !s.ins.formatted.searching
-                                        && s.ins.mode < 2,
-                                    |v| {
-                                        v.child(
-                                            div()
-                                                .w_8()
-                                                .mr_3()
-                                                .text_right()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child((ix + 1).to_string()),
-                                        )
-                                    },
-                                )
                                 .child(text)
                                 .into_any_element()
                         } else {
@@ -855,28 +1119,63 @@ impl Workspace {
         )
         .flex_1()
         .min_h_0()
-        .with_width_from_item(self.ins.navigation.longest_line)
+        .when(horizontal, |list| list.pb_3())
+        .with_width_from_item(if source.is_some() {
+            None
+        } else {
+            self.ins.navigation.longest_line
+        })
         .track_scroll(&self.ins.navigation.scroll)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained);
+        let rows = if matches!(self.ins.tab, 1 | 2) && self.ins.mode != 3 {
+            let scroll = &self.ins.navigation.scroll;
+            v_flex()
+                .id("body-source")
+                // A resizable pane can be narrower than its requested size,
+                // including while its divider is moving. Trust actual bounds.
+                .on_prepaint(cx.processor(|s, bounds: Bounds<Pixels>, w, cx| {
+                    if bounds.size.width > Pixels::ZERO {
+                        s.reflow(source::Metrics::new(bounds.size.width, w, cx), w, cx);
+                    }
+                }))
+                .when_some(self.ins.navigation.focus.as_ref(), |pane, focus| {
+                    pane.track_focus(focus)
+                })
+                .focus(|v| v.border_color(cx.theme().ring))
+                .border_2()
+                .border_color(cx.theme().background)
+                .on_key_down(cx.listener(Self::source_keys))
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .relative()
+                .child(rows)
+                .child(Scrollbar::new(scroll).mode(ScrollbarMode::Always))
+                .into_any_element()
+        } else {
+            rows.into_any_element()
+        };
         let caption = self
             .ins
             .formatted
             .caption
             .clone()
-            .filter(|_| extended_caption);
-        let content = pane.child(rows).when_some(caption, |v, label| {
-            v.child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(unit(10.5))
-                    .text_color(cx.theme().muted_foreground)
-                    .px_3()
-                    .py_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(label),
-            )
-        });
+            .filter(|_| extended_caption && !compact_image);
+        let content = pane
+            .when(count > 0, |v| v.child(rows))
+            .when_some(caption, |v, label| {
+                v.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(unit(10.5))
+                        .text_color(cx.theme().muted_foreground)
+                        .px_3()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .child(label),
+                )
+            });
         frame.child(content).into_any_element()
     }
 }

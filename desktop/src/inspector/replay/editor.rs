@@ -68,6 +68,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use ui::{Glyph, icon_button, unit};
 
 mod fields;
+mod reader;
 mod results;
 mod view;
 
@@ -76,6 +77,7 @@ pub(super) enum Action {
     Back,
     Reset,
     Send(bool),
+    Retry,
     Cancel,
     History(usize),
 }
@@ -87,7 +89,7 @@ pub(super) enum Phase {
     Confirming,
     Sending,
     Stopped,
-    Failed([&'static str; 2]),
+    Failed(FailureNotice),
     Expired,
 }
 
@@ -102,13 +104,48 @@ struct Field {
 struct Preview {
     generation: u64,
     page: Option<body::Page>,
-    text: Option<Entity<TextareaState>>,
+    reader: reader::Reader,
     mode: usize,
     index: usize,
     job: Option<Task<()>>,
 }
 
+#[derive(Clone)]
+pub(super) struct Attempt {
+    pub chain: u64,
+    pub input: ReplayRequestInput,
+    pub identity: Identity,
+    pub edited: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct Identity {
+    pub method: String,
+    pub address: String,
+    pub sensitive: bool,
+}
+impl Identity {
+    fn from_request(request: &proxy::RequestRecord) -> Option<Self> {
+        let (address, sensitive) = commands::proxy::replay_identity(request)?;
+        Some(Self {
+            method: request.method.clone(),
+            address,
+            sensitive,
+        })
+    }
+    pub(super) fn policy(&self, l: Locale) -> &'static str {
+        if self.sensitive {
+            l.text("With credentials", "带凭据")
+        } else {
+            l.text("No known credentials", "不含已知凭据")
+        }
+    }
+}
+
 pub(in crate::inspector) struct Editor {
+    pending: Option<Identity>,
+    failure: Option<(Attempt, FailureNotice)>,
+    retrying: bool,
     original_focus: FocusHandle,
     edited_focus: FocusHandle,
     result_focus: FocusHandle,
@@ -133,6 +170,7 @@ pub(in crate::inspector) struct Editor {
     error: Option<&'static str>,
     request_tab: usize,
     result_tab: usize,
+    reader_height: Pixels,
     split_width: Pixels,
     split_state: Entity<gpui_kit::component::ResizableState>,
     scroll: [ScrollHandle; 4],
@@ -178,12 +216,18 @@ impl Editor {
         .detach();
         let method = cx.new(|cx| InputState::new(w, cx).default_value(method.to_owned()));
         cx.subscribe(&method, |s, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) && s.request_tab == 3 {
-                s.refresh_preview(true, cx);
+            if matches!(e, InputEvent::Change) {
+                if s.request_tab == 3 {
+                    s.refresh_preview(true, cx);
+                }
+                cx.notify();
             }
         })
         .detach();
         let mut editor = Self {
+            pending: None,
+            failure: None,
+            retrying: false,
             original_focus: cx.focus_handle().tab_stop(true),
             edited_focus: cx.focus_handle().tab_stop(true),
             result_focus: cx.focus_handle(),
@@ -207,7 +251,8 @@ impl Editor {
             sensitive: false,
             error: None,
             request_tab: if incomplete { 2 } else { 1 },
-            result_tab: 0,
+            result_tab: 1,
+            reader_height: px(210.),
             split_width: px(0.),
             split_state: cx.new(|_| Default::default()),
             scroll: Default::default(),
@@ -274,13 +319,15 @@ impl Editor {
         cx.notify();
     }
     pub(super) fn deactivate(&mut self, cx: &mut Context<Self>) {
+        self.pending = None;
         self.source = None;
         self.result = None;
         self.sensitive = false;
         self.history.clear();
         self.phase = Phase::Ready;
         self.error = None;
-        self.result_tab = 0;
+        self.result_tab = 1;
+        self.failure = None;
         for p in &mut self.previews {
             p.clear();
         }
@@ -319,6 +366,21 @@ impl Editor {
         w.defer(cx, move |w, cx| w.focus(&focus, cx));
     }
     pub(super) fn cancel(&mut self, stopped: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.pending = None;
+        if let Some((attempt, message)) = &self.failure
+            && !stopped
+        {
+            self.phase = Phase::Failed(*message);
+            if self.retrying {
+                self.focus_retry(w, cx);
+            } else {
+                self.focus_action(w, cx);
+            }
+            self.edited = attempt.edited;
+            cx.notify();
+            return;
+        }
+        self.failure = None;
         self.phase = if stopped {
             Phase::Stopped
         } else {
@@ -331,12 +393,29 @@ impl Editor {
         self.phase = Phase::Sending;
         cx.notify();
     }
+    pub(super) fn retry(&mut self, cx: &mut Context<Self>) -> Option<Attempt> {
+        let (attempt, _) = self.failure.as_ref()?;
+        self.retrying = true;
+        self.edited = attempt.edited;
+        self.error = None;
+        self.pending = Some(attempt.identity.clone());
+        self.phase = if attempt.input.include_sensitive_headers {
+            Phase::Confirming
+        } else {
+            Phase::Sending
+        };
+        cx.notify();
+        Some(attempt.clone())
+    }
     pub(super) fn failed(
         &mut self,
-        message: [&'static str; 2],
+        attempt: Attempt,
+        message: FailureNotice,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending = None;
+        self.failure = Some((attempt, message));
         self.phase = Phase::Failed(message);
         self.focus_retry(w, cx);
         cx.notify();
@@ -353,6 +432,8 @@ impl Editor {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.failure = None;
+        self.pending = None;
         self.result = result;
         self.phase = if self.result.is_some() {
             Phase::Ready

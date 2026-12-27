@@ -2,6 +2,7 @@ use crate::body::{RequestBody, ResponseBody};
 use crate::config::ProxyConfig;
 use crate::error::{ProxyError, ProxyResult};
 use crate::executor::LocalExecutor;
+use crate::timing::connector::{Observe, Resolver, Tcp};
 use async_trait::async_trait;
 use http::{Request, Response, Version};
 use hyper::body::{Body, Incoming};
@@ -63,7 +64,7 @@ where
     }
 }
 
-impl<B> Forwarder<HttpConnector, B>
+impl<B> Forwarder<Observe<Tcp>, B>
 where
     B: Body + Send + Unpin + 'static,
     <B as Body>::Data: Send,
@@ -77,22 +78,22 @@ where
         );
 
         let executor = LocalExecutor::current();
-        let mut http = HttpConnector::new();
+        let mut http = HttpConnector::new_with_resolver(Resolver);
         http.enforce_http(true);
         http.set_reuse_address(true);
         http.set_keepalive(Some(config.upstream_idle_timeout));
 
-        let inner = Client::builder(executor.clone()).build::<_, B>(http.clone());
+        let inner = Client::builder(executor.clone()).build::<_, B>(Observe(Tcp(http.clone())));
         let inner_h2 = Client::builder(executor)
             .http2_only(true)
-            .build::<_, B>(http);
+            .build::<_, B>(Observe(Tcp(http)));
 
         Ok(Self { inner, inner_h2 })
     }
 }
 
 #[cfg(feature = "rustls-backend")]
-impl<B1> Forwarder<hyper_rustls::HttpsConnector<HttpConnector>, B1>
+impl<B1> Forwarder<Observe<hyper_rustls::HttpsConnector<Tcp>>, B1>
 where
     B1: Body + Send + Unpin + 'static,
     <B1 as Body>::Data: Send,
@@ -106,7 +107,7 @@ where
         let builder = hyper_rustls::HttpsConnectorBuilder::new().with_platform_verifier();
         let builder_h2 = hyper_rustls::HttpsConnectorBuilder::new().with_platform_verifier();
 
-        let mut http = HttpConnector::new();
+        let mut http = HttpConnector::new_with_resolver(Resolver);
         http.enforce_http(false);
         http.set_reuse_address(true);
         http.set_keepalive(Some(config.upstream_idle_timeout));
@@ -114,24 +115,24 @@ where
         let connector = builder
             .https_or_http()
             .enable_all_versions()
-            .wrap_connector(http.clone());
+            .wrap_connector(Tcp(http.clone()));
 
         let connector_h2 = builder_h2
             .https_or_http()
             .enable_http2()
-            .wrap_connector(http);
+            .wrap_connector(Tcp(http));
 
-        let inner = Client::builder(executor.clone()).build::<_, B1>(connector);
+        let inner = Client::builder(executor.clone()).build::<_, B1>(Observe(connector));
         let inner_h2 = Client::builder(executor)
             .http2_only(true)
-            .build::<_, B1>(connector_h2);
+            .build::<_, B1>(Observe(connector_h2));
 
         Ok(Self { inner, inner_h2 })
     }
 }
 
 #[cfg(all(feature = "native-tls-backend", not(feature = "rustls-backend")))]
-impl<B1> Forwarder<hyper_tls::HttpsConnector<HttpConnector>, B1>
+impl<B1> Forwarder<Observe<hyper_tls::HttpsConnector<Tcp>>, B1>
 where
     B1: Body + Send + Unpin + 'static,
     <B1 as Body>::Data: Send,
@@ -148,34 +149,34 @@ where
                 .build()
                 .map_err(|e| ProxyError::FailedToBuildForwarder(e.to_string()))
                 .map(|tls| {
-                    let mut http = HttpConnector::new();
+                    let mut http = HttpConnector::new_with_resolver(Resolver);
                     http.enforce_http(false);
                     http.set_reuse_address(true);
                     http.set_keepalive(Some(config.upstream_idle_timeout));
-                    hyper_tls::HttpsConnector::from((http, tls.into()))
+                    hyper_tls::HttpsConnector::from((Tcp(http), tls.into()))
                 })
         };
 
         let connector = try_build_connector(&["h2", "http/1.1"])?;
-        let inner = Client::builder(executor.clone()).build::<_, B1>(connector);
+        let inner = Client::builder(executor.clone()).build::<_, B1>(Observe(connector));
 
         let connector_h2 = try_build_connector(&["h2"])?;
         let inner_h2 = Client::builder(executor)
             .http2_only(true)
-            .build::<_, B1>(connector_h2);
+            .build::<_, B1>(Observe(connector_h2));
 
         Ok(Self { inner, inner_h2 })
     }
 }
 
 #[cfg(feature = "rustls-backend")]
-pub type HttpsForwarder = Forwarder<hyper_rustls::HttpsConnector<HttpConnector>, RequestBody>;
+pub type HttpsForwarder = Forwarder<Observe<hyper_rustls::HttpsConnector<Tcp>>, RequestBody>;
 
 #[cfg(all(feature = "native-tls-backend", not(feature = "rustls-backend")))]
-pub type HttpsForwarder = Forwarder<hyper_tls::HttpsConnector<HttpConnector>, RequestBody>;
+pub type HttpsForwarder = Forwarder<Observe<hyper_tls::HttpsConnector<Tcp>>, RequestBody>;
 
 #[cfg(not(any(feature = "rustls-backend", feature = "native-tls-backend")))]
-pub type HttpsForwarder = Forwarder<HttpConnector, RequestBody>;
+pub type HttpsForwarder = Forwarder<Observe<Tcp>, RequestBody>;
 
 pub async fn create_forwarder(config: &Arc<ProxyConfig>) -> ProxyResult<HttpsForwarder> {
     #[cfg(feature = "rustls-backend")]

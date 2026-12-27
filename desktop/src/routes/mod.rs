@@ -4,14 +4,16 @@ use super::*;
 
 // Route-level controls stay outside the scrolling document.
 fn command_bar(w: &Window, cx: &App) -> Div {
+    use gpui_kit::base::ElementExt as _;
     h_flex()
+        .on_prepaint(Workspace::protect_toolbar)
         .flex_shrink_0()
         .flex_wrap()
         .gap_2()
         .px_3()
         .py_1()
         .when(w.viewport_size().height >= w.rem_size() * 22., |bar| {
-            bar.min_h_11()
+            bar.min_h_12()
         })
         .border_b_1()
         .border_color(cx.theme().border)
@@ -32,7 +34,7 @@ fn section(cx: &App) -> Div {
         .gap_2()
         .border_t_1()
         .border_color(cx.theme().border)
-        .pt_3()
+        .pt_4()
 }
 
 fn caption(text: impl Into<SharedString>, cx: &App) -> Div {

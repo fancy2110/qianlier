@@ -7,7 +7,7 @@ impl Workspace {
         self.ins.filters.open = false;
         self.ins.devices.open = false;
         self.close_service_menu();
-        self.proxy_error_open = false;
+        self.notifications.open = false;
     }
 
     pub(crate) fn close_recent(&mut self, cx: &mut Cx) {
@@ -118,9 +118,12 @@ impl Workspace {
             .rounded(unit(7.))
             .border_1()
             .border_color(cx.theme().border)
-            .bg(cx.theme().sidebar)
+            .bg(ui::palette(cx).field)
+            .hover(|v| v.border_color(cx.theme().input))
             .when(focused, |v| {
-                v.border_color(cx.theme().ring).bg(cx.theme().background)
+                v.border_2()
+                    .border_color(cx.theme().ring)
+                    .bg(ui::palette(cx).field)
             })
             .child(
                 h_flex()
@@ -162,9 +165,7 @@ impl Workspace {
             (true, "saved-tab", self.t("Saved", "已保存")),
         ] {
             tabs = tabs.child(
-                Button::new(id)
-                    .label(title)
-                    .selected(saved == all)
+                crate::ui::segment(Button::new(id).label(title), saved == all, cx)
                     .when(saved == all, |b| {
                         b.text_color(cx.theme().info)
                             .font_weight(FontWeight::SEMIBOLD)

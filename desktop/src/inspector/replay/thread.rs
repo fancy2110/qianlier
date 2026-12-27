@@ -142,7 +142,7 @@ impl Workspace {
                 }
                 s.ins.comparing = false;
                 if diff.is_none() {
-                    w.push_notification(s.t("Couldn’t load original", "无法加载原请求"), cx);
+                    s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
                 }
                 s.ins.show_difference = diff.is_some();
                 s.ins.difference = diff;

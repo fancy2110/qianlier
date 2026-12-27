@@ -6,8 +6,47 @@ impl Preview {
         self.generation = self.generation.wrapping_add(1);
         self.job = None;
         self.page = None;
-        self.text = None;
+        self.reader.clear();
     }
+}
+
+// The visible record can be older than the last replay, even during a new send.
+fn history_caption(
+    l: Locale,
+    result: Option<&proxy::TrafficRecord>,
+    history: &[String],
+    index: Option<usize>,
+    phase: Phase,
+) -> (String, Option<String>) {
+    let Some(record) = result else {
+        return (
+            format!("{} · {}", l.text("History", "历史"), history.len()),
+            None,
+        );
+    };
+    let position = format!(
+        "#{}    {}/{}",
+        short_id(&record.id),
+        index.map_or(0, |i| i + 1),
+        history.len()
+    );
+    let pending = matches!(phase, Phase::Confirming | Phase::Sending);
+    if !pending && phase != Phase::Stopped {
+        return (position, None);
+    }
+    let label = if history.last() == Some(&record.id) {
+        l.text("Last result", "上次结果")
+    } else {
+        l.text("Selected result", "所选历史结果")
+    };
+    // Outside the pending phase the main identity line already shows this target.
+    let target = pending.then(|| {
+        Identity::from_request(&record.request).map_or_else(
+            || record.request.method.clone(),
+            |id| format!("{} · {}", id.method, id.address),
+        )
+    });
+    (format!("{label}    {position}"), target)
 }
 
 fn summary(r: &proxy::TrafficRecord) -> String {
@@ -40,26 +79,16 @@ fn headers(r: &proxy::TrafficRecord, request: bool) -> Headers {
     result
 }
 
-fn body_value(body: Option<&proxy::BodyRecord>, l: Locale) -> String {
+fn body_value(body: Option<&proxy::BodyRecord>) -> String {
     let Some(body) = body else {
         return "—".into();
     };
-    let mark = if body.truncated {
-        l.text(" · Truncated", " · 已截断")
-    } else {
-        ""
-    };
-    let text = match &body.content {
+    match &body.content {
         proxy::BodyContent::Text(v) => v.chars().take(512).collect::<String>(),
         proxy::BodyContent::Base64(v) => v.chars().take(128).collect::<String>(),
         proxy::BodyContent::Binary(v) => STANDARD.encode(&v[..v.len().min(96)]),
         _ => String::new(),
-    };
-    format!(
-        "{} B{mark}\n{text}{}",
-        body.size,
-        if body.size > text.len() { "…" } else { "" }
-    )
+    }
 }
 
 impl Editor {
@@ -122,25 +151,10 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn install_code(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        for preview in &mut self.previews {
-            if let Some(page) = &mut preview.page
-                && !page.text.is_empty()
-                && preview.text.is_none()
-            {
-                let text = std::mem::take(&mut page.text);
-                preview.text = Some(cx.new(|cx| {
-                    TextareaState::new(w, cx)
-                        .soft_wrap(false)
-                        .default_value(text)
-                }));
-            }
-        }
-    }
     pub(super) fn preview_view(&self, request: bool, cx: &mut Context<Self>) -> Div {
         let l = self.locale;
         let p = &self.previews[usize::from(request)];
-        let mut row = h_flex().gap_1();
+        let mut row = h_flex().h_11().gap_1().flex_shrink_0();
         for (mode, (id, title)) in [
             ("pretty", l.text("Pretty", "格式化")),
             ("raw", "Raw"),
@@ -150,66 +164,82 @@ impl Editor {
         .enumerate()
         {
             row = row.child(
-                Button::new((id, usize::from(request)))
-                    .small()
-                    .ghost()
-                    .label(title)
-                    .selected(p.mode == mode)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let p = &mut s.previews[usize::from(request)];
-                        p.mode = mode;
-                        p.index = 0;
-                        s.refresh_preview(request, cx);
-                    })),
+                crate::ui::segment(
+                    Button::new((id, usize::from(request)))
+                        .small()
+                        .ghost()
+                        .label(title),
+                    p.mode == mode,
+                    cx,
+                )
+                .toggled(p.mode == mode)
+                .h_7()
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    let p = &mut s.previews[usize::from(request)];
+                    p.mode = mode;
+                    p.index = 0;
+                    s.refresh_preview(request, cx);
+                })),
             );
         }
-        let mut pane = v_flex().gap_2().child(row);
+        row = row
+            .child(
+                div()
+                    .id(("replay-meta", usize::from(request)))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .when_some(
+                        p.page.as_ref().and_then(|page| page.caption.clone()),
+                        |v, caption| {
+                            v.tooltip(move |w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(caption.clone())
+                                    .build(w, cx)
+                            })
+                            .child(
+                                p.page
+                                    .as_ref()
+                                    .and_then(|page| page.caption.clone())
+                                    .unwrap_or_default(),
+                            )
+                        },
+                    ),
+            )
+            .children(self.wrap_button(request, cx));
+        let mut pane = v_flex().gap_1().child(row);
         let Some(page) = &p.page else {
             return pane.child(l.text("Loading…", "正在加载…"));
         };
-        if let Some(caption) = &page.caption {
-            pane = pane.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(caption.clone()),
-            );
+        if page.partial {
+            pane = pane.child(div().text_xs().text_color(cx.theme().warning).child(l.text(
+                "Truncated · only captured bytes are shown.",
+                "已截断，仅显示已采集字节。",
+            )));
         }
         if let Some(error) = &page.error {
             pane = pane.child(div().text_color(cx.theme().warning).child(error.clone()));
         }
+        if let Some((title, reason)) = page.notice {
+            pane = pane
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(reason);
+        }
         if let Some(image) = &page.image {
             pane = pane.child(
-                div().w_full().h(unit(165.)).child(
-                    img(image.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                ),
+                v_flex()
+                    .w_full()
+                    .h(unit(165.))
+                    .id(("replay-media", usize::from(request)))
+                    .child(body_view::MediaPreview {
+                        request: p.generation,
+                        image: image.clone(),
+                        locale: l,
+                    }),
             );
         }
-        if let Some(text) = &p.text {
-            let id = if request {
-                "outgoing-source"
-            } else {
-                "incoming-source"
-            };
-            let field = div().id(id);
-            #[cfg(test)]
-            let field = field.test_support();
-            pane = pane.child(
-                field
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_size(unit(13.))
-                    .child(
-                        Textarea::new(text)
-                            .aria_label(l.text("Source text", "正文源码"))
-                            .readonly(true)
-                            .appearance(false)
-                            .bordered(false)
-                            .h(unit(210.)),
-                    ),
-            );
-        }
+        pane = pane.child(self.source_view(request, cx));
         if page.more || p.index > 0 {
             let mut pages = h_flex().gap_2();
             for (id, title, forward) in [
@@ -256,7 +286,7 @@ impl Editor {
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{name} #{}", short_id(&r.id))),
+                        .child(name.to_owned()),
                 )
                 .child(format!("{}{diff}", summary(r)))
         };
@@ -276,16 +306,17 @@ impl Editor {
         ];
         for (i, name) in names.iter().enumerate() {
             links = links.child(
-                Button::new(("replay-jump", i))
-                    .ghost()
-                    .xsmall()
-                    .selected(self.diff_index == i)
-                    .label(*name)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.diff_index = i;
-                        s.response_scroll.set_offset(Default::default());
-                        cx.notify();
-                    })),
+                crate::ui::segment(
+                    Button::new(("replay-jump", i)).ghost().xsmall(),
+                    self.diff_index == i,
+                    cx,
+                )
+                .label(*name)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.diff_index = i;
+                    s.response_scroll.set_offset(Default::default());
+                    cx.notify();
+                })),
             );
         }
         let mut pane = v_flex().gap_2();
@@ -294,9 +325,9 @@ impl Editor {
                 r.request.method.clone(),
                 replay_url(r),
                 display(&headers(r, true), false),
-                body_value(r.request.body.as_ref(), l),
+                body_value(r.request.body.as_ref()),
                 display(&headers(r, false), false),
-                body_value(r.response.as_ref().and_then(|r| r.body.as_ref()), l),
+                body_value(r.response.as_ref().and_then(|r| r.body.as_ref())),
             ]
         };
         let left = parts(source);
@@ -315,14 +346,36 @@ impl Editor {
             } else {
                 l.text("Same", "相同")
             };
-            let value = |s: &String| {
+            let value = |s: &String, record: &proxy::TrafficRecord| {
+                let body = match i {
+                    3 => record.request.body.as_ref(),
+                    5 => record.response.as_ref().and_then(|r| r.body.as_ref()),
+                    _ => None,
+                };
+                let clipped = body.is_some_and(|body| {
+                    body.truncated
+                        || match &body.content {
+                            proxy::BodyContent::Text(text) | proxy::BodyContent::Base64(text) => {
+                                text.len() > s.len()
+                            }
+                            proxy::BodyContent::Binary(b) => b.len() > 96,
+                            _ => false,
+                        }
+                });
                 div()
                     .flex_1()
                     .min_w_0()
                     .p_2()
-                    .font_family("Menlo")
+                    .font_family(cx.theme().mono_font_family.clone())
                     .text_size(unit(12.))
                     .child(s.clone())
+                    .when(clipped, |v| {
+                        v.child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(l.text("Partial preview", "仅显示部分内容")),
+                        )
+                    })
             };
             pane = pane
                 .child(
@@ -335,8 +388,8 @@ impl Editor {
                 .child(
                     h_flex()
                         .items_start()
-                        .child(value(&left[i]))
-                        .child(value(&right[i]).when(changed, |v| v.bg(cx.theme().accent))),
+                        .child(value(&left[i], source))
+                        .child(value(&right[i], r).when(changed, |v| v.bg(cx.theme().accent))),
                 );
         }
         (heading.child(links), pane)
@@ -355,30 +408,67 @@ impl Editor {
         let Some(r) = self.response() else {
             return pane;
         };
-        if let Phase::Failed([en, zh]) = self.phase {
-            let message = l.text(en, zh);
-            return pane
-                .px(unit(pad))
-                .py_2()
-                .gap_2()
-                .justify_end()
-                .child(
-                    div()
-                        .id("replay-failure")
-                        .role(Role::Status)
-                        .aria_label(message)
-                        .text_color(cx.theme().danger)
-                        .child(message),
-                )
-                .child(
-                    h_flex().child(
-                        Button::new("replay-retry")
-                            .track_focus(&self.retry_focus)
-                            .primary()
-                            .label(l.text("Retry", "重试"))
-                            .on_click(cx.listener(|s, _, _, cx| cx.emit(Action::Send(s.edited)))),
+        if let Phase::Failed(notice) = self.phase {
+            let message = l.text(notice.guidance[0], notice.guidance[1]);
+            let Some((attempt, _)) = &self.failure else {
+                return pane;
+            };
+            let id = &attempt.identity;
+            let heading = l.text(notice.title[0], notice.title[1]);
+            let retry = format!("{} {} · {}", l.text("Retry", "重试"), id.method, id.address);
+            let draft = self.method.read(cx).value();
+            let draft = if valid_replay_method(&draft) {
+                draft.to_string()
+            } else {
+                String::new()
+            };
+            let mut note = format!(
+                "{} {} · {}",
+                l.text("Previous request", "上次请求"),
+                id.method,
+                id.policy(l)
+            );
+            if !draft.is_empty() && draft != id.method {
+                note.push_str(&match l {
+                    Locale::En => format!(". Current {draft} draft not sent."),
+                    Locale::ZhCn => format!("。当前 {draft} 草稿未发送。"),
+                });
+            } else {
+                note.push_str(l.text(". Retry excludes later edits.", "。重试不含后续编辑。"));
+            }
+            return pane.px(unit(18.)).pt_3().child(
+                v_flex()
+                    .id("replay-failure")
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded_md()
+                    .p_3()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().danger)
+                            .child(heading),
+                    )
+                    .child(message)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(note),
+                    )
+                    .child(
+                        h_flex().child(
+                            Button::new("replay-retry")
+                                .track_focus(&self.retry_focus)
+                                .primary()
+                                .max_w_full()
+                                .tooltip(retry.clone())
+                                .label(retry)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Retry))),
+                        ),
                     ),
-                );
+            );
         }
         let tabs = TabBar::new("replay-result-tabs")
             .underline()
@@ -394,7 +484,14 @@ impl Editor {
                             l.text("Source headers", "原响应头")
                         },
                     ),
-                    ("result-body", l.text("Body", "正文")),
+                    (
+                        "result-body",
+                        if self.result.is_none() {
+                            l.text("Source body", "原响应正文")
+                        } else {
+                            l.text("Body", "正文")
+                        },
+                    ),
                     ("result-diff", l.text("Diff", "对照")),
                 ]
                 .into_iter()
@@ -408,7 +505,9 @@ impl Editor {
                             s.result_tab = ix;
                             s.response_scroll = Default::default();
                             if ix < 2 {
-                                s.refresh_preview(false, cx);
+                                if s.previews[0].page.is_none() {
+                                    s.refresh_preview(false, cx);
+                                }
                             } else {
                                 s.previews[0].clear();
                             }
@@ -421,35 +520,91 @@ impl Editor {
         } else if self.busy() {
             l.text("Pending…", "等待中…").to_owned()
         } else {
-            summary(r)
+            format!("{} · {}", r.request.method, summary(r))
         };
         pane = pane.child(
             h_flex()
-                .h(unit(42.))
+                .h_11()
                 .px(unit(pad - 6.))
                 .flex_shrink_0()
-                .bg(cx.theme().muted)
+                .bg(cx.theme().tab_bar)
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(div().min_w_0().flex_1().child(tabs))
-                .child(
-                    div()
-                        .id("replay-status")
-                        .text_xs()
-                        .role(Role::Status)
-                        .aria_label(status.clone())
-                        .child(status),
-                ),
+                .when(self.result_tab != 2 || self.busy(), |v| {
+                    v.child(
+                        div()
+                            .id("replay-status")
+                            .text_xs()
+                            .role(Role::Status)
+                            .aria_label(status.clone())
+                            .child(status),
+                    )
+                }),
         );
+        let identity = self.pending.clone().or_else(|| {
+            self.result
+                .as_ref()
+                .and_then(|_| Identity::from_request(&r.request))
+        });
+        if let Some(id) = identity {
+            let target = if self.busy() || (self.phase == Phase::Stopped && self.result_tab == 2) {
+                format!("{} {}", id.method, id.address)
+            } else {
+                id.address.clone()
+            };
+            let policy = format!(" · {}", id.policy(l));
+            pane = pane.child(
+                h_flex()
+                    .px(unit(pad))
+                    .py_1()
+                    .text_xs()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .id("replay-identity")
+                            .min_w_0()
+                            .truncate()
+                            .child(target.clone())
+                            .tooltip(move |w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(target.clone())
+                                    .build(w, cx)
+                            }),
+                    )
+                    .child(div().flex_shrink_0().child(policy)),
+            );
+        }
         if !self.history.is_empty() || self.result.is_some() {
             let ix = self.history.iter().position(|id| *id == r.id);
             let mut bar = h_flex().px(unit(pad)).h_8().flex_shrink_0().gap_1();
-            bar = bar.child(div().flex_1().truncate().text_xs().child(format!(
-                "#{}    {}/{}",
-                short_id(&r.id),
-                ix.map_or(0, |n| n + 1),
-                self.history.len()
-            )));
+            let (caption, target) = history_caption(
+                l,
+                self.result.as_ref().and_then(|r| r.as_proxy()),
+                &self.history,
+                ix,
+                self.phase,
+            );
+            bar = bar.child(
+                v_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .text_xs()
+                    .line_height(unit(16.))
+                    .child(div().truncate().child(caption))
+                    .when_some(target, |v, text| {
+                        v.child(
+                            div()
+                                .id("replay-history-target")
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(text.clone())
+                                .tooltip(move |w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(text.clone())
+                                        .build(w, cx)
+                                }),
+                        )
+                    }),
+            );
             for (id, glyph, name, target) in [
                 (
                     "replay-older",
@@ -506,7 +661,7 @@ impl Editor {
                                     div()
                                         .min_w_0()
                                         .flex_1()
-                                        .font_family("Menlo")
+                                        .font_family(cx.theme().mono_font_family.clone())
                                         .text_xs()
                                         .child(value),
                                 ),
@@ -535,5 +690,47 @@ impl Editor {
                 .py_2()
                 .child(content),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Locale, Phase, history_caption};
+
+    #[test]
+    fn pending_caption_identifies_only_the_displayed_replay() {
+        let mut r = proxy::mock::create_mock_traffic_records().remove(0);
+        r.id = "old".into();
+        r.request.method = "PATCH".into();
+        r.request.uri = "https://example.test/private?token=secret".into();
+        let history = ["old".into(), "new".into()];
+        let caption = |result, count, phase| {
+            history_caption(Locale::En, result, &history[..count], Some(0), phase)
+        };
+        assert_eq!(
+            caption(None, 0, Phase::Sending),
+            ("History · 0".into(), None)
+        );
+        assert_eq!(
+            caption(None, 2, Phase::Sending),
+            ("History · 2".into(), None)
+        );
+        let target = Some("PATCH · https://example.test:443".to_owned());
+        assert_eq!(
+            caption(Some(&r), 1, Phase::Sending),
+            ("Last result    #old    1/1".into(), target.clone())
+        );
+        assert_eq!(
+            caption(Some(&r), 2, Phase::Sending),
+            ("Selected result    #old    1/2".into(), target)
+        );
+        assert_eq!(
+            caption(Some(&r), 2, Phase::Stopped),
+            ("Selected result    #old    1/2".into(), None)
+        );
+        assert_eq!(
+            caption(Some(&r), 2, Phase::Ready),
+            ("#old    1/2".into(), None)
+        );
     }
 }

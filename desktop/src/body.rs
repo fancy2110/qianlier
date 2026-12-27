@@ -1,5 +1,6 @@
 mod graphql;
 mod json;
+pub(crate) mod representation;
 
 pub(crate) use graphql::operation as graphql_operation;
 pub(crate) use json::parse_json;
@@ -19,10 +20,17 @@ pub struct Page {
     pub text: String,
     pub headers: Vec<(gpui_kit::SharedString, gpui_kit::SharedString)>,
     pub caption: Option<String>,
+    pub partial: bool,
+    pub notice: Option<(&'static str, &'static str)>,
+    pub previous: Option<String>,
+    pub code: bool,
     pub nodes: Vec<(String, String)>,
     pub more: bool,
     pub image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
     pub highlights: Vec<std::ops::Range<usize>>,
+    /// Logical line (one-based) and byte within the full line, before excerpting.
+    pub match_lines: Vec<(usize, usize)>,
+    pub offer_hex: bool,
     pub searching: bool,
     pub hits: usize,
     pub limited: bool,
@@ -49,6 +57,23 @@ pub fn bytes(body: &BodyRecord) -> Result<Vec<u8>, String> {
         BodyContent::Binary(v) => Ok(v.clone()),
         BodyContent::Base64(v) => STANDARD.decode(v).map_err(|e| e.to_string()),
         BodyContent::Empty => Ok(vec![]),
+    }
+}
+
+/// Larger custom capture limits must not force an unbounded hex string.
+/// A Base64 prefix ends at a complete quartet, then trims any extra byte.
+pub(crate) fn hex_prefix(body: &BodyRecord) -> Option<Vec<u8>> {
+    match &body.content {
+        BodyContent::Text(text) => Some(text.as_bytes().get(..LIMIT)?.to_vec()),
+        BodyContent::Binary(bytes) => Some(bytes.get(..LIMIT)?.to_vec()),
+        BodyContent::Base64(data) => {
+            let mut bytes = STANDARD
+                .decode(data.as_bytes().get(..LIMIT.div_ceil(3) * 4)?)
+                .ok()?;
+            bytes.truncate(LIMIT);
+            Some(bytes)
+        }
+        BodyContent::Empty => None,
     }
 }
 
@@ -198,7 +223,7 @@ fn visit(
     Ok(())
 }
 
-fn search_text(page: &mut Page, query: &str, start: usize) -> Result<(), String> {
+fn search_text(page: &mut Page, query: &str, start: usize, hex: bool) -> Result<(), String> {
     let pattern = regex::RegexBuilder::new(&regex::escape(query))
         .case_insensitive(true)
         .build()
@@ -224,7 +249,17 @@ fn search_text(page: &mut Page, query: &str, start: usize) -> Result<(), String>
                     } else {
                         end
                     };
-                    let prefix = format!("{}  {}", line_ix + 1, if left > 0 { "…" } else { "" });
+                    // Source line numbers belong to the fixed gutter. Hex keeps
+                    // its inline row label and captured byte offsets.
+                    let mut prefix = if hex {
+                        format!("{}  ", line_ix + 1)
+                    } else {
+                        page.match_lines.push((line_ix + 1, hit.start()));
+                        String::new()
+                    };
+                    if left > 0 {
+                        prefix.push('…');
+                    }
                     let offset = prefix.len() + hit.start() - left;
                     page.highlights.push(offset..offset + end - hit.start());
                     page.text.push_str(&prefix);
@@ -249,11 +284,19 @@ pub fn format_body(
     query: &str,
     number: usize,
 ) -> Result<Page, String> {
-    format_bytes(body, &bytes(body)?, mode, path, query, number)
+    let bytes = bytes(body)?;
+    format_bytes(
+        !body.truncated && body.size == bytes.len(),
+        &bytes,
+        mode,
+        path,
+        query,
+        number,
+    )
 }
 
 pub(crate) fn format_bytes(
-    body: &BodyRecord,
+    complete: bool,
     bytes: &[u8],
     mode: usize,
     path: &str,
@@ -268,7 +311,7 @@ pub(crate) fn format_bytes(
         return Err("Search > 1024 B".into());
     }
     let start = number.saturating_mul(PAGE);
-    let allowed = !body.truncated && body.size == bytes.len() && bytes.len() <= LIMIT;
+    let allowed = complete && bytes.len() <= LIMIT;
     let raw = || String::from_utf8_lossy(bytes).into_owned();
     match mode {
         3 if !allowed => return Err("JSON unavailable · truncated or > 2 MiB".into()),
@@ -305,7 +348,7 @@ pub(crate) fn format_bytes(
         _ => page.text = raw(),
     }
     if mode != 3 && page.searching {
-        search_text(&mut page, query, start)?;
+        search_text(&mut page, query, start, mode == 2)?;
     }
     Ok(page)
 }

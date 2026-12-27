@@ -42,6 +42,7 @@ impl TrafficRecord {
             request,
             response: None,
             timing: TimingRecord {
+                network: None,
                 start_time,
                 dns_end: None,
                 connect_end: None,
@@ -112,6 +113,7 @@ impl TrafficRecord {
             request,
             response: None,
             timing: TimingRecord {
+                network: None,
                 start_time,
                 dns_end: None,
                 connect_end: None,
@@ -152,7 +154,7 @@ impl TrafficRecord {
         }
         self.response = Some(response);
         self.timing.end_time = Some(end_time);
-        self.timing.total_duration_ms = Some(end_time - self.timing.start_time);
+        self.timing.total_duration_ms = Some(end_time.saturating_sub(self.timing.start_time));
     }
 
     pub fn set_tls_info(&mut self, enabled: bool, version: Option<String>) {
@@ -293,6 +295,9 @@ impl TrafficRecord {
         const PER_RECORD_OVERHEAD: usize = 2048;
         let mut total = PER_RECORD_OVERHEAD;
 
+        if let Some(network) = &self.timing.network {
+            total += network.retained_bytes();
+        }
         total += self.id.len();
         total += header_bytes(&self.request.headers);
         total += self.request.method.len()
@@ -325,7 +330,7 @@ impl TrafficRecord {
     pub fn set_end_now(&mut self) {
         let now = current_timestamp_millis();
         self.timing.end_time = Some(now);
-        self.timing.total_duration_ms = Some(now - self.timing.start_time);
+        self.timing.total_duration_ms = Some(now.saturating_sub(self.timing.start_time));
     }
 
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
@@ -443,6 +448,17 @@ pub struct ResponseRecord {
 }
 
 impl ResponseRecord {
+    /// HEAD and 304 can advertise the size of a representation that was
+    /// never sent. Preserve its headers but exclude it from transfer totals.
+    pub fn transferred_body_size(&self, method: &str) -> Option<u64> {
+        if method == "HEAD" || matches!(self.status_code, 100..=199 | 204 | 205 | 304) {
+            Some(0)
+        } else {
+            self.content_length
+                .or_else(|| self.body.as_ref().map(|b| b.size as u64))
+        }
+    }
+
     pub fn from_response<T>(res: &http::Response<T>) -> Self {
         Self::from_parts(res.status(), res.headers())
     }
@@ -580,6 +596,8 @@ pub enum BodyContent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimingRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<Box<crate::timing::NetworkTiming>>,
     pub start_time: u64,
     pub dns_end: Option<u64>,
     pub connect_end: Option<u64>,
@@ -593,13 +611,22 @@ pub struct TimingRecord {
 
 impl TimingRecord {
     pub fn dns_duration_ms(&self) -> Option<u64> {
+        if let Some(n) = &self.network {
+            return n.dns?.duration().map(|us| us / 1000);
+        }
         self.dns_end.map(|e| e.saturating_sub(self.start_time))
     }
     pub fn connect_duration_ms(&self) -> Option<u64> {
+        if let Some(n) = &self.network {
+            return n.tcp?.duration().map(|us| us / 1000);
+        }
         self.connect_end
             .map(|e| e.saturating_sub(self.dns_end.unwrap_or(self.start_time)))
     }
     pub fn tls_duration_ms(&self) -> Option<u64> {
+        if let Some(n) = &self.network {
+            return n.tls?.duration().map(|us| us / 1000);
+        }
         self.tls_end.map(|e| {
             e.saturating_sub(
                 self.connect_end
@@ -608,12 +635,18 @@ impl TimingRecord {
         })
     }
     pub fn ttfb_ms(&self) -> Option<u64> {
+        if let Some(n) = &self.network {
+            return n.wait?.duration().map(|us| us / 1000);
+        }
         match (self.ttfb, self.request_time) {
             (Some(t), Some(r)) => Some(t.saturating_sub(r)),
             _ => None,
         }
     }
     pub fn transfer_ms(&self) -> Option<u64> {
+        if let Some(n) = &self.network {
+            return n.download?.duration().map(|us| us / 1000);
+        }
         match (self.end_time, self.ttfb) {
             (Some(e), Some(t)) => Some(e.saturating_sub(t)),
             _ => None,
@@ -642,7 +675,7 @@ pub struct MetadataRecord {
     pub device_id: Option<String>,
     /// Human-readable device label.
     pub device_name: Option<String>,
-    /// Tunnel session ID.
+    /// Accepted HTTP connection, parent CONNECT, or tunnel session ID.
     pub connection_id: Option<String>,
     /// How the tunnel reached the desktop.
     pub tunnel_type: Option<TunnelType>,
