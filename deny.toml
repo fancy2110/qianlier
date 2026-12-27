@@ -9,6 +9,16 @@ no-default-features = false
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # RUSTSEC-2026-0724: zbus unknown header field can disconnect a program
+    # from D-Bus. Affects zbus 5.19.0 and 6.3.0. zbus 5.x has no fixed release,
+    # and Linux-related transitive dependents (gpui_platform_linux /
+    # accesskit_unix / ashpd 0.13 / atspi / notify-rust) still require
+    # zbus 5.x, so there is no dependency-only upgrade path.
+    # Temporarily exempted 2026-12-27; review by 2027-03-27 and remove this
+    # entry once upstream publishes a fix or dependents upgrade to zbus 6.x.
+    "RUSTSEC-2026-0724",
+]
 
 [licenses]
 # The allowlist includes MPL-2.0. GPL, AGPL and LGPL are excluded.
