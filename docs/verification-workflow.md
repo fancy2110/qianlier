@@ -171,6 +171,44 @@ per-key rows matching every fixture. Only declared tunnel cases may skip.
 A filtered diagnostic run or an empty replay cannot certify the corpus.
 Never regenerate fixtures during acceptance.
 
+## Phone proxy verification
+
+`./scripts/verify_phone_proxy.sh` simulates a phone that sets Qianlier as its
+LAN HTTP/HTTPS proxy. It drives a running proxy through the non-loopback LAN
+address (for example `192.168.3.209:8080`), not only `127.0.0.1`, and checks
+both the response seen by the client and the session persisted by the backend.
+The script is read-only for settings and never edits the system proxy. It needs
+a running Qianlier instance whose data directory it can inspect, or pass
+`--data-dir`; use an isolated HOME when starting the app for a test run.
+
+Coverage:
+
+| Protocol | Path | Data types and behaviors |
+|---|---|---|
+| HTTP | plain proxy request to the LAN listener | HTML, JSON, CSS, JS, plain text, XML, SVG, PNG, JPEG, static and animated GIF, binary, attachment download, gzip, redirect, form POST, SSE |
+| HTTPS | `CONNECT` to a host outside the allowlist | tunnel passthrough; local test CA is presented, not the Qianlier CA; only the `CONNECT` record is stored |
+| HTTPS | `CONNECT` to a host in `ssl_proxying_hosts` | MITM with HTTP/2 and HTTP/1.1; public origins such as `example.com`, `httpbin.org`, `httpbingo.org`, `www.baidu.com`; JSON, PNG, bytes, XML, SVG and text |
+| Certificate | `GET http://<lan-ip>:<http-port>/cert` | root CA PEM, fingerprint and trust-chain explanation; `/cert` and `/` are intentionally not captured as sessions |
+
+The script asserts status, headers, decoded body bytes (JSON parses, image
+dimensions/CRC/frames, UTF-8 text, gzip size) and the matching
+`session_store.json` record: client and server addresses, `inspection_mode`
+(`http`, `https_mitm`, `tls_passthrough`), HTTP version and stored body
+encoding (`Text` or `Base64`). The inspector UI renders those stored bodies as
+JSON highlighting, image preview, HTML/source, text, gzip note, Hex dump or
+stream events; see `desktop/src/inspector/body_view/`. A run prints one
+PASS/FAIL row per check and exits non-zero on any failure. Options include
+`--lan-ip`, `--http-port`, `--https-port`, `--data-dir`, `--ca-file`,
+`--allowlist-host`, `--mitm-url`, `--no-mitm`, `--no-session-checks` and
+`--keep-temp`.
+
+HTTPS decryption only applies to hosts explicitly listed in
+`ssl_proxying_hosts`; all other hosts are relayed as a CONNECT tunnel and shown
+in the session list as passthrough without bodies. The phone must trust the
+Qianlier root CA (download `/cert`) before a decrypted host will load. Run this
+script against a candidate instance before a device test; the offline tiers do
+not start the desktop app.
+
 ## Integration evidence
 
 Retain per-check output outside the repository. Report failed, blocked and
@@ -186,6 +224,8 @@ and compare [memory](memory-budget.md), [startup](startup-performance.md) and
 - Visual rendering: `pnpm check:layout` asserts layout contracts in source, not
   pixels. Screenshots remain a manual step for UI changes.
 - Device transport: Android `VpnService` and gateway pairing need an emulator.
+  `verify_phone_proxy.sh` covers the LAN HTTP proxy path with a simulated phone
+  client, not a real device or VPN tunnel.
 
 When a gap here becomes testable, add a scenario or a tier rather than reverting
 to manual observation.
