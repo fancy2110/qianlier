@@ -58,22 +58,25 @@ impl Lease {
 
 struct Snapshot {
     status: TunnelGatewayStatusDto,
-    lan: Option<Ipv4Addr>,
+    lan: Vec<Ipv4Addr>,
+    proxy: Option<tunnel::RegularProxyEndpoint>,
     certificate: Certificate,
 }
 
 impl Snapshot {
     async fn load(b: Arc<Backend>) -> Self {
         #[cfg(not(test))]
-        let lan = tunnel::detect_lan_ipv4();
+        let lan = tunnel::detect_lan_ipv4s().await;
         #[cfg(test)]
-        let lan = None;
-        let certificate = tunnel::device_certificate(&b.state, lan).await;
+        let lan: Vec<Ipv4Addr> = Vec::new();
+        let proxy = tunnel::regular_proxy_endpoint(&b.state).await;
+        let certificate = tunnel::device_certificate(&b.state, lan.first().copied()).await;
         let mut status = tunnel::bound_gateway_status(&b.gateway, &b.gateway.session_manager());
         status.devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
         Self {
             status,
             lan,
+            proxy,
             certificate,
         }
     }
@@ -86,7 +89,7 @@ impl Snapshot {
     fn endpoint(&self) -> Option<(Ipv4Addr, u16)> {
         let host = self.status.host.parse::<Ipv4Addr>().ok()?;
         let ip = if host.is_unspecified() {
-            self.lan?
+            self.lan.first().copied()?
         } else {
             host
         };
@@ -113,6 +116,8 @@ pub(crate) struct State {
     busy: Option<Operation>,
     cert_copied: bool,
     cert_copy_reset: Option<Task<()>>,
+    proxy_copied: Option<String>,
+    proxy_copy_reset: Option<Task<()>>,
     expired: bool,
     refresh_failed: bool,
     save_failed: bool,
@@ -274,6 +279,39 @@ impl State {
         cx.notify();
     }
 
+    fn copy_proxy_address(s: &mut Workspace, w: &Window, cx: &mut Cx, address: String) {
+        const COPIED_FEEDBACK: Duration = Duration::from_millis(1600);
+        let offered = s.pages.devices.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.proxy.as_ref().is_some_and(|proxy| {
+                snapshot
+                    .lan
+                    .iter()
+                    .any(|ip| format!("{ip}:{}", proxy.http_port) == address)
+            })
+        });
+        if !offered {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
+        let state = &mut s.pages.devices;
+        state.proxy_copied = Some(address.clone());
+        state.proxy_copy_reset = Some(cx.spawn_in(w, async move |this, cx| {
+            cx.background_executor().timer(COPIED_FEEDBACK).await;
+            if let Err(error) = this.update_in(cx, |s, _w, cx| {
+                let state = &mut s.pages.devices;
+                if s.route == Route::Devices
+                    && state.proxy_copied.as_deref() == Some(address.as_str())
+                {
+                    state.proxy_copied = None;
+                    cx.notify();
+                }
+            }) {
+                eprintln!("Devices window closed: {error}");
+            }
+        }));
+        cx.notify();
+    }
+
     fn invalidate(&mut self) {
         self.request = self.request.wrapping_add(1);
         if let Some(job) = self.read.take() {
@@ -310,6 +348,8 @@ impl State {
         self.scroll = ScrollHandle::new();
         self.cancel_pair(w, cx);
         self.clear_certificate(w, cx);
+        self.proxy_copied = None;
+        self.proxy_copy_reset = None;
         self.snapshot = None;
         self.bind = None;
         self.error = None;
@@ -427,6 +467,25 @@ impl State {
             .is_some_and(|(id, _)| !snapshot.status.devices.iter().any(|d| &d.device_id == id))
         {
             self.authorized = None;
+        }
+        let proxy_addresses: Vec<String> = snapshot
+            .proxy
+            .as_ref()
+            .map(|proxy| {
+                snapshot
+                    .lan
+                    .iter()
+                    .map(|ip| format!("{ip}:{}", proxy.http_port))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if self
+            .proxy_copied
+            .as_ref()
+            .is_some_and(|copied| !proxy_addresses.contains(copied))
+        {
+            self.proxy_copied = None;
+            self.proxy_copy_reset = None;
         }
         self.snapshot = Some(snapshot);
     }

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
-use std::net::{IpAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 use tunnel_core::types::DeviceId;
@@ -12,13 +14,234 @@ pub use tunnel_gateway::session_manager::RegistryError;
 /// traffic; it only makes the OS pick the local interface that would route to
 /// it, which we read back. Returns `None` when no suitable interface exists
 /// (offline, loopback-only, unusual routing). No new dependency is required.
-pub fn detect_lan_ipv4() -> Option<std::net::Ipv4Addr> {
+pub fn detect_lan_ipv4() -> Option<Ipv4Addr> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
     match socket.local_addr().ok()?.ip() {
         IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() => Some(v4),
         _ => None,
     }
+}
+
+/// Addresses other devices on the local network can reach. Loopback, link-local,
+/// unspecified, multicast, broadcast, and virtual/tunnel interfaces are excluded.
+fn usable_lan_ipv4(ip: Ipv4Addr) -> bool {
+    !ip.is_loopback()
+        && !ip.is_link_local()
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !ip.is_broadcast()
+}
+
+/// Interface prefixes that are virtual, point-to-point, or tunnel-backed and
+/// therefore not reachable from other devices on the LAN.
+const VIRTUAL_INTERFACE_PREFIXES: &[&str] = &[
+    "lo",
+    "utun",
+    "ipsec",
+    "ppp",
+    "gif",
+    "stf",
+    "awdl",
+    "llw",
+    "nan",
+    "ap",
+    "anpi",
+    "bridge",
+    "vmnet",
+    "vmenet",
+    "vnic",
+    "tun",
+    "tap",
+    "wg",
+    "zt",
+    "tailscale",
+    "feth",
+    "pktap",
+];
+
+fn is_virtual_interface(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    VIRTUAL_INTERFACE_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+fn interface_rank(name: &str) -> u8 {
+    let lower = name.to_ascii_lowercase();
+    if lower == "en0" {
+        0
+    } else if lower == "en1" {
+        1
+    } else if lower.starts_with("en")
+        || lower.starts_with("eth")
+        || lower.starts_with("wl")
+        || lower.starts_with("wlp")
+        || lower.starts_with("enp")
+    {
+        2
+    } else {
+        3
+    }
+}
+
+struct Interface {
+    excluded: bool,
+    rank: u8,
+    addresses: Vec<Ipv4Addr>,
+}
+
+fn parse_interface_header(line: &str) -> Option<Interface> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let mut name = *tokens.first()?;
+    // Linux `ifconfig` prefixes an index: `2: eth0: <...>`.
+    if name.ends_with(':')
+        && name
+            .trim_end_matches(':')
+            .chars()
+            .all(|c| c.is_ascii_digit())
+    {
+        name = *tokens.get(1)?;
+    }
+    let name = name.trim_end_matches(':');
+    if name.is_empty() {
+        return None;
+    }
+    let flags = line
+        .split_once('<')
+        .and_then(|(_, rest)| rest.split_once('>'))
+        .map(|(flags, _)| flags)
+        .unwrap_or("");
+    let excluded = flags
+        .split(',')
+        .any(|flag| matches!(flag, "LOOPBACK" | "POINTOPOINT"))
+        || is_virtual_interface(name);
+    Some(Interface {
+        excluded,
+        rank: interface_rank(name),
+        addresses: Vec::new(),
+    })
+}
+
+fn parse_inet_line(line: &str) -> Option<Ipv4Addr> {
+    let mut tokens = line.trim_start().split_whitespace();
+    if tokens.next()? != "inet" {
+        return None;
+    }
+    let address = tokens.next()?;
+    let address = address.strip_prefix("addr:").unwrap_or(address);
+    // macOS point-to-point lines read `inet 10.0.0.1 --> 10.0.0.2`.
+    if tokens.next() == Some("-->") {
+        return None;
+    }
+    address.parse::<Ipv4Addr>().ok()
+}
+
+/// Parse `ifconfig` output into LAN IPv4 addresses reachable by other devices.
+///
+/// Real interfaces are ranked before others (`en0`, `en1`, then other
+/// Ethernet/Wi-Fi names). When `primary` is among the usable addresses it is
+/// promoted to the front; a primary that only exists on a tunnel interface is
+/// never added.
+pub(crate) fn lan_ipv4s_from_ifconfig(output: &str, primary: Option<Ipv4Addr>) -> Vec<Ipv4Addr> {
+    let mut interfaces: Vec<Interface> = Vec::new();
+    let mut current: Option<Interface> = None;
+    for line in output.lines() {
+        if line.starts_with(char::is_whitespace) {
+            if let Some(interface) = current.as_mut()
+                && !interface.excluded
+                && let Some(ip) = parse_inet_line(line)
+            {
+                interface.addresses.push(ip);
+            }
+            continue;
+        }
+        if let Some(done) = current.take() {
+            interfaces.push(done);
+        }
+        current = parse_interface_header(line);
+    }
+    if let Some(done) = current {
+        interfaces.push(done);
+    }
+    interfaces.sort_by_key(|interface| interface.rank);
+    let mut addresses: Vec<Ipv4Addr> = Vec::new();
+    for interface in interfaces {
+        for ip in interface.addresses {
+            if usable_lan_ipv4(ip) && !addresses.contains(&ip) {
+                addresses.push(ip);
+            }
+        }
+    }
+    if let Some(primary) = primary
+        && let Some(index) = addresses.iter().position(|ip| *ip == primary)
+    {
+        addresses.remove(index);
+        addresses.insert(0, primary);
+    }
+    addresses
+}
+
+const LAN_CACHE_TTL: Duration = Duration::from_secs(5);
+static LAN_CACHE: Mutex<Option<(Instant, Vec<Ipv4Addr>)>> = Mutex::new(None);
+
+fn cached_lan_ipv4s(now: Instant) -> Option<Vec<Ipv4Addr>> {
+    let cache = LAN_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache
+        .as_ref()
+        .filter(|(at, _)| {
+            now.checked_duration_since(*at)
+                .is_some_and(|age| age < LAN_CACHE_TTL)
+        })
+        .map(|(_, ips)| ips.clone())
+}
+
+async fn run_ifconfig() -> Option<String> {
+    for path in ["/sbin/ifconfig", "ifconfig"] {
+        let command = tokio::process::Command::new(path)
+            .kill_on_drop(true)
+            .output();
+        let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(4), command).await else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let Ok(text) = String::from_utf8(output.stdout) else {
+            continue;
+        };
+        if !text.trim().is_empty() {
+            return Some(text);
+        }
+    }
+    None
+}
+
+/// All LAN IPv4 addresses other devices can use to reach this machine, best
+/// candidate first. Cached briefly because the Devices view refreshes every
+/// second; falls back to the UDP route probe when `ifconfig` is unavailable.
+pub async fn detect_lan_ipv4s() -> Vec<Ipv4Addr> {
+    let now = Instant::now();
+    if let Some(cached) = cached_lan_ipv4s(now) {
+        return cached;
+    }
+    let primary = detect_lan_ipv4();
+    let mut addresses = match run_ifconfig().await {
+        Some(output) => lan_ipv4s_from_ifconfig(&output, primary),
+        None => Vec::new(),
+    };
+    if addresses.is_empty()
+        && let Some(primary) = primary.filter(|ip| usable_lan_ipv4(*ip))
+    {
+        addresses.push(primary);
+    }
+    let mut cache = LAN_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *cache = Some((now, addresses.clone()));
+    addresses
 }
 
 use crate::service::tunnel::{BindPolicy, TunnelGatewayState, TunnelService};
@@ -188,7 +411,30 @@ pub async fn get_tunnel_gateway_status(
 
 pub async fn get_local_lan_ip() -> Option<String> {
     debug!(target: "qianlier_tunnel", "ipc.local_lan_ip");
-    detect_lan_ipv4().map(|ip| ip.to_string())
+    detect_lan_ipv4s()
+        .await
+        .into_iter()
+        .next()
+        .map(|ip| ip.to_string())
+}
+
+/// Live regular-proxy listeners from the active launch snapshot. The HTTPS
+/// port is a separate listener that the system proxy does not select.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegularProxyEndpoint {
+    pub http_port: u16,
+    pub https_port: u16,
+}
+
+pub async fn regular_proxy_endpoint(
+    state: &crate::state::AppState,
+) -> Option<RegularProxyEndpoint> {
+    let (http_port, https_port) = state.service.lock().await.running_proxy_ports()?;
+    Some(RegularProxyEndpoint {
+        http_port,
+        https_port,
+    })
 }
 
 pub async fn start_tunnel_gateway(
@@ -333,13 +579,7 @@ pub async fn device_certificate(
         Err(_) => return Certificate::Unavailable,
     };
     let url = lan
-        .filter(|ip| {
-            !ip.is_loopback()
-                && !ip.is_unspecified()
-                && !ip.is_link_local()
-                && !ip.is_multicast()
-                && !ip.is_broadcast()
-        })
+        .filter(|ip| usable_lan_ipv4(*ip))
         .zip(port)
         .map(|(ip, port)| format!("http://{ip}:{port}/cert"));
     Certificate::Ready {
@@ -381,4 +621,118 @@ pub fn export_device_certificate(
         return Err(ExportError::Write);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::traffic::TrafficStore;
+    use crate::service::{Service, system_proxy::SystemProxyManager};
+    use crate::settings::{DaoSettings, NetworkMode};
+    use crate::state::AppState;
+    use tokio::sync::broadcast;
+
+    const MACOS_IFCONFIG: &str = "\
+lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+\tinet6 ::1 prefixlen 128
+en1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 192.168.3.209 netmask 0xffffff00 broadcast 192.168.3.255
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 10.0.0.5 netmask 0xffffff00 broadcast 10.0.0.255
+\tinet 169.254.1.2 netmask 0xffff0000 broadcast 169.254.255.255
+\tinet 10.0.0.5 netmask 0xffffff00 broadcast 10.0.0.255
+utun8: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1380
+\tinet 198.18.2.74 --> 198.18.2.74 netmask 0xfffff000
+bridge0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 172.16.0.1 netmask 0xffffff00
+awdl0: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 192.168.3.55 netmask 0xffffff00
+";
+
+    #[test]
+    fn ifconfig_keeps_only_usable_real_lan_addresses() {
+        assert_eq!(
+            lan_ipv4s_from_ifconfig(MACOS_IFCONFIG, None),
+            vec![
+                "10.0.0.5".parse::<Ipv4Addr>().unwrap(),
+                "192.168.3.209".parse::<Ipv4Addr>().unwrap(),
+            ]
+        );
+        // A UDP-probed primary on a real interface is promoted first.
+        assert_eq!(
+            lan_ipv4s_from_ifconfig(MACOS_IFCONFIG, Some("192.168.3.209".parse().unwrap())),
+            vec![
+                "192.168.3.209".parse::<Ipv4Addr>().unwrap(),
+                "10.0.0.5".parse::<Ipv4Addr>().unwrap(),
+            ]
+        );
+        // A primary that only lives on a VPN tunnel is never added or promoted.
+        assert_eq!(
+            lan_ipv4s_from_ifconfig(MACOS_IFCONFIG, Some("198.18.2.74".parse().unwrap())),
+            vec![
+                "10.0.0.5".parse::<Ipv4Addr>().unwrap(),
+                "192.168.3.209".parse::<Ipv4Addr>().unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn ifconfig_parses_linux_and_legacy_addr_syntax() {
+        let output = "\
+lo: <LOOPBACK,UP,LOWER_UP> mtu 65536
+    inet 127.0.0.1 netmask 255.0.0.0
+    inet6 ::1 prefixlen 128
+2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500
+    inet addr:10.1.2.3 netmask 255.255.255.0 broadcast 10.1.2.255
+3: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500
+    inet 192.168.50.7 netmask 255.255.255.0 broadcast 192.168.50.255
+    inet 224.0.0.1 netmask 240.0.0.0
+";
+        assert_eq!(
+            lan_ipv4s_from_ifconfig(output, None),
+            vec![
+                "10.1.2.3".parse::<Ipv4Addr>().unwrap(),
+                "192.168.50.7".parse::<Ipv4Addr>().unwrap(),
+            ]
+        );
+        assert!(lan_ipv4s_from_ifconfig("", Some("198.18.2.74".parse().unwrap())).is_empty());
+    }
+
+    #[tokio::test]
+    async fn regular_proxy_endpoint_tracks_running_listeners() {
+        let (tx, _keep) = broadcast::channel(8);
+        let (status, _) = broadcast::channel(4);
+        let service = Service::new(NetworkMode::Proxy, tx.clone(), status);
+        let port = || {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let (http, https) = (port(), port());
+        let settings = DaoSettings {
+            http_port: Some(http),
+            https_port: Some(https),
+            ssl_proxying_enabled: false,
+            storage_enabled: false,
+            ..Default::default()
+        };
+        let state = AppState::new(
+            TrafficStore::new_in(&std::env::temp_dir(), false, false),
+            service,
+            settings.clone(),
+            tx,
+            SystemProxyManager::new(),
+        );
+        assert_eq!(regular_proxy_endpoint(&state).await, None);
+        state.service.lock().await.connect(&settings).await.unwrap();
+        assert_eq!(
+            regular_proxy_endpoint(&state).await,
+            Some(RegularProxyEndpoint {
+                http_port: http,
+                https_port: https,
+            })
+        );
+        state.service.lock().await.disconnect().await;
+        assert_eq!(regular_proxy_endpoint(&state).await, None);
+    }
 }

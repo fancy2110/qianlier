@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Show regular proxy and VPN proxy together in the Devices list area, and list all usable LAN IPv4 addresses while the tunnel gateway is listening. The regular proxy card shows the running HTTP proxy address and port for each LAN address with copy feedback, explains how to start the proxy when stopped, and links to the public root certificate and its download QR code. `get_local_lan_ip` now prefers real LAN interfaces before falling back to route detection.
+
 - Use neutral rounded gray backgrounds for selected states across the desktop app instead of blue borders and blue highlights. Selection remains distinct from hover and keyboard focus in both light and dark themes; primary actions, links, status indicators and diff highlighting keep their blue accents.
 
 - Keep the global proxy start/stop and system proxy controls in the title bar across every primary route instead of only Proxy. Capture keeps its own capture control in the toolbar, while the title bar always starts or stops the proxy; replay still shows only appearance and notification controls.
