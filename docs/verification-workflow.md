@@ -204,7 +204,11 @@ PASS/FAIL row per check and exits non-zero on any failure. Options include
 
 HTTPS decryption only applies to hosts explicitly listed in
 `ssl_proxying_hosts`; all other hosts are relayed as a CONNECT tunnel and shown
-in the session list as passthrough without bodies. The phone must trust the
+in the session list as passthrough without bodies. Passthrough rows and the
+detail panel say the session was not decrypted and offer a one-click allowlist
+entry that reuses `update_host` normalization and deduplication, disables IPv6
+literals, reports restart requirements and leaves the existing session
+unchanged; desktop UI tests cover these states. The phone must trust the
 Qianlier root CA (download `/cert`) before a decrypted host will load. Run this
 script against a candidate instance before a device test; the offline tiers do
 not start the desktop app.

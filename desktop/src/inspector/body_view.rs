@@ -77,6 +77,23 @@ fn protocol(record: &proxy::TrafficRecord, locale: Locale) -> Option<(&'static s
     })
 }
 
+fn passthrough_notice(
+    record: &proxy::TrafficRecord,
+    locale: Locale,
+) -> Option<(&'static str, &'static str)> {
+    (record.request.method == "CONNECT"
+        && record.metadata.inspection_mode == Some(proxy::InspectionMode::TlsPassthrough))
+    .then(|| {
+        (
+            locale.text("TLS pass-through", "TLS 透传"),
+            locale.text(
+                "This connection was not decrypted, so there is no URL, request or response content.",
+                "此连接未解密，因此没有 URL、请求或响应内容。",
+            ),
+        )
+    })
+}
+
 fn captured(r: &proxy::TrafficRecord, request: bool, locale: Locale) -> Option<&proxy::BodyRecord> {
     if !request && protocol(r, locale).is_some() {
         return None;
@@ -110,6 +127,12 @@ pub(super) fn preview(
     page: usize,
     locale: Locale,
 ) -> body::Page {
+    if let Some(notice) = passthrough_notice(record, locale) {
+        return body::Page {
+            notice: Some(notice),
+            ..Default::default()
+        };
+    }
     if !request && let Some(notice) = protocol(record, locale) {
         let caption = if record
             .response

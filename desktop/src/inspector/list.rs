@@ -203,6 +203,66 @@ impl Workspace {
         }
     }
 
+    fn row_allowlist_button(&self, row: &Row, cx: &Cx) -> Button {
+        let target = AllowlistTarget::from_request(
+            row.host.as_deref(),
+            row.url.as_deref().unwrap_or(row.title.as_str()),
+        );
+        let locale = self.locale();
+        let id = format!("allowlist-{}", row.id);
+        match target {
+            AllowlistTarget::Host(host) if target.listed(&self.settings) => {
+                let label = locale.text(
+                    "Already in HTTPS decryption allowlist",
+                    "已加入 HTTPS 解密白名单",
+                );
+                let tip = format!("{label} · {host}");
+                Button::new(id)
+                    .xsmall()
+                    .size_5()
+                    .ghost()
+                    .icon(ui::icon(ui::Glyph::Check).size_3())
+                    .toggled(true)
+                    .bg(cx.theme().secondary)
+                    .text_color(cx.theme().foreground)
+                    .disabled(true)
+                    .accessibility_label(tip.clone())
+                    .tooltip_show_delay(Duration::from_millis(420))
+                    .tooltip(tip)
+            }
+            AllowlistTarget::Host(host) => {
+                let label =
+                    locale.text("Add to HTTPS decryption allowlist", "加入 HTTPS 解密白名单");
+                let tip = format!("{label} · {host}");
+                Button::new(id)
+                    .xsmall()
+                    .size_5()
+                    .ghost()
+                    .icon(ui::icon(ui::Glyph::LockOpen).size_3())
+                    .disabled(self.ssl_busy)
+                    .accessibility_label(tip.clone())
+                    .tooltip_show_delay(Duration::from_millis(420))
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.change_ssl_host(host.clone(), false, w, cx);
+                    }))
+            }
+            AllowlistTarget::Ipv6Literal(_) | AllowlistTarget::Invalid => {
+                let tip = target.reason(locale).unwrap_or_default().to_owned();
+                Button::new(id)
+                    .xsmall()
+                    .size_5()
+                    .ghost()
+                    .icon(ui::icon(ui::Glyph::LockOpen).size_3())
+                    .disabled(true)
+                    .accessibility_label(tip.clone())
+                    .tooltip_show_delay(Duration::from_millis(420))
+                    .tooltip(tip)
+            }
+        }
+    }
+
     fn row(
         &self,
         ix: usize,
@@ -238,6 +298,9 @@ impl Workspace {
                 s.select(&id, w, cx);
             }));
         let url = r.url.as_deref().unwrap_or(&r.title);
+        let passthrough = r.record_type == "Proxy"
+            && r.method.as_deref() == Some("CONNECT")
+            && r.inspection == Some(proxy::InspectionMode::TlsPassthrough);
         if let Some(raw) = &r.capture {
             let ms = raw.timestamp.rem_euclid(86_400_000);
             let time = format!(
@@ -301,8 +364,19 @@ impl Workspace {
                 .pl(unit(11.))
                 .text_xs()
                 .aria_label(format!(
-                    "{method} {status} {url} · {}",
-                    r.origin(self.locale())
+                    "{method} {status} {url} · {}{}",
+                    r.origin(self.locale()),
+                    if passthrough {
+                        format!(
+                            " · {}",
+                            self.t(
+                                "TLS pass-through, not decrypted: no URL, request or response content",
+                                "TLS 透传，未解密，没有 URL、请求或响应内容",
+                            )
+                        )
+                    } else {
+                        String::new()
+                    }
                 ));
             if r.record_type == "Group" {
                 let closed =
@@ -438,11 +512,18 @@ impl Workspace {
                     .duration_ms
                     .map(|n| format!("{n} ms"))
                     .or_else(|| r.response_size.map(|n| format!("{n} B")));
-                let tip = format!(
+                let mut tip = format!(
                     "{method} {url}\n{} · {}",
                     r.origin(self.locale()),
                     meta.as_deref().unwrap_or("—")
                 );
+                if passthrough {
+                    tip.push('\n');
+                    tip.push_str(self.t(
+                        "TLS pass-through · not decrypted; no URL, request or response content",
+                        "TLS 透传 · 未解密，没有 URL、请求或响应内容",
+                    ));
+                }
                 let muted = cx.theme().muted_foreground;
                 let grouped = grouped
                     && r.host
@@ -536,6 +617,9 @@ impl Workspace {
                                             )
                                             .size_3(),
                                         )
+                                    })
+                                    .when(passthrough, |v| {
+                                        v.child(self.row_allowlist_button(r, cx))
                                     })
                                     .when(r.replay_of.is_some(), |v| {
                                         v.child(icon(Glyph::RotateCw).size_3())
