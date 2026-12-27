@@ -433,9 +433,11 @@ fn scripts(app: &Harness, cx: &mut TestAppContext) {
             w.input("modify", cx);
             w.press("backspace", cx);
             assert_eq!(w.find(field).value(), code.value());
-            for button in ["save-rule", "run", "save"] {
+            for button in ["save-rule", "save"] {
                 assert!(w.try_find(button).is_none());
             }
+            // The title bar keeps the global proxy control; the editor adds no run button.
+            assert_eq!(w.find_all("run").len(), 1);
         });
         app.run(async {
             assert!(

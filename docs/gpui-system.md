@@ -32,15 +32,26 @@ neutral fill without a colored edge or bar. The rail keeps every entry
 reachable at narrow and short window sizes. The title bar carries no
 network-tool entries.
 
-The title bar uses one fixed-size play or stop button with a localized
-accessible name and shortcut hint. The same 32 px target keeps a 24 px slot
-and a centered 20 px icon box. The neutral stop square and play symbol crossfade in place
-and respect reduced motion. Pending commands retain the requested action
-and disable repeat dispatch until queued service changes drain. The adjacent
-32 px system proxy button uses a monitor and network symbol. Only verified
-management of the current listener earns the blue check. A clock indicates
-pending work and a warning identifies conflicts or a failed recovery.
-Keyboard focus and hover explain the current action or its prerequisite.
+The title bar keeps the global proxy controls on every primary route except
+replay: the play or stop button, the adjacent system proxy button and their
+divider remain visible and reflect the same service state as Proxy. The title
+bar action always toggles the proxy: it starts Proxy when idle and stops the
+active service, including Capture, when running, and it never starts capture.
+Capture keeps a separate toolbar button for starting or stopping capture.
+Active replay hides the proxy, system-proxy and GitHub controls and keeps
+locale, theme and bell. Below 45 rem wide or in short windows, the 38 pt bar
+tightens control gaps, reserves the control cluster and truncates the brand
+route label before it can overlap.
+
+The run button uses a localized accessible name and shortcut hint. The same
+32 px target keeps a 24 px slot and a centered 20 px icon box. The neutral stop
+square and play symbol crossfade in place and respect reduced motion. Pending
+commands retain the requested action and disable repeat dispatch until queued
+service changes drain. The system proxy button uses a monitor and network
+symbol. Only verified management of the current listener earns the blue check.
+A clock indicates pending work and a warning identifies conflicts or a failed
+recovery. Keyboard focus and hover explain the current action or its
+prerequisite.
 
 The Proxy sessions toolbar queries its pane during layout. At 640 logical
 pixels and above, search sits between the view selector and session actions.

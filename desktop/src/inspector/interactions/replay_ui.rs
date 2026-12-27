@@ -127,6 +127,12 @@ fn edit_echo_replay_child_and_navigate_differences(cx: &mut TestAppContext) {
         assert_eq!(w.find("replay-method").value(), Some("GET"));
         assert_eq!(w.find("replay-credentials").checked(), Some(false));
         assert!(w.find("replay-edited").visible());
+        assert!(w.try_find("run").is_none());
+        assert!(w.try_find("system-proxy").is_none());
+        assert!(w.try_find("github").is_none());
+        assert!(w.find("locale").visible());
+        assert!(w.find("theme").visible());
+        assert!(w.find("notifications").visible());
     })
     .unwrap();
     app.click(cx, "replay-credentials");

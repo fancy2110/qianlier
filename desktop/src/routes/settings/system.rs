@@ -531,11 +531,6 @@ impl Workspace {
     }
 
     pub(crate) fn refresh_system(&mut self, force: bool, w: &mut Window, cx: &mut Cx) {
-        if self.route != Route::Proxy
-            && !(self.route == Route::Settings && self.pages.settings.page == Page::System)
-        {
-            return;
-        }
         let panel = &self.pages.settings.system;
         #[cfg(test)]
         if panel.fake.is_none() {

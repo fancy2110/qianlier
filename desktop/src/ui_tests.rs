@@ -364,3 +364,191 @@ fn run_button_keeps_geometry_and_action_during_late_completion(cx: &mut TestAppC
         .unwrap();
     }
 }
+
+#[gpui_kit::test]
+fn title_bar_keeps_global_proxy_controls_on_every_route(cx: &mut TestAppContext) {
+    use super::{Route, RunAction};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let backend = runtime.block_on(async { Arc::new(Backend::for_ui_tests()) });
+    cx.update(gpui_kit::init);
+    for (width, height) in [
+        (480., 320.),
+        (640., 480.),
+        (880., 540.),
+        (1280., 360.),
+        (1220., 790.),
+    ] {
+        let mut workspace = None;
+        let handle = cx.open_window(size(px(width), px(height)), |w, cx| {
+            let view = super::mount(
+                backend.clone(),
+                runtime.handle().clone(),
+                DaoSettings::default(),
+                w,
+                cx,
+            );
+            view.update(cx, |s, cx| {
+                s.pages.capture.hold_enumeration();
+                s.chinese = false;
+                cx.notify();
+            });
+            workspace = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let view = workspace.unwrap();
+        cx.update_window(handle.into(), |_, w, cx| {
+            cx.set_reduce_motion(true);
+            w.render_frame(cx);
+            let compact = w.viewport_size().width < w.rem_size() * 45.;
+            let short = w.viewport_size().height <= w.rem_size() * 24.;
+            let title_h = if compact || short { 38. } else { 44. };
+            for (route, id, _) in super::ROUTES {
+                w.click(id, cx);
+                w.render_frame(cx);
+                assert_eq!(view.read(cx).route, route);
+                let brand = w.find("title-brand").bounds();
+                let controls = w.find("title-controls").bounds();
+                assert!(
+                    brand.right() <= controls.left() && brand.size.width >= px(72.),
+                    "{id} at {width}x{height}: brand {brand:?} controls {controls:?}"
+                );
+                assert!(
+                    controls.right() <= px(width)
+                        && controls.top() >= px(0.)
+                        && controls.bottom() <= px(title_h),
+                    "{id} at {width}x{height}: controls {controls:?} title {title_h}"
+                );
+                for control in [
+                    "system-proxy",
+                    "run",
+                    "github",
+                    "locale",
+                    "theme",
+                    "notifications",
+                ] {
+                    let bounds = w.find(control).bounds();
+                    assert!(
+                        w.find(control).visible()
+                            && bounds.right() <= px(width)
+                            && bounds.left() >= controls.left()
+                            && bounds.bottom() <= px(title_h),
+                        "{control} on {id} at {width}x{height}: {bounds:?}"
+                    );
+                }
+                let order = [
+                    "system-proxy",
+                    "run",
+                    "github",
+                    "locale",
+                    "theme",
+                    "notifications",
+                ];
+                for pair in order.windows(2) {
+                    let before = w.find(pair[0]).bounds();
+                    let after = w.find(pair[1]).bounds();
+                    assert!(
+                        before.right() <= after.left(),
+                        "{id} at {width}x{height}: {pair:?} {before:?} {after:?}"
+                    );
+                }
+                assert_eq!(w.find("run").bounds().size, size(px(32.), px(32.)));
+                assert_eq!(
+                    w.find("system-proxy").bounds().size,
+                    w.find("run").bounds().size
+                );
+                if route == Route::Capture {
+                    assert!(w.find("capture-run").visible());
+                } else {
+                    assert!(w.try_find("capture-run").is_none());
+                }
+                for (status, pending, proxy_label, other_label) in [
+                    ("Idle", None, "Start", "Start proxy"),
+                    ("Starting", Some(RunAction::Start), "Starting…", "Starting…"),
+                    ("Running", Some(RunAction::Start), "Starting…", "Starting…"),
+                    ("Running", None, "Stop", "Stop proxy"),
+                    ("Stopping", Some(RunAction::Stop), "Stopping…", "Stopping…"),
+                    ("Idle", Some(RunAction::Stop), "Stopping…", "Stopping…"),
+                    ("Failed", None, "Start", "Start proxy"),
+                ] {
+                    view.update(cx, |s, cx| {
+                        s.status = status.into();
+                        s.proxy_pending = pending;
+                        s.running = None;
+                        cx.notify();
+                    });
+                    w.render_frame(cx);
+                    let expected = if route == Route::Proxy {
+                        proxy_label
+                    } else {
+                        other_label
+                    };
+                    let run = w.find("run");
+                    assert_eq!(run.label(), Some(expected), "{id} {status} {pending:?}");
+                    let disabled = pending.is_some() || matches!(status, "Starting" | "Stopping");
+                    assert_eq!(
+                        run.disabled() == Some(true),
+                        disabled,
+                        "{id} {status} {pending:?}"
+                    );
+                    let brand = w.find("title-brand").bounds();
+                    let controls = w.find("title-controls").bounds();
+                    assert!(
+                        brand.right() <= controls.left() && controls.right() <= px(width),
+                        "{id} {status} at {width}x{height}: brand {brand:?} controls {controls:?}"
+                    );
+                    if route == Route::Capture {
+                        let capture = w.find("capture-run");
+                        let busy = pending.is_some() || matches!(status, "Starting" | "Stopping");
+                        let capture_stop = match pending {
+                            Some(action) => action == RunAction::Stop,
+                            None => !busy && matches!(status, "Running" | "Stopping"),
+                        };
+                        let capture_label = match (capture_stop, busy) {
+                            (false, true) => "Starting…",
+                            (true, true) => "Stopping…",
+                            (true, false) => "Stop capture",
+                            (false, false) => "Start capture",
+                        };
+                        assert_eq!(
+                            capture.label(),
+                            Some(capture_label),
+                            "{id} {status} {pending:?}"
+                        );
+                        assert_eq!(
+                            capture.disabled() == Some(true),
+                            busy || status != "Running",
+                            "{id} {status} {pending:?}"
+                        );
+                        if pending.is_none() && !matches!(status, "Starting" | "Stopping") {
+                            assert_ne!(run.label(), capture.label());
+                        }
+                    }
+                }
+                view.update(cx, |s, cx| {
+                    s.status = "Idle".into();
+                    s.proxy_pending = None;
+                    s.running = None;
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                if route == Route::Devices {
+                    view.update(cx, |s, cx| {
+                        s.chinese = true;
+                        cx.notify();
+                    });
+                    w.render_frame(cx);
+                    assert_eq!(w.find("run").label(), Some("启动代理"));
+                    view.update(cx, |s, cx| {
+                        s.chinese = false;
+                        cx.notify();
+                    });
+                    w.render_frame(cx);
+                }
+            }
+        })
+        .unwrap();
+    }
+}

@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Keep the global proxy start/stop and system proxy controls in the title bar across every primary route instead of only Proxy. Capture keeps its own capture control in the toolbar, while the title bar always starts or stops the proxy; replay still shows only appearance and notification controls.
+
 - Use icon-only back buttons with localized tooltips and accessible labels across device diagnostics, pairing certificates, Proxy tools, replay history and kept drafts.
 
 - Make the public root certificate link selectable and copyable with inline "Copied" feedback, and show its QR code by default in the certificate card and in the pairing certificate view.

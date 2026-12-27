@@ -88,13 +88,31 @@ impl Workspace {
                             .on_click(cx.listener(move |s, _, w, cx| s.navigate(target, w, cx))),
                     )
                 } else {
+                    let enabled = if proxy {
+                        self.can_toggle_proxy()
+                    } else {
+                        self.can_toggle(cx)
+                    };
                     actions.child(
                         button("proxy-retry", retry)
-                            .disabled(!self.can_toggle(cx) || self.status == "Running")
+                            .disabled(!enabled || self.status == "Running")
                             .on_click(cx.listener(move |s, _, w, cx| {
-                                if s.route == target && s.can_toggle(cx) {
-                                    s.show_notifications(false, w, cx);
-                                    s.dispatch(DesktopCommand::Start, w, cx);
+                                if s.route != target || s.status == "Running" {
+                                    return;
+                                }
+                                let allowed = if proxy {
+                                    s.can_toggle_proxy()
+                                } else {
+                                    s.can_toggle(cx)
+                                };
+                                if !allowed {
+                                    return;
+                                }
+                                s.show_notifications(false, w, cx);
+                                if proxy {
+                                    s.toggle_proxy(w, cx);
+                                } else {
+                                    s.toggle_capture(w, cx);
                                 }
                             })),
                     )
