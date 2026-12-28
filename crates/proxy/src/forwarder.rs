@@ -281,19 +281,19 @@ mod tests {
                 .with_no_client_auth()
         }
 
-        fn forwarder_trusting(ca_der: CertificateDer<'static>) -> TestForwarder {
+        fn forwarder_with_config(config: rustls::ClientConfig) -> TestForwarder {
             let executor = LocalExecutor::current();
             let mut http = HttpConnector::new_with_resolver(Resolver);
             http.enforce_http(false);
             http.set_reuse_address(true);
 
             let connector = hyper_rustls::HttpsConnectorBuilder::new()
-                .with_tls_config(client_config(ca_der.clone()))
+                .with_tls_config(config.clone())
                 .https_or_http()
                 .enable_all_versions()
                 .wrap_connector(Tcp(http.clone()));
             let connector_h2 = hyper_rustls::HttpsConnectorBuilder::new()
-                .with_tls_config(client_config(ca_der))
+                .with_tls_config(config)
                 .https_or_http()
                 .enable_http2()
                 .wrap_connector(Tcp(http));
@@ -304,6 +304,10 @@ mod tests {
                 .http2_only(true)
                 .build::<_, RequestBody>(Observe(connector_h2));
             Forwarder { inner, inner_h2 }
+        }
+
+        fn forwarder_trusting(ca_der: CertificateDer<'static>) -> TestForwarder {
+            forwarder_with_config(client_config(ca_der))
         }
 
         /// TLS origin on loopback advertising exactly `alpn`; reports the HTTP
@@ -363,15 +367,21 @@ mod tests {
             (addr, rx)
         }
 
-        async fn get_h2(forwarder: &TestForwarder, port: u16) -> Response<Incoming> {
+        async fn get_h2_result(
+            forwarder: &TestForwarder,
+            port: u16,
+        ) -> Result<Response<Incoming>, ProxyError> {
             let req = Request::builder()
                 .method("GET")
                 .uri(format!("https://localhost:{port}/"))
                 .version(Version::HTTP_2)
                 .body(RequestBody::empty())
                 .expect("build request");
-            forwarder
-                .request_directly(req)
+            forwarder.request_directly(req).await
+        }
+
+        async fn get_h2(forwarder: &TestForwarder, port: u16) -> Response<Incoming> {
+            get_h2_result(forwarder, port)
                 .await
                 .expect("h2 client request to TLS origin should succeed")
         }
@@ -415,6 +425,74 @@ mod tests {
                 .to_bytes();
             assert_eq!(body, "ok");
             assert_eq!(received.recv().await, Some(Version::HTTP_2));
+        }
+
+        #[tokio::test]
+        async fn h2_client_request_to_h2_only_tls_origin_negotiates_h2() {
+            crate::ensure_crypto_provider();
+            let (ca_der, leaf_der, key_der) = test_tls_material();
+            let (addr, mut received) = spawn_tls_origin(&["h2"], leaf_der, key_der).await;
+            let forwarder = forwarder_trusting(ca_der);
+
+            let response = get_h2(&forwarder, addr.port()).await;
+            assert_eq!(response.status(), http::StatusCode::OK);
+            assert_eq!(response.version(), Version::HTTP_2);
+            assert_eq!(received.recv().await, Some(Version::HTTP_2));
+        }
+
+        #[tokio::test]
+        async fn h2_client_request_to_http1_only_alpn_tls_origin_uses_http1() {
+            crate::ensure_crypto_provider();
+            let (ca_der, leaf_der, key_der) = test_tls_material();
+            let (addr, mut received) = spawn_tls_origin(&["http/1.1"], leaf_der, key_der).await;
+            let forwarder = forwarder_trusting(ca_der);
+
+            let response = get_h2(&forwarder, addr.port()).await;
+            assert_eq!(response.status(), http::StatusCode::OK);
+            assert_eq!(response.version(), Version::HTTP_11);
+            assert_eq!(received.recv().await, Some(Version::HTTP_11));
+        }
+
+        #[tokio::test]
+        async fn tls_origin_without_common_alpn_fails_request() {
+            crate::ensure_crypto_provider();
+            let (ca_der, leaf_der, key_der) = test_tls_material();
+            let (addr, mut received) = spawn_tls_origin(&["spdy/3.1"], leaf_der, key_der).await;
+            let forwarder = forwarder_trusting(ca_der);
+
+            let result = get_h2_result(&forwarder, addr.port()).await;
+            assert!(
+                result.is_err(),
+                "upstream ALPN mismatch must fail the request"
+            );
+            assert!(
+                received.try_recv().is_err(),
+                "no HTTP request may reach an origin with no common ALPN"
+            );
+        }
+
+        #[tokio::test]
+        async fn upstream_untrusted_certificate_is_rejected() {
+            crate::ensure_crypto_provider();
+            let (trusted_ca, _, _) = test_tls_material();
+            let (_, untrusted_leaf, untrusted_key) = test_tls_material();
+            let (addr, mut received) =
+                spawn_tls_origin(&["h2", "http/1.1"], untrusted_leaf, untrusted_key).await;
+            let forwarder = forwarder_trusting(trusted_ca);
+
+            let result = get_h2_result(&forwarder, addr.port()).await;
+            let error = match result {
+                Ok(_) => panic!("untrusted upstream certificate must be rejected"),
+                Err(error) => error,
+            };
+            assert!(
+                matches!(error, ProxyError::FailedToFetchFromUpstream(_)),
+                "unexpected error variant: {error:?}"
+            );
+            assert!(
+                received.try_recv().is_err(),
+                "no HTTP request may reach an untrusted origin"
+            );
         }
     }
 }

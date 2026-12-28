@@ -6,8 +6,10 @@
 //! transport, many native apps) aborted the TLS handshake, so those sessions
 //! could never be intercepted. This test drives a real CONNECT tunnel with a
 //! client that offers *only* `h2` and asserts the handshake negotiates h2 and
-//! the proxy answers a real HTTP/2 request instead of failing the tunnel.
+//! the proxy answers real concurrent HTTP/2 requests instead of failing the
+//! tunnel, preserving distinct request ids under the shared CONNECT id.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +21,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use proxy::ca::{CaAlgorithm, CertCache, RootCa};
 use proxy::{
-    MapRemoteRule, ProxyConfig, ProxyOptions, ProxyPolicyConfig, ProxyRuntime,
+    BodyContent, MapRemoteRule, ProxyConfig, ProxyOptions, ProxyPolicyConfig, ProxyRuntime,
     ensure_crypto_provider,
 };
 use rustls::pki_types::{CertificateDer, pem::PemObject};
@@ -44,15 +46,27 @@ async fn free_port() -> u16 {
 async fn spawn_origin() -> (SocketAddr, mpsc::Receiver<http::request::Parts>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let (tx, received) = mpsc::channel(2);
+    let (tx, received) = mpsc::channel(4);
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let service = service_fn(move |req: hyper::Request<Incoming>| {
-            tx.try_send(req.into_parts().0).unwrap();
-            async {
-                Ok::<_, std::convert::Infallible>(http::Response::new(http_body_util::Full::new(
-                    Bytes::from_static(b"h2-body"),
-                )))
+            let (parts, _body) = req.into_parts();
+            let path = parts.uri.path().to_string();
+            tx.try_send(parts).unwrap();
+            async move {
+                let body: &'static str = match path.as_str() {
+                    "/one" => "one-body",
+                    "/two" => "two-body",
+                    _ => "h2-body",
+                };
+                Ok::<_, std::convert::Infallible>(
+                    http::Response::builder()
+                        .header("content-type", "text/plain")
+                        .body(http_body_util::Full::new(Bytes::from_static(
+                            body.as_bytes(),
+                        )))
+                        .unwrap(),
+                )
             }
         });
         hyper::server::conn::http2::Builder::new(TokioExecutor::new())
@@ -64,11 +78,18 @@ async fn spawn_origin() -> (SocketAddr, mpsc::Receiver<http::request::Parts>) {
 }
 
 /// CONNECT to `host:443`, then speak h2 over the tunnel with an ALPN list of
-/// only `h2`. Returns the negotiated ALPN and the response status/body.
+/// only `h2`. Returns the negotiated ALPN and both response status/body pairs.
 async fn h2_via_connect(
     proxy_addr: SocketAddr,
     ca: &RootCa,
-) -> Result<(Option<Vec<u8>>, http::StatusCode, Bytes), Box<dyn std::error::Error>> {
+) -> Result<
+    (
+        Option<Vec<u8>>,
+        (http::StatusCode, Bytes),
+        (http::StatusCode, Bytes),
+    ),
+    Box<dyn std::error::Error>,
+> {
     let mut stream = tokio::net::TcpStream::connect(proxy_addr).await?;
     stream
         .write_all(format!("CONNECT {HOST}:443 HTTP/1.1\r\nHost: {HOST}:443\r\n\r\n").as_bytes())
@@ -106,24 +127,38 @@ async fn h2_via_connect(
     tokio::spawn(async move {
         let _ = conn.await;
     });
-    let req = http::Request::builder()
-        .uri(format!("https://{HOST}/"))
+    let first = http::Request::builder()
+        .uri(format!("https://{HOST}/one"))
         .header("host", HOST)
         .body(Empty::<Bytes>::new())?;
-    let other = http::Request::builder()
-        .uri(format!("https://{HOST}/"))
+    let second = http::Request::builder()
+        .uri(format!("https://{HOST}/two"))
         .header("host", HOST)
         .body(Empty::<Bytes>::new())?;
-    let (resp, second) = tokio::try_join!(sender.send_request(req), sender.send_request(other))?;
-    assert_eq!(second.collect().await?.to_bytes(), "h2-body");
-    assert_eq!(resp.version(), http::Version::HTTP_2);
-    let status = resp.status();
-    let bytes = resp.collect().await?.to_bytes();
-    Ok((negotiated, status, bytes))
+    let (resp_one, resp_two) =
+        tokio::try_join!(sender.send_request(first), sender.send_request(second))?;
+    assert_eq!(resp_one.version(), http::Version::HTTP_2);
+    assert_eq!(resp_two.version(), http::Version::HTTP_2);
+    let status_one = resp_one.status();
+    let body_one = resp_one.collect().await?.to_bytes();
+    let status_two = resp_two.status();
+    let body_two = resp_two.collect().await?.to_bytes();
+    Ok((negotiated, (status_one, body_one), (status_two, body_two)))
+}
+
+fn header<'a>(record: &'a proxy::TrafficRecord, name: &str) -> Option<&'a str> {
+    record
+        .response
+        .as_ref()?
+        .headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .and_then(|(_, values)| values.first())
+        .map(String::as_str)
 }
 
 #[tokio::test]
-async fn mitm_negotiates_and_serves_http2() {
+async fn mitm_negotiates_and_serves_concurrent_http2_requests() {
     ensure_crypto_provider();
 
     let tmp = tempfile::tempdir().unwrap();
@@ -150,11 +185,18 @@ async fn mitm_negotiates_and_serves_http2() {
     let options = ProxyOptions::new(config)
         .with_storage(false)
         .with_policy(ProxyPolicyConfig {
-            map_remote_rules: vec![MapRemoteRule::new(
-                "local h2 origin".into(),
-                format!("https://{HOST}/"),
-                format!("http://{origin_addr}/"),
-            )],
+            map_remote_rules: vec![
+                MapRemoteRule::new(
+                    "local h2 origin one".into(),
+                    format!("https://{HOST}/one"),
+                    format!("http://{origin_addr}/one"),
+                ),
+                MapRemoteRule::new(
+                    "local h2 origin two".into(),
+                    format!("https://{HOST}/two"),
+                    format!("http://{origin_addr}/two"),
+                ),
+            ],
             ..Default::default()
         })
         .with_mitm_policy(policy);
@@ -171,44 +213,137 @@ async fn mitm_negotiates_and_serves_http2() {
         .await
         .expect("h2 CONNECT must not time out");
 
-    let (negotiated, status, body) = result.expect("h2-over-MITM request should succeed");
+    let (negotiated, (status_one, body_one), (status_two, body_two)) =
+        result.expect("h2-over-MITM requests should succeed");
     assert_eq!(
         negotiated.as_deref(),
         Some(b"h2".as_slice()),
         "ALPN must select h2"
     );
-    assert_eq!(status, http::StatusCode::OK);
-    assert_eq!(body, "h2-body");
+    assert_eq!(status_one, http::StatusCode::OK);
+    assert_eq!(status_two, http::StatusCode::OK);
+    assert_eq!(body_one, "one-body");
+    assert_eq!(body_two, "two-body");
 
-    // The origin reports the request before sending its response.
-    let request = received
-        .try_recv()
-        .expect("local origin must receive the GET");
-    assert_eq!(request.method, http::Method::GET);
-    assert_eq!(request.version, http::Version::HTTP_2);
-    assert_eq!(request.uri.to_string(), format!("http://{origin_addr}/"));
+    // The origin reports both requests before sending its responses.
+    let mut origin_requests = HashMap::new();
+    for _ in 0..2 {
+        let request = timeout(Duration::from_secs(3), received.recv())
+            .await
+            .expect("origin request timed out")
+            .expect("origin channel closed");
+        assert_eq!(request.method, http::Method::GET);
+        assert_eq!(request.version, http::Version::HTTP_2);
+        origin_requests.insert(request.uri.path().to_string(), request.uri.to_string());
+    }
+    assert_eq!(
+        origin_requests.get("/one").map(String::as_str),
+        Some(format!("http://{origin_addr}/one").as_str())
+    );
+    assert_eq!(
+        origin_requests.get("/two").map(String::as_str),
+        Some(format!("http://{origin_addr}/two").as_str())
+    );
 
     // Captures must retain the original HTTPS identity across the mapping.
-    let get = timeout(Duration::from_secs(3), async {
-        let opening = records.recv().await.unwrap();
-        assert_eq!(opening.request.method, "CONNECT");
-        let established = records.recv().await.unwrap();
-        assert_eq!(opening.id, established.id);
-        assert!(established.timing.network.unwrap().client_tls.is_some());
-        assert_eq!(
-            established.metadata.inspection_mode,
-            Some(proxy::InspectionMode::HttpsMitm)
-        );
-        records.recv().await.unwrap()
-    })
-    .await
-    .expect("missing decrypted session");
-    let second = timeout(Duration::from_secs(3), records.recv())
+    let opening = timeout(Duration::from_secs(3), records.recv())
         .await
         .unwrap()
         .unwrap();
+    let established = timeout(Duration::from_secs(3), records.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(opening.request.method, "CONNECT");
+    assert_eq!(opening.id, established.id);
+    assert_eq!(opening.response.as_ref().unwrap().status_code, 200);
+    assert_eq!(established.response.as_ref().unwrap().status_code, 200);
+    assert_eq!(
+        header(&established, "X-Qianlier-Alpn"),
+        Some("h2"),
+        "selected ALPN must be recorded"
+    );
+    assert_eq!(header(&established, "X-Qianlier-Alpn-Offered"), Some("h2"));
+    assert_eq!(
+        header(&established, "X-Qianlier-Sni-Match"),
+        Some("matched")
+    );
+    assert!(established.timing.network.unwrap().client_tls.is_some());
+    assert_eq!(
+        established.metadata.inspection_mode,
+        Some(proxy::InspectionMode::HttpsMitm)
+    );
+    assert_eq!(
+        established.metadata.tls_version.as_deref(),
+        Some("TLS 1.3"),
+        "TLS version must be captured from the accepted handshake"
+    );
+    assert!(
+        established.metadata.cipher_suite.is_some(),
+        "cipher suite must be captured from the accepted handshake"
+    );
+
+    let first = timeout(Duration::from_secs(3), records.recv())
+        .await
+        .expect("missing first decrypted session")
+        .unwrap();
+    let second = timeout(Duration::from_secs(3), records.recv())
+        .await
+        .expect("missing second decrypted session")
+        .unwrap();
+    assert_eq!(first.request.method, "GET");
+    assert_eq!(second.request.method, "GET");
+    assert_ne!(
+        first.id, second.id,
+        "concurrent sub-requests must have distinct record ids"
+    );
+    assert_eq!(
+        first.metadata.connection_id.as_deref(),
+        Some(established.id.as_str()),
+        "sub-request must share the CONNECT connection id"
+    );
+    assert_eq!(
+        second.metadata.connection_id.as_deref(),
+        Some(established.id.as_str())
+    );
+    assert_ne!(
+        first.metadata.connection_id.as_deref(),
+        Some(first.id.as_str())
+    );
+    assert_ne!(
+        second.metadata.connection_id.as_deref(),
+        Some(second.id.as_str())
+    );
+
+    let mut records_by_path = HashMap::new();
+    for record in [&first, &second] {
+        assert_eq!(
+            record.request.uri,
+            format!("https://{HOST}{}", record.request.path)
+        );
+        assert_eq!(record.metadata.http_version, "HTTP/2.0");
+        assert!(record.metadata.tls_enabled);
+        let response = record.response.as_ref().expect("response recorded");
+        assert_eq!(response.status_code, 200);
+        let expected_body = match record.request.path.as_str() {
+            "/one" => "one-body",
+            "/two" => "two-body",
+            other => panic!("unexpected request path {other}"),
+        };
+        let body = response.body.as_ref().expect("response body captured");
+        assert_eq!(body.size, expected_body.len());
+        match &body.content {
+            BodyContent::Text(text) => assert_eq!(text, expected_body),
+            other => panic!("expected text body, got {other:?}"),
+        }
+        records_by_path.insert(record.request.path.clone(), record);
+    }
+    let mut recorded_paths: Vec<&str> = records_by_path.keys().map(String::as_str).collect();
+    recorded_paths.sort();
+    assert_eq!(recorded_paths, vec!["/one", "/two"]);
+
     let samples = [
-        get.timing.network.as_deref().unwrap(),
+        first.timing.network.as_deref().unwrap(),
         second.timing.network.as_deref().unwrap(),
     ];
     assert_eq!(samples.iter().filter(|n| n.tcp.is_some()).count(), 1);
@@ -216,15 +351,8 @@ async fn mitm_negotiates_and_serves_http2() {
     assert!(samples.iter().all(|n| n.headers.is_some()
         && n.wait.is_none()
         && n.send.is_none()
-        && n.download_bytes == Some(7)));
-    assert_eq!(get.request.method, "GET");
-    assert_eq!(get.request.uri, format!("https://{HOST}/"));
-    assert!(get.metadata.tls_enabled);
-    assert_eq!(get.metadata.http_version, "HTTP/2.0");
-    eprintln!(
-        "MITM {} {} -> local origin {:?} {} {} -> {status}",
-        get.request.method, get.request.uri, request.version, request.method, request.uri
-    );
+        && n.download_bytes == Some(8)));
+    eprintln!("MITM concurrent h2 -> local origin {:?}", origin_requests);
 
     runtime.shutdown();
 }

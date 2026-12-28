@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Fix generated HTTPS leaf certificates for strict clients: add the required `serverAuth` extended key usage and `digitalSignature` key usage, renew cached leaves within one day of expiry, and reuse the existing root CA across restarts. Record bounded CONNECT handshake diagnostics (SNI match result, offered/selected ALPN, stable TLS failure reason, truncated error) on the existing CONNECT row, serve HTTP/2 only when ALPN negotiated `h2`, and classify resets, EOF, timeouts and ALPN mismatch as traffic diagnostics rather than certificate rejection notices.
+
 - Show regular proxy and VPN proxy together in the Devices list area, and list all usable LAN IPv4 addresses while the tunnel gateway is listening. The regular proxy card shows the running HTTP proxy address and port for each LAN address with copy feedback, explains how to start the proxy when stopped, and links to the public root certificate and its download QR code. `get_local_lan_ip` now prefers real LAN interfaces before falling back to route detection.
 
 - Fix HTTP/2 decrypted requests to TLS origins that only speak HTTP/1.1: the upstream client now lets ALPN choose the protocol instead of forcing h2, avoiding 502 responses for allowlisted HTTPS hosts. Reject a second proxy instance binding the same HTTP/HTTPS port instead of sharing it with `SO_REUSEPORT`, and add `scripts/verify_phone_proxy.sh` to verify LAN HTTP/HTTPS proxy responses, session capture and `/cert` trust chain from a simulated phone.
