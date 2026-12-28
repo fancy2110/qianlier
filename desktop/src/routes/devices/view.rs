@@ -27,6 +27,14 @@ fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
     caption(text, cx).text_xs().line_height(unit(18.))
 }
 
+fn mode_title(id: &'static str, text: &'static str) -> Label {
+    Label::new(text)
+        .id(id)
+        .text_size(unit(14.))
+        .line_height(unit(20.))
+        .font_weight(FontWeight::SEMIBOLD)
+}
+
 fn field(
     cx: &App,
     id: &'static str,
@@ -69,7 +77,16 @@ fn status(key: impl Into<ElementId>, label: &'static str, active: bool, cx: &App
                 .border_color(color)
                 .when(active, |v| v.bg(color)),
         )
-        .child(div().id(key).role(Role::Status).child(label))
+        .child({
+            let status = div()
+                .id(key)
+                .role(Role::Status)
+                .aria_label(label)
+                .child(label);
+            #[cfg(test)]
+            let status = gpui_kit::test::TestSupportExt::test_support(status);
+            status
+        })
 }
 
 fn qr_image(
@@ -158,18 +175,8 @@ impl State {
                         self.gateway(s, bind, snapshot, narrow, cx)
                             .on_prepaint(Workspace::protect_toolbar),
                     );
-                } else if self.expired {
-                    body = body.child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(div().id("pair-expired").role(Role::Status).child(
-                                s.t("Pairing expired. Code invalid.", "配对已过期，旧码已失效。"),
-                            ))
-                            .child(self.pair_start(s, bind, cx))
-                            .child(Self::cancel_button(s, cx)),
-                    );
-                } else if let Some(pair) = &self.pair
+                } else if viewing
+                    && let Some(pair) = &self.pair
                     && self.busy != Some(Operation::Stop)
                 {
                     let seconds = pair
@@ -180,20 +187,8 @@ impl State {
                         .ceil() as u64;
                     if seconds > 0 {
                         let time = format!("{}:{:02}", seconds / 60, seconds % 60);
-                        body = body.child(if viewing {
-                            self.certificate(s, snapshot, Some((pair, time)), w, cx)
-                        } else {
-                            self.pairing(s, pair, time, w, cx)
-                        });
+                        body = body.child(self.certificate(s, snapshot, Some((pair, time)), w, cx));
                     }
-                } else if snapshot.endpoint().is_none() && self.busy.is_none() {
-                    body = body.child(hint(
-                        s.t(
-                            "To pair a phone, bind to a trusted LAN address.",
-                            "连接手机前，请改用可信局域网地址监听。",
-                        ),
-                        cx,
-                    ));
                 }
             }
             if let Some(error) = &self.error
@@ -207,8 +202,14 @@ impl State {
                         .child(error.clone()),
                 );
             }
-            body = body.child(self.devices(s, snapshot, narrow, w, cx));
-            if !viewing && !self.refresh_failed {
+            let pairing_active = self.pair.is_some() && !viewing;
+            if pairing_active && !self.refresh_failed {
+                body = body.child(self.certificate(s, snapshot, None, w, cx));
+            }
+            if !viewing {
+                body = body.child(self.modes(s, snapshot, bind, narrow, w, cx));
+            }
+            if !pairing_active && !viewing && !self.refresh_failed {
                 body = body.child(self.certificate(s, snapshot, None, w, cx));
             }
         }
@@ -279,14 +280,34 @@ impl State {
         let mut actions = h_flex().gap_1().min_w_0().flex_1();
         if let Some(snapshot) = snapshot.filter(|_| active) {
             let endpoint = format!("{}:{}", snapshot.status.host, snapshot.status.port);
-            actions = actions
-                .child(
-                    hint(endpoint, cx)
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .min_w_0()
-                        .truncate(),
-                )
-                .child(div().flex_1());
+            let mut endpoints = h_flex().items_center().gap_2().flex_wrap().min_w_0().child(
+                Label::new(endpoint)
+                    .id("gateway-endpoint")
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_size(unit(12.))
+                    .line_height(unit(18.))
+                    .text_color(cx.theme().muted_foreground),
+            );
+            if !snapshot.lan.is_empty() {
+                let mut lan = h_flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .min_w_0()
+                    .child(hint("LAN", cx));
+                for ip in &snapshot.lan {
+                    lan = lan.child(
+                        Label::new(ip.to_string())
+                            .id(format!("gateway-lan-{ip}"))
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_size(unit(12.))
+                            .line_height(unit(18.))
+                            .text_color(cx.theme().muted_foreground),
+                    );
+                }
+                endpoints = endpoints.child(lan);
+            }
+            actions = actions.child(endpoints).child(div().flex_1());
         }
         if !narrow {
             top = top.child(actions);
@@ -684,6 +705,271 @@ impl State {
         }
     }
 
+    fn modes(
+        &self,
+        s: &Workspace,
+        snapshot: &Snapshot,
+        bind: &Bind,
+        narrow: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Div {
+        v_flex()
+            .gap_2()
+            .child(title(s.t("Connection modes", "连接方式")))
+            .child(
+                v_flex()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded_md()
+                    .overflow_hidden()
+                    .child(self.regular_proxy(s, snapshot, cx))
+                    .child(self.vpn_proxy(s, snapshot, bind, narrow, w, cx)),
+            )
+    }
+
+    fn regular_proxy(
+        &self,
+        s: &Workspace,
+        snapshot: &Snapshot,
+        cx: &mut Cx,
+    ) -> impl IntoElement + use<> {
+        let running = snapshot.proxy.is_some();
+        let mut header = h_flex()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                icon(Glyph::Globe)
+                    .size_4()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(mode_title(
+                "regular-proxy-title",
+                s.t("Regular proxy", "普通代理"),
+            ))
+            .child(status(
+                "proxy-state",
+                if running {
+                    s.t("Running", "运行中")
+                } else {
+                    s.t("Not running", "未运行")
+                },
+                running,
+                cx,
+            ));
+        if running {
+            header = header.child(div().flex_1());
+        } else {
+            header = header.child(
+                Label::new(s.t(
+                    "Start the proxy from the title bar to share this address on the LAN.",
+                    "请在顶部工具栏启动代理后，通过局域网连接。",
+                ))
+                .id("proxy-unavailable")
+                .text_xs()
+                .line_height(unit(18.))
+                .text_color(cx.theme().muted_foreground),
+            );
+        }
+        let mut card = v_flex().id("regular-proxy").gap_2().p_3().child(header);
+        let Some(proxy) = &snapshot.proxy else {
+            return card.child(hint(
+                s.t(
+                    "Changing this view does not modify system proxy settings.",
+                    "此页面不会修改系统代理设置。",
+                ),
+                cx,
+            ));
+        };
+        if snapshot.lan.is_empty() {
+            card = card.child(
+                Label::new(s.t(
+                    "No LAN address detected. Connect this Mac to a network to share the proxy.",
+                    "未检测到局域网地址，请先将本机连接到网络。",
+                ))
+                .id("proxy-no-lan")
+                .text_xs()
+                .line_height(unit(18.))
+                .text_color(cx.theme().muted_foreground),
+            );
+        } else {
+            let mut rows = v_flex().gap_1();
+            for ip in &snapshot.lan {
+                let address = format!("{ip}:{}", proxy.http_port);
+                let copied = self.proxy_copied.as_deref() == Some(address.as_str());
+                let copy_label = if copied {
+                    s.t("Copied", "已复制")
+                } else {
+                    s.t("Copy proxy address", "复制代理地址")
+                };
+                let target = address.clone();
+                rows = rows.child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(hint(s.t("HTTP proxy", "HTTP 代理"), cx).flex_shrink_0())
+                        .child(
+                            Label::new(address)
+                                .id(format!("proxy-address-{ip}"))
+                                .selectable(true)
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_size(unit(13.))
+                                .line_height(unit(20.))
+                                .min_w_0()
+                                .flex_1(),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("proxy-copy-{ip}")))
+                                .ghost()
+                                .size_8()
+                                .icon(if copied {
+                                    icon(Glyph::Check).size_4().text_color(cx.theme().success)
+                                } else {
+                                    icon(Glyph::Copy).size_4()
+                                })
+                                .tooltip_show_delay(Duration::from_millis(420))
+                                .accessibility_label(copy_label)
+                                .tooltip(copy_label)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    Self::copy_proxy_address(s, w, cx, target.clone())
+                                })),
+                        ),
+                );
+            }
+            card = card.child(rows).child(hint(
+                s.t(
+                    "Set the device HTTP proxy to this address. For HTTPS inspection, install the public root certificate below.",
+                    "在设备上将 HTTP 代理设为上述地址；如需解析 HTTPS，请安装下方公开根证书。",
+                ),
+                cx,
+            ));
+        }
+        match &snapshot.certificate {
+            Certificate::Ready { url: Some(url), .. } => {
+                let copy_label = if self.cert_copied {
+                    s.t("Copied", "已复制")
+                } else {
+                    s.t("Copy link", "复制链接")
+                };
+                card.child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(hint(s.t("Certificate link", "证书链接"), cx).flex_shrink_0())
+                        .child(
+                            Label::new(url.clone())
+                                .id("proxy-cert-url")
+                                .selectable(true)
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_size(unit(13.))
+                                .line_height(unit(20.))
+                                .min_w_0()
+                                .flex_1(),
+                        )
+                        .child(
+                            Button::new("proxy-cert-copy")
+                                .ghost()
+                                .size_8()
+                                .icon(if self.cert_copied {
+                                    icon(Glyph::Check).size_4().text_color(cx.theme().success)
+                                } else {
+                                    icon(Glyph::Copy).size_4()
+                                })
+                                .tooltip_show_delay(Duration::from_millis(420))
+                                .accessibility_label(copy_label)
+                                .tooltip(copy_label)
+                                .on_click(
+                                    cx.listener(|s, _, w, cx| Self::copy_certificate(s, w, cx)),
+                                ),
+                        ),
+                )
+            }
+            _ => card.child(hint(
+                s.t(
+                    "No certificate link yet. See the public root certificate below.",
+                    "暂无证书链接，请查看下方公开根证书。",
+                ),
+                cx,
+            )),
+        }
+    }
+
+    fn vpn_proxy(
+        &self,
+        s: &Workspace,
+        snapshot: &Snapshot,
+        bind: &Bind,
+        narrow: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> impl IntoElement + use<> {
+        let viewing = self.pair.as_ref().is_some_and(|pair| pair.show_certificate);
+        let mut card = v_flex()
+            .id("vpn-proxy")
+            .gap_2()
+            .p_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        icon(Glyph::Smartphone)
+                            .size_4()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(mode_title("vpn-proxy-title", s.t("VPN proxy", "VPN 代理")))
+                    .child(hint(
+                        s.t(
+                            "Pair a mobile client to tunnel traffic through the gateway.",
+                            "配合手机客户端扫码配对后建立隧道。",
+                        ),
+                        cx,
+                    )),
+            );
+        if !self.refresh_failed && !viewing {
+            if self.expired && self.busy != Some(Operation::Stop) {
+                card = card.child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(div().id("pair-expired").role(Role::Status).child(
+                            s.t("Pairing expired. Code invalid.", "配对已过期，旧码已失效。"),
+                        ))
+                        .child(self.pair_start(s, bind, cx))
+                        .child(Self::cancel_button(s, cx)),
+                );
+            } else if let Some(pair) = &self.pair
+                && self.busy != Some(Operation::Stop)
+            {
+                let seconds = pair
+                    .lease
+                    .deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_secs_f64()
+                    .ceil() as u64;
+                if seconds > 0 {
+                    let time = format!("{}:{:02}", seconds / 60, seconds % 60);
+                    card = card.child(self.pairing(s, pair, time, w, cx));
+                }
+            } else if snapshot.endpoint().is_none() && self.busy.is_none() {
+                card = card.child(hint(
+                    s.t(
+                        "To pair a phone, bind to a trusted LAN address.",
+                        "连接手机前，请改用可信局域网地址监听。",
+                    ),
+                    cx,
+                ));
+            }
+        }
+        card.child(self.devices(s, snapshot, narrow, w, cx))
+    }
+
     fn devices(
         &self,
         s: &Workspace,
@@ -701,10 +987,9 @@ impl State {
         };
         let list = v_flex()
             .gap_2()
-            .when(
-                self.pair.is_some() || self.expired || !snapshot.listening(),
-                |v| v.pt_3().border_t_1().border_color(cx.theme().border),
-            )
+            .pt_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
             .child(
                 h_flex()
                     .gap_3()
@@ -725,7 +1010,13 @@ impl State {
                             v_flex()
                                 .gap_1()
                                 .child(s.t("No authorized devices", "暂无授权设备"))
-                                .child(hint(self.empty_hint(s, snapshot), cx)),
+                                .child(
+                                    Label::new(self.empty_hint(s, snapshot))
+                                        .id("vpn-empty-hint")
+                                        .text_xs()
+                                        .line_height(unit(18.))
+                                        .text_color(cx.theme().muted_foreground),
+                                ),
                         ),
                 ),
             );

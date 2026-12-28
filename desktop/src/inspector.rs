@@ -260,6 +260,78 @@ fn without_http_scheme(url: &str) -> &str {
         .unwrap_or(url)
 }
 
+fn host_from_uri(uri: &str) -> Option<&str> {
+    let rest = uri.trim();
+    let rest = rest.split_once("://").map_or(rest, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    (!authority.is_empty()).then_some(authority)
+}
+
+// One-click allowlist targets come from a recorded session rather than the
+// settings field. Reuse the backend normalizer so both entry points agree on
+// case, ports, trailing dots and IPv6 literals.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AllowlistTarget {
+    Host(String),
+    Ipv6Literal(String),
+    Invalid,
+}
+
+impl AllowlistTarget {
+    fn from_host(raw: &str) -> Self {
+        let Some(host) = commands::ssl_proxying::normalize_host(raw) else {
+            return Self::Invalid;
+        };
+        if host.parse::<std::net::Ipv6Addr>().is_ok() {
+            Self::Ipv6Literal(host)
+        } else {
+            Self::Host(host)
+        }
+    }
+
+    fn from_request(host: Option<&str>, uri: &str) -> Self {
+        let host = host.map(str::trim).filter(|value| !value.is_empty());
+        let target = host.map_or(Self::Invalid, Self::from_host);
+        if matches!(target, Self::Invalid) {
+            return host_from_uri(uri).map_or(Self::Invalid, Self::from_host);
+        }
+        target
+    }
+
+    fn host(&self) -> Option<&str> {
+        match self {
+            Self::Host(host) => Some(host),
+            _ => None,
+        }
+    }
+
+    fn listed(&self, settings: &DaoSettings) -> bool {
+        self.host().is_some_and(|host| {
+            settings
+                .ssl_proxying_hosts
+                .iter()
+                .any(|entry| entry == host)
+        })
+    }
+
+    fn reason(&self, locale: Locale) -> Option<&'static str> {
+        match self {
+            Self::Host(_) => None,
+            Self::Ipv6Literal(_) => Some(locale.text(
+                "IPv6 literal addresses cannot match TLS SNI and cannot be added.",
+                "IPv6 地址无法匹配 TLS SNI，不能加入解密白名单。",
+            )),
+            Self::Invalid => Some(locale.text(
+                "This session has no valid host name to add to the allowlist.",
+                "此会话没有可加入解密白名单的有效主机名。",
+            )),
+        }
+    }
+}
+
 fn request_url(record: &proxy::TrafficRecord) -> String {
     let req = &record.request;
     if req.uri.starts_with('/') && req.host.is_some() {
@@ -1320,22 +1392,143 @@ impl Workspace {
                 if s.route == Route::Settings {
                     w.push_notification(message, cx);
                 } else if s.route == Route::Proxy {
-                    if s.ins.selection_epoch == epoch
+                    let inline = s.ins.selection_epoch == epoch
                         && s.ins
                             .record
                             .as_deref()
                             .and_then(|r| r.as_proxy())
-                            .and_then(|r| r.request.host.as_deref())
-                            .and_then(commands::ssl_proxying::normalize_host)
-                            .as_ref()
-                            == Some(&target)
-                    {
+                            .is_some_and(|r| {
+                                AllowlistTarget::from_request(
+                                    r.request.host.as_deref(),
+                                    &r.request.uri,
+                                )
+                                .host()
+                                    == Some(target.as_str())
+                            });
+                    if inline {
                         s.ins.ssl_feedback = Some((enabled, result));
+                    } else {
+                        s.proxy_feedback(message, w, cx);
                     }
-                    s.proxy_feedback(message, w, cx);
                 }
             },
         );
+    }
+
+    fn passthrough_allowlist_notice(
+        &self,
+        target: &AllowlistTarget,
+        cx: &Cx,
+    ) -> impl IntoElement + use<> {
+        let locale = self.locale();
+        let muted = cx.theme().muted_foreground;
+        let title = locale.text("TLS pass-through · not decrypted", "TLS 透传 · 未解密");
+        let description = locale.text(
+            "This connection was not decrypted, so there is no URL, request or response content. Adding the host to the HTTPS decryption allowlist only affects new connections; this session stays unchanged.",
+            "此连接未解密，因此没有 URL、请求或响应内容。加入 HTTPS 解密白名单仅影响新连接，当前会话保持不变。",
+        );
+        let mut header = h_flex()
+            .min_w_0()
+            .gap_1()
+            .items_center()
+            .child(
+                ui::icon(ui::Glyph::Lock)
+                    .size_3()
+                    .flex_shrink_0()
+                    .text_color(muted),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            );
+        if let Some(host) = target.host().or(match target {
+            AllowlistTarget::Ipv6Literal(host) => Some(host.as_str()),
+            _ => None,
+        }) {
+            header = header.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_color(muted)
+                    .child(host.to_owned()),
+            );
+        }
+        let action: AnyElement = match target {
+            AllowlistTarget::Host(host) if target.listed(&self.settings) => {
+                let label = locale.text(
+                    "Already in HTTPS decryption allowlist",
+                    "已加入 HTTPS 解密白名单",
+                );
+                let tip = format!("{label} · {host}");
+                Button::new("passthrough-allowlist")
+                    .small()
+                    .ghost()
+                    .icon(ui::icon(ui::Glyph::Check).size_3())
+                    .label(label)
+                    .toggled(true)
+                    .bg(cx.theme().secondary)
+                    .text_color(cx.theme().foreground)
+                    .disabled(true)
+                    .accessibility_label(tip.clone())
+                    .tooltip(tip)
+                    .into_any_element()
+            }
+            AllowlistTarget::Host(host) => {
+                let label =
+                    locale.text("Add to HTTPS decryption allowlist", "加入 HTTPS 解密白名单");
+                let tip = format!("{label} · {host}");
+                let host = host.clone();
+                Button::new("passthrough-allowlist")
+                    .primary()
+                    .small()
+                    .icon(ui::icon(ui::Glyph::LockOpen).size_3())
+                    .label(label)
+                    .disabled(self.ssl_busy)
+                    .accessibility_label(tip.clone())
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.change_ssl_host(host.clone(), false, w, cx);
+                    }))
+                    .into_any_element()
+            }
+            AllowlistTarget::Ipv6Literal(_) | AllowlistTarget::Invalid => {
+                let reason = target.reason(locale).unwrap_or_default();
+                let hint = h_flex()
+                    .id("passthrough-allowlist-hint")
+                    .aria_label(reason)
+                    .min_w_0()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(ui::icon(ui::Glyph::CircleAlert).size_3().flex_shrink_0())
+                    .child(div().min_w_0().child(reason));
+                #[cfg(test)]
+                let hint = hint.test_support();
+                hint.into_any_element()
+            }
+        };
+        let notice = v_flex()
+            .id("passthrough-notice")
+            .flex_shrink_0()
+            .mx_3()
+            .my_1()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().sidebar)
+            .text_xs()
+            .child(header)
+            .child(div().text_color(muted).child(description))
+            .child(h_flex().min_w_0().child(action));
+        #[cfg(test)]
+        let notice = notice.test_support();
+        notice
     }
 
     fn inspect_text(&self, title: &'static str, text: String, w: &mut Window, cx: &mut Cx) {
@@ -1802,6 +1995,13 @@ impl Workspace {
                 }
             }
             pane = pane.child(tabs);
+            if r.request.method == "CONNECT"
+                && r.metadata.inspection_mode == Some(proxy::InspectionMode::TlsPassthrough)
+            {
+                let target =
+                    AllowlistTarget::from_request(r.request.host.as_deref(), &r.request.uri);
+                pane = pane.child(self.passthrough_allowlist_notice(&target, cx));
+            }
             if let Some((enabled, result)) = &self.ins.ssl_feedback {
                 let message = self.ssl_message(*enabled, result);
                 let status = div()
@@ -2062,6 +2262,69 @@ mod tests {
         state.apply_rows(state.revision, Projection::default(), Some(id.clone()));
         assert!(!state.accepts_detail(&id, pending));
         assert!(state.selected.is_empty());
+    }
+
+    #[test]
+    fn allowlist_targets_normalize_and_classify_session_hosts() {
+        use super::{AllowlistTarget, host_from_uri};
+        use qianlier::settings::DaoSettings;
+        assert_eq!(
+            AllowlistTarget::from_request(Some("Example.COM.:443"), "https://Example.COM.:443/"),
+            AllowlistTarget::Host("example.com".into())
+        );
+        assert_eq!(
+            AllowlistTarget::from_request(Some("[2001:DB8::1]:443"), "https://[2001:DB8::1]:443/"),
+            AllowlistTarget::Ipv6Literal("2001:db8::1".into())
+        );
+        assert_eq!(
+            AllowlistTarget::from_request(Some("::1"), "https://[::1]:443/"),
+            AllowlistTarget::Ipv6Literal("::1".into())
+        );
+        assert_eq!(
+            AllowlistTarget::from_request(Some("127.0.0.1:8443"), "https://127.0.0.1:8443/"),
+            AllowlistTarget::Host("127.0.0.1".into())
+        );
+        assert_eq!(
+            AllowlistTarget::from_request(None, "https://Example.COM.:443/path?q=1"),
+            AllowlistTarget::Host("example.com".into())
+        );
+        assert_eq!(
+            AllowlistTarget::from_request(Some("bad host"), "https://Fallback.Example:443/"),
+            AllowlistTarget::Host("fallback.example".into())
+        );
+        assert_eq!(
+            AllowlistTarget::from_request(Some("bad host"), "not a url"),
+            AllowlistTarget::Invalid
+        );
+        assert_eq!(
+            AllowlistTarget::from_request(None, ""),
+            AllowlistTarget::Invalid
+        );
+        assert_eq!(
+            AllowlistTarget::from_host("*.example.com"),
+            AllowlistTarget::Invalid
+        );
+        assert_eq!(
+            host_from_uri("https://user@example.com:443/x"),
+            Some("example.com:443")
+        );
+        assert_eq!(
+            AllowlistTarget::from_request(None, "https://user@Example.COM.:443/x"),
+            AllowlistTarget::Host("example.com".into())
+        );
+        let mut settings = DaoSettings::default();
+        let listed = AllowlistTarget::Host("example.com".into());
+        assert!(!listed.listed(&settings));
+        settings.ssl_proxying_hosts = vec!["example.com".into()];
+        assert!(listed.listed(&settings));
+        assert!(!AllowlistTarget::Ipv6Literal("2001:db8::1".into()).listed(&settings));
+        assert!(
+            AllowlistTarget::Ipv6Literal("2001:db8::1".into())
+                .reason(super::Locale::ZhCn)
+                .is_some()
+        );
+        assert!(AllowlistTarget::Invalid.reason(super::Locale::En).is_some());
+        assert!(listed.reason(super::Locale::ZhCn).is_none());
     }
 }
 #[cfg(test)]
@@ -3137,6 +3400,290 @@ mod interactions {
                 .as_ref()
                 .and_then(|r| r.as_proxy())
                 .is_some_and(|p| p.metadata.notes.is_none() && p.metadata.tags == ["alpha", "beta"])
+        });
+    }
+
+    fn passthrough_record(id: &str, host: &str, uri: &str) -> TrafficRecord {
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = id.into();
+        record.ws_frame = None;
+        record.ws_frames.clear();
+        record.request.method = "CONNECT".into();
+        record.request.scheme = Some("https".into());
+        record.request.host = Some(host.into());
+        record.request.uri = uri.into();
+        record.request.path = "/".into();
+        record.request.query = None;
+        record.request.headers.clear();
+        record
+            .request
+            .headers
+            .insert("Host".into(), vec![uri.into()]);
+        record.request.body = None;
+        record.request.content_type = None;
+        record.request.content_length = None;
+        record.metadata.source = proxy::TrafficSource::Proxy;
+        record.metadata.device_id = None;
+        record.metadata.device_name = None;
+        record.metadata.tls_enabled = true;
+        record.metadata.tls_version = Some("TLS 1.3".into());
+        record.metadata.inspection_mode = Some(proxy::InspectionMode::TlsPassthrough);
+        record.metadata.tags.clear();
+        record.metadata.notes = None;
+        if let Some(response) = record.response.as_mut() {
+            response.status_code = 200;
+            response.status_text = "Connection Established".into();
+            response.headers.clear();
+            response.headers.insert(
+                "X-Qianlier-Tunnel".into(),
+                vec!["Tunnel relayed without decryption".into()],
+            );
+            response
+                .headers
+                .insert("X-Qianlier-Connect-Status".into(), vec!["200".into()]);
+            response.body = None;
+            response.content_type = None;
+            response.content_length = None;
+            response.body_omitted = false;
+        }
+        TrafficRecord::Proxy(Box::new(record))
+    }
+
+    #[gpui_kit::test]
+    fn passthrough_detail_adds_host_once_and_keeps_session_mode(cx: &mut TestAppContext) {
+        use qianlier::commands::ssl_proxying::HostUpdate;
+        let app = Harness::new(cx);
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(passthrough_record(
+                "pass",
+                "Pinned.Example.COM.:443",
+                "https://Pinned.Example.COM.:443",
+            ));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let row = w.find("pass");
+            let label = row.label().unwrap();
+            assert!(
+                label.contains("TLS 透传")
+                    && label.contains("未解密")
+                    && label.contains("没有 URL"),
+                "{label}"
+            );
+            let button = w.find("allowlist-pass");
+            assert!(button.visible() && button.disabled() != Some(true));
+            assert!(
+                button
+                    .label()
+                    .unwrap()
+                    .contains("加入 HTTPS 解密白名单 · pinned.example.com")
+            );
+        })
+        .unwrap();
+        app.click(cx, "pass");
+        app.wait(cx, |s| s.ins.record.is_some());
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find("passthrough-notice").visible());
+            let button = w.find("passthrough-allowlist");
+            assert!(button.visible() && button.disabled() != Some(true));
+            assert!(
+                button
+                    .label()
+                    .unwrap()
+                    .contains("加入 HTTPS 解密白名单 · pinned.example.com")
+            );
+        })
+        .unwrap();
+        app.click(cx, "Request");
+        app.wait(cx, |s| {
+            s.ins.formatted.notice
+                == Some(("TLS 透传", "此连接未解密，因此没有 URL、请求或响应内容。"))
+        });
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.ins.ssl_result = Some(HostUpdate {
+                    running: true,
+                    decrypting: true,
+                    restart_required: false,
+                })
+            })
+        });
+        app.click(cx, "passthrough-allowlist");
+        app.wait(cx, |s| {
+            s.settings.ssl_proxying_hosts == ["pinned.example.com"]
+                && s.ins.ssl_feedback.is_some()
+                && app
+                    .events
+                    .borrow()
+                    .iter()
+                    .filter(|e| matches!(e, WorkspaceEvent::SettingsSaved { .. }))
+                    .count()
+                    == 1
+        });
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert!(!s.restart_required);
+            assert_eq!(
+                s.ins
+                    .record
+                    .as_deref()
+                    .and_then(|r| r.as_proxy())
+                    .and_then(|r| r.metadata.inspection_mode),
+                Some(proxy::InspectionMode::TlsPassthrough)
+            );
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let feedback = w.find("ssl-feedback");
+            assert!(feedback.visible());
+            assert_eq!(
+                feedback.label(),
+                Some("已保存，仅尝试解密 SNI 匹配的新连接。")
+            );
+            let detail = w.find("passthrough-allowlist");
+            assert_eq!(detail.disabled(), Some(true));
+            assert!(
+                detail
+                    .label()
+                    .unwrap()
+                    .contains("已加入 HTTPS 解密白名单 · pinned.example.com")
+            );
+            let row = w.find("allowlist-pass");
+            assert_eq!(row.disabled(), Some(true));
+            assert!(
+                row.label()
+                    .unwrap()
+                    .contains("已加入 HTTPS 解密白名单 · pinned.example.com")
+            );
+            let row = w.find("pass");
+            let label = row.label().unwrap();
+            assert!(
+                label.contains("TLS 透传") && label.contains("没有 URL"),
+                "{label}"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn passthrough_row_buttons_hint_invalid_and_respect_listed_hosts(cx: &mut TestAppContext) {
+        use qianlier::commands::ssl_proxying::HostUpdate;
+        let app = Harness::new(cx);
+        app.runtime.block_on(async {
+            app.owner.state.settings.lock().await.ssl_proxying_hosts =
+                vec!["listed.example.com".into()];
+        });
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.settings.ssl_proxying_hosts = vec!["listed.example.com".into()]
+            })
+        });
+        let store = &app.owner.state.traffic_store;
+        for record in [
+            passthrough_record(
+                "row-add",
+                "Row.Example.COM.:443",
+                "https://Row.Example.COM.:443",
+            ),
+            passthrough_record(
+                "pass-ipv6",
+                "[2001:DB8::1]:443",
+                "https://[2001:DB8::1]:443/",
+            ),
+            passthrough_record("pass-bad", "bad host", "not a url"),
+            passthrough_record(
+                "pass-listed",
+                "Listed.Example.com.",
+                "https://Listed.Example.com.:443",
+            ),
+        ] {
+            store.blocking_lock().add_traffic_record(record);
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 4);
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let add = w.find("allowlist-row-add");
+            assert!(add.visible() && add.disabled() != Some(true));
+            assert!(
+                add.label()
+                    .unwrap()
+                    .contains("加入 HTTPS 解密白名单 · row.example.com")
+            );
+            let listed = w.find("allowlist-pass-listed");
+            assert_eq!(listed.disabled(), Some(true));
+            assert!(
+                listed
+                    .label()
+                    .unwrap()
+                    .contains("已加入 HTTPS 解密白名单 · listed.example.com")
+            );
+            let ipv6 = w.find("allowlist-pass-ipv6");
+            assert_eq!(ipv6.disabled(), Some(true));
+            assert!(ipv6.label().unwrap().contains("IPv6"));
+            let bad = w.find("allowlist-pass-bad");
+            assert_eq!(bad.disabled(), Some(true));
+            assert!(bad.label().unwrap().contains("有效主机名"));
+        })
+        .unwrap();
+        app.click(cx, "row-add");
+        app.wait(cx, |s| {
+            s.ins.selected == "row-add" && s.ins.record.is_some()
+        });
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.ins.ssl_result = Some(HostUpdate {
+                    running: true,
+                    decrypting: false,
+                    restart_required: true,
+                })
+            })
+        });
+        app.click(cx, "allowlist-row-add");
+        app.wait(cx, |s| {
+            s.settings.ssl_proxying_hosts == ["listed.example.com", "row.example.com"]
+                && s.ins.ssl_feedback.is_some()
+        });
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert!(s.restart_required);
+            assert_eq!(
+                s.settings.ssl_proxying_hosts,
+                ["listed.example.com", "row.example.com"]
+            );
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("ssl-feedback").label(),
+                Some("已保存，重启代理后才能解密此主机。")
+            );
+            assert_eq!(w.find("allowlist-row-add").disabled(), Some(true));
+            assert_eq!(w.find("passthrough-allowlist").disabled(), Some(true));
+        })
+        .unwrap();
+        for (id, needle) in [("pass-ipv6", "IPv6"), ("pass-bad", "有效主机名")] {
+            app.click(cx, id);
+            app.wait(cx, |s| s.ins.selected == id && s.ins.record.is_some());
+            cx.update_window(app.window, |_, w, cx| {
+                w.render_frame(cx);
+                let hint = w.find("passthrough-allowlist-hint");
+                assert!(hint.visible());
+                assert!(hint.label().unwrap().contains(needle));
+                assert!(w.find_all("passthrough-allowlist").is_empty());
+            })
+            .unwrap();
+        }
+        cx.update(|cx| {
+            assert_eq!(
+                app.view.read(cx).settings.ssl_proxying_hosts,
+                ["listed.example.com", "row.example.com"]
+            );
         });
     }
 }

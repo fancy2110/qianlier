@@ -21,6 +21,9 @@ dial stays opaque. No diagnostic lookup runs on capture.
    numeric ports. Authorization covers the host across ports. No wildcards,
    parent-domain inheritance, URL extraction or SNI-only promotion. Empty
    lists and unlisted hosts take the opaque TCP path without reading a hello.
+   Passthrough session rows and details offer one-click allowlist entry through
+   the same dedicated update path; IPv6 literals are disabled because they
+   cannot match SNI, and existing sessions stay unchanged.
 3. A nonempty valid start list provisions the signing cache. Adding the first
    host without a cache requires restarting the proxy. With a cache, edits
    apply to subsequent CONNECTs only. For eligible connections, pre-read at

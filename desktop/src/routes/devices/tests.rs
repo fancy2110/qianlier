@@ -269,7 +269,8 @@ fn stale_results_cannot_restore_old_devices_or_certificate(cx: &mut TestAppConte
                 active_streams: 0,
             }],
         },
-        lan: Some("192.0.2.10".parse().unwrap()),
+        lan: vec!["192.0.2.10".parse().unwrap()],
+        proxy: None,
         certificate: Certificate::Ready {
             pem: Arc::from(&b"sample"[..]),
             url: Some(format!("http://192.0.2.10:{port}/cert")),
@@ -277,7 +278,7 @@ fn stale_results_cannot_restore_old_devices_or_certificate(cx: &mut TestAppConte
     };
     let mut absent = data(1);
     assert!(absent.endpoint().is_some());
-    absent.lan = None;
+    absent.lan = Vec::new();
     assert!(absent.endpoint().is_none());
     absent.status.host = "127.0.0.1".into();
     assert!(absent.endpoint().is_none());
@@ -323,7 +324,33 @@ fn certificate_snapshot(url: Option<String>, port: u16) -> super::Snapshot {
             error: None,
             devices: Vec::new(),
         },
-        lan: Some("192.0.2.10".parse().unwrap()),
+        lan: vec!["192.0.2.10".parse().unwrap()],
+        proxy: None,
+        certificate: Certificate::Ready {
+            pem: Arc::from(&b"sample"[..]),
+            url,
+        },
+    }
+}
+
+fn mode_snapshot(
+    lan: &[&str],
+    proxy: Option<tunnel::RegularProxyEndpoint>,
+    url: Option<String>,
+    port: u16,
+) -> super::Snapshot {
+    use qianlier::commands::tunnel::{Certificate, TunnelGatewayStatusDto};
+    super::Snapshot {
+        status: TunnelGatewayStatusDto {
+            unsaved_devices: false,
+            state: "listening".into(),
+            host: "0.0.0.0".into(),
+            port,
+            error: None,
+            devices: Vec::new(),
+        },
+        lan: lan.iter().map(|ip| ip.parse().unwrap()).collect(),
+        proxy,
         certificate: Certificate::Ready {
             pem: Arc::from(&b"sample"[..]),
             url,
@@ -515,5 +542,165 @@ fn pairing_certificate_view_shows_qr_and_link_without_losing_pairing(cx: &mut Te
     lab.window(cx, |w, _| {
         assert!(w.find("pair-id").visible());
         assert!(w.try_find("cert-back").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn devices_show_lan_addresses_and_both_connection_modes(cx: &mut TestAppContext) {
+    use tunnel::RegularProxyEndpoint;
+    let lab = Lab::new(cx, 1220., 790.);
+    lab.click(cx, "Devices");
+    let url = "http://192.168.3.209:8080/cert".to_string();
+    show_snapshot(
+        &lab,
+        cx,
+        mode_snapshot(
+            &["192.168.3.209", "10.0.0.5"],
+            Some(RegularProxyEndpoint {
+                http_port: 8080,
+                https_port: 8443,
+            }),
+            Some(url.clone()),
+            19843,
+        ),
+    );
+    let labels = cx.update(|cx| {
+        let locale = lab.view.read(cx).locale();
+        [
+            locale.text("Regular proxy", "普通代理"),
+            locale.text("VPN proxy", "VPN 代理"),
+            locale.text("Running", "运行中"),
+            locale.text("Copy proxy address", "复制代理地址"),
+            locale.text("Copied", "已复制"),
+            locale.text(
+                "Choose Pair device to authorize one.",
+                "选择「配对设备」开始授权。",
+            ),
+            locale.text("Copy link", "复制链接"),
+        ]
+    });
+    lab.window(cx, |w, _| {
+        assert_eq!(w.find("gateway-endpoint").value(), Some("0.0.0.0:19843"));
+        assert_eq!(
+            w.find("gateway-lan-192.168.3.209").value(),
+            Some("192.168.3.209")
+        );
+        assert_eq!(w.find("gateway-lan-10.0.0.5").value(), Some("10.0.0.5"));
+        assert_eq!(w.find("regular-proxy-title").value(), Some(labels[0]));
+        assert_eq!(w.find("vpn-proxy-title").value(), Some(labels[1]));
+        assert_eq!(w.find("proxy-state").label(), Some(labels[2]));
+        assert_eq!(
+            w.find("proxy-address-192.168.3.209").value(),
+            Some("192.168.3.209:8080")
+        );
+        assert_eq!(
+            w.find("proxy-address-10.0.0.5").value(),
+            Some("10.0.0.5:8080")
+        );
+        assert_eq!(w.find("proxy-cert-url").value(), Some(url.as_str()));
+        assert_eq!(w.find("proxy-cert-copy").label(), Some(labels[6]));
+        assert_eq!(w.find("proxy-copy-192.168.3.209").label(), Some(labels[3]));
+        assert_eq!(w.find("vpn-empty-hint").value(), Some(labels[5]));
+        assert!(w.try_find("proxy-unavailable").is_none());
+        assert!(w.try_find("proxy-no-lan").is_none());
+    });
+    lab.window(cx, |w, cx| {
+        assert!(w.find("proxy-copy-192.168.3.209").visible());
+        w.click("proxy-copy-192.168.3.209", cx);
+    });
+    lab.settle(cx);
+    lab.window(cx, |w, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("192.168.3.209:8080")
+        );
+        assert_eq!(w.find("proxy-copy-192.168.3.209").label(), Some(labels[4]));
+        assert_eq!(w.find("proxy-copy-10.0.0.5").label(), Some(labels[3]));
+    });
+    cx.update(|cx| {
+        assert_eq!(
+            lab.view.read(cx).pages.devices.proxy_copied.as_deref(),
+            Some("192.168.3.209:8080")
+        );
+    });
+    cx.background_executor
+        .advance_clock(Duration::from_millis(1600));
+    cx.executor().advance_clock(Duration::from_millis(1600));
+    lab.settle(cx);
+    cx.update(|cx| assert!(lab.view.read(cx).pages.devices.proxy_copied.is_none()));
+    lab.window(cx, |w, _| {
+        assert_eq!(w.find("proxy-copy-192.168.3.209").label(), Some(labels[3]));
+    });
+}
+
+#[gpui_kit::test]
+fn regular_proxy_unavailable_when_not_running(cx: &mut TestAppContext) {
+    let lab = Lab::new(cx, 1220., 790.);
+    lab.click(cx, "Devices");
+    show_snapshot(
+        &lab,
+        cx,
+        mode_snapshot(&["192.168.3.209"], None, None, 19843),
+    );
+    let labels = cx.update(|cx| {
+        let locale = lab.view.read(cx).locale();
+        [
+            locale.text("Not running", "未运行"),
+            locale.text(
+                "Start the proxy from the title bar to share this address on the LAN.",
+                "请在顶部工具栏启动代理后，通过局域网连接。",
+            ),
+            locale.text("VPN proxy", "VPN 代理"),
+            locale.text(
+                "Choose Pair device to authorize one.",
+                "选择「配对设备」开始授权。",
+            ),
+        ]
+    });
+    lab.window(cx, |w, _| {
+        assert_eq!(
+            w.find("gateway-lan-192.168.3.209").value(),
+            Some("192.168.3.209")
+        );
+        assert_eq!(w.find("proxy-state").label(), Some(labels[0]));
+        assert_eq!(w.find("proxy-unavailable").value(), Some(labels[1]));
+        assert_eq!(w.find("vpn-proxy-title").value(), Some(labels[2]));
+        assert_eq!(w.find("vpn-empty-hint").value(), Some(labels[3]));
+        assert!(w.try_find("proxy-address-192.168.3.209").is_none());
+        assert!(w.try_find("proxy-copy-192.168.3.209").is_none());
+        assert!(w.try_find("proxy-cert-url").is_none());
+        assert!(w.try_find("proxy-no-lan").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn regular_proxy_explains_missing_lan_address(cx: &mut TestAppContext) {
+    use tunnel::RegularProxyEndpoint;
+    let lab = Lab::new(cx, 1220., 790.);
+    lab.click(cx, "Devices");
+    show_snapshot(
+        &lab,
+        cx,
+        mode_snapshot(
+            &[],
+            Some(RegularProxyEndpoint {
+                http_port: 8080,
+                https_port: 8443,
+            }),
+            None,
+            19843,
+        ),
+    );
+    let label = cx.update(|cx| {
+        lab.view.read(cx).locale().text(
+            "No LAN address detected. Connect this Mac to a network to share the proxy.",
+            "未检测到局域网地址，请先将本机连接到网络。",
+        )
+    });
+    lab.window(cx, |w, _| {
+        assert_eq!(w.find("proxy-no-lan").value(), Some(label));
+        assert!(w.try_find("proxy-address-192.168.3.209").is_none());
+        assert!(w.try_find("proxy-cert-url").is_none());
+        assert!(w.try_find("proxy-unavailable").is_none());
     });
 }

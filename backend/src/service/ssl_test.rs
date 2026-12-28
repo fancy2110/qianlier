@@ -74,6 +74,33 @@ async fn ssl_host_restart_and_hot_edits_use_only_the_temporary_ca() {
     assert!(!result.running && !result.decrypting && !result.restart_required);
     let saved = DaoSettings::load_from_file();
     assert_eq!(saved.ssl_proxying_hosts, ["localhost"]);
+    // Aliases normalize to the same exact host and never duplicate the entry.
+    for alias in ["LOCALHOST:443", "localhost.", "LocalHost", "[::1]:443"] {
+        let result = update_host(alias.into(), true, &state).await.unwrap();
+        assert!(!result.running && !result.decrypting && !result.restart_required);
+        let saved = DaoSettings::load_from_file();
+        let expected: &[&str] = if alias.starts_with('[') {
+            &["localhost", "::1"]
+        } else {
+            &["localhost"]
+        };
+        assert_eq!(saved.ssl_proxying_hosts, expected, "{alias}");
+    }
+    let result = update_host("LOCALHOST:443".into(), false, &state)
+        .await
+        .unwrap();
+    assert!(!result.running && !result.decrypting && !result.restart_required);
+    assert_eq!(DaoSettings::load_from_file().ssl_proxying_hosts, ["::1"]);
+    let result = update_host("[::1]".into(), false, &state).await.unwrap();
+    assert!(!result.running && !result.decrypting && !result.restart_required);
+    let result = update_host("LocalHost.".into(), true, &state)
+        .await
+        .unwrap();
+    assert!(!result.running && !result.decrypting && !result.restart_required);
+    assert_eq!(
+        DaoSettings::load_from_file().ssl_proxying_hosts,
+        ["localhost"]
+    );
     assert!(!path.exists());
     state.service.lock().await.connect(&saved).await.unwrap();
     assert_listeners([http, https], true);

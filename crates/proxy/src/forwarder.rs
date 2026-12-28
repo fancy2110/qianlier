@@ -48,6 +48,17 @@ where
         let version = req.version();
         let host = req.uri().host().unwrap_or("").to_string();
         let result = match version {
+            // A decrypted HTTP/2 client request does not imply the origin
+            // speaks HTTP/2. For TLS upstreams let ALPN choose the protocol:
+            // h2-capable origins still negotiate h2 on `inner`, while
+            // HTTP/1.1-only origins receive a valid HTTP/1.1 request instead
+            // of a forced-h2 handshake failure. Plain `http://` requests keep
+            // using the h2c client for upstreams that only accept HTTP/2.
+            Version::HTTP_2 if req.uri().scheme_str() == Some("https") => {
+                let mut req = req;
+                *req.version_mut() = Version::HTTP_11;
+                self.inner.request(req).await
+            }
             Version::HTTP_2 => self.inner_h2.request(req).await,
             _ => self.inner.request(req).await,
         };
@@ -204,5 +215,206 @@ mod tests {
         let config = Arc::new(ProxyConfig::default());
         let forwarder = create_forwarder(&config).await;
         assert!(forwarder.is_ok());
+    }
+
+    #[cfg(feature = "rustls-backend")]
+    mod tls_alpn {
+        use super::*;
+        use bytes::Bytes;
+        use http_body_util::{BodyExt, Full};
+        use hyper::service::service_fn;
+        use hyper_util::rt::TokioExecutor;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::net::SocketAddr;
+        use tokio::net::TcpListener;
+        use tokio::sync::mpsc;
+        use tokio_rustls::TlsAcceptor;
+
+        type TestForwarder = Forwarder<Observe<hyper_rustls::HttpsConnector<Tcp>>, RequestBody>;
+
+        fn test_tls_material() -> (
+            CertificateDer<'static>,
+            CertificateDer<'static>,
+            PrivateKeyDer<'static>,
+        ) {
+            let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+                .expect("generate test CA key");
+            let mut ca_params = rcgen::CertificateParams::default();
+            ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            ca_params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, "Forwarder Test CA");
+            ca_params.key_usages = vec![
+                rcgen::KeyUsagePurpose::KeyCertSign,
+                rcgen::KeyUsagePurpose::DigitalSignature,
+            ];
+            let ca_cert = ca_params.self_signed(&ca_key).expect("self-sign test CA");
+
+            let leaf_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+                .expect("generate test leaf key");
+            let mut leaf_params =
+                rcgen::CertificateParams::new(vec!["localhost".to_string()]).expect("leaf params");
+            leaf_params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, "localhost");
+            let leaf_cert = leaf_params
+                .signed_by(&leaf_key, &ca_cert, &ca_key)
+                .expect("sign test leaf");
+
+            (
+                ca_cert.der().clone(),
+                leaf_cert.der().clone(),
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
+            )
+        }
+
+        fn client_config(ca_der: CertificateDer<'static>) -> rustls::ClientConfig {
+            let provider = rustls::crypto::CryptoProvider::get_default()
+                .expect("crypto provider installed")
+                .clone();
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(ca_der).expect("trust test CA");
+            rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("safe protocol versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth()
+        }
+
+        fn forwarder_trusting(ca_der: CertificateDer<'static>) -> TestForwarder {
+            let executor = LocalExecutor::current();
+            let mut http = HttpConnector::new_with_resolver(Resolver);
+            http.enforce_http(false);
+            http.set_reuse_address(true);
+
+            let connector = hyper_rustls::HttpsConnectorBuilder::new()
+                .with_tls_config(client_config(ca_der.clone()))
+                .https_or_http()
+                .enable_all_versions()
+                .wrap_connector(Tcp(http.clone()));
+            let connector_h2 = hyper_rustls::HttpsConnectorBuilder::new()
+                .with_tls_config(client_config(ca_der))
+                .https_or_http()
+                .enable_http2()
+                .wrap_connector(Tcp(http));
+
+            let inner =
+                Client::builder(executor.clone()).build::<_, RequestBody>(Observe(connector));
+            let inner_h2 = Client::builder(executor)
+                .http2_only(true)
+                .build::<_, RequestBody>(Observe(connector_h2));
+            Forwarder { inner, inner_h2 }
+        }
+
+        /// TLS origin on loopback advertising exactly `alpn`; reports the HTTP
+        /// version of each request it receives.
+        async fn spawn_tls_origin(
+            alpn: &[&str],
+            leaf_der: CertificateDer<'static>,
+            key_der: PrivateKeyDer<'static>,
+        ) -> (SocketAddr, mpsc::Receiver<http::Version>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind origin");
+            let addr = listener.local_addr().expect("origin addr");
+            let provider = rustls::crypto::CryptoProvider::get_default()
+                .expect("crypto provider installed")
+                .clone();
+            let mut server_config = rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("server versions")
+                .with_no_client_auth()
+                .with_single_cert(vec![leaf_der], key_der)
+                .expect("server cert");
+            server_config.alpn_protocols = alpn.iter().map(|p| p.as_bytes().to_vec()).collect();
+            let acceptor = TlsAcceptor::from(Arc::new(server_config));
+            let serve_h2 = alpn.contains(&"h2");
+            let (tx, rx) = mpsc::channel(4);
+            tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let acceptor = acceptor.clone();
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        let Ok(tls) = acceptor.accept(stream).await else {
+                            return;
+                        };
+                        let service = service_fn(move |req: Request<Incoming>| {
+                            let _ = tx.try_send(req.version());
+                            async {
+                                Ok::<_, std::convert::Infallible>(Response::new(Full::new(
+                                    Bytes::from_static(b"ok"),
+                                )))
+                            }
+                        });
+                        let io = hyper_util::rt::TokioIo::new(tls);
+                        if serve_h2 {
+                            let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                                .serve_connection(io, service)
+                                .await;
+                        } else {
+                            let _ = hyper::server::conn::http1::Builder::new()
+                                .serve_connection(io, service)
+                                .await;
+                        }
+                    });
+                }
+            });
+            (addr, rx)
+        }
+
+        async fn get_h2(forwarder: &TestForwarder, port: u16) -> Response<Incoming> {
+            let req = Request::builder()
+                .method("GET")
+                .uri(format!("https://localhost:{port}/"))
+                .version(Version::HTTP_2)
+                .body(RequestBody::empty())
+                .expect("build request");
+            forwarder
+                .request_directly(req)
+                .await
+                .expect("h2 client request to TLS origin should succeed")
+        }
+
+        #[tokio::test]
+        async fn h2_client_request_to_http1_only_tls_origin_uses_http1() {
+            crate::ensure_crypto_provider();
+            let (ca_der, leaf_der, key_der) = test_tls_material();
+            // No ALPN: like origins that only speak HTTP/1.1 (e.g. www.baidu.com).
+            let (addr, mut received) = spawn_tls_origin(&[], leaf_der, key_der).await;
+            let forwarder = forwarder_trusting(ca_der);
+
+            let response = get_h2(&forwarder, addr.port()).await;
+            assert_eq!(response.status(), http::StatusCode::OK);
+            let body = response
+                .into_body()
+                .collect()
+                .await
+                .expect("collect body")
+                .to_bytes();
+            assert_eq!(body, "ok");
+            assert_eq!(received.recv().await, Some(Version::HTTP_11));
+        }
+
+        #[tokio::test]
+        async fn h2_client_request_to_h2_tls_origin_still_negotiates_h2() {
+            crate::ensure_crypto_provider();
+            let (ca_der, leaf_der, key_der) = test_tls_material();
+            let (addr, mut received) =
+                spawn_tls_origin(&["h2", "http/1.1"], leaf_der, key_der).await;
+            let forwarder = forwarder_trusting(ca_der);
+
+            let response = get_h2(&forwarder, addr.port()).await;
+            assert_eq!(response.status(), http::StatusCode::OK);
+            assert_eq!(response.version(), Version::HTTP_2);
+            let body = response
+                .into_body()
+                .collect()
+                .await
+                .expect("collect body")
+                .to_bytes();
+            assert_eq!(body, "ok");
+            assert_eq!(received.recv().await, Some(Version::HTTP_2));
+        }
     }
 }

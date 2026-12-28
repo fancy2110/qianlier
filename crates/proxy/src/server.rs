@@ -446,9 +446,10 @@ impl ProxyServer {
         };
 
         socket.set_reuseaddr(true)?;
-
-        #[cfg(unix)]
-        socket.set_reuseport(true)?;
+        // SO_REUSEPORT lets a second Qianlier instance bind the same port and
+        // silently split incoming connections across separate in-memory
+        // session stores. Keep the bind exclusive so a duplicate instance
+        // fails with a visible address-in-use error instead.
 
         socket
             .bind(*addr)
@@ -586,5 +587,19 @@ mod tests {
         let addr: SocketAddr = "127.0.0.1:0".parse().expect("valid address");
         let listener = ProxyServer::bind_tcp_listener(&addr).await;
         assert!(listener.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_tcp_listener_rejects_duplicate_bind() {
+        let addr: SocketAddr = "127.0.0.1:0".parse().expect("valid address");
+        let first = ProxyServer::bind_tcp_listener(&addr)
+            .await
+            .expect("first bind succeeds");
+        let bound = first.local_addr().expect("listener addr");
+        let second = ProxyServer::bind_tcp_listener(&bound).await;
+        assert!(
+            matches!(second, Err(crate::ProxyError::Listen { .. })),
+            "second listener on the same port must be rejected, got {second:?}"
+        );
     }
 }

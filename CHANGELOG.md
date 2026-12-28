@@ -5,6 +5,12 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Show regular proxy and VPN proxy together in the Devices list area, and list all usable LAN IPv4 addresses while the tunnel gateway is listening. The regular proxy card shows the running HTTP proxy address and port for each LAN address with copy feedback, explains how to start the proxy when stopped, and links to the public root certificate and its download QR code. `get_local_lan_ip` now prefers real LAN interfaces before falling back to route detection.
+
+- Fix HTTP/2 decrypted requests to TLS origins that only speak HTTP/1.1: the upstream client now lets ALPN choose the protocol instead of forcing h2, avoiding 502 responses for allowlisted HTTPS hosts. Reject a second proxy instance binding the same HTTP/HTTPS port instead of sharing it with `SO_REUSEPORT`, and add `scripts/verify_phone_proxy.sh` to verify LAN HTTP/HTTPS proxy responses, session capture and `/cert` trust chain from a simulated phone.
+
+- Mark TLS passthrough sessions as not decrypted in the session list and detail panel, with no URL, request or response content, and offer a one-click entry to add the target host to the HTTPS decryption allowlist. The entry uses the same normalized, deduplicated `ssl_proxying_hosts` store as Settings, disables IPv6 literals that cannot match TLS SNI and reports whether the change applies to new connections or needs a proxy restart; existing sessions keep their passthrough mode.
+
 - Use neutral rounded gray backgrounds for selected states across the desktop app instead of blue borders and blue highlights. Selection remains distinct from hover and keyboard focus in both light and dark themes; primary actions, links, status indicators and diff highlighting keep their blue accents.
 
 - Keep the global proxy start/stop and system proxy controls in the title bar across every primary route instead of only Proxy. Capture keeps its own capture control in the toolbar, while the title bar always starts or stops the proxy; replay still shows only appearance and notification controls.
