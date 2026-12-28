@@ -98,6 +98,21 @@ and retries until the corresponding operation succeeds or a diagnostic
 verifies recovery. Identical polls leave dismissal and read state intact.
 Repeated attempts update one entry with a count.
 
+TLS client-rejection notices aggregate by canonical host, normalized reason
+and reliable client IP, excluding ephemeral ports and localized copy. Missing
+or unreliable client attribution is labeled as that host's aggregate. The
+first event in a 60-second window shows one card and emits one
+`WorkspaceEvent::Notice`; later events only update the count and last-seen
+time without re-showing a dismissed card, taking focus or resetting read
+state. The card and bell omit hosts and addresses; the notification detail
+locates the canonical host, client scope and reason. Only reviewed TLS
+rejection reasons (`UnknownCA`, `UnknownIssuer`, `CertificateUnknown`,
+`BadCertificate`, `UnknownCertificate`, `SelfSignedCertificate`,
+`CertificateExpired`, `CertificateRevoked`, `UnsupportedCertificate`) enter
+the detail; unknown or localized values are redacted to `Unknown`. Window
+expiry, a proxy restart or explicit recovery starts a new window. The
+32-entry bound still applies, and every traffic record remains separate.
+
 An unsaved device revocation is a registry-wide fault. Report its write result
 even when the user has left Devices. Keep the restart risk and Retry save
 action on Devices. Retry writes the current registry without revoking again.

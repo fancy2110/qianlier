@@ -12,7 +12,9 @@ use gpui_kit::{
 mod host;
 mod notifications;
 mod preferences;
-use notifications::{Fault, Issue, Notifications, safe_reason};
+use notifications::{
+    Fault, Issue, Notifications, ProxyNoticeKey, reviewed_tls_reason, safe_reason,
+};
 mod proxy_error;
 use proxy_error::ProxyFailure;
 mod ui;

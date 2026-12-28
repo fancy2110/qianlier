@@ -9,6 +9,8 @@ use gpui_kit::component::{
     popover::Popover,
 };
 use std::cell::Cell;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Fault {
@@ -43,6 +45,146 @@ impl Fault {
     }
 }
 
+/// Identity of one aggregated TLS client-rejection notice. Ephemeral ports,
+/// DNS spelling and localized copy are excluded so one incident stays one entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ProxyNoticeKey {
+    host: String,
+    reason: String,
+    client: Option<String>,
+}
+
+impl ProxyNoticeKey {
+    pub(super) fn new(host: &str, client: &str, reason: &str) -> Self {
+        Self {
+            host: canonical_host(host),
+            reason: canonical_reason(reason),
+            client: canonical_client(client),
+        }
+    }
+
+    pub(super) fn detail(&self, chinese: bool) -> String {
+        let host = if self.host.is_empty() {
+            if chinese {
+                "未知主机"
+            } else {
+                "Unknown host"
+            }
+        } else {
+            self.host.as_str()
+        };
+        match &self.client {
+            Some(client) => format!("{host} · {client} · {}", self.reason),
+            None if chinese => format!("{host} · 该主机汇总 · {}", self.reason),
+            None => format!("{host} · All clients on this host · {}", self.reason),
+        }
+    }
+}
+
+fn canonical_host(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(host) = proxy::mitm_policy::normalize_host(trimmed) {
+        return host;
+    }
+    // Fall back to a conservative canonical form so malformed or unexpected
+    // values still group by host instead of by a port or spelling variant.
+    let mut host = trimmed;
+    if let Some(rest) = host.strip_prefix('[') {
+        if let Some((addr, _)) = rest.split_once(']') {
+            host = addr;
+        }
+    } else if let Some((name, port)) = host.rsplit_once(':')
+        && !name.contains(':')
+        && !port.is_empty()
+        && port.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        host = name;
+    }
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Reviewed TLS client-rejection reasons that may enter notification detail.
+/// Mirrors `proxy::notice::TlsFailureReason::is_certificate_rejection`,
+/// including the `CertificateExpired`, `CertificateRevoked` and
+/// `UnsupportedCertificate` reasons added by the handshake classifier.
+pub(super) const REVIEWED_TLS_REASONS: &[&str] = &[
+    "UnknownCA",
+    "UnknownIssuer",
+    "CertificateUnknown",
+    "BadCertificate",
+    "UnknownCertificate",
+    "SelfSignedCertificate",
+    "CertificateExpired",
+    "CertificateRevoked",
+    "UnsupportedCertificate",
+];
+
+/// Normalize a TLS failure reason to a reviewed classifier, or `None` when the
+/// value is not on the whitelist (unknown, localized or free-form text).
+pub(super) fn reviewed_tls_reason(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "unknownca" | "unknown_ca" | "unknown ca" => Some("UnknownCA"),
+        "unknownissuer" | "unknown_issuer" | "unknown issuer" => Some("UnknownIssuer"),
+        "certificateunknown" | "certificate_unknown" | "certificate unknown" => {
+            Some("CertificateUnknown")
+        }
+        "badcertificate" | "bad_certificate" | "bad certificate" => Some("BadCertificate"),
+        "unknowncertificate" | "unknown_certificate" | "unknown certificate" => {
+            Some("UnknownCertificate")
+        }
+        "selfsignedcertificate"
+        | "self_signed_certificate"
+        | "self signed certificate"
+        | "self signed"
+        | "self-signed"
+        | "self-signed certificate" => Some("SelfSignedCertificate"),
+        "certificateexpired" | "certificate_expired" | "certificate expired" => {
+            Some("CertificateExpired")
+        }
+        "certificaterevoked" | "certificate_revoked" | "certificate revoked" => {
+            Some("CertificateRevoked")
+        }
+        "unsupportedcertificate" | "unsupported_certificate" | "unsupported certificate" => {
+            Some("UnsupportedCertificate")
+        }
+        _ => REVIEWED_TLS_REASONS
+            .iter()
+            .copied()
+            .find(|reason| *reason == trimmed),
+    }
+}
+
+fn canonical_reason(raw: &str) -> String {
+    reviewed_tls_reason(raw).unwrap_or("Unknown").to_owned()
+}
+
+fn canonical_client(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(addr) = trimmed.parse::<SocketAddr>() {
+        return Some(canonical_ip(addr.ip()));
+    }
+    trimmed.parse::<IpAddr>().ok().map(canonical_ip)
+}
+
+fn canonical_ip(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6))
+            .to_string(),
+        IpAddr::V4(v4) => v4.to_string(),
+    }
+}
+
 #[derive(PartialEq)]
 pub(super) struct Issue {
     fault: Fault,
@@ -51,6 +193,7 @@ pub(super) struct Issue {
     summary: [String; 2],
     detail: String,
     recovery: [&'static str; 2],
+    notice: Option<ProxyNoticeKey>,
 }
 
 impl Issue {
@@ -67,6 +210,19 @@ impl Issue {
             summary: [en.into(), zh.into()],
             detail: String::new(),
             recovery: ["", ""],
+            notice: None,
+        }
+    }
+
+    pub(super) fn proxy_notice(mut self, key: ProxyNoticeKey) -> Self {
+        self.notice = Some(key);
+        self
+    }
+
+    fn detail_text(&self, chinese: bool) -> String {
+        match &self.notice {
+            Some(key) => key.detail(chinese),
+            None => self.detail.clone(),
         }
     }
 
@@ -111,7 +267,13 @@ struct Entry {
     unread: bool,
     recovered: bool,
     count: usize,
+    window_start: Option<Instant>,
+    last_at: Option<Instant>,
 }
+
+/// First alert of a repeated proxy notice opens a short aggregation window.
+/// Later events only refresh its count and last-seen time.
+const PROXY_NOTICE_WINDOW: Duration = Duration::from_secs(60);
 
 impl Entry {
     fn fold_card(&mut self, bell: &FocusHandle, w: &mut Window, cx: &mut App) -> bool {
@@ -161,6 +323,9 @@ impl Workspace {
     }
 
     pub(super) fn resolve(&mut self, fault: Fault, w: &mut Window, cx: &mut Cx) {
+        if fault == Fault::Event {
+            self.reset_proxy_notice_windows();
+        }
         if let Some(entry) = self
             .notifications
             .entries
@@ -173,6 +338,16 @@ impl Workspace {
                 w.remove_notification1::<ErrorCard>(entry.id, cx);
             }
             cx.notify();
+        }
+    }
+
+    /// Explicit recovery, service restart or window expiry starts a new
+    /// aggregation window on the next notice for the same key.
+    pub(super) fn reset_proxy_notice_windows(&mut self) {
+        for entry in &mut self.notifications.entries {
+            if entry.issue.notice.is_some() {
+                entry.window_start = None;
+            }
         }
     }
 
@@ -393,6 +568,8 @@ impl Workspace {
             count,
             recovered: false,
             fold,
+            window_start: None,
+            last_at: None,
         });
         self.limit_cards(Self::card_limit(w), w, cx);
         if let Some(entry) = self.notifications.entries.last()
@@ -407,6 +584,87 @@ impl Workspace {
             );
         }
         cx.notify();
+    }
+
+    /// Record one classified TLS client-rejection notice. Returns true only
+    /// when a new aggregation window opened, which is when the host is alerted.
+    /// Within a window later events update the count and last-seen time without
+    /// re-pushing a card, stealing focus or resetting read/dismissal state.
+    pub(super) fn record_proxy_notice(
+        &mut self,
+        issue: Issue,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> bool {
+        let now = Instant::now();
+        let show = !self.notifications.open
+            && self.notifications.top.get().is_some()
+            && (!self.inspector_modal() || self.replaying())
+            && !self.system_confirming()
+            && !w.has_active_dialog(cx);
+        if !show {
+            self.limit_cards(0, w, cx);
+        }
+        let state = &mut self.notifications;
+        let same = state.entries.iter().position(|e| e.issue == issue);
+        if let Some(ix) = same {
+            let within_window = state.entries[ix]
+                .window_start
+                .is_some_and(|start| now.saturating_duration_since(start) < PROXY_NOTICE_WINDOW)
+                && !state.entries[ix].recovered;
+            if within_window {
+                let entry = &mut state.entries[ix];
+                entry.count = entry.count.saturating_add(1);
+                entry.last_at = Some(now);
+                cx.notify();
+                return false;
+            }
+        }
+        let (id, previous_focus) = if let Some(ix) = same {
+            let old = state.entries.remove(ix);
+            (old.id, old.fold)
+        } else {
+            // Keep the same 32-entry bound as other notification history.
+            if state.entries.len() >= 32
+                && let Some(ix) = state
+                    .entries
+                    .iter()
+                    .position(|e| e.recovered || e.issue.fault == Fault::Event)
+            {
+                let mut old = state.entries.remove(ix);
+                if old.fold_card(&self.menu_focus.notifications, w, cx) {
+                    w.remove_notification1::<ErrorCard>(old.id, cx);
+                }
+            }
+            state.next_id += 1;
+            (state.next_id, None)
+        };
+        let fold = show.then(|| previous_focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true)));
+        state.entries.push(Entry {
+            id,
+            issue,
+            local: false,
+            unread: !state.open,
+            count: 1,
+            recovered: false,
+            fold,
+            window_start: Some(now),
+            last_at: Some(now),
+        });
+        self.limit_cards(Self::card_limit(w), w, cx);
+        if let Some(entry) = self.notifications.entries.last()
+            && let Some(focus) = &entry.fold
+        {
+            Self::push_card(
+                entry,
+                focus.clone(),
+                self.menu_focus.notifications.clone(),
+                w,
+                cx,
+            );
+        }
+        cx.notify();
+        true
     }
 
     fn push_card(
@@ -458,6 +716,13 @@ impl Workspace {
                     } else {
                         "Dismiss notification"
                     };
+                    let title = workspace
+                        .notifications
+                        .entries
+                        .iter()
+                        .find(|e| e.id == id)
+                        .map(|e| e.issue.title(chinese, e.count))
+                        .unwrap_or_else(|| titles[usize::from(chinese)].clone());
                     // Kit's default close affordance is hover-only. Keep a real
                     // tab stop in the content, scoped to this card's lifetime.
                     h_flex()
@@ -468,7 +733,7 @@ impl Workspace {
                                 .min_w_0()
                                 .text_sm()
                                 .line_height(rems(1.25))
-                                .child(titles[usize::from(chinese)].clone()),
+                                .child(title),
                         )
                         .child(
                             ui::icon_button(("notification-fold", id), ui::Glyph::X, label)
@@ -667,6 +932,7 @@ impl Workspace {
     fn notification_row(&self, entry: &Entry, actions: bool, cx: &Cx) -> Div {
         let issue = &entry.issue;
         let summary = issue.title(self.chinese, entry.count);
+        let detail = issue.detail_text(self.chinese);
         let recovery = issue.recovery[usize::from(self.chinese)];
         let (symbol, tint, status) = if entry.recovered {
             (
@@ -723,9 +989,7 @@ impl Workspace {
                         ),
                 )
             })
-            .when(!issue.detail.is_empty(), |v| {
-                v.child(div().child(issue.detail.clone()))
-            })
+            .when(!detail.is_empty(), |v| v.child(div().child(detail)))
             .when(!entry.recovered, |v| {
                 v.when(!recovery.is_empty(), |v| {
                     v.child(
@@ -831,5 +1095,71 @@ impl Notifications {
             .filter(|entry| entry.issue.fault == Fault::Event)
             .map(|entry| entry.count)
             .sum()
+    }
+
+    pub(crate) fn entry_len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(crate) fn notice_entries(&self) -> Vec<(String, String, Option<String>, usize)> {
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                entry.issue.notice.as_ref().map(|key| {
+                    (
+                        key.host.clone(),
+                        key.reason.clone(),
+                        key.client.clone(),
+                        entry.count,
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// (count, window_start, last_at, unread, card_open)
+    pub(crate) fn notice_state(
+        &self,
+        host: &str,
+        reason: &str,
+        client: Option<&str>,
+    ) -> Option<(usize, Instant, Instant, bool, bool)> {
+        self.entries.iter().find_map(|entry| {
+            let key = entry.issue.notice.as_ref()?;
+            if key.host != host || key.reason != reason || key.client.as_deref() != client {
+                return None;
+            }
+            Some((
+                entry.count,
+                entry.window_start?,
+                entry.last_at?,
+                entry.unread,
+                entry.fold.is_some(),
+            ))
+        })
+    }
+
+    pub(crate) fn notice_id(
+        &self,
+        host: &str,
+        reason: &str,
+        client: Option<&str>,
+    ) -> Option<usize> {
+        self.entries.iter().find_map(|entry| {
+            let key = entry.issue.notice.as_ref()?;
+            (key.host == host && key.reason == reason && key.client.as_deref() == client)
+                .then_some(entry.id)
+        })
+    }
+
+    pub(crate) fn expire_proxy_notices(&mut self) {
+        let expired = Instant::now()
+            .checked_sub(PROXY_NOTICE_WINDOW + Duration::from_millis(1))
+            .unwrap_or_else(Instant::now);
+        for entry in &mut self.entries {
+            if entry.issue.notice.is_some() {
+                entry.window_start = Some(expired);
+            }
+        }
     }
 }
