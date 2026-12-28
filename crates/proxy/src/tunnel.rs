@@ -1,6 +1,7 @@
 use crate::ca::{CertCache, GeneratedCert};
 use crate::handler::HttpMessageHandler;
 use crate::mitm_policy::normalize_host;
+use crate::notice::{TlsFailureReason, classify_tls_failure};
 use crate::record::TrafficRecord;
 use crate::source_app::SourceApp;
 #[cfg(test)]
@@ -10,7 +11,6 @@ use http::{Request, Response, StatusCode};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use hyper_util::server::conn::auto::Builder as AutoConnectionBuilder;
 use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::net::SocketAddr;
@@ -20,6 +20,68 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, error, info, warn};
+
+/// Bounded header value length for diagnostic strings (error text, ALPN list).
+const DIAGNOSTIC_HEADER_LIMIT: usize = 128;
+/// Maximum number of ALPN protocol names recorded from one ClientHello.
+const MAX_ALPN_OFFERED: usize = 8;
+/// Maximum characters kept per ALPN protocol name.
+const MAX_ALPN_NAME: usize = 24;
+
+/// Result of the bounded ClientHello pre-read used to decide whether a CONNECT
+/// tunnel may be decrypted. Only the match result and offered ALPN labels are
+/// kept; the raw hello and SNI are never persisted in diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum SniCheck {
+    #[default]
+    Invalid,
+    Matched,
+    Missing,
+    Mismatch,
+    Timeout,
+    TooLarge,
+}
+
+impl SniCheck {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Matched => "matched",
+            Self::Missing => "missing",
+            Self::Mismatch => "mismatch",
+            Self::Invalid => "invalid",
+            Self::Timeout => "timeout",
+            Self::TooLarge => "too-large",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct ClientHelloOutcome {
+    sni: SniCheck,
+    /// `None` when the hello was not parsed; `Some(vec![])` when parsed but
+    /// the client offered no ALPN protocols.
+    alpn_offered: Option<Vec<String>>,
+}
+
+impl ClientHelloOutcome {
+    fn unauthorized(sni: SniCheck) -> Self {
+        Self {
+            sni,
+            alpn_offered: None,
+        }
+    }
+}
+
+/// Bounded, non-sensitive handshake diagnostics attached to CONNECT records.
+#[derive(Debug, Clone, Default)]
+struct TunnelDiagnostics {
+    stage: Option<&'static str>,
+    sni: Option<SniCheck>,
+    alpn_offered: Option<Vec<String>>,
+    alpn_selected: Option<String>,
+    tls_version: Option<String>,
+    cipher_suite: Option<String>,
+}
 
 pub(crate) async fn handle_connect_tunnel(
     req: Request<Incoming>,
@@ -57,30 +119,48 @@ pub(crate) async fn handle_connect_tunnel(
             Ok(upgraded) => {
                 let mut io = TokioIo::new(upgraded);
                 let mut prefix = Vec::new();
-                let authorized = tokio::time::timeout(
+                let hello = match tokio::time::timeout(
                     std::time::Duration::from_secs(5),
                     matching_client_hello(&mut io, &mut prefix, &hostname),
                 )
                 .await
-                .unwrap_or(false);
+                {
+                    Ok(outcome) => outcome,
+                    Err(_) => ClientHelloOutcome::unauthorized(SniCheck::Timeout),
+                };
                 // Include read-ahead beyond ClientHello in either direction, exactly once.
                 let (reader, writer) = tokio::io::split(io);
                 let io = tokio::io::join(std::io::Cursor::new(prefix).chain(reader), writer);
-                let acceptor = authorized
-                    .then(|| {
-                        let cert = cert_cache
+                let setup = if hello.sni == SniCheck::Matched {
+                    Some(
+                        cert_cache
                             .get_or_sign(&hostname)
-                            .map_err(|e| e.to_string())?;
-                        build_tls_config(&cert).map_err(|e| e.to_string())
-                    })
-                    .and_then(|result| match result {
-                        Ok(config) => Some(TlsAcceptor::from(Arc::new(config))),
-                        Err(error) => {
-                            warn!(%error, "TLS setup failed, relaying unchanged");
-                            None
-                        }
-                    });
+                            .map_err(|e| e.to_string())
+                            .and_then(|cert| build_tls_config(&cert).map_err(|e| e.to_string())),
+                    )
+                } else {
+                    None
+                };
+                let acceptor = match setup {
+                    Some(Ok(config)) => Some(TlsAcceptor::from(Arc::new(config))),
+                    Some(Err(error)) => {
+                        warn!(%error, "TLS setup failed, relaying unchanged");
+                        None
+                    }
+                    None => None,
+                };
                 let Some(acceptor) = acceptor else {
+                    let stage = if hello.sni == SniCheck::Matched {
+                        "tls-setup"
+                    } else {
+                        "sni-check"
+                    };
+                    let diagnostics = TunnelDiagnostics {
+                        stage: Some(stage),
+                        sni: Some(hello.sni.clone()),
+                        alpn_offered: hello.alpn_offered.clone(),
+                        ..Default::default()
+                    };
                     return passthrough_relay(
                         io,
                         destination,
@@ -89,12 +169,14 @@ pub(crate) async fn handle_connect_tunnel(
                         server_addr,
                         traffic_sender,
                         source_app,
+                        Some(diagnostics),
                     )
                     .await;
                 };
                 mitm_relay(
                     io,
                     acceptor,
+                    hello,
                     hostname,
                     upstream_port,
                     client_addr,
@@ -123,38 +205,91 @@ async fn matching_client_hello<I: AsyncRead + Unpin>(
     io: &mut I,
     prefix: &mut Vec<u8>,
     host: &str,
-) -> bool {
+) -> ClientHelloOutcome {
     let mut parser = rustls::server::Acceptor::default();
     let mut chunk = [0; 4096];
     while prefix.len() < 64 * 1024 {
         let remaining = (64 * 1024 - prefix.len()).min(chunk.len());
         let Ok(n) = io.read(&mut chunk[..remaining]).await else {
-            return false;
+            return ClientHelloOutcome::unauthorized(SniCheck::Invalid);
         };
         if n == 0 {
-            return false;
+            return ClientHelloOutcome::unauthorized(SniCheck::Invalid);
         }
         prefix.extend_from_slice(&chunk[..n]);
         let mut remaining = &chunk[..n];
         while !remaining.is_empty() {
             if !matches!(parser.read_tls(&mut remaining), Ok(1..)) {
-                return false;
+                return ClientHelloOutcome::unauthorized(SniCheck::Invalid);
             }
             match parser.accept() {
                 Ok(Some(hello)) => {
-                    return hello
-                        .client_hello()
-                        .server_name()
-                        .and_then(normalize_host)
-                        .as_deref()
-                        == Some(host);
+                    let client_hello = hello.client_hello();
+                    let sni = match client_hello.server_name() {
+                        None => SniCheck::Missing,
+                        Some(raw) => match normalize_host(raw) {
+                            None => SniCheck::Invalid,
+                            Some(name) if name == host => SniCheck::Matched,
+                            Some(_) => SniCheck::Mismatch,
+                        },
+                    };
+                    let alpn_offered = Some(
+                        client_hello
+                            .alpn()
+                            .map(|protocols| {
+                                protocols
+                                    .take(MAX_ALPN_OFFERED)
+                                    .map(sanitize_alpn_name)
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    );
+                    return ClientHelloOutcome { sni, alpn_offered };
                 }
                 Ok(None) => {}
-                Err(_) => return false,
+                Err(_) => return ClientHelloOutcome::unauthorized(SniCheck::Invalid),
             }
         }
     }
-    false
+    ClientHelloOutcome::unauthorized(SniCheck::TooLarge)
+}
+
+/// Keep only printable ASCII protocol labels with a bounded length so a
+/// hostile ClientHello cannot bloat a diagnostic header.
+fn sanitize_alpn_name(bytes: &[u8]) -> String {
+    let name: String = bytes
+        .iter()
+        .filter(|b| b.is_ascii_graphic())
+        .take(MAX_ALPN_NAME)
+        .map(|b| *b as char)
+        .collect();
+    if name.is_empty() {
+        "invalid".to_string()
+    } else {
+        name
+    }
+}
+
+fn sanitize_alpn_list(protocols: &[String]) -> String {
+    if protocols.is_empty() {
+        return "none".to_string();
+    }
+    truncate_diagnostic(&protocols.join(","), DIAGNOSTIC_HEADER_LIMIT)
+}
+
+fn truncate_diagnostic(value: &str, max_chars: usize) -> String {
+    let sanitized: String = value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .take(max_chars)
+        .collect();
+    sanitized.trim().to_string()
 }
 
 pub async fn handle_connect_passthrough(
@@ -191,6 +326,7 @@ pub async fn handle_connect_passthrough(
                     server_addr,
                     traffic_sender,
                     source_app,
+                    None,
                 )
                 .await;
             }
@@ -238,6 +374,7 @@ async fn passthrough_relay<I>(
     server_addr: SocketAddr,
     traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
     source_app: Option<SourceApp>,
+    diagnostics: Option<TunnelDiagnostics>,
 ) where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -268,6 +405,7 @@ async fn passthrough_relay<I>(
                 Some((crate::timing::micros(began), None)),
                 &traffic_sender,
                 source_app,
+                diagnostics.as_ref(),
             );
             return;
         }
@@ -286,6 +424,7 @@ async fn passthrough_relay<I>(
         )),
         &traffic_sender,
         source_app,
+        diagnostics.as_ref(),
     );
 
     if let Err(err) = tokio::io::copy_bidirectional(&mut client_io, &mut upstream_tcp).await {
@@ -298,6 +437,7 @@ async fn passthrough_relay<I>(
 async fn mitm_relay<I>(
     client_io: I,
     acceptor: TlsAcceptor,
+    hello: ClientHelloOutcome,
     hostname: String,
     upstream_port: u16,
     client_addr: SocketAddr,
@@ -313,6 +453,11 @@ async fn mitm_relay<I>(
     // trust the proxy CA). A stable id lets the failure/ success update below
     // replace this row on the frontend rather than creating a duplicate.
     let connect_id = connect_record_id(&hostname, client_addr);
+    let base_diagnostics = TunnelDiagnostics {
+        sni: Some(hello.sni.clone()),
+        alpn_offered: hello.alpn_offered.clone(),
+        ..Default::default()
+    };
     send_connect_record(
         &connect_id,
         &hostname,
@@ -323,6 +468,7 @@ async fn mitm_relay<I>(
         None,
         &traffic_sender,
         source_app.clone(),
+        Some(&base_diagnostics),
     );
 
     // ── Step 1: Accept TLS from client with our signed cert ──
@@ -340,16 +486,21 @@ async fn mitm_relay<I>(
                 "Client TLS handshake failed for {} from {}: {}",
                 hostname, client_addr, e
             );
+            let reason = classify_tls_failure(&e);
             send_connect_record(
                 &connect_id,
                 &hostname,
                 upstream_port,
                 client_addr,
                 server_addr,
-                ConnectStatus::TlsFailed(format!("{e}")),
+                ConnectStatus::TlsFailed {
+                    error: truncate_diagnostic(&format!("{e}"), 256),
+                    reason,
+                },
                 Some((crate::timing::micros(began), None)),
                 &traffic_sender,
                 source_app.clone(),
+                Some(&base_diagnostics),
             );
             if let Some(notice) = crate::notice::ProxyNotice::client_cert_untrusted(
                 hostname.as_str(),
@@ -368,16 +519,49 @@ async fn mitm_relay<I>(
         }
     };
 
+    let negotiated_alpn = client_tls
+        .get_ref()
+        .1
+        .alpn_protocol()
+        .map(|alpn| sanitize_alpn_name(alpn));
+    let tls_version = client_tls
+        .get_ref()
+        .1
+        .protocol_version()
+        .map(tls_version_label);
+    let cipher_suite = client_tls
+        .get_ref()
+        .1
+        .negotiated_cipher_suite()
+        .map(|suite| {
+            suite
+                .suite()
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{:?}", suite.suite()))
+        });
+    let decrypted_diagnostics = TunnelDiagnostics {
+        sni: Some(hello.sni.clone()),
+        alpn_offered: hello.alpn_offered.clone(),
+        alpn_selected: Some(negotiated_alpn.clone().unwrap_or_else(|| "none".into())),
+        tls_version: tls_version.clone(),
+        cipher_suite: cipher_suite.clone(),
+        ..Default::default()
+    };
     send_connect_record(
         &connect_id,
         &hostname,
         upstream_port,
         client_addr,
         server_addr,
-        ConnectStatus::Decrypted,
+        ConnectStatus::Decrypted {
+            tls_version,
+            cipher_suite,
+        },
         Some((crate::timing::micros(began), None)),
         &traffic_sender,
         source_app.clone(),
+        Some(&decrypted_diagnostics),
     );
     let alpn = client_tls.get_ref().1.alpn_protocol();
     info!(
@@ -398,18 +582,38 @@ async fn mitm_relay<I>(
         }
     });
 
-    // Serve the HTTP version negotiated during TLS: the auto builder runs
-    // HTTP/2 when ALPN selected `h2` and HTTP/1.1 otherwise. Upgrades are kept
-    // so WebSocket-over-CONNECT continues to work.
-    let mut builder = AutoConnectionBuilder::new(crate::executor::LocalExecutor::current());
-    builder.http1().keep_alive(true);
-    let connection = builder.serve_connection_with_upgrades(TokioIo::new(client_tls), service);
+    // RFC 9113 §3.2: HTTP/2 over TLS is used only when ALPN selected `h2`.
+    // A client that negotiates HTTP/1.1 (or no ALPN) but sends an h2 preface
+    // is not silently upgraded; the HTTP/1.1 server rejects it. HTTP/1.1
+    // keeps upgrade support so WebSocket-over-CONNECT continues to work.
+    let is_h2 = alpn == Some(b"h2".as_slice());
+    let connection_error = if is_h2 {
+        hyper::server::conn::http2::Builder::new(crate::executor::LocalExecutor::current())
+            .serve_connection(TokioIo::new(client_tls), service)
+            .await
+            .err()
+    } else {
+        hyper::server::conn::http1::Builder::new()
+            .keep_alive(true)
+            .serve_connection(TokioIo::new(client_tls), service)
+            .with_upgrades()
+            .await
+            .err()
+    };
 
-    if let Err(err) = connection.await {
+    if let Some(err) = connection_error {
         debug!(
             "MITM HTTP connection closed for {}:{}: {}",
             hostname, upstream_port, err
         );
+    }
+}
+
+fn tls_version_label(version: rustls::ProtocolVersion) -> String {
+    match version {
+        rustls::ProtocolVersion::TLSv1_3 => "TLS 1.3".to_string(),
+        rustls::ProtocolVersion::TLSv1_2 => "TLS 1.2".to_string(),
+        other => format!("{other:?}"),
     }
 }
 
@@ -419,14 +623,20 @@ async fn mitm_relay<I>(
 enum ConnectStatus {
     /// CONNECT 200 sent, TLS not negotiated yet (about to MITM).
     Accepted,
-    Decrypted,
+    Decrypted {
+        tls_version: Option<String>,
+        cipher_suite: Option<String>,
+    },
     /// CONNECT tunnel established as a blind (non-decrypted) relay.
     TunnelPassthrough,
     /// The proxy already replied 200. No origin connection was established.
     DialFailed(u64, std::io::ErrorKind),
     /// CONNECT 200 sent but the client TLS handshake failed; content was not
-    /// decrypted. Holds the rustls error for the detail pane.
-    TlsFailed(String),
+    /// decrypted. Holds the bounded rustls error and stable reason for detail.
+    TlsFailed {
+        error: String,
+        reason: TlsFailureReason,
+    },
 }
 
 /// Unique record id for one CONNECT tunnel so the initial row and a
@@ -450,6 +660,7 @@ fn send_connect_record(
     observation: Option<(u64, Option<std::net::IpAddr>)>,
     traffic_sender: &mpsc::UnboundedSender<TrafficRecord>,
     source_app: Option<SourceApp>,
+    diagnostics: Option<&TunnelDiagnostics>,
 ) {
     use crate::record::{RequestRecord, ResponseRecord};
     let mut request_headers = std::collections::HashMap::new();
@@ -474,7 +685,9 @@ fn send_connect_record(
     };
 
     let (status_code, status_text, tunnel_note): (u16, &str, &str) = match &status {
-        ConnectStatus::Decrypted => (200, "Connection Established", "Client TLS established"),
+        ConnectStatus::Decrypted { .. } => {
+            (200, "Connection Established", "Client TLS established")
+        }
         ConnectStatus::Accepted => (
             200,
             "Connection Established",
@@ -490,7 +703,7 @@ fn send_connect_record(
             "Connection Established",
             "Tunnel relayed without decryption",
         ),
-        ConnectStatus::TlsFailed(_) => (
+        ConnectStatus::TlsFailed { .. } => (
             525,
             "SSL Handshake Failed",
             "TLS handshake failed; content not decrypted",
@@ -506,6 +719,29 @@ fn send_connect_record(
         "X-Qianlier-Connect-Status".to_string(),
         vec!["200".to_owned()],
     );
+    if let Some(diagnostics) = diagnostics {
+        if let Some(stage) = diagnostics.stage {
+            response_headers.insert("X-Qianlier-Failure-Stage".into(), vec![stage.to_string()]);
+        }
+        if let Some(sni) = &diagnostics.sni {
+            response_headers.insert(
+                "X-Qianlier-Sni-Match".into(),
+                vec![sni.as_str().to_string()],
+            );
+        }
+        if let Some(offered) = &diagnostics.alpn_offered {
+            response_headers.insert(
+                "X-Qianlier-Alpn-Offered".into(),
+                vec![sanitize_alpn_list(offered)],
+            );
+        }
+        if let Some(selected) = &diagnostics.alpn_selected {
+            response_headers.insert(
+                "X-Qianlier-Alpn".into(),
+                vec![truncate_diagnostic(selected, MAX_ALPN_NAME)],
+            );
+        }
+    }
     if let ConnectStatus::DialFailed(_, kind) = &status {
         response_headers.insert(
             "X-Qianlier-Failure-Stage".into(),
@@ -513,9 +749,13 @@ fn send_connect_record(
         );
         response_headers.insert("X-Qianlier-Tunnel-Error".into(), vec![format!("{kind:?}")]);
     }
-    if let ConnectStatus::TlsFailed(error) = &status {
+    if let ConnectStatus::TlsFailed { error, reason } = &status {
         response_headers.insert("X-Qianlier-Failure-Stage".into(), vec!["client-tls".into()]);
         response_headers.insert("X-Qianlier-Tls-Error".to_string(), vec![error.clone()]);
+        response_headers.insert(
+            "X-Qianlier-Tls-Reason".to_string(),
+            vec![reason.as_str().to_string()],
+        );
     }
 
     let response_record = ResponseRecord {
@@ -557,7 +797,7 @@ fn send_connect_record(
             }
             _ => {
                 data.client_tls = span;
-                if matches!(status, ConnectStatus::TlsFailed(_)) {
+                if matches!(status, ConnectStatus::TlsFailed { .. }) {
                     data.failure = Some(Failure::ClientTls);
                 }
             }
@@ -572,9 +812,20 @@ fn send_connect_record(
     }
     // Mark the tunnel row with TLS intent regardless of outcome; the response
     // status above distinguishes decrypted from failed/passthrough.
-    traffic.set_tls_info(true, None);
+    match &status {
+        ConnectStatus::Decrypted {
+            tls_version,
+            cipher_suite,
+        } => {
+            traffic.set_tls_info(true, tls_version.clone());
+            if let Some(cipher_suite) = cipher_suite {
+                traffic.set_tls_cipher(cipher_suite.clone());
+            }
+        }
+        _ => traffic.set_tls_info(true, None),
+    }
     traffic.metadata.inspection_mode = match status {
-        ConnectStatus::Decrypted => Some(crate::InspectionMode::HttpsMitm),
+        ConnectStatus::Decrypted { .. } => Some(crate::InspectionMode::HttpsMitm),
         ConnectStatus::TunnelPassthrough | ConnectStatus::DialFailed(..) => {
             Some(crate::InspectionMode::TlsPassthrough)
         }

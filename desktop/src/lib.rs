@@ -12,7 +12,9 @@ use gpui_kit::{
 mod host;
 mod notifications;
 mod preferences;
-use notifications::{Fault, Issue, Notifications, safe_reason};
+use notifications::{
+    Fault, Issue, Notifications, ProxyNoticeKey, reviewed_tls_reason, safe_reason,
+};
 mod proxy_error;
 use proxy_error::ProxyFailure;
 mod ui;
@@ -59,6 +61,9 @@ pub struct Workspace {
     proxy_pending: Option<RunAction>,
     toggle_finished: Arc<tokio::sync::Notify>,
     ssl_busy: bool,
+    /// Hosts decrypted by the running proxy policy. `None` while the proxy is
+    /// stopped or when runtime policy is unknown; never derived from rows.
+    runtime_ssl_hosts: Option<std::collections::HashSet<String>>,
     ins: inspector::Inspector,
     pending: events::Pending,
     restart_required: bool,
@@ -106,6 +111,7 @@ impl Workspace {
             proxy_pending: None,
             toggle_finished: Default::default(),
             ssl_busy: false,
+            runtime_ssl_hosts: None,
             ins: inspector::Inspector::proxy(),
             pending: events::Pending::new(window, cx),
             restart_required: false,
@@ -134,6 +140,12 @@ impl Workspace {
                 }
                 WorkspaceEvent::ServiceChanged(status) => {
                     s.ins.ssl_feedback = None;
+                    s.runtime_ssl_hosts =
+                        if s.running.is_some_and(|running| running.ports.is_some()) {
+                            Some(s.settings.ssl_proxying_hosts.iter().cloned().collect())
+                        } else {
+                            None
+                        };
                     if status == "Idle" || status.starts_with("Failed") {
                         s.restart_required = false;
                     }

@@ -1,66 +1,314 @@
 //! Group only the bounded display projection. Filtering, favorites and time
 //! ordering operate on real sessions before any headings are inserted.
+//!
+//! Host, path and tunnel buckets use separate typed key spaces. The same key
+//! constructors feed grouping, ancestor lookup, folding cleanup, keyboard
+//! navigation and reveal so a key can never collide across kinds or depend on
+//! display order, counts, timestamps or the first member ID.
 use super::Row;
-use std::{collections::HashMap, sync::Arc};
+use qianlier::model::status::{StatusClass, StatusKind};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum GroupKey {
+    Host(String),
+    Path { host: String, prefix: String },
+    Tunnel(TunnelKey),
+}
+
+impl GroupKey {
+    pub(super) fn id(&self) -> String {
+        match self {
+            Self::Host(host) => format!("group-{host}"),
+            Self::Path { host, prefix } => format!("group-{host}{prefix}"),
+            Self::Tunnel(key) => key.id(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum TunnelSource {
+    Local,
+    Tunnel,
+}
+
+impl TunnelSource {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Tunnel => "tunnel",
+        }
+    }
+}
+
+/// Terminal state of a finished native CONNECT, taken from the shared status
+/// table (#355). Bucket keys only partition on these shared status kinds.
+pub(super) fn tunnel_state_code(state: StatusKind) -> &'static str {
+    match state {
+        StatusKind::ConnectDecrypted => "decrypted",
+        StatusKind::ConnectPassthrough => "passthrough",
+        StatusKind::ConnectDialFailed => "dial-failed",
+        StatusKind::ConnectClientTlsFailed => "tls-failed",
+        _ => "other",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct TunnelKey {
+    pub host: String,
+    pub port: u16,
+    pub state: StatusKind,
+    pub source: TunnelSource,
+    pub device: Option<String>,
+    pub app: Option<String>,
+    pub favorite: bool,
+}
+
+impl TunnelKey {
+    fn id(&self) -> String {
+        format!(
+            "group-tunnel:{}:{}:{}:{}:{}:{}:{}",
+            escape_id(&self.host),
+            self.port,
+            tunnel_state_code(self.state),
+            self.source.code(),
+            option_id(self.device.as_deref()),
+            option_id(self.app.as_deref()),
+            u8::from(self.favorite),
+        )
+    }
+
+    pub(super) fn authority(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+}
+
+fn escape_id(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            ':' => out.push_str("%3A"),
+            '/' => out.push_str("%2F"),
+            '#' => out.push_str("%23"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn option_id(value: Option<&str>) -> String {
+    value.map_or_else(|| "~".to_owned(), |value| format!("={}", escape_id(value)))
+}
+
+/// Display summary for a collapsed/expanded tunnel bucket. Reasons inside a
+/// bucket are never copied from the first member; only a stage shared by every
+/// member is exposed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TunnelBucketInfo {
+    pub state: StatusKind,
+    /// Shared classification common to every member of the bucket.
+    pub status: Option<StatusClass>,
+    pub earliest_start: u64,
+    pub latest_start: u64,
+    pub unknown_source: bool,
+}
+
+impl TunnelBucketInfo {
+    /// Shared failure stage (only when every member agrees), derived from the
+    /// same status table as the bucket glyph and accessible description.
+    pub(super) fn failure_stage(&self) -> Option<&'static str> {
+        self.status
+            .and_then(|status| super::status::failure_stage(status.kind))
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct Tree {
     pub paths: bool,
-    pub folded: HashMap<String, u64>,
+    pub(super) folded: HashMap<GroupKey, u64>,
+    pub(super) expanded: HashSet<GroupKey>,
+    pub(super) since: HashMap<GroupKey, u64>,
     pub(super) epoch: u64,
     pub(super) arrivals: Arc<HashMap<String, u64>>,
+    pub(super) dataset: u64,
+    pub(super) reveal: Option<String>,
+}
+
+impl Default for Tree {
+    fn default() -> Self {
+        Self {
+            paths: true,
+            folded: HashMap::new(),
+            expanded: HashSet::new(),
+            since: HashMap::new(),
+            epoch: 0,
+            arrivals: Arc::new(HashMap::new()),
+            dataset: 0,
+            reveal: None,
+        }
+    }
 }
 
 impl Tree {
-    pub fn parents(&self, row: &Row) -> Vec<String> {
+    /// Release projection state for a clear or a dataset switch while keeping
+    /// the user's path-grouping preference.
+    pub fn reset_data(&mut self) {
+        self.folded.clear();
+        self.expanded.clear();
+        self.since.clear();
+        self.epoch = 0;
+        self.arrivals = Arc::new(HashMap::new());
+        self.reveal = None;
+    }
+
+    pub fn set_dataset(&mut self, dataset: u64) {
+        if self.dataset != dataset {
+            self.dataset = dataset;
+            self.reset_data();
+        }
+    }
+
+    pub fn has_state(&self) -> bool {
+        !self.folded.is_empty() || !self.expanded.is_empty() || !self.since.is_empty()
+    }
+
+    pub fn request_reveal(&mut self, id: String) {
+        self.reveal = Some(id);
+    }
+
+    pub fn take_reveal(&mut self) -> Option<String> {
+        self.reveal.take()
+    }
+
+    pub fn is_folded(&self, key: &GroupKey) -> bool {
+        match key {
+            GroupKey::Host(_) | GroupKey::Path { .. } => self.folded.contains_key(key),
+            // Tunnel buckets are folded until the user explicitly expands them.
+            GroupKey::Tunnel(_) => !self.expanded.contains(key),
+        }
+    }
+
+    pub fn reveal(&mut self, key: &GroupKey) {
+        match key {
+            GroupKey::Host(_) | GroupKey::Path { .. } => {
+                self.folded.remove(key);
+            }
+            GroupKey::Tunnel(_) => {
+                self.expanded.insert(key.clone());
+            }
+        }
+    }
+
+    pub fn toggle(&mut self, key: GroupKey) {
+        match key {
+            GroupKey::Host(_) | GroupKey::Path { .. } => {
+                if self.folded.remove(&key).is_none() {
+                    self.folded.insert(key, self.epoch);
+                }
+            }
+            GroupKey::Tunnel(_) => {
+                if self.expanded.remove(&key) {
+                    // Folding again resets the new-member baseline.
+                    self.since.insert(key, self.epoch);
+                } else {
+                    self.expanded.insert(key);
+                }
+            }
+        }
+    }
+
+    /// All ancestors of a real row in top-down order. Shared by observe
+    /// cleanup, reveal, keyboard navigation and parents.
+    pub fn ancestors(&self, row: &Row, favorites: &HashSet<String>) -> Vec<GroupKey> {
         let host = host_key(row);
-        let mut keys = vec![host.clone()];
+        let mut keys = vec![GroupKey::Host(host.clone())];
         if self.paths {
-            keys.extend(directories(row).map(|dir| format!("{host}{dir}")));
+            keys.extend(directories(row).map(|dir| GroupKey::Path {
+                host: host.clone(),
+                prefix: dir.to_owned(),
+            }));
+        }
+        if let Some(key) = tunnel_key(row, favorites) {
+            keys.push(GroupKey::Tunnel(key));
         }
         keys
     }
 
-    pub fn toggle(&mut self, key: String) {
-        if self.folded.remove(&key).is_none() {
-            self.folded.insert(key, self.epoch);
-        }
+    pub fn parents(&self, row: &Row) -> Vec<GroupKey> {
+        self.ancestors(row, &HashSet::new())
     }
 
     // Track IDs before filtering. Changing a filter, receiving a second
     // CONNECT status, or moving into cold history is not a new arrival.
-    pub fn observe(&mut self, records: &[Row]) {
+    pub fn observe(&mut self, records: &[Row], favorites: &HashSet<String>) {
         self.epoch += 1;
-        self.arrivals = Arc::new(
-            records
-                .iter()
-                .map(|r| {
-                    (
-                        r.id.clone(),
-                        self.arrivals.get(&r.id).copied().unwrap_or(self.epoch),
-                    )
-                })
-                .collect(),
-        );
-        if !self.folded.is_empty() {
-            let mut keys = std::collections::HashSet::new();
-            for row in records {
+        let epoch = self.epoch;
+        let mut next = HashMap::with_capacity(records.len());
+        for row in records {
+            let arrival = self.arrivals.get(&row.id).copied().unwrap_or(epoch);
+            next.entry(row.id.clone()).or_insert(arrival);
+        }
+        self.arrivals = Arc::new(next);
+        if !self.has_state() {
+            return;
+        }
+        // Only build the key kinds that actually have folding state.
+        let need_host = self
+            .folded
+            .keys()
+            .any(|key| matches!(key, GroupKey::Host(_)));
+        let need_path = self
+            .folded
+            .keys()
+            .any(|key| matches!(key, GroupKey::Path { .. }));
+        let need_tunnel = self
+            .expanded
+            .iter()
+            .chain(self.since.keys())
+            .any(|key| matches!(key, GroupKey::Tunnel(_)));
+        let mut alive = HashSet::new();
+        for row in records {
+            if need_host || need_path {
                 let host = host_key(row);
-                if self.folded.contains_key(&host) {
-                    keys.insert(host.clone());
-                }
-                for path in directories(row) {
-                    let key = format!("{host}{path}");
+                if need_host {
+                    let key = GroupKey::Host(host.clone());
                     if self.folded.contains_key(&key) {
-                        keys.insert(key);
+                        alive.insert(key);
+                    }
+                }
+                if need_path {
+                    for dir in directories(row) {
+                        let key = GroupKey::Path {
+                            host: host.clone(),
+                            prefix: dir.to_owned(),
+                        };
+                        if self.folded.contains_key(&key) {
+                            alive.insert(key);
+                        }
                     }
                 }
             }
-            self.folded.retain(|key, _| keys.contains(key));
+            if need_tunnel && let Some(key) = tunnel_key(row, favorites) {
+                let key = GroupKey::Tunnel(key);
+                if self.expanded.contains(&key) || self.since.contains_key(&key) {
+                    alive.insert(key);
+                }
+            }
         }
+        self.folded.retain(|key, _| alive.contains(key));
+        self.expanded.retain(|key| alive.contains(key));
+        self.since.retain(|key, _| alive.contains(key));
     }
 
-    pub fn group(&self, rows: Vec<Row>, pinned: bool) -> Vec<Row> {
+    pub fn group(&mut self, rows: Vec<Row>, pinned: bool, favorites: &HashSet<String>) -> Vec<Row> {
         let mut ranks = HashMap::new();
         let mut groups: Vec<(String, Vec<Row>)> = Vec::new();
         for mut row in rows {
@@ -77,35 +325,60 @@ impl Tree {
         }
         let mut out = Vec::new();
         for (host, rows) in groups {
-            self.branch(&host, "", rows, 0, &mut out);
+            self.branch(&host, "", rows, 0, favorites, &mut out);
         }
         out
     }
 
-    fn branch(&self, host: &str, prefix: &str, rows: Vec<Row>, depth: usize, out: &mut Vec<Row>) {
-        let key = format!("{host}{prefix}");
-        let folded = self.folded.get(&key);
-        let added = folded.map_or(0, |since| {
-            rows.iter()
-                .filter(|r| self.arrivals.get(&r.id).is_some_and(|n| n > since))
-                .count()
-        });
+    fn branch(
+        &mut self,
+        host: &str,
+        prefix: &str,
+        rows: Vec<Row>,
+        depth: usize,
+        favorites: &HashSet<String>,
+        out: &mut Vec<Row>,
+    ) {
+        let key = if prefix.is_empty() {
+            GroupKey::Host(host.to_owned())
+        } else {
+            GroupKey::Path {
+                host: host.to_owned(),
+                prefix: prefix.to_owned(),
+            }
+        };
+        let folded = self.is_folded(&key);
+        let added = match &key {
+            GroupKey::Host(_) | GroupKey::Path { .. } => self
+                .folded
+                .get(&key)
+                .map_or(0, |since| distinct_new_count(&rows, &self.arrivals, *since)),
+            GroupKey::Tunnel(_) => self
+                .since
+                .get(&key)
+                .map_or(0, |since| distinct_new_count(&rows, &self.arrivals, *since)),
+        };
         let label = if prefix.is_empty() {
             host
         } else {
             prefix.rfind('/').map_or(prefix, |i| &prefix[i..])
         };
         out.push(Row {
-            id: format!("group-{key}"),
+            id: key.id(),
             record_type: "Group".into(),
+            group: Some(key),
             title: label.to_owned(),
             host: Some(host.to_owned()),
             depth,
-            count: rows.len(),
+            count: distinct_count(&rows),
             added,
             ..Default::default()
         });
-        if folded.is_some() {
+        if folded {
+            return;
+        }
+        if depth == 0 {
+            self.branch_host(host, rows, depth, favorites, out);
             return;
         }
         if !self.paths || depth >= 5 {
@@ -117,14 +390,14 @@ impl Tree {
         }
         // Each directory occupies its first child's position. Direct leaves
         // and repeated URLs retain the stable order of the input.
-        let mut children = Vec::new();
-        let mut slots = HashMap::new();
+        let mut children: Vec<(Option<String>, Vec<Row>)> = Vec::new();
+        let mut slots: HashMap<String, usize> = HashMap::new();
         for mut row in rows {
             row.depth = depth + 1;
-            let dir = directories(&row).nth(depth);
+            let dir = directories(&row).nth(depth).map(str::to_owned);
             if let Some(dir) = dir {
-                let ix = *slots.entry(dir.to_owned()).or_insert_with(|| {
-                    children.push((Some(dir.to_owned()), Vec::new()));
+                let ix = *slots.entry(dir.clone()).or_insert_with(|| {
+                    children.push((Some(dir), Vec::new()));
                     children.len() - 1
                 });
                 children[ix].1.push(row);
@@ -134,12 +407,232 @@ impl Tree {
         }
         for (dir, rows) in children {
             if let Some(dir) = dir {
-                self.branch(host, &dir, rows, depth + 1, out);
+                self.branch(host, &dir, rows, depth + 1, favorites, out);
             } else {
                 out.extend(rows);
             }
         }
     }
+
+    fn branch_host(
+        &mut self,
+        host: &str,
+        rows: Vec<Row>,
+        depth: usize,
+        favorites: &HashSet<String>,
+        out: &mut Vec<Row>,
+    ) {
+        #[derive(Clone, PartialEq, Eq, Hash)]
+        enum Slot {
+            Dir(String),
+            Tunnel(TunnelKey),
+        }
+        enum Child {
+            Dir(String, Vec<Row>),
+            Tunnel(TunnelKey, Vec<Row>, HashSet<String>),
+            Leaf(Box<Row>),
+        }
+        let mut children: Vec<Child> = Vec::new();
+        let mut slots: HashMap<Slot, usize> = HashMap::new();
+        for mut row in rows {
+            row.depth = depth + 1;
+            if let Some(key) = tunnel_key(&row, favorites) {
+                let slot = Slot::Tunnel(key.clone());
+                let ix = *slots.entry(slot).or_insert_with(|| {
+                    children.push(Child::Tunnel(key.clone(), Vec::new(), HashSet::new()));
+                    children.len() - 1
+                });
+                if let Child::Tunnel(_, members, ids) = &mut children[ix] {
+                    ids.insert(row.id.clone());
+                    members.push(row);
+                }
+                continue;
+            }
+            if self.paths {
+                let dir = directories(&row).nth(depth).map(str::to_owned);
+                if let Some(dir) = dir {
+                    let slot = Slot::Dir(dir.clone());
+                    let ix = *slots.entry(slot).or_insert_with(|| {
+                        children.push(Child::Dir(dir.clone(), Vec::new()));
+                        children.len() - 1
+                    });
+                    if let Child::Dir(_, members) = &mut children[ix] {
+                        members.push(row);
+                    }
+                    continue;
+                }
+            }
+            children.push(Child::Leaf(Box::new(row)));
+        }
+        for child in children {
+            match child {
+                Child::Dir(dir, rows) => {
+                    self.branch(host, &dir, rows, depth + 1, favorites, out);
+                }
+                Child::Tunnel(key, members, ids) => {
+                    self.emit_tunnel_bucket(host, key, members, ids.len(), depth, out);
+                }
+                Child::Leaf(row) => out.push(*row),
+            }
+        }
+    }
+
+    fn emit_tunnel_bucket(
+        &mut self,
+        host: &str,
+        key: TunnelKey,
+        members: Vec<Row>,
+        distinct: usize,
+        depth: usize,
+        out: &mut Vec<Row>,
+    ) {
+        if members.is_empty() {
+            return;
+        }
+        // A lone distinct ID is a real session row (or rows), not an empty
+        // shell group.
+        if distinct <= 1 {
+            for mut row in members {
+                row.depth = depth + 1;
+                out.push(row);
+            }
+            return;
+        }
+        let group_key = GroupKey::Tunnel(key.clone());
+        let since = *self.since.entry(group_key.clone()).or_insert(self.epoch);
+        let folded = !self.expanded.contains(&group_key);
+        let added = distinct_new_count(&members, &self.arrivals, since);
+        let earliest_start = members
+            .iter()
+            .map(|row| row.start_time)
+            .min()
+            .unwrap_or_default();
+        let latest_start = members
+            .iter()
+            .map(|row| row.start_time)
+            .max()
+            .unwrap_or_default();
+        let classes: Vec<StatusClass> = members.iter().filter_map(Row::tunnel_status).collect();
+        let status = super::status::bucket_status(&classes);
+        let unknown_source =
+            key.app.is_none() || (key.source == TunnelSource::Tunnel && key.device.is_none());
+        out.push(Row {
+            id: group_key.id(),
+            record_type: "Group".into(),
+            group: Some(group_key),
+            title: key.authority(),
+            host: Some(host.to_owned()),
+            depth: depth + 1,
+            count: distinct,
+            added,
+            bucket: Some(TunnelBucketInfo {
+                state: key.state,
+                status,
+                earliest_start,
+                latest_start,
+                unknown_source,
+            }),
+            ..Default::default()
+        });
+        if folded {
+            return;
+        }
+        for mut row in members {
+            row.depth = depth + 2;
+            out.push(row);
+        }
+    }
+}
+
+fn distinct_count(rows: &[Row]) -> usize {
+    let mut seen = HashSet::with_capacity(rows.len());
+    rows.iter()
+        .filter(|row| seen.insert(row.id.as_str()))
+        .count()
+}
+
+fn distinct_new_count(rows: &[Row], arrivals: &HashMap<String, u64>, since: u64) -> usize {
+    let mut seen = HashSet::with_capacity(rows.len());
+    rows.iter()
+        .filter(|row| {
+            seen.insert(row.id.as_str()) && arrivals.get(&row.id).is_some_and(|at| *at > since)
+        })
+        .count()
+}
+
+/// Integration point for the shared status table (#355). Bucket keys depend
+/// only on this terminal classification, never on presentation labels or
+/// ordinary response headers. Pending Accepted, HAR imports and ordinary HTTP
+/// rows (including HTTP 525) return `None`.
+pub(super) fn classify_tunnel(row: &Row) -> Option<StatusKind> {
+    row.tunnel_status().map(|status| status.kind)
+}
+
+/// Parse the original CONNECT URI authority for the destination port. Missing
+/// or malformed authority/host keeps the row as an individual session.
+fn parse_connect_authority(uri: &str) -> Option<(String, u16)> {
+    let (_, rest) = uri.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if authority.is_empty() {
+        return None;
+    }
+    let (host_raw, port_raw) = if let Some(rest) = authority.strip_prefix('[') {
+        let (addr, suffix) = rest.split_once(']')?;
+        let port = suffix.strip_prefix(':')?;
+        (addr, port)
+    } else {
+        let (host, port) = authority.rsplit_once(':')?;
+        if host.is_empty() || host.contains(':') {
+            return None;
+        }
+        (host, port)
+    };
+    if port_raw.is_empty() || !port_raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let port: u16 = port_raw.parse().ok()?;
+    let host = proxy::mitm_policy::normalize_host(host_raw)?;
+    Some((host, port))
+}
+
+/// Only native, recognizable, finished CONNECT rows are eligible for a tree
+/// bucket. Pending, HAR imports, RAW/UDP, placeholder targets and ordinary
+/// leaves stay individual rows.
+pub(super) fn tunnel_key(row: &Row, favorites: &HashSet<String>) -> Option<TunnelKey> {
+    if row.record_type != "Proxy" || row.capture.is_some() {
+        return None;
+    }
+    if row.method.as_deref() != Some("CONNECT") {
+        return None;
+    }
+    if row.tags.iter().any(|tag| tag == "har-import") {
+        return None;
+    }
+    let state = classify_tunnel(row)?;
+    let host = host_key(row);
+    if host == "—" {
+        return None;
+    }
+    let (uri_host, port) = parse_connect_authority(row.url.as_deref()?)?;
+    if uri_host != host {
+        return None;
+    }
+    Some(TunnelKey {
+        host: uri_host,
+        port,
+        state,
+        source: if row.tunnel {
+            TunnelSource::Tunnel
+        } else {
+            TunnelSource::Local
+        },
+        device: row.device_id.clone().filter(|value| !value.is_empty()),
+        app: row.app_id.clone().filter(|value| !value.is_empty()),
+        favorite: favorites.contains(&row.id),
+    })
 }
 
 pub(super) fn host_key(row: &Row) -> String {

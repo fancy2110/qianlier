@@ -108,6 +108,10 @@ pub struct TrafficListRecord {
     pub relay_finished: bool,
     #[serde(skip)]
     pub tunnel_error: bool,
+    /// Trusted native CONNECT stage shared by hot and cold projections. Not
+    /// serialized, so the frozen list DTO stays unchanged.
+    #[serde(skip)]
+    pub connection_stage: super::status::ConnectionStage,
     #[serde(skip)]
     pub tags: Vec<String>,
     pub id: String,
@@ -229,6 +233,7 @@ impl TrafficListRecord {
                     .response
                     .as_ref()
                     .is_some_and(|r| r.headers.contains_key("X-Qianlier-Tunnel-Error")),
+            connection_stage: super::status::ConnectionStage::from_proxy(record),
             tags: record.metadata.tags.clone(),
             id: record.id.clone(),
             record_type: "Proxy".to_string(),
@@ -302,6 +307,7 @@ impl TrafficListRecord {
             start_time: 0,
             relay_finished: false,
             tunnel_error: false,
+            connection_stage: Default::default(),
             tags: Vec::new(),
             // Unstored packets and VPN records retain the timestamp-only label.
             id: id

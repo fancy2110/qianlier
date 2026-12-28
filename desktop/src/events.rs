@@ -301,27 +301,33 @@ impl Workspace {
         match event {
             Event::Hit(hit) => self.apply_hit(*hit, w, cx),
             Event::ProxyNotice(proxy::ProxyNotice::ClientCertificateUntrusted {
-                reason, ..
+                host,
+                client,
+                reason,
             }) => {
-                let help = self.t(
+                // Keep the global alert free of hosts and addresses; the
+                // notification detail locates the canonical host and client.
+                // Only reviewed TLS rejection reasons enter the detail
+                // whitelist; anything else is redacted to `Unknown`.
+                let reviewed = reviewed_tls_reason(&reason).unwrap_or("Unknown");
+                let issue = Issue::localized(
+                    Fault::Event,
+                    "Client rejected the certificate",
+                    "客户端拒绝了证书",
+                )
+                .guidance(
                     "Check client trust and app policy or remove this host from HTTPS inspection.",
                     "请检查客户端信任与应用策略，或将此主机移出 HTTPS 监听名单。",
-                );
-                let title = self.t("Client rejected the certificate", "客户端拒绝了证书");
-                let mut issue = Issue::new(Fault::Event, title).help(help);
-                if matches!(
-                    reason.as_str(),
-                    "UnknownCA"
-                        | "UnknownIssuer"
-                        | "CertificateUnknown"
-                        | "BadCertificate"
-                        | "UnknownCertificate"
-                        | "SelfSignedCertificate"
-                ) {
-                    issue = issue.detail(reason);
+                )
+                .proxy_notice(ProxyNoticeKey::new(&host, &client, reviewed));
+                if self.record_proxy_notice(issue, w, cx) {
+                    let title = self.t("Client rejected the certificate", "客户端拒绝了证书");
+                    let help = self.t(
+                        "Check client trust and app policy or remove this host from HTTPS inspection.",
+                        "请检查客户端信任与应用策略，或将此主机移出 HTTPS 监听名单。",
+                    );
+                    cx.emit(WorkspaceEvent::Notice(format!("{title} · {help}")));
                 }
-                cx.emit(WorkspaceEvent::Notice(format!("{title} · {help}")));
-                self.publish(issue, w, cx);
             }
             Event::Notice(text) => {
                 cx.emit(WorkspaceEvent::Notice(text.clone()));
@@ -344,6 +350,7 @@ impl Workspace {
             }
             Event::Status(status, running) => {
                 if self.status != status || self.running != running {
+                    self.reset_proxy_notice_windows();
                     self.running = running;
                     cx.emit(WorkspaceEvent::ServiceChanged(status.clone()));
                     self.status = status;
@@ -800,11 +807,21 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{Action, BreakpointDecision, BreakpointEvent, CAPACITY, Event, TIMEOUT};
-    use crate::mount;
-    use gpui_kit::{AppContext, TestAppContext, component::Root, px, size, test::TestWindowExt};
+    use crate::{Fault, ProxyNoticeKey, WorkspaceEvent, mount};
+    use gpui_kit::{
+        AppContext, TestAppContext,
+        component::{Root, WindowExt},
+        px, size,
+        test::TestWindowExt,
+    };
     use proxy::breakpoint::{BreakpointHit, BreakpointMessage, BreakpointPhase};
     use qianlier::Backend;
-    use std::{sync::Arc, time::Instant};
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
     fn hit(id: &str, relay: &Arc<()>) -> BreakpointEvent {
         BreakpointEvent {
@@ -1045,5 +1062,507 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    fn cert_notice(host: &str, client: &str, reason: &str) -> Event {
+        Event::ProxyNotice(proxy::ProxyNotice::ClientCertificateUntrusted {
+            host: host.into(),
+            client: client.into(),
+            reason: reason.into(),
+        })
+    }
+
+    struct NoticeHarness {
+        view: gpui_kit::Entity<crate::Workspace>,
+        window: gpui_kit::AnyWindowHandle,
+        events: Rc<RefCell<Vec<WorkspaceEvent>>>,
+        _runtime: tokio::runtime::Runtime,
+    }
+
+    impl NoticeHarness {
+        fn new(cx: &mut TestAppContext) -> Self {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let owner = runtime.block_on(async { Arc::new(Backend::for_ui_tests()) });
+            cx.update(gpui_kit::init);
+            cx.update(|cx| cx.set_reduce_motion(true));
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let received = events.clone();
+            let mut workspace = None;
+            let window = cx
+                .open_window(size(px(1220.), px(790.)), |w, cx| {
+                    let v = mount(owner, runtime.handle().clone(), Default::default(), w, cx);
+                    cx.subscribe(&v, move |_, _, e: &WorkspaceEvent, _| {
+                        received.borrow_mut().push(e.clone())
+                    })
+                    .detach();
+                    workspace = Some(v.clone());
+                    Root::new(v, w, cx)
+                })
+                .into();
+            let harness = Self {
+                view: workspace.unwrap(),
+                window,
+                events,
+                _runtime: runtime,
+            };
+            cx.update_window(harness.window, |_, w, cx| w.render_frame(cx))
+                .unwrap();
+            harness
+        }
+
+        fn send(&self, cx: &mut TestAppContext, events: &[Event]) {
+            cx.update_window(self.window, |_, w, cx| {
+                self.view.update(cx, |s, cx| {
+                    for event in events {
+                        s.apply_event(clone_event(event), w, cx);
+                    }
+                });
+            })
+            .unwrap();
+        }
+
+        fn notices(&self) -> usize {
+            self.events
+                .borrow()
+                .iter()
+                .filter(|event| matches!(event, WorkspaceEvent::Notice(_)))
+                .count()
+        }
+
+        fn last_notice(&self) -> String {
+            self.events
+                .borrow()
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    WorkspaceEvent::Notice(message) => Some(message.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        }
+    }
+
+    fn clone_event(event: &Event) -> Event {
+        match event {
+            Event::ProxyNotice(proxy::ProxyNotice::ClientCertificateUntrusted {
+                host,
+                client,
+                reason,
+            }) => Event::ProxyNotice(proxy::ProxyNotice::ClientCertificateUntrusted {
+                host: host.clone(),
+                client: client.clone(),
+                reason: reason.clone(),
+            }),
+            Event::Status(status, running) => Event::Status(status.clone(), *running),
+            Event::Tick => Event::Tick,
+            _ => panic!("unsupported test event"),
+        }
+    }
+
+    fn render(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle) {
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn repeated_rejection_aggregates_once_per_window_and_key(cx: &mut TestAppContext) {
+        let app = NoticeHarness::new(cx);
+        let mut batch = Vec::new();
+        for port in 40_000..40_041u16 {
+            batch.push(cert_notice(
+                if port % 2 == 0 {
+                    "Example.COM.:443"
+                } else {
+                    "example.com"
+                },
+                &format!("127.0.0.1:{port}"),
+                "UnknownCA",
+            ));
+        }
+        app.send(cx, &batch);
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            let (count, window_start, last_at, unread, card) = s
+                .notifications
+                .notice_state("example.com", "UnknownCA", Some("127.0.0.1"))
+                .expect("aggregated entry");
+            assert_eq!(count, 41);
+            assert!(last_at >= window_start);
+            assert!(unread);
+            assert!(card, "first event must show one card");
+            assert_eq!(s.notifications.event_count(), 41);
+            assert_eq!(s.notifications.notice_entries().len(), 1);
+        });
+        assert_eq!(app.notices(), 1);
+        assert!(!app.last_notice().contains("example.com"));
+        assert!(!app.last_notice().contains("127.0.0.1"));
+        render(cx, app.window);
+        cx.update_window(app.window, |_, w, cx| {
+            let label = w.find("notifications").label().unwrap().to_string();
+            assert!(label.contains("×41"), "{label}");
+            assert!(!label.contains("example.com"), "{label}");
+            assert_eq!(w.notifications(cx).len(), 1, "only one card for 41 events");
+        })
+        .unwrap();
+
+        // Different host, reason or reliable client scope each count separately.
+        app.send(
+            cx,
+            &[
+                cert_notice("other.test", "127.0.0.1:50001", "UnknownCA"),
+                cert_notice("example.com", "127.0.0.1:50002", "CertificateUnknown"),
+                cert_notice("example.com", "10.0.0.2:50003", "UnknownCA"),
+                cert_notice("example.com", "10.0.0.2:50004", "UnknownCA"),
+            ],
+        );
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert_eq!(s.notifications.notice_entries().len(), 4);
+            assert_eq!(
+                s.notifications
+                    .notice_state("example.com", "UnknownCA", Some("127.0.0.1"))
+                    .unwrap()
+                    .0,
+                41
+            );
+            assert_eq!(
+                s.notifications
+                    .notice_state("other.test", "UnknownCA", Some("127.0.0.1"))
+                    .unwrap()
+                    .0,
+                1
+            );
+            assert_eq!(
+                s.notifications
+                    .notice_state("example.com", "CertificateUnknown", Some("127.0.0.1"))
+                    .unwrap()
+                    .0,
+                1
+            );
+            assert_eq!(
+                s.notifications
+                    .notice_state("example.com", "UnknownCA", Some("10.0.0.2"))
+                    .unwrap()
+                    .0,
+                2
+            );
+        });
+        assert_eq!(app.notices(), 4);
+        assert_eq!(app.last_notice().matches("other.test").count(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn missing_client_scope_marks_host_aggregate_and_excludes_localized_copy(
+        cx: &mut TestAppContext,
+    ) {
+        let app = NoticeHarness::new(cx);
+        app.send(
+            cx,
+            &[
+                cert_notice("Example.COM.:443", "", "unknown_ca"),
+                cert_notice("example.com", "unknown-peer", "UnknownCA"),
+                cert_notice("example.com:8443", "not an address", "unknown ca"),
+                cert_notice("example.com", "127.0.0.1:40001", "UnknownCA"),
+            ],
+        );
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert_eq!(
+                s.notifications
+                    .notice_state("example.com", "UnknownCA", None)
+                    .unwrap()
+                    .0,
+                3,
+                "missing or unreliable client scope groups under the host aggregate"
+            );
+            assert_eq!(
+                s.notifications
+                    .notice_state("example.com", "UnknownCA", Some("127.0.0.1"))
+                    .unwrap()
+                    .0,
+                1
+            );
+            assert_eq!(s.notifications.notice_entries().len(), 2);
+        });
+        let key = ProxyNoticeKey::new("Example.COM.:443", "", "unknown_ca");
+        assert_eq!(key.detail(true), "example.com · 该主机汇总 · UnknownCA");
+        assert_eq!(
+            key.detail(false),
+            "example.com · All clients on this host · UnknownCA"
+        );
+        let scoped =
+            ProxyNoticeKey::new("Example.COM.:443", "[::ffff:127.0.0.1]:54321", "UnknownCA");
+        assert_eq!(scoped.detail(false), "example.com · 127.0.0.1 · UnknownCA");
+        // A localized reason must not split the aggregation key.
+        let localized = ProxyNoticeKey::new("example.com", "", "客户端拒绝了证书");
+        assert_eq!(
+            localized.detail(false),
+            "example.com · All clients on this host · Unknown"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn dismissed_or_read_notice_does_not_repopup_or_steal_focus(cx: &mut TestAppContext) {
+        let app = NoticeHarness::new(cx);
+        app.send(
+            cx,
+            &[cert_notice("example.com", "127.0.0.1:40001", "UnknownCA")],
+        );
+        render(cx, app.window);
+        cx.update_window(app.window, |_, w, cx| {
+            assert_eq!(w.notifications(cx).len(), 1);
+            let id = app
+                .view
+                .read(cx)
+                .notifications
+                .notice_id("example.com", "UnknownCA", Some("127.0.0.1"))
+                .unwrap();
+            w.click(("notification-fold", id), cx);
+        })
+        .unwrap();
+        cx.background_executor
+            .advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        cx.run_until_parked();
+        render(cx, app.window);
+        cx.update_window(app.window, |_, w, cx| {
+            assert!(w.notifications(cx).is_empty(), "card must be dismissed");
+            let s = app.view.read(cx);
+            let (count, _, _, unread, card) = s
+                .notifications
+                .notice_state("example.com", "UnknownCA", Some("127.0.0.1"))
+                .unwrap();
+            assert_eq!(count, 1);
+            assert!(unread, "dismissing without reading keeps unread state");
+            assert!(!card);
+        })
+        .unwrap();
+
+        // Continued failures within the window stay quiet.
+        app.send(
+            cx,
+            &[
+                cert_notice("example.com", "127.0.0.1:40002", "UnknownCA"),
+                cert_notice("example.com", "127.0.0.1:40003", "UnknownCA"),
+            ],
+        );
+        render(cx, app.window);
+        cx.update_window(app.window, |_, w, cx| {
+            assert!(w.notifications(cx).is_empty(), "must not re-popup");
+            assert!(w.find("notifications").label().unwrap().contains("×3"));
+            let (count, _, _, unread, card) = app
+                .view
+                .read(cx)
+                .notifications
+                .notice_state("example.com", "UnknownCA", Some("127.0.0.1"))
+                .unwrap();
+            assert_eq!(count, 3);
+            assert!(unread);
+            assert!(!card);
+        })
+        .unwrap();
+        assert_eq!(app.notices(), 1);
+
+        // Open and read the entry, return focus to the bell, then keep failing.
+        cx.update_window(app.window, |_, w, cx| {
+            w.click("notifications", cx);
+            w.press("escape", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("notifications").focused(), Some(true));
+        })
+        .unwrap();
+        app.send(
+            cx,
+            &[cert_notice("example.com", "127.0.0.1:40004", "UnknownCA")],
+        );
+        render(cx, app.window);
+        cx.update_window(app.window, |_, w, cx| {
+            assert!(w.notifications(cx).is_empty());
+            assert_eq!(w.find("notifications").focused(), Some(true));
+            let label = w.find("notifications").label().unwrap().to_string();
+            assert_eq!(label, "通知", "read state must not reset within the window");
+            let (count, _, _, unread, _) = app
+                .view
+                .read(cx)
+                .notifications
+                .notice_state("example.com", "UnknownCA", Some("127.0.0.1"))
+                .unwrap();
+            assert_eq!(count, 4);
+            assert!(!unread, "read state must not reset within the window");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn window_expiry_restart_recovery_and_locale_open_new_windows(cx: &mut TestAppContext) {
+        let app = NoticeHarness::new(cx);
+        let notice = || cert_notice("example.com", "127.0.0.1:40001", "UnknownCA");
+        app.send(cx, &[notice(), notice()]);
+        assert_eq!(app.notices(), 1);
+        cx.update(|cx| {
+            assert_eq!(
+                app.view
+                    .read(cx)
+                    .notifications
+                    .notice_state("example.com", "UnknownCA", Some("127.0.0.1"))
+                    .unwrap()
+                    .0,
+                2
+            );
+        });
+
+        // Expiry opens a new window and re-alerts once.
+        cx.update(|cx| {
+            app.view
+                .update(cx, |s, _| s.notifications.expire_proxy_notices());
+        });
+        app.send(cx, &[notice(), notice()]);
+        assert_eq!(app.notices(), 2);
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            let (count, _, _, _, _) = s
+                .notifications
+                .notice_state("example.com", "UnknownCA", Some("127.0.0.1"))
+                .unwrap();
+            assert_eq!(count, 2, "new window restarts its own count");
+        });
+
+        // Language switch keeps the same entry and count, and later events merge.
+        cx.update(|cx| {
+            app.view.update(cx, |s, cx| {
+                s.chinese = false;
+                cx.notify();
+            });
+        });
+        render(cx, app.window);
+        cx.update_window(app.window, |_, w, _| {
+            let label = w.find("notifications").label().unwrap().to_string();
+            assert!(
+                label.contains("Client rejected the certificate ×2"),
+                "{label}"
+            );
+            assert!(!label.contains("客户端"));
+        })
+        .unwrap();
+        app.send(cx, &[notice()]);
+        assert_eq!(app.notices(), 2);
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            let (count, _, _, _, _) = s
+                .notifications
+                .notice_state("example.com", "UnknownCA", Some("127.0.0.1"))
+                .unwrap();
+            assert_eq!(count, 3);
+            assert_eq!(s.notifications.notice_entries().len(), 1);
+        });
+        cx.update(|cx| {
+            app.view.update(cx, |s, cx| {
+                s.chinese = true;
+                cx.notify();
+            });
+        });
+
+        // Service restart opens a new window.
+        app.send(cx, &[Event::Status("Idle".into(), None)]);
+        app.send(cx, &[Event::Status("Running".into(), None)]);
+        app.send(cx, &[notice()]);
+        assert_eq!(app.notices(), 3);
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert_eq!(
+                s.notifications
+                    .notice_state("example.com", "UnknownCA", Some("127.0.0.1"))
+                    .unwrap()
+                    .0,
+                1
+            );
+        });
+
+        // Explicit recovery opens a new window too.
+        cx.update_window(app.window, |_, w, cx| {
+            app.view.update(cx, |s, cx| s.resolve(Fault::Event, w, cx));
+        })
+        .unwrap();
+        app.send(cx, &[notice()]);
+        assert_eq!(app.notices(), 4);
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert_eq!(
+                s.notifications
+                    .notice_state("example.com", "UnknownCA", Some("127.0.0.1"))
+                    .unwrap()
+                    .0,
+                1
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn notice_history_keeps_the_32_entry_capacity(cx: &mut TestAppContext) {
+        let app = NoticeHarness::new(cx);
+        for index in 0..33 {
+            app.send(
+                cx,
+                &[cert_notice(
+                    &format!("host{index}.test"),
+                    "127.0.0.1:40001",
+                    "UnknownCA",
+                )],
+            );
+        }
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert_eq!(s.notifications.entry_len(), 32);
+            let entries = s.notifications.notice_entries();
+            assert_eq!(entries.len(), 32);
+            assert!(entries.iter().all(|entry| entry.0 != "host0.test"));
+            assert!(entries.iter().any(|entry| entry.0 == "host32.test"));
+            assert!(entries.iter().all(|entry| entry.3 == 1));
+        });
+        assert_eq!(app.notices(), 33);
+    }
+
+    #[gpui_kit::test]
+    fn new_handshake_rejection_reasons_are_whitelisted_and_aggregate_separately(
+        cx: &mut TestAppContext,
+    ) {
+        let app = NoticeHarness::new(cx);
+        let reasons = [
+            "CertificateExpired",
+            "CertificateRevoked",
+            "UnsupportedCertificate",
+        ];
+        for (index, reason) in reasons.iter().enumerate() {
+            let port = 40_100 + index as u16;
+            app.send(
+                cx,
+                &[
+                    cert_notice("expired.test", &format!("127.0.0.1:{port}"), reason),
+                    cert_notice("expired.test", &format!("127.0.0.1:{}", port + 10), reason),
+                ],
+            );
+        }
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            for reason in reasons {
+                let state = s
+                    .notifications
+                    .notice_state("expired.test", reason, Some("127.0.0.1"))
+                    .expect("reviewed reason must be kept in the aggregation key");
+                assert_eq!(state.0, 2, "{reason}");
+            }
+            let detail =
+                ProxyNoticeKey::new("expired.test", "127.0.0.1:40100", "CertificateExpired");
+            assert!(detail.detail(false).contains("CertificateExpired"));
+        });
+        // Unreviewed or localized text never enters the detail.
+        let localized = ProxyNoticeKey::new("expired.test", "", "证书已过期");
+        assert!(localized.detail(false).ends_with(" · Unknown"));
+        assert_eq!(app.notices(), 3, "one alert per new window and reason");
     }
 }

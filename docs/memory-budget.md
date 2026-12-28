@@ -32,8 +32,10 @@ proxy handler
   without retaining raw packet vectors, headers, bodies or WebSocket payloads.
   The compatibility DTO itself can carry raw data, so measure transient copies.
   Filters count all matches and select at most 5000 matching records before
-  tree grouping. Group headers have no record payload. Only the open filter
-  dimension builds a choice list, using IDs and labels from both tiers.
+  tree grouping. Group headers and terminal CONNECT buckets have no record
+  payload and do not consume the 5000-session display quota; bucket counts are
+  distinct IDs in the displayed window. Only the open filter dimension builds
+  a choice list, using IDs and labels from both tiers.
   Window-local named scopes keep the selected IDs without holding records.
   `uniform_list` virtualizes row elements. Detail is loaded by stored ID
   through `TrafficStore::get_by_id`, with one spill read for a cold ID.
@@ -188,7 +190,10 @@ retains only the matched ID and reopens the detail on explicit activation.
   forwarding continues. These limits exclude frame metadata and copies.
 - Capture retains up to 16 KiB per packet. Path grouping uses at most
   five directory levels within the first 512 path bytes, excluding query
-  and fragment. Each session keeps its own ID.
+  and fragment, and keeps any remaining path on the leaf. Tree grouping is a
+  display-only projection: each session keeps its own ID, fold keys contain no
+  row index, count, latest time or first member ID, and clearing or switching
+  datasets releases fold and arrival state while keeping the path preference.
 
 ### Native preview limits
 

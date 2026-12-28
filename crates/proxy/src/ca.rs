@@ -2,7 +2,10 @@ mod public_cert;
 pub use public_cert::read_public_cert;
 
 use rcgen::KeyUsagePurpose;
-use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
+use rcgen::{
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
+    KeyPair,
+};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,6 +19,16 @@ const CA_KEY_FILE: &str = "root-ca-key.pem";
 const CA_ALGO_FILE: &str = "ca-algorithm.txt";
 /// Advisory flock target serialising first-use generation across processes.
 const CA_INIT_LOCK_FILE: &str = ".ca-init.lock";
+
+/// Leaf certificates are backdated one day for modest clock skew and live for
+/// 365 days, staying inside the 398-day platform limit for publicly trusted
+/// certificates (user-installed roots are exempt, but strict clients apply the
+/// same ceiling).
+const LEAF_BACKDATE_DAYS: i64 = 1;
+const LEAF_VALIDITY_DAYS: i64 = 365;
+/// Re-sign a cached leaf once it is within one day of expiry so a long-running
+/// proxy never serves an expired certificate.
+const LEAF_RENEWAL_MARGIN_SECS: i64 = 86_400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaAlgorithm {
@@ -66,7 +79,10 @@ impl RootCa {
     }
 
     pub fn load_or_create(algorithm: CaAlgorithm) -> Result<Self, anyhow::Error> {
-        let ca_dir = Self::ca_dir_path();
+        Self::load_or_create_in(Self::ca_dir_path(), algorithm)
+    }
+
+    fn load_or_create_in(ca_dir: PathBuf, algorithm: CaAlgorithm) -> Result<Self, anyhow::Error> {
         fs::create_dir_all(&ca_dir)?;
 
         // Serialise first-use generation: the status command and the proxy
@@ -215,6 +231,14 @@ impl RootCa {
     }
 
     pub fn sign_host_cert(&self, hostname: &str) -> Result<GeneratedCert, anyhow::Error> {
+        self.sign_host_cert_at(hostname, time::OffsetDateTime::now_utc())
+    }
+
+    fn sign_host_cert_at(
+        &self,
+        hostname: &str,
+        now: time::OffsetDateTime,
+    ) -> Result<GeneratedCert, anyhow::Error> {
         let root_key = rcgen::KeyPair::from_pem(&self.key_pem)
             .map_err(|e| anyhow::anyhow!("Failed to parse CA key: {}", e))?;
 
@@ -230,8 +254,15 @@ impl RootCa {
         dn.push(DnType::CommonName, hostname);
         params.distinguished_name = dn;
 
-        params.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
-        params.not_after = params.not_before + time::Duration::days(365);
+        // TLS server leaf profile expected by Apple platforms and strict
+        // clients: serverAuth EKU plus digitalSignature for handshake signing.
+        // rcgen defaults both extensions to empty, which Safari/Chrome reject.
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+
+        params.not_before = now - time::Duration::days(LEAF_BACKDATE_DAYS);
+        params.not_after = params.not_before + time::Duration::days(LEAF_VALIDITY_DAYS);
+        let not_after_unix = params.not_after.unix_timestamp();
 
         let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
         let leaf_cert = params
@@ -245,6 +276,7 @@ impl RootCa {
             cert_pem,
             key_pem,
             hostname: hostname.to_string(),
+            not_after_unix,
         })
     }
 }
@@ -266,17 +298,35 @@ impl CertCache {
     }
 
     pub fn get_or_sign(&self, hostname: &str) -> Result<GeneratedCert, anyhow::Error> {
+        self.get_or_sign_at(hostname, time::OffsetDateTime::now_utc())
+    }
+
+    fn get_or_sign_at(
+        &self,
+        hostname: &str,
+        now: time::OffsetDateTime,
+    ) -> Result<GeneratedCert, anyhow::Error> {
+        let now_unix = now.unix_timestamp();
         {
             let mut cache = self
                 .cache
                 .lock()
                 .map_err(|e| anyhow::anyhow!("Cert cache lock poisoned: {}", e))?;
-            if let Some(cert) = cache.get(hostname) {
-                return Ok(cert.clone());
+            let stale = match cache.get(hostname) {
+                Some(cert)
+                    if now_unix.saturating_add(LEAF_RENEWAL_MARGIN_SECS) < cert.not_after_unix =>
+                {
+                    return Ok(cert.clone());
+                }
+                Some(_) => true,
+                None => false,
+            };
+            if stale {
+                cache.pop(hostname);
             }
         }
 
-        let cert = self.ca.sign_host_cert(hostname)?;
+        let cert = self.ca.sign_host_cert_at(hostname, now)?;
 
         {
             let mut cache = self
@@ -299,6 +349,8 @@ pub struct GeneratedCert {
     pub cert_pem: String,
     pub key_pem: String,
     pub hostname: String,
+    /// Unix timestamp when the leaf expires; drives cache renewal.
+    not_after_unix: i64,
 }
 
 /// Advisory cross-process lock held while the CA pair is generated. The flock
@@ -450,6 +502,125 @@ mod tests {
         assert_eq!(cert.hostname, "example.com");
     }
 
+    fn cert_der(pem: &str) -> Vec<u8> {
+        let (_, parsed) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).unwrap();
+        parsed.contents
+    }
+
+    fn parse_x509(der: &[u8]) -> x509_parser::certificate::X509Certificate<'_> {
+        let (_, cert) = x509_parser::parse_x509_certificate(der).unwrap();
+        cert
+    }
+
+    #[test]
+    fn host_cert_has_server_auth_eku_and_expected_profile() {
+        use x509_parser::extensions::GeneralName;
+
+        let (ca, _dir) = generate_ca_in_temp(CaAlgorithm::EcdsaP256);
+        let leaf_pem = ca.sign_host_cert("example.com").unwrap().cert_pem;
+        let root_der = cert_der(&ca.cert_pem);
+        let leaf_der = cert_der(&leaf_pem);
+        let root = parse_x509(&root_der);
+        let leaf = parse_x509(&leaf_der);
+
+        // Server auth EKU is required by Apple platform TLS policy and other
+        // strict clients; rcgen leaves EKU empty unless explicitly requested.
+        let eku = leaf
+            .extended_key_usage()
+            .unwrap()
+            .expect("leaf certificate must carry an ExtendedKeyUsage extension");
+        assert!(eku.value.server_auth, "leaf must assert id-kp-serverAuth");
+        assert!(!eku.value.client_auth, "leaf must not assert clientAuth");
+        assert!(!eku.value.any, "leaf must not use anyExtendedKeyUsage");
+
+        let key_usage = leaf
+            .key_usage()
+            .unwrap()
+            .expect("leaf certificate must carry a KeyUsage extension");
+        assert!(
+            key_usage.value.digital_signature(),
+            "leaf must allow digitalSignature for TLS handshake signing"
+        );
+        assert!(!key_usage.value.key_cert_sign(), "leaf must not be a CA");
+
+        let san = leaf
+            .subject_alternative_name()
+            .unwrap()
+            .expect("leaf must carry SAN");
+        assert!(
+            san.value
+                .general_names
+                .iter()
+                .any(|name| matches!(name, GeneralName::DNSName(dns) if *dns == "example.com")),
+            "SAN must contain the requested host, got {:?}",
+            san.value.general_names
+        );
+
+        // Single leaf issued directly by the configured root; clients already
+        // hold the self-signed root as the trust anchor.
+        assert_eq!(
+            leaf.issuer().to_string(),
+            root.subject().to_string(),
+            "leaf issuer must be the Qianlier root"
+        );
+        leaf.verify_signature(Some(root.public_key()))
+            .expect("leaf must verify against the configured root key");
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let not_before = leaf.validity().not_before.timestamp();
+        let not_after = leaf.validity().not_after.timestamp();
+        assert!(
+            not_before <= now && not_before >= now - 2 * 86_400,
+            "not_before {not_before} must start near now ({now})"
+        );
+        assert_eq!(
+            not_after - not_before,
+            365 * 86_400,
+            "leaf lifetime must stay within the 398-day platform limit"
+        );
+        assert!(
+            not_after > now + 300 * 86_400,
+            "leaf must remain valid for the expected window"
+        );
+
+        // P-256 ECDSA leaf with SHA-256 signature.
+        assert_eq!(
+            leaf.public_key().algorithm.algorithm.to_id_string(),
+            "1.2.840.10045.2.1",
+            "leaf key must be EC"
+        );
+        assert_eq!(
+            leaf.public_key()
+                .algorithm
+                .parameters
+                .as_ref()
+                .map(|p| p.as_oid().unwrap().to_id_string()),
+            Some("1.2.840.10045.3.1.7".to_string()),
+            "leaf key curve must be P-256"
+        );
+        assert_eq!(
+            leaf.signature_algorithm.algorithm.to_id_string(),
+            "1.2.840.10045.4.3.2",
+            "leaf signature must be ecdsa-with-SHA256"
+        );
+
+        // IP literals go into the IP SAN form rather than a DNS name.
+        let ip_leaf_pem = ca.sign_host_cert("127.0.0.1").unwrap().cert_pem;
+        let ip_leaf_der = cert_der(&ip_leaf_pem);
+        let ip_leaf = parse_x509(&ip_leaf_der);
+        let ip_san = ip_leaf.subject_alternative_name().unwrap().unwrap();
+        assert!(
+            ip_san.value.general_names.iter().any(
+                |name| matches!(name, GeneralName::IPAddress(bytes) if *bytes == [127, 0, 0, 1])
+            ),
+            "IP SAN must carry 127.0.0.1, got {:?}",
+            ip_san.value.general_names
+        );
+    }
+
     #[test]
     fn test_cert_cache() {
         let (ca, _dir) = generate_ca_in_temp(CaAlgorithm::EcdsaP256);
@@ -457,6 +628,97 @@ mod tests {
         let c1 = cache.get_or_sign("example.com").unwrap();
         let c2 = cache.get_or_sign("example.com").unwrap();
         assert_eq!(c1.cert_pem, c2.cert_pem);
+    }
+
+    #[test]
+    fn cert_cache_renews_before_expiry_and_keeps_lru_bound() {
+        let (ca, _dir) = generate_ca_in_temp(CaAlgorithm::EcdsaP256);
+        let cache = CertCache::new(ca, 2);
+        let now = time::OffsetDateTime::now_utc();
+
+        let first = cache.get_or_sign_at("example.com", now).unwrap();
+        // Still inside the reuse window well before expiry.
+        let reused = cache
+            .get_or_sign_at("example.com", now + time::Duration::days(300))
+            .unwrap();
+        assert_eq!(first.cert_pem, reused.cert_pem);
+
+        // Within one day of expiry the cached leaf is replaced.
+        let near_expiry = now + time::Duration::days(364) - time::Duration::hours(12);
+        let renewed = cache.get_or_sign_at("example.com", near_expiry).unwrap();
+        assert_ne!(first.cert_pem, renewed.cert_pem);
+        let renewed_der = cert_der(&renewed.cert_pem);
+        let renewed_cert = parse_x509(&renewed_der);
+        assert!(
+            renewed_cert.validity().not_after.timestamp() > near_expiry.unix_timestamp(),
+            "renewed leaf must be valid at the requested time"
+        );
+
+        // Capacity 2: signing a third host evicts the least recently used one.
+        let a_first = cache.get_or_sign_at("a.test", now).unwrap();
+        let b_first = cache.get_or_sign_at("b.test", now).unwrap();
+        let _ = cache.get_or_sign_at("a.test", now).unwrap(); // refresh a
+        let _ = cache.get_or_sign_at("c.test", now).unwrap(); // evicts b
+        let a_again = cache.get_or_sign_at("a.test", now).unwrap();
+        assert_eq!(a_first.cert_pem, a_again.cert_pem);
+        let b_again = cache.get_or_sign_at("b.test", now).unwrap();
+        assert_ne!(
+            b_first.cert_pem, b_again.cert_pem,
+            "evicted host must be signed afresh"
+        );
+    }
+
+    #[test]
+    fn root_rotation_reuses_existing_ca_and_signs_new_chain() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().to_path_buf();
+        let ca_first = RootCa::load_or_create_in(path.clone(), CaAlgorithm::EcdsaP256).unwrap();
+        let ca_second = RootCa::load_or_create_in(path.clone(), CaAlgorithm::EcdsaP256).unwrap();
+        assert_eq!(
+            ca_first.cert_pem, ca_second.cert_pem,
+            "existing root CA must be reused, not regenerated"
+        );
+
+        let cache_first = CertCache::new(ca_first.clone(), 8);
+        let old_leaf = cache_first.get_or_sign("example.com").unwrap();
+
+        // Simulate the existing reset flow: delete the on-disk pair, then load.
+        for file in [CA_CERT_FILE, CA_KEY_FILE, CA_ALGO_FILE] {
+            let _ = fs::remove_file(path.join(file));
+        }
+        let ca_rotated = RootCa::load_or_create_in(path, CaAlgorithm::EcdsaP256).unwrap();
+        assert_ne!(ca_first.cert_pem, ca_rotated.cert_pem);
+        let cache_rotated = CertCache::new(ca_rotated.clone(), 8);
+        let new_leaf = cache_rotated.get_or_sign("example.com").unwrap();
+        assert_ne!(
+            old_leaf.cert_pem, new_leaf.cert_pem,
+            "a new root must produce a newly signed leaf"
+        );
+
+        let old_root_der = cert_der(&ca_first.cert_pem);
+        let new_root_der = cert_der(&ca_rotated.cert_pem);
+        let old_leaf_der = cert_der(&old_leaf.cert_pem);
+        let new_leaf_der = cert_der(&new_leaf.cert_pem);
+        let old_root = parse_x509(&old_root_der);
+        let new_root = parse_x509(&new_root_der);
+        let old_leaf = parse_x509(&old_leaf_der);
+        let new_leaf = parse_x509(&new_leaf_der);
+        old_leaf
+            .verify_signature(Some(old_root.public_key()))
+            .expect("old leaf must chain to the old root");
+        new_leaf
+            .verify_signature(Some(new_root.public_key()))
+            .expect("new leaf must chain to the rotated root");
+        assert!(
+            old_leaf
+                .verify_signature(Some(new_root.public_key()))
+                .is_err()
+        );
+        assert!(
+            new_leaf
+                .verify_signature(Some(old_root.public_key()))
+                .is_err()
+        );
     }
 
     #[test]

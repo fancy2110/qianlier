@@ -2,6 +2,7 @@ mod list;
 mod network;
 pub(crate) use network::NetworkTool;
 mod replay;
+mod status;
 mod tree;
 use super::*;
 mod filters;
@@ -10,6 +11,8 @@ use filters::Filters;
 use gpui_kit::test::TestSupportExt;
 use std::collections::HashSet;
 mod body_view;
+#[cfg(test)]
+mod tree_projection_tests;
 
 // The compatibility DTO includes full packets and WS payloads. Project one
 // record at a time, retaining only the server-issued ID and summary fields.
@@ -20,6 +23,8 @@ struct Row {
     start_time: u64,
     tags: Vec<String>,
     tunnel_error: bool,
+    connection_stage: qianlier::model::status::ConnectionStage,
+    target_context: TargetContext,
     depth: usize,
     count: usize,
     added: usize,
@@ -45,12 +50,24 @@ struct Row {
     replay_of: Option<String>,
     graphql: bool,
     capture: Option<Endpoints>,
+    group: Option<tree::GroupKey>,
+    bucket: Option<tree::TunnelBucketInfo>,
 }
 #[derive(Clone)]
 struct Endpoints {
     timestamp: i64,
     source: String,
     destination: String,
+}
+
+/// Per-host target facts computed after filtering. Path shortening and scheme
+/// or port disambiguation depend on the whole visible host group, never on
+/// serialized fields alone.
+#[derive(Clone, Copy, Default)]
+struct TargetContext {
+    mixed_port: bool,
+    mixed_scheme: bool,
+    ambiguous_leaf: bool,
 }
 // The hot snapshot shares Arcs. Do not materialize a TrafficListRecord,
 // which includes the full raw packet, protocol tree and WS payloads.
@@ -137,6 +154,7 @@ fn hot_summary(record: &TrafficRecord, capture: bool) -> Option<Row> {
                 && r.response
                     .as_ref()
                     .is_some_and(|r| r.headers.contains_key("X-Qianlier-Tunnel-Error")),
+            connection_stage: qianlier::model::status::ConnectionStage::from_proxy(r),
             ..Default::default()
         }),
         _ => None,
@@ -179,6 +197,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
         start_time: r.start_time,
         tags: r.tags.clone(),
         tunnel_error: r.tunnel_error,
+        connection_stage: r.connection_stage,
         ..Default::default()
     }
 }
@@ -208,6 +227,7 @@ pub(super) struct Inspector {
     pub(super) clearing: bool,
     confirm_clear: Option<FocusHandle>,
     selected_ix: Option<usize>,
+    selected_row: Option<Row>,
     sending: bool,
     replay_cancel: Option<Subscription>,
     replay: Option<Entity<replay::Editor>>,
@@ -362,6 +382,15 @@ fn packet_number(id: &str) -> Option<&str> {
 }
 
 impl Row {
+    fn is_group(&self) -> bool {
+        self.group.is_some() || self.record_type == "Group"
+    }
+    fn is_entity(&self) -> bool {
+        !self.is_group()
+    }
+    fn group_key(&self) -> Option<&tree::GroupKey> {
+        self.group.as_ref()
+    }
     fn protocol_label(&self) -> &str {
         use proxy::InspectionMode::*;
         match self.inspection {
@@ -490,8 +519,8 @@ fn project(
     filters: &Filters,
     analysis: Option<network::Options>,
 ) -> Projection {
-    if !capture && (tree || !groups.folded.is_empty()) {
-        groups.observe(&records);
+    if !capture && (tree || groups.has_state()) {
+        groups.observe(&records, &filters.favorites);
     }
     let matches = filters.matcher(query, capture);
     let mut secure_packets = 0;
@@ -534,8 +563,26 @@ fn project(
     if tunnel && !capture {
         label_devices(&mut records);
     }
+    if !capture {
+        list::assign_target_context(&mut records);
+    }
+    let reveal = groups.take_reveal();
+    if tree
+        && !capture
+        && let Some(id) = reveal
+        && let Some(row) = records.iter().find(|row| row.is_entity() && row.id == id)
+    {
+        let keys = if filters.favorites.is_empty() {
+            groups.parents(row)
+        } else {
+            groups.ancestors(row, &filters.favorites)
+        };
+        for key in keys {
+            groups.reveal(&key);
+        }
+    }
     if tree && !capture {
-        records = groups.group(records, pinned);
+        records = groups.group(records, pinned, &filters.favorites);
     }
     Projection {
         report,
@@ -591,7 +638,11 @@ impl Inspector {
             self.packet_expanded = false;
             self.show_details = false;
         }
-        self.selected_ix = self.rows.iter().position(|r| r.id == id);
+        self.selected_ix = self
+            .rows
+            .iter()
+            .position(|row| row.is_entity() && row.id == id);
+        self.selected_row = self.selected_ix.and_then(|ix| self.rows.get(ix).cloned());
         self.selected = id;
         self.mode = 0;
         self.body_modes = [0; 2];
@@ -634,7 +685,7 @@ impl Inspector {
         self.devices.open = false;
         self.show_details = false;
         self.threads = Default::default();
-        self.groups = tree::Tree::default();
+        self.groups.reset_data();
         self.reveal_selection = false;
         self.begin_detail(String::new());
     }
@@ -647,7 +698,19 @@ impl Inspector {
         }
         self.groups = projection.groups;
         self.rows = projection.rows;
-        self.selected_ix = self.rows.iter().position(|row| row.id == self.selected);
+        self.selected_ix = self
+            .rows
+            .iter()
+            .position(|row| row.is_entity() && row.id == self.selected);
+        if let Some(ix) = self.selected_ix {
+            self.selected_row = self.rows.get(ix).cloned();
+        } else if self
+            .selected_row
+            .as_ref()
+            .is_some_and(|row| row.id != self.selected)
+        {
+            self.selected_row = None;
+        }
         if std::mem::take(&mut self.reveal_selection)
             && let Some(ix) = self.selected_ix
         {
@@ -790,7 +853,7 @@ impl Workspace {
         let b = self.backend.clone();
         let capture = self.route == Route::Capture;
         let tree = self.ins.tree;
-        let groups = self.ins.groups.clone();
+        let mut groups = self.ins.groups.clone();
         let filters = self.ins.filters.clone();
         let preview = self.preview_request(cx);
         let analysis = self.ins.tools.analysis(capture);
@@ -864,6 +927,9 @@ impl Workspace {
                 } else {
                     replay::Threads::from_rows(&records)
                 };
+                if !capture {
+                    groups.set_dataset(dataset);
+                }
                 Ok((
                     dataset,
                     removed,
@@ -913,7 +979,7 @@ impl Workspace {
                     && std::mem::take(&mut s.ins.reconcile_favorite)
                     && s.ins.filters.favorites_only
                     && s.ins.selected_ix.is_none()
-                    && let Some(first) = s.ins.rows.iter().find(|r| r.record_type != "Group")
+                    && let Some(first) = s.ins.rows.iter().find(|row| row.is_entity())
                 {
                     s.select_detail(first.id.clone(), w, cx);
                 }
@@ -921,17 +987,20 @@ impl Workspace {
         );
     }
     fn select(&mut self, id: &str, w: &mut Window, cx: &mut Cx) {
-        let Some(row) = self.ins.rows.iter().find(|r| r.id == id) else {
+        let Some(row) = self
+            .ins
+            .rows
+            .iter()
+            .find(|row| row.is_entity() && row.id == id)
+        else {
             return;
         };
-        if row.record_type == "Group" {
-            if let Some(key) = row.id.strip_prefix("group-") {
-                self.ins.groups.toggle(key.to_owned());
-            }
-            self.refresh(w, cx);
-            return;
-        }
         self.select_detail(row.id.clone(), w, cx);
+    }
+    fn toggle_group(&mut self, key: tree::GroupKey, w: &mut Window, cx: &mut Cx) {
+        self.ins.groups.toggle(key);
+        self.refresh(w, cx);
+        cx.notify();
     }
     fn select_detail(&mut self, id: String, w: &mut Window, cx: &mut Cx) {
         self.open_detail(id, false, w, cx);
@@ -950,8 +1019,17 @@ impl Workspace {
         cx: &mut Cx,
     ) {
         if self.route == Route::Proxy {
-            if let Some(ix) = self.ins.rows.iter().position(|row| row.id == id) {
+            if let Some(ix) = self
+                .ins
+                .rows
+                .iter()
+                .position(|row| row.is_entity() && row.id == id)
+            {
                 self.ins.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            } else if self.ins.tree && !id.is_empty() {
+                self.ins.reveal_selection = true;
+                self.ins.groups.request_reveal(id.clone());
+                self.refresh(w, cx);
             }
             // A repeated click must not discard drafts, search state or a pending read.
             if !id.is_empty() && self.ins.selected == id {
@@ -1273,16 +1351,8 @@ impl Workspace {
     }
     fn reveal_after_switch(&mut self) {
         self.ins.reveal_selection = true;
-        if self.ins.tree
-            && let Some(row) = self
-                .ins
-                .record
-                .as_deref()
-                .and_then(|r| hot_summary(r, false))
-        {
-            for key in self.ins.groups.parents(&row) {
-                self.ins.groups.folded.remove(&key);
-            }
+        if self.ins.tree && !self.ins.selected.is_empty() {
+            self.ins.groups.request_reveal(self.ins.selected.clone());
         }
     }
 
@@ -1385,6 +1455,7 @@ impl Workspace {
                         return;
                     }
                 };
+                s.update_runtime_ssl_host(&target, result.running, result.decrypting);
                 cx.emit(WorkspaceEvent::SettingsSaved {
                     restart_required: result.restart_required,
                 });
@@ -1413,6 +1484,27 @@ impl Workspace {
                 }
             },
         );
+    }
+
+    /// Keep the live allow-list in step with the running proxy policy. The
+    /// listener switch reads this together with saved settings; historical
+    /// rows never feed back into it.
+    fn update_runtime_ssl_host(&mut self, host: &str, running: bool, decrypting: bool) {
+        if !running {
+            self.runtime_ssl_hosts = None;
+            return;
+        }
+        if self.runtime_ssl_hosts.is_none() {
+            self.runtime_ssl_hosts =
+                Some(self.settings.ssl_proxying_hosts.iter().cloned().collect());
+        }
+        if let Some(hosts) = self.runtime_ssl_hosts.as_mut() {
+            if decrypting {
+                hosts.insert(host.to_owned());
+            } else {
+                hosts.remove(host);
+            }
+        }
     }
 
     fn passthrough_allowlist_notice(
@@ -2203,7 +2295,7 @@ mod tests {
             String::new(),
             true,
             super::tree::Tree {
-                folded: [("many.test".into(), 0)].into(),
+                folded: [(super::tree::GroupKey::Host("many.test".into()), 0)].into(),
                 ..Default::default()
             },
             &Default::default(),
@@ -2350,6 +2442,7 @@ mod interactions {
     mod body_ui;
     mod network_ui;
     mod replay_ui;
+    mod tree_ui;
 
     struct Harness {
         owner: Arc<Backend>,
@@ -2802,12 +2895,12 @@ mod interactions {
         app.dispatch(cx, DesktopCommand::ClearSearch);
         app.wait(cx, |s| s.ins.rows.len() == 1);
         app.dispatch(cx, DesktopCommand::ToggleTree);
-        app.wait(cx, |s| s.ins.tree && s.ins.rows.len() == 2);
+        app.wait(cx, |s| s.ins.tree && s.ins.rows.len() == 3);
         let group = cx.update(|cx| app.view.read(cx).ins.rows[0].id.clone());
         app.click(cx, group.clone());
         app.wait(cx, |s| s.ins.rows.len() == 1);
         app.click(cx, group);
-        app.wait(cx, |s| s.ins.rows.len() == 2);
+        app.wait(cx, |s| s.ins.rows.len() == 3);
         app.click(cx, id);
         app.wait(cx, |s| s.ins.record.is_some());
         app.dispatch(cx, DesktopCommand::ReplaySelected);
@@ -3107,7 +3200,7 @@ mod interactions {
         app.click(cx, "apply-once");
         app.wait(cx, |s| s.ins.matched == 2);
         app.choose(cx, "sessions-more", "按主机分组");
-        app.wait(cx, |s| s.ins.rows.len() == 3);
+        app.wait(cx, |s| s.ins.rows.len() == 4);
         app.click(cx, "group-scope.example.test");
         app.wait(cx, |s| s.ins.rows.len() == 1 && s.ins.matched == 2);
         cx.update_window(app.window, |_, w, cx| {
@@ -3176,13 +3269,19 @@ mod interactions {
         app.click(cx, id.clone());
         app.wait(cx, |s| s.ins.record.is_some());
         app.choose(cx, "sessions-more", "按主机分组");
-        app.wait(cx, |s| s.ins.rows.len() == 2);
+        app.wait(cx, |s| s.ins.rows.len() == 3);
         app.click(cx, "group-paging.example.test");
         app.wait(cx, |s| {
-            s.ins.rows.len() == 1 && s.ins.rows[0].record_type == "Group" && s.ins.selected == id
+            s.ins.rows.len() == 1
+                && s.ins.rows[0].record_type == "Group"
+                && s.ins.selected == id
+                && s.ins.selected_ix.is_none()
+                && s.ins.record.is_some()
         });
         app.click(cx, "group-paging.example.test");
-        app.wait(cx, |s| s.ins.rows.len() == 2 && s.ins.rows[1].id == id);
+        app.wait(cx, |s| {
+            s.ins.rows.len() == 3 && s.ins.rows[2].id == id && s.ins.selected_ix == Some(2)
+        });
         app.dispatch(cx, DesktopCommand::ToggleTree);
         app.wait(cx, |s| s.ins.rows.len() == 1 && s.ins.rows[0].id == id);
         app.click(cx, "traffic-query");
@@ -3684,6 +3783,380 @@ mod interactions {
                 app.view.read(cx).settings.ssl_proxying_hosts,
                 ["listed.example.com", "row.example.com"]
             );
+        });
+    }
+
+    fn session_record(
+        id: &str,
+        method: &str,
+        url: &str,
+        host: &str,
+        path: &str,
+        status: u16,
+    ) -> TrafficRecord {
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = id.into();
+        record.ws_frame = None;
+        record.ws_frames.clear();
+        record.request.method = method.into();
+        record.request.scheme = Some(
+            if url.starts_with("http://") {
+                "http"
+            } else {
+                "https"
+            }
+            .into(),
+        );
+        record.request.host = Some(host.into());
+        record.request.uri = url.into();
+        record.request.path = path.into();
+        record.request.query = None;
+        record.request.headers.clear();
+        record.request.body = None;
+        record.request.content_type = None;
+        record.request.content_length = None;
+        record.metadata.source = proxy::TrafficSource::Proxy;
+        record.metadata.device_id = None;
+        record.metadata.device_name = None;
+        record.metadata.tls_enabled = true;
+        record.metadata.inspection_mode = Some(proxy::InspectionMode::HttpsMitm);
+        record.metadata.connection_id = None;
+        record.metadata.tags.clear();
+        record.metadata.notes = None;
+        record.metadata.replay_of = None;
+        record.metadata.source_app = None;
+        record.timing.total_duration_ms = Some(12);
+        if let Some(response) = record.response.as_mut() {
+            response.status_code = status;
+            response.status_text = String::new();
+            response.headers.clear();
+            response.body = Some(proxy::BodyRecord::new_text("x".repeat(2048), false));
+            response.content_type = None;
+            response.content_length = None;
+            response.body_omitted = false;
+        }
+        TrafficRecord::Proxy(Box::new(record))
+    }
+
+    fn client_tls_failed_record(id: &str) -> TrafficRecord {
+        let TrafficRecord::Proxy(mut record) = passthrough_record(
+            id,
+            "Failed.Example.COM.:443",
+            "https://Failed.Example.COM.:443",
+        ) else {
+            unreachable!()
+        };
+        record.metadata.inspection_mode = None;
+        record.metadata.connection_id = None;
+        if let Some(response) = record.response.as_mut() {
+            response.status_code = 525;
+            response.status_text = String::new();
+            response.headers.clear();
+        }
+        record.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+            failure: Some(proxy::timing::Failure::ClientTls),
+            ..Default::default()
+        }));
+        TrafficRecord::Proxy(record)
+    }
+
+    #[gpui_kit::test]
+    fn session_rows_are_flat_compact_and_status_is_icon_only(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let store = &app.owner.state.traffic_store;
+        for record in [
+            session_record(
+                "normal",
+                "GET",
+                "https://api.example.test/v1/users",
+                "api.example.test",
+                "/v1/users",
+                200,
+            ),
+            session_record(
+                "missing",
+                "GET",
+                "https://api.example.test/v1/missing",
+                "api.example.test",
+                "/v1/missing",
+                404,
+            ),
+            passthrough_record(
+                "pass",
+                "Pinned.Example.COM.:443",
+                "https://Pinned.Example.COM.:443",
+            ),
+            client_tls_failed_record("tls-fail"),
+        ] {
+            store.blocking_lock().add_traffic_record(record);
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 4);
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let list = w.find("traffic-list").bounds();
+            for id in ["normal", "missing", "pass", "tls-fail"] {
+                let row = w.find(id);
+                assert_eq!(row.bounds().size.height, px(28.), "{id}");
+                assert_eq!(row.bounds().size.width, list.size.width, "{id}");
+                assert!(
+                    w.try_find(format!("row-status-{id}"))
+                        .is_some_and(|e| e.visible()),
+                    "status icon missing for {id}"
+                );
+                assert!(
+                    w.try_find(format!("row-code-{id}"))
+                        .is_some_and(|e| e.visible()),
+                    "exact code missing for {id}"
+                );
+                assert!(
+                    w.try_find(format!("row-method-{id}"))
+                        .is_some_and(|e| e.visible()),
+                    "method missing for {id}"
+                );
+            }
+            assert!(
+                w.try_find("row-meta-normal").is_some_and(|e| e.visible()),
+                "wide row keeps duration/size"
+            );
+
+            let normal = w.find("normal");
+            let label = normal.label().unwrap();
+            assert!(
+                label.contains("GET 200 https://api.example.test/v1/users"),
+                "{label}"
+            );
+            assert!(label.contains("响应成功"), "{label}");
+            assert!(label.contains("🔓 HTTPS · MITM · 本地"), "{label}");
+
+            let missing = w.find("missing");
+            let label = missing.label().unwrap();
+            assert!(
+                label.contains("GET 404 https://api.example.test/v1/missing"),
+                "{label}"
+            );
+            assert!(label.contains("客户端错误"), "{label}");
+
+            let pass = w.find("pass");
+            let label = pass.label().unwrap();
+            assert!(
+                label.contains("CONNECT 200 https://Pinned.Example.COM.:443"),
+                "{label}"
+            );
+            assert!(
+                label.contains("TLS 透传") && label.contains("未解密"),
+                "{label}"
+            );
+            assert!(label.contains("没有 URL"), "{label}");
+
+            let tls = w.find("tls-fail");
+            let label = tls.label().unwrap();
+            assert!(
+                label.contains("CONNECT 525 https://Failed.Example.COM.:443"),
+                "{label}"
+            );
+            assert!(label.contains("客户端 TLS 握手失败"), "{label}");
+            assert!(label.contains("本地代理阶段"), "{label}");
+            for forbidden in [
+                "根证书",
+                "证书",
+                "拒证",
+                "成功",
+                "TLS 已建立",
+                "直通",
+                "Tunnel error",
+                "TLS tunnel",
+                "TLS 隧道",
+            ] {
+                assert!(!label.contains(forbidden), "{forbidden}: {label}");
+            }
+        })
+        .unwrap();
+
+        app.click(cx, "normal");
+        app.wait(cx, |s| s.ins.selected == "normal" && s.ins.record.is_some());
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let normal = w.find("normal");
+            assert_eq!(normal.selected(), Some(true));
+            assert!(normal.label().unwrap().contains("已选中"));
+            assert!(w.try_find("row-target-normal").is_some_and(|e| e.visible()));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn narrow_rows_keep_target_and_drop_metadata_first(cx: &mut TestAppContext) {
+        let app = Harness::sized(cx, 900., 700.);
+        let record = session_record(
+            "narrow",
+            "OPTIONS",
+            "https://api.example.test/very/long/path/segment/endpoint",
+            "api.example.test",
+            "/very/long/path/segment/endpoint",
+            200,
+        );
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(record);
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let row = w.find("narrow");
+            assert_eq!(row.bounds().size.height, px(28.));
+            assert!(row.bounds().right() <= px(900.));
+            assert!(row.bounds().size.width <= px(313.));
+            assert!(
+                w.try_find("row-target-narrow").is_some_and(|e| e.visible()),
+                "target stays visible"
+            );
+            assert!(
+                w.try_find("row-code-narrow").is_some_and(|e| e.visible()),
+                "exact code stays visible"
+            );
+            assert!(
+                w.try_find("row-meta-narrow").is_some_and(|e| e.visible()),
+                "narrow rows keep compact duration/size before dropping it"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn tree_group_listener_switch_is_independent_and_layout_safe(cx: &mut TestAppContext) {
+        use qianlier::commands::ssl_proxying::HostUpdate;
+        let app = Harness::new(cx);
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(passthrough_record(
+                "pass",
+                "Pinned.Example.COM.:443",
+                "https://Pinned.Example.COM.:443",
+            ));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        app.dispatch(cx, DesktopCommand::ToggleTree);
+        app.wait(cx, |s| s.ins.rows.len() == 2 && s.ins.tree);
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let group = w.find("group-pinned.example.com");
+            assert_eq!(group.bounds().size.height, px(28.));
+            assert_eq!(group.expanded(), Some(true));
+            let label = group.label().unwrap();
+            assert!(label.contains("主机组"), "{label}");
+            assert!(label.contains("1 条会话"), "{label}");
+            assert!(label.contains("已展开"), "{label}");
+            let toggle = w.find("listen-pinned.example.com");
+            assert_eq!(toggle.checked(), Some(false));
+            assert_ne!(toggle.disabled(), Some(true));
+            let label = toggle.label().unwrap();
+            assert!(label.contains("未加入 HTTPS 解密白名单"), "{label}");
+            assert!(label.contains("pinned.example.com"), "{label}");
+        })
+        .unwrap();
+
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.ins.ssl_result = Some(HostUpdate {
+                    running: true,
+                    decrypting: true,
+                    restart_required: false,
+                })
+            })
+        });
+        app.click(cx, "listen-pinned.example.com");
+        app.wait(cx, |s| {
+            s.settings.ssl_proxying_hosts == ["pinned.example.com"] && !s.ssl_busy
+        });
+        app.wait(cx, |s| s.ins.rows.len() == 2);
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("group-pinned.example.com").expanded(), Some(true));
+            let toggle = w.find("listen-pinned.example.com");
+            assert_eq!(toggle.checked(), Some(true));
+            let label = toggle.label().unwrap();
+            assert!(label.contains("已加入 HTTPS 解密白名单"), "{label}");
+            assert!(label.contains("仅影响新连接"), "{label}");
+        })
+        .unwrap();
+
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.runtime_ssl_hosts = Some(std::collections::HashSet::new());
+            })
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let toggle = w.find("listen-pinned.example.com");
+            assert_eq!(toggle.checked(), Some(true));
+            assert!(toggle.label().unwrap().contains("需重启代理生效"));
+        })
+        .unwrap();
+
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.settings.ssl_proxying_hosts.clear();
+                s.runtime_ssl_hosts = Some(["pinned.example.com".to_owned()].into_iter().collect());
+            })
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let toggle = w.find("listen-pinned.example.com");
+            assert_eq!(toggle.checked(), Some(false));
+            let label = toggle.label().unwrap();
+            assert!(label.contains("已从 HTTPS 解密白名单移除"), "{label}");
+            assert!(label.contains("需重启代理生效"), "{label}");
+        })
+        .unwrap();
+
+        cx.update(|cx| {
+            app.view.update(cx, |s, cx| {
+                s.chinese = false;
+                cx.notify();
+            })
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let label = w
+                .find("listen-pinned.example.com")
+                .label()
+                .unwrap()
+                .to_owned();
+            assert!(
+                label.contains("Removed from HTTPS decryption allowlist")
+                    && label.contains("restart the proxy"),
+                "{label}"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn favorite_button_toggles_without_selecting_the_row(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        for record in [
+            session_record("one", "GET", "https://one.test/", "one.test", "/", 200),
+            session_record("two", "GET", "https://two.test/", "two.test", "/", 200),
+        ] {
+            app.owner
+                .state
+                .traffic_store
+                .blocking_lock()
+                .add_traffic_record(record);
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 2);
+        app.click(cx, "one");
+        app.wait(cx, |s| s.ins.selected == "one" && s.ins.record.is_some());
+        app.click(cx, "star-two");
+        app.wait(cx, |s| s.ins.filters.favorites.contains("two"));
+        cx.update(|cx| {
+            assert_eq!(app.view.read(cx).ins.selected, "one");
         });
     }
 }
