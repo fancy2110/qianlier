@@ -113,8 +113,53 @@ gpui_kit::assets::icon_assets!(
         ArrowUp,
         ChartColumn,
         Gauge,
+        CircleCheck,
+        CircleArrowRight,
+        TriangleAlert,
+        CircleX,
+        ShieldCheck,
+        ShieldOff,
+        ShieldAlert,
+        Unplug,
+        PlugZap,
+        Braces,
+        Eye,
+        EyeOff,
     ]
 );
+
+// Semantic state mapping for the shared status table only. This is not an
+// application-wide icon enum: other UI keeps using Glyph directly.
+pub(crate) fn state_glyph(glyph: qianlier::model::status::StateGlyph) -> Option<Glyph> {
+    use qianlier::model::status::StateGlyph as S;
+    Some(match glyph {
+        S::None => return None,
+        S::Clock => Glyph::Clock,
+        S::LockOpen => Glyph::LockOpen,
+        S::ShieldOff => Glyph::ShieldOff,
+        S::ShieldAlert => Glyph::ShieldAlert,
+        S::Unplug => Glyph::Unplug,
+        S::CircleCheck => Glyph::CircleCheck,
+        S::CircleArrowRight => Glyph::CircleArrowRight,
+        S::TriangleAlert => Glyph::TriangleAlert,
+        S::CircleX => Glyph::CircleX,
+        S::CircleAlert => Glyph::CircleAlert,
+        S::ArrowLeftRight => Glyph::ArrowLeftRight,
+        S::Eye => Glyph::Eye,
+        S::EyeOff => Glyph::EyeOff,
+    })
+}
+
+pub(crate) fn state_color(tone: qianlier::model::status::StatusTone, cx: &App) -> Hsla {
+    use qianlier::model::status::StatusTone as T;
+    match tone {
+        T::Neutral => cx.theme().muted_foreground,
+        T::Success => cx.theme().success,
+        T::Info => cx.theme().info,
+        T::Warning => cx.theme().warning,
+        T::Danger => cx.theme().danger,
+    }
+}
 
 pub(crate) fn icon(glyph: Glyph) -> Icon {
     match WorkbenchIcons.load(&glyph.path()) {
@@ -1127,5 +1172,66 @@ fn tool_glyph(tool: crate::inspector::NetworkTool) -> Glyph {
         NetworkTool::Stats => Glyph::ChartColumn,
         NetworkTool::Dns => Glyph::Globe,
         NetworkTool::Load => Glyph::Gauge,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Glyph, WorkbenchIcons, state_glyph};
+    use gpui_kit::AssetSource as _;
+    use qianlier::model::status::StateGlyph as S;
+
+    #[test]
+    fn every_state_glyph_is_embedded_for_offline_first_frame() {
+        for state in [
+            S::None,
+            S::Clock,
+            S::LockOpen,
+            S::ShieldOff,
+            S::ShieldAlert,
+            S::Unplug,
+            S::CircleCheck,
+            S::CircleArrowRight,
+            S::TriangleAlert,
+            S::CircleX,
+            S::CircleAlert,
+            S::ArrowLeftRight,
+            S::Eye,
+            S::EyeOff,
+        ] {
+            let Some(glyph) = state_glyph(state) else {
+                assert_eq!(state, S::None);
+                continue;
+            };
+            assert!(
+                Glyph::ALL.contains(&glyph),
+                "{state:?} is not a bundled name"
+            );
+            let loaded = WorkbenchIcons
+                .load(&glyph.path())
+                .unwrap_or_else(|error| panic!("{state:?}: {error}"));
+            assert!(
+                loaded.is_some_and(|bytes| !bytes.is_empty()),
+                "{state:?} is missing from WorkbenchIcons"
+            );
+            let release = gpui_kit::assets::AllAssets
+                .load(&glyph.path())
+                .unwrap_or_else(|error| panic!("{state:?}: {error}"));
+            assert!(
+                release.is_some_and(|bytes| !bytes.is_empty()),
+                "{state:?} is missing from AllAssets"
+            );
+        }
+    }
+
+    #[test]
+    fn unlock_has_no_asset_and_uses_existing_substitutes() {
+        assert!(
+            !Glyph::ALL
+                .iter()
+                .any(|glyph| glyph.path().contains("unlock"))
+        );
+        assert!(Glyph::ALL.contains(&Glyph::LockOpen));
+        assert!(Glyph::ALL.contains(&Glyph::ShieldOff));
     }
 }

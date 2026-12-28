@@ -273,14 +273,45 @@ See [preview limits](memory-budget.md#native-preview-limits).
 
 ## Proxy session filters
 
-Use **List** or **Tree**, the View menu or Command-T. Tree groups by host.
-**Group by path** adds up to five directory levels from the first 512 path
-bytes. Query strings, fragments and opaque tunnels create no directories.
-Repeated URLs remain distinct leaves. Fold a heading to count newly arrived
-matching IDs within the displayed projection. Reopening resets that badge.
-Left and Right collapse and expand the selected path. The default order
-within each group is newest first. Choose **Oldest first** to reverse time
-order. Favorites retain priority. Group headers are never sessions.
+Use **List** or **Tree**, the View menu or Command-T. List mode always stays a
+per-row timeline. Tree groups by host, and **Group by path** is on by default
+but remains toggleable; it adds up to five directory levels from the first 512
+path bytes and keeps the remaining tail on the leaf. Query strings, fragments
+and consecutive slashes stop further splitting; percent-encoding is preserved;
+`/a` is a leaf while `/a/` may have a directory. Repeated URLs remain distinct
+leaves.
+
+Tree view additionally aggregates finished native CONNECT rows only. Pending
+rows, HAR imports, RAW, UDP, placeholder targets and ordinary leaves stay
+individual. Each bucket is keyed by canonical host (from the original URI
+authority), port, terminal state, source, device, app and favorite membership;
+a single member stays an ordinary row, and a bucket occupies its first
+member's slot with members in input order when expanded. ×N counts distinct
+IDs in the current displayed window and the bucket carries the earliest to
+latest start time. An error bucket exposes only a failure stage shared by all
+members, never the first member's reason. Host, path and tunnel keys are
+typed, never contain row indexes, counts, latest times or first member IDs,
+and are shared by grouping, cleanup, keyboard navigation and reveal. Bucket
+state and failure stage come from the shared status table
+(`backend/src/model/status.rs` via `desktop/src/inspector/status.rs`), the
+same classification used by list rows and accessible names; pending Accepted,
+HAR imports and ordinary HTTP 525 rows stay individual.
+
+Tunnel buckets default folded and remember explicit expansion; other headings
+default expanded. Fold a heading to count newly arrived matching IDs within the
+displayed projection. Only genuinely new IDs count; a status update on an
+existing ID, a cold/hot move, or a filter that hides members does not. A new
+bucket's first-formation baseline is zero, and folding it again resets the
+badge. Cleanup follows unfiltered members, while clearing or switching
+datasets releases fold and arrival state and keeps the path preference.
+
+Left and Right collapse and expand the selected path, including tunnel
+buckets; switching view or explicitly locating a real ID expands all of its
+ancestors. The default order within each group is newest first. Choose
+**Oldest first** to reverse time order. Favorites retain priority. Group
+headers are never sessions: selecting, filtering or folding never replaces the
+selected session ID, keeps its detail, search and drafts, and only clears the
+visible row index. Export and row actions target real IDs only.
 
 macOS application attribution uses the accepted socket's actual local address.
 The resolver runs once per admitted IPv4 loopback connection on the blocking

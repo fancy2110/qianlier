@@ -22,6 +22,7 @@ native command and service directories are in `backend/src/`. Read the
 | [HTTPS MITM Design](https-mitm-design.md) | proxy/TLS behavior | CONNECT, certificate, TLS, or body capture changes |
 | [Verification Workflow](verification-workflow.md) | test/fixture strategy | verification tiers, scenario corpus, or fixture generation changes |
 | [Design Fidelity Standard](design-fidelity.md) | retained Svelte preview | design tokens, preview mock corpus, i18n, or route visuals change |
+| [Icon and Status Semantics](design/icons.md) | desktop icons and shared status model | icon resources/licensing, status classification, text-to-icon audit, narrow budgets |
 
 ## Desktop migration
 
