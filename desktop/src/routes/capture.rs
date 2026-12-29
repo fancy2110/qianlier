@@ -67,6 +67,14 @@ pub(crate) struct State {
     // Includes authorization and delivery of the resulting service events.
     starting: Cell<bool>,
     error: Option<String>,
+    #[cfg(test)]
+    synthetic_interfaces: Option<Vec<Device>>,
+    #[cfg(test)]
+    synthetic_source_required: bool,
+    #[cfg(test)]
+    synthetic_source_hits: usize,
+    #[cfg(test)]
+    real_source_attempts: usize,
 }
 
 struct Start {
@@ -101,6 +109,32 @@ impl State {
     #[cfg(test)]
     pub(crate) fn hold_enumeration(&mut self) {
         self.loading = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_synthetic_interfaces(&mut self, names: &[&str]) {
+        self.synthetic_interfaces = Some(
+            names
+                .iter()
+                .map(|name| Device {
+                    name: (*name).to_owned(),
+                    description: String::new(),
+                    active: false,
+                    available: Some(true),
+                })
+                .collect(),
+        );
+        self.synthetic_source_required = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_source_counts(&self) -> (usize, usize) {
+        (self.synthetic_source_hits, self.real_source_attempts)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_load_succeeded(&self) -> bool {
+        !self.loading && self.error.is_none()
     }
 
     pub(crate) fn empty_hint(&self, s: &Workspace, cx: &App) -> &'static str {
@@ -154,11 +188,30 @@ impl State {
         }
         state.loading = true;
         state.error = None;
+        #[cfg(test)]
+        let (synthetic_interfaces, synthetic_source_required) = {
+            if state.synthetic_source_required {
+                state.synthetic_source_hits += 1;
+            } else {
+                state.real_source_attempts += 1;
+            }
+            (
+                state.synthetic_interfaces.take(),
+                state.synthetic_source_required,
+            )
+        };
         cx.notify();
         s.run(
             w,
             cx,
             async move {
+                #[cfg(test)]
+                if synthetic_source_required {
+                    let result = synthetic_interfaces
+                        .ok_or_else(|| "Synthetic capture interface source missing".to_owned())
+                        .map(|devices| (devices, None));
+                    return Ok(result);
+                }
                 let result =
                     capture::list_devices_with_warning()
                         .await

@@ -4260,7 +4260,19 @@ mod interactions {
             "route-left.private.test",
             "https://route-left.private.test:443/",
         );
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.pages.capture.use_synthetic_interfaces(&[]);
+            })
+        });
         app.click(cx, "Capture");
+        app.wait(cx, |s| {
+            s.route == Route::Capture && s.pages.capture.test_load_succeeded()
+        });
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert_eq!(s.pages.capture.test_source_counts(), (1, 0));
+        });
         assert!(
             send.send(Err("persistence error contains private address".into()))
                 .is_ok()
