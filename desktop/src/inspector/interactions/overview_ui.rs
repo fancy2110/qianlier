@@ -111,6 +111,10 @@ fn overview_alert_ssl_facts_and_jumps(cx: &mut TestAppContext) {
     inner.metadata.replay_of = Some("original".into());
     inner.metadata.notes = Some("check this".into());
     inner.metadata.connection_id = Some("conn-failed".into());
+    inner.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+        failure: Some(proxy::timing::Failure::ClientTls),
+        ..Default::default()
+    }));
     let headers = &mut inner.response.as_mut().expect("response").headers;
     headers.insert("X-Qianlier-Failure-Stage".into(), vec!["client-tls".into()]);
     headers.insert("X-Qianlier-Tls-Reason".into(), vec!["UnknownCA".into()]);
@@ -136,7 +140,7 @@ fn overview_alert_ssl_facts_and_jumps(cx: &mut TestAppContext) {
         w.render_frame(cx);
         for id in [
             "overview-alert-block",
-            "overview-view-ssl",
+            "overview-view-failure-details",
             "overview-jump-summary-duration",
             "overview-replay-tags-replay_of",
         ] {
@@ -145,7 +149,7 @@ fn overview_alert_ssl_facts_and_jumps(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    app.click(cx, "overview-view-ssl");
+    app.click(cx, "overview-view-failure-details");
     app.wait(cx, |s| s.ins.tab == 8);
     cx.update(|cx| {
         let s = app.view.read(cx);
@@ -197,6 +201,33 @@ fn overview_alert_ssl_facts_and_jumps(cx: &mut TestAppContext) {
     app.wait(cx, |s| {
         s.ins.selected == "original" && s.ins.record.is_some()
     });
+
+    let mut dial = fixture_record("connect-passthrough", "dial-failed");
+    let TrafficRecord::Proxy(inner) = &mut dial else {
+        unreachable!()
+    };
+    inner.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+        failure: Some(proxy::timing::Failure::Dial),
+        ..Default::default()
+    }));
+    add_record(&app, dial);
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == "dial-failed"));
+    app.click(cx, "dial-failed");
+    app.wait(cx, |s| {
+        s.ins.selected == "dial-failed" && s.ins.record.is_some()
+    });
+    app.click(cx, "Overview");
+    app.wait(cx, |s| s.ins.tab == 0 && s.ins.overview.is_some());
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let action = w.find("overview-view-failure-details");
+        assert!(action.visible());
+        assert!(action.label().unwrap().contains("耗时"));
+    })
+    .unwrap();
+    app.click(cx, "overview-view-failure-details");
+    app.wait(cx, |s| s.ins.tab == 3);
 }
 
 #[gpui_kit::test]

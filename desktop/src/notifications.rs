@@ -301,6 +301,24 @@ pub(super) struct Notifications {
 struct ErrorCard;
 
 impl Workspace {
+    #[cfg(test)]
+    pub(super) fn notification_texts_for_test(&self) -> Vec<String> {
+        self.notifications
+            .entries
+            .iter()
+            .map(|entry| {
+                let issue = &entry.issue;
+                let locale = usize::from(self.chinese);
+                format!(
+                    "{} {} {}",
+                    issue.summary[locale],
+                    issue.detail_text(self.chinese),
+                    issue.recovery[locale]
+                )
+            })
+            .collect()
+    }
+
     /// The host supplies only fixed, localized text, never a path or OS payload.
     pub fn host_error(&mut self, message: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         self.alert(message, w, cx);

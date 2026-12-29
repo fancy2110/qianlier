@@ -11,6 +11,7 @@ mod filters;
 use filters::Filters;
 #[cfg(test)]
 use gpui_kit::test::TestSupportExt;
+use qianlier::model::status::ListenerState;
 use std::collections::HashSet;
 mod body_view;
 #[cfg(test)]
@@ -250,8 +251,16 @@ pub(super) struct Inspector {
     revision: u64,
     selected: String,
     pub(super) ssl_feedback: Option<(bool, commands::ssl_proxying::HostUpdate)>,
+    ssl_error_feedback: Option<String>,
     #[cfg(test)]
     ssl_result: Option<commands::ssl_proxying::HostUpdate>,
+    #[cfg(test)]
+    ssl_error: Option<(String, bool)>,
+    #[cfg(test)]
+    ssl_delayed_result:
+        Option<tokio::sync::oneshot::Receiver<Result<commands::ssl_proxying::HostUpdate, String>>>,
+    #[cfg(test)]
+    ssl_notification_payloads: Vec<String>,
     record: Option<Arc<TrafficRecord>>,
     overview: Option<overview::Overview>,
     overview_raw_open: bool,
@@ -345,8 +354,8 @@ impl AllowlistTarget {
         match self {
             Self::Host(_) => None,
             Self::Ipv6Literal(_) => Some(locale.text(
-                "IPv6 literal addresses cannot match TLS SNI and cannot be added.",
-                "IPv6 地址无法匹配 TLS SNI，不能加入解密白名单。",
+                "This session action cannot add an IPv6 target. Check the saved host settings separately.",
+                "此会话入口不能添加 IPv6 目标。已保存的主机设置请在设置页单独核对。",
             )),
             Self::Invalid => Some(locale.text(
                 "This session has no valid host name to add to the allowlist.",
@@ -654,6 +663,7 @@ impl Inspector {
         self.headers_open = false;
         self.show_find = false;
         self.ssl_feedback = None;
+        self.ssl_error_feedback = None;
         self.record = None;
         self.overview = None;
         self.overview_raw_open = false;
@@ -1418,16 +1428,29 @@ impl Workspace {
         }
         self.ssl_busy = true;
         self.ins.ssl_feedback = None;
+        self.ins.ssl_error_feedback = None;
         cx.notify();
         let target = host.clone();
         let b = self.backend.clone();
         let epoch = self.ins.selection_epoch;
         #[cfg(test)]
         let injected = self.ins.ssl_result.take();
+        #[cfg(test)]
+        let injected_error = self.ins.ssl_error.take();
+        #[cfg(test)]
+        let delayed_result = self.ins.ssl_delayed_result.take();
         self.run(
             w,
             cx,
             async move {
+                #[cfg(test)]
+                if let Some(receiver) = delayed_result {
+                    let result = receiver.await.unwrap_or_else(|_| {
+                        Err("Synthetic HTTPS host update was cancelled".into())
+                    });
+                    let settings = b.state.settings.lock().await.clone();
+                    return Ok((result, settings));
+                }
                 #[cfg(test)]
                 if let Some(result) = injected {
                     let mut settings = b.state.settings.lock().await;
@@ -1436,6 +1459,22 @@ impl Workspace {
                         settings.ssl_proxying_hosts.push(host);
                     }
                     return Ok((Ok(result), settings.clone()));
+                }
+                #[cfg(test)]
+                if let Some((error, saved)) = injected_error {
+                    let mut settings = b.state.settings.lock().await;
+                    if saved {
+                        settings.ssl_proxying_hosts.retain(|h| h != &host);
+                        if !enabled {
+                            settings.ssl_proxying_hosts.push(host);
+                        }
+                    }
+                    let error = if saved {
+                        format!("SSL host saved, but live update failed: {error}")
+                    } else {
+                        error
+                    };
+                    return Ok((Err(error), settings.clone()));
                 }
                 let result = commands::ssl_proxying::update_host(host, !enabled, &b.state).await;
                 let settings = b.state.settings.lock().await.clone();
@@ -1447,12 +1486,46 @@ impl Workspace {
                 let result = match result {
                     Ok(result) => result,
                     Err(error) => {
-                        s.failure(
-                            s.t("Could not change HTTPS inspection", "更改 HTTPS 监听失败"),
-                            error,
-                            w,
-                            cx,
-                        );
+                        let saved = error.starts_with("SSL host saved, but live update failed:");
+                        if saved {
+                            s.restart_required = true;
+                            cx.emit(WorkspaceEvent::SettingsSaved {
+                                restart_required: true,
+                            });
+                        }
+                        let message = if saved {
+                            s.t(
+                                "Saved, but live update failed. Restart the proxy before reconnecting.",
+                                "已保存，但运行中更新失败。重启代理后再重新连接。",
+                            )
+                        } else {
+                            s.t(
+                                "Could not change HTTPS inspection. Try again.",
+                                "更改 HTTPS 监听失败，请重试。",
+                            )
+                        };
+                        let inline = s.route == Route::Proxy
+                            && s.ins.selection_epoch == epoch
+                            && s.ins
+                                .record
+                                .as_deref()
+                                .and_then(|r| r.as_proxy())
+                                .is_some_and(|r| {
+                                    AllowlistTarget::from_request(
+                                        r.request.host.as_deref(),
+                                        &r.request.uri,
+                                    )
+                                    .host()
+                                        == Some(target.as_str())
+                                });
+                        if inline {
+                            s.ins.ssl_error_feedback = Some(message.into());
+                            cx.notify();
+                        } else {
+                            #[cfg(test)]
+                            s.ins.ssl_notification_payloads.push(message.into());
+                            w.push_notification(message, cx);
+                        }
                         return;
                     }
                 };
@@ -1462,6 +1535,8 @@ impl Workspace {
                 });
                 let message = s.ssl_message(enabled, &result);
                 if s.route == Route::Settings {
+                    #[cfg(test)]
+                    s.ins.ssl_notification_payloads.push(message.into());
                     w.push_notification(message, cx);
                 } else if s.route == Route::Proxy {
                     let inline = s.ins.selection_epoch == epoch
@@ -1480,7 +1555,9 @@ impl Workspace {
                     if inline {
                         s.ins.ssl_feedback = Some((enabled, result));
                     } else {
-                        s.proxy_feedback(message, w, cx);
+                        #[cfg(test)]
+                        s.ins.ssl_notification_payloads.push(message.into());
+                        w.push_notification(message, cx);
                     }
                 }
             },
@@ -1515,16 +1592,12 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let locale = self.locale();
         let muted = cx.theme().muted_foreground;
-        let title = locale.text("TLS pass-through", "TLS 透传");
-        let state_label = locale.text("Not decrypted", "未解密");
-        let host = match target {
-            AllowlistTarget::Host(host) | AllowlistTarget::Ipv6Literal(host) => Some(host.as_str()),
-            AllowlistTarget::Invalid => None,
-        };
         let mut header = h_flex()
+            .id("passthrough-notice-header")
             .flex_1()
             .min_w_0()
             .gap_1()
+            .flex_wrap()
             .items_center()
             .child(
                 ui::icon(ui::Glyph::ShieldOff)
@@ -1532,23 +1605,10 @@ impl Workspace {
                     .flex_shrink_0()
                     .text_color(muted),
             )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(div().flex_shrink_0().text_color(muted).child(state_label));
-        if let Some(host) = host {
-            header = header.child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_color(muted)
-                    .child(host.to_owned()),
-            );
-        }
+            .child(div().min_w_0().child(locale.text(
+                "This recorded session stays unchanged.",
+                "已记录会话保持不变。",
+            )));
         let action: AnyElement = match target {
             AllowlistTarget::Host(host) => {
                 let saved = self
@@ -1562,15 +1622,39 @@ impl Workspace {
                     .map(|hosts| hosts.contains(host));
                 let state = status::listener_state(saved, runtime);
                 let pressed = status::listener_pressed(state);
-                let note = locale.text(
-                    "Only affects new connections; this session stays unchanged.",
-                    "仅影响新连接，当前会话保持不变。",
+                let note = match state {
+                    ListenerState::NotListed => locale.text(
+                        "Not listed; new connections pass through.",
+                        "未列入名单；新连接直通。",
+                    ),
+                    ListenerState::Listed => locale.text(
+                        "Applies to new matching connections.",
+                        "仅对后续匹配的新连接生效。",
+                    ),
+                    ListenerState::RestartRequired => locale.text(
+                        "Saved; restart proxy before reconnecting.",
+                        "已保存；重启代理后再重新连接。",
+                    ),
+                    ListenerState::RemovedPendingRestart => locale.text(
+                        "Removed; restart proxy to apply.",
+                        "已移除；重启代理后生效。",
+                    ),
+                };
+                let history_note =
+                    locale.text("The recorded session is unchanged.", "已记录会话保持不变。");
+                header = header
+                    .aria_label(format!(
+                        "{} · {note}",
+                        locale.text("The recorded session is unchanged", "已记录会话保持不变")
+                    ))
+                    .child(div().min_w_0().text_color(muted).child(note));
+                let label = format!(
+                    "{} · {history_note} · {note}",
+                    status::listener_a11y(state, host, locale)
                 );
-                let label = format!("{} · {}", status::listener_a11y(state, host, locale), note);
                 let tip = format!(
-                    "{} · {host}\n{}",
+                    "{} · {host}\n{history_note}\n{note}",
                     status::listener_label(state, locale),
-                    note
                 );
                 let click_host = host.clone();
                 gpui_kit::component::switch::Switch::new("passthrough-allowlist")
@@ -1611,6 +1695,8 @@ impl Workspace {
                 hint.into_any_element()
             }
         };
+        #[cfg(test)]
+        let header = header.test_support();
         let notice = h_flex()
             .id("passthrough-notice")
             .flex_shrink_0()
@@ -2111,6 +2197,18 @@ impl Workspace {
                     .aria_label(message)
                     .text_xs()
                     .child(message);
+                #[cfg(test)]
+                let status = status.test_support();
+                pane = pane.child(status);
+            }
+            if let Some(message) = &self.ins.ssl_error_feedback {
+                let status = div()
+                    .id("ssl-error-feedback")
+                    .role(Role::Status)
+                    .aria_label(message.clone())
+                    .text_xs()
+                    .text_color(cx.theme().warning)
+                    .child(message.clone());
                 #[cfg(test)]
                 let status = status.test_support();
                 pane = pane.child(status);
@@ -3613,9 +3711,13 @@ mod interactions {
             assert!(
                 label.contains("未加入 HTTPS 解密白名单")
                     && label.contains("pinned.example.com")
-                    && label.contains("仅影响新连接，当前会话保持不变"),
+                    && label.contains("已记录会话保持不变"),
                 "{label}"
             );
+            let header = w.find("passthrough-notice-header");
+            let notice = header.label().unwrap();
+            assert!(notice.contains("新连接直通"), "{notice}");
+            assert!(!notice.contains("pinned.example.com"), "{notice}");
         })
         .unwrap();
         app.click(cx, "Request");
@@ -3671,7 +3773,8 @@ mod interactions {
             assert!(
                 label.contains("已加入 HTTPS 解密白名单")
                     && label.contains("pinned.example.com")
-                    && label.contains("仅影响新连接，当前会话保持不变"),
+                    && label.contains("已记录会话保持不变")
+                    && label.contains("仅对后续匹配的新连接生效"),
                 "{label}"
             );
             let row = w.find("allowlist-pass");
@@ -3729,6 +3832,59 @@ mod interactions {
                 Some("已移除主机，新连接将直接转发。")
             );
             assert_eq!(w.find("passthrough-allowlist").checked(), Some(false));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn passthrough_notice_is_persistent_and_localized_in_narrow_detail(cx: &mut TestAppContext) {
+        let app = Harness::sized(cx, 480., 320.);
+        app.click(cx, "Proxy");
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(passthrough_record(
+                "narrow-pass-notice",
+                "narrow.example.test:9443",
+                "https://narrow.example.test:9443/long/path",
+            ));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        app.click(cx, "narrow-pass-notice");
+        app.wait(cx, |s| s.ins.record.is_some());
+        app.click(cx, "toggle-details");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find("passthrough-notice").visible());
+            assert!(w.find("passthrough-allowlist").visible());
+            assert!(
+                w.find("passthrough-notice-header")
+                    .label()
+                    .unwrap()
+                    .contains("新连接直通")
+            );
+        })
+        .unwrap();
+        cx.update(|cx| {
+            app.view.update(cx, |s, cx| {
+                s.chinese = false;
+                cx.notify();
+            })
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let header = w.find("passthrough-notice-header");
+            assert!(header.visible());
+            assert!(
+                header
+                    .label()
+                    .unwrap()
+                    .contains("new connections pass through")
+            );
+            let switch = w.find("passthrough-allowlist");
+            assert!(switch.visible());
+            assert!(switch.label().unwrap().contains("narrow.example.test"));
         })
         .unwrap();
     }
@@ -3839,7 +3995,10 @@ mod interactions {
             );
         })
         .unwrap();
-        for (id, needle) in [("pass-ipv6", "IPv6"), ("pass-bad", "有效主机名")] {
+        for (id, needle) in [
+            ("pass-ipv6", "会话入口不能添加 IPv6"),
+            ("pass-bad", "有效主机名"),
+        ] {
             app.click(cx, id);
             app.wait(cx, |s| s.ins.selected == id && s.ins.record.is_some());
             cx.update_window(app.window, |_, w, cx| {
@@ -3848,6 +4007,14 @@ mod interactions {
                 assert!(hint.visible());
                 assert!(hint.label().unwrap().contains(needle));
                 assert!(w.find_all("passthrough-allowlist").is_empty());
+                if id == "pass-ipv6" {
+                    let target = w.find("session-target");
+                    assert!(
+                        target.label().unwrap().contains("[2001:DB8::1]:443"),
+                        "{}",
+                        target.label().unwrap()
+                    );
+                }
             })
             .unwrap();
         }
@@ -3856,6 +4023,261 @@ mod interactions {
                 app.view.read(cx).settings.ssl_proxying_hosts,
                 ["listed.example.com", "row.example.com"]
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn ssl_feedback_distinguishes_save_failure_and_live_apply_failure(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        app.click(cx, "Proxy");
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(passthrough_record(
+                "ssl-failure-feedback",
+                "feedback.example.test",
+                "https://feedback.example.test:443/",
+            ));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        app.click(cx, "ssl-failure-feedback");
+        app.wait(cx, |s| s.ins.record.is_some());
+
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.ins.ssl_error = Some(("simulated persistence failure".into(), false));
+            })
+        });
+        app.click(cx, "passthrough-allowlist");
+        app.wait(cx, |s| s.ins.ssl_error_feedback.is_some());
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert!(s.settings.ssl_proxying_hosts.is_empty());
+            assert!(s.ins.ssl_feedback.is_none());
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let status = w.find("ssl-error-feedback");
+            assert!(status.visible());
+            let label = status.label().unwrap();
+            assert!(label.contains("更改 HTTPS 监听失败"), "{label}");
+            assert!(!label.contains("feedback.example.test"), "{label}");
+            assert!(!label.contains("simulated persistence failure"), "{label}");
+        })
+        .unwrap();
+
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.ins.ssl_error = Some(("simulated live update failure".into(), true));
+            })
+        });
+        app.click(cx, "passthrough-allowlist");
+        app.wait(cx, |s| {
+            s.settings.ssl_proxying_hosts == ["feedback.example.test"]
+                && s.ins.ssl_error_feedback.is_some()
+        });
+        assert_eq!(
+            app.events
+                .borrow()
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    WorkspaceEvent::SettingsSaved {
+                        restart_required: true
+                    }
+                ))
+                .count(),
+            1
+        );
+        cx.update(|cx| assert!(app.view.read(cx).restart_required));
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let status = w.find("ssl-error-feedback");
+            let label = status.label().unwrap();
+            assert!(label.contains("已保存，但运行中更新失败"), "{label}");
+            assert!(!label.contains("feedback.example.test"), "{label}");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn delayed_ssl_results_never_put_targets_or_service_errors_in_history(cx: &mut TestAppContext) {
+        use qianlier::commands::ssl_proxying::HostUpdate;
+
+        let start = |app: &Harness, cx: &mut TestAppContext, id: &str, host: &str, uri: &str| {
+            app.click(cx, "Proxy");
+            app.owner
+                .state
+                .traffic_store
+                .blocking_lock()
+                .add_traffic_record(passthrough_record(id, host, uri));
+            app.dispatch(cx, DesktopCommand::Refresh);
+            app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+            app.click(cx, id);
+            app.wait(cx, |s| {
+                s.ins
+                    .record
+                    .as_deref()
+                    .is_some_and(|r| qianlier::model::traffic::record_id(r) == Some(id))
+            });
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            cx.update(|cx| {
+                app.view
+                    .update(cx, |s, _| s.ins.ssl_delayed_result = Some(receiver))
+            });
+            app.click(cx, "passthrough-allowlist");
+            cx.update(|cx| assert!(app.view.read(cx).ssl_busy));
+            sender
+        };
+
+        let app = Harness::new(cx);
+        app.click(cx, "Proxy");
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(passthrough_record(
+                "late-a-session",
+                "late-a.private.test",
+                "https://late-a.private.test:443/",
+            ));
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(passthrough_record(
+                "late-b-session",
+                "late-b.private.test",
+                "https://late-b.private.test:443/",
+            ));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 2);
+        app.click(cx, "late-a-session");
+        app.wait(cx, |s| {
+            s.ins
+                .record
+                .as_deref()
+                .is_some_and(|r| qianlier::model::traffic::record_id(r) == Some("late-a-session"))
+        });
+        let (send, receive) = tokio::sync::oneshot::channel();
+        cx.update(|cx| {
+            app.view
+                .update(cx, |s, _| s.ins.ssl_delayed_result = Some(receive))
+        });
+        app.click(cx, "passthrough-allowlist");
+        app.click(cx, "late-b-session");
+        app.wait(cx, |s| {
+            s.ins
+                .record
+                .as_deref()
+                .is_some_and(|r| qianlier::model::traffic::record_id(r) == Some("late-b-session"))
+        });
+        app.owner.state.settings.blocking_lock().ssl_proxying_hosts =
+            vec!["late-a.private.test".into()];
+        assert!(
+            send.send(Ok(HostUpdate {
+                running: true,
+                decrypting: true,
+                restart_required: false,
+            }))
+            .is_ok()
+        );
+        app.wait(cx, |s| !s.ssl_busy);
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert!(s.ins.ssl_feedback.is_none());
+            assert!(s.ins.ssl_error_feedback.is_none());
+            assert!(s.ins.record.as_deref().is_some_and(|record| {
+                qianlier::model::traffic::record_id(record) == Some("late-b-session")
+            }));
+            let payload = s.ins.ssl_notification_payloads.join(" ");
+            assert!(payload.contains("新连接"), "{payload}");
+            assert!(!payload.contains("late-a.private.test"));
+            assert!(!payload.contains("late-b.private.test"));
+            let history = s.notification_texts_for_test().join(" ");
+            assert!(!history.contains("late-a.private.test"));
+        });
+
+        let app = Harness::new(cx);
+        let send = start(
+            &app,
+            cx,
+            "same-host-session-a",
+            "same.private.test",
+            "https://same.private.test:443/a",
+        );
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(passthrough_record(
+                "same-host-session-b",
+                "same.private.test",
+                "https://same.private.test:443/b",
+            ));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| {
+            s.ins.rows.iter().any(|row| row.id == "same-host-session-b")
+        });
+        app.click(cx, "same-host-session-b");
+        app.wait(cx, |s| {
+            s.ins.record.as_deref().is_some_and(|r| {
+                qianlier::model::traffic::record_id(r) == Some("same-host-session-b")
+            })
+        });
+        app.owner.state.settings.blocking_lock().ssl_proxying_hosts =
+            vec!["same.private.test".into()];
+        assert!(
+            send.send(Err(
+                "SSL host saved, but live update failed: secret backend endpoint and address"
+                    .into(),
+            ))
+            .is_ok()
+        );
+        app.wait(cx, |s| !s.ssl_busy);
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert!(s.ins.ssl_feedback.is_none());
+            assert!(s.ins.ssl_error_feedback.is_none());
+            assert!(s.ins.record.as_deref().is_some_and(|record| {
+                qianlier::model::traffic::record_id(record) == Some("same-host-session-b")
+            }));
+            let payload = s.ins.ssl_notification_payloads.join(" ");
+            assert!(payload.contains("已保存，但运行中更新失败"), "{payload}");
+            assert!(!payload.contains("same.private.test"));
+            assert!(!payload.contains("secret backend endpoint"));
+            assert!(!payload.contains("address"));
+            let history = s.notification_texts_for_test().join(" ");
+            assert!(!history.contains("same.private.test"));
+        });
+
+        let app = Harness::new(cx);
+        let send = start(
+            &app,
+            cx,
+            "route-left-session",
+            "route-left.private.test",
+            "https://route-left.private.test:443/",
+        );
+        app.click(cx, "Capture");
+        assert!(
+            send.send(Err("persistence error contains private address".into()))
+                .is_ok()
+        );
+        app.wait(cx, |s| !s.ssl_busy);
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert_eq!(s.route, Route::Capture);
+            assert!(s.ins.ssl_feedback.is_none());
+            assert!(s.ins.ssl_error_feedback.is_none());
+            let payload = s.ins.ssl_notification_payloads.join(" ");
+            assert!(payload.contains("更改 HTTPS 监听失败"), "{payload}");
+            assert!(!payload.contains("route-left.private.test"));
+            assert!(!payload.contains("persistence error"));
+            assert!(!payload.contains("address"));
+            let history = s.notification_texts_for_test().join(" ");
+            assert!(!history.contains("route-left.private.test"));
         });
     }
 
