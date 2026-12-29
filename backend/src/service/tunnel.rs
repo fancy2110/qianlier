@@ -147,6 +147,20 @@ impl TunnelService {
         Self::with_session_manager(config, traffic_tx, Arc::new(SessionManager::new()))
     }
 
+    /// Build an isolated UI fixture whose device registry lives in a test-owned directory.
+    #[cfg(feature = "test-support")]
+    pub fn for_ui_tests_with_data_dir(
+        config: TunnelConfig,
+        traffic_tx: broadcast::Sender<TrafficRecord>,
+        data_dir: std::path::PathBuf,
+    ) -> Self {
+        Self::with_session_manager(
+            config,
+            traffic_tx,
+            Arc::new(SessionManager::with_data_dir(data_dir)),
+        )
+    }
+
     fn with_session_manager(
         config: TunnelConfig,
         traffic_tx: broadcast::Sender<TrafficRecord>,

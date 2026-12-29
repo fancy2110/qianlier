@@ -11,6 +11,24 @@ fn ui_backend_constructs_and_releases_without_service_start() {
     drop(runtime);
 }
 
+#[test]
+fn ui_backend_rejects_system_proxy_and_empty_restore_is_inert() {
+    let runtime = tokio::runtime::Runtime::new().expect("create test runtime");
+    let backend = runtime.block_on(async { qianlier::Backend::for_ui_tests() });
+    let mut manager = backend
+        .state
+        .system_proxy
+        .lock()
+        .expect("lock UI test proxy manager");
+    assert!(manager.enable("Wi-Fi", "127.0.0.1", 8080).is_err());
+    manager
+        .restore()
+        .expect("empty UI fixture restore is inert");
+    drop(manager);
+    drop(backend);
+    drop(runtime);
+}
+
 #[gpui_kit::test]
 fn ui_proxy_workspace_blurs_and_reactivates_without_service_start(
     cx: &mut gpui_kit::TestAppContext,

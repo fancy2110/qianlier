@@ -195,6 +195,10 @@ impl SystemProxyManager {
     }
 
     pub fn restore(&mut self) -> anyhow::Result<()> {
+        if self.ui_test_isolation && self.recovery.is_none() {
+            self.startup_recovery = false;
+            return Ok(());
+        }
         anyhow::ensure!(
             !self.ui_test_isolation,
             "System proxy access is unavailable in UI tests"
