@@ -1,5 +1,37 @@
 use super::*;
 use gpui_kit::component::form::{field, h_form, v_form};
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HttpsApplyState {
+    ProxyStopped,
+    RuntimeUnknown,
+    HostListsDiffer,
+    HostListMatches { other_restart_pending: bool },
+}
+
+fn https_apply_state(
+    running: bool,
+    saved_hosts: &[String],
+    runtime_hosts: Option<&HashSet<String>>,
+    restart_required: bool,
+) -> HttpsApplyState {
+    if !running {
+        return HttpsApplyState::ProxyStopped;
+    }
+    let Some(runtime_hosts) = runtime_hosts else {
+        return HttpsApplyState::RuntimeUnknown;
+    };
+    let saved_hosts: HashSet<_> = saved_hosts.iter().map(String::as_str).collect();
+    let runtime_hosts: HashSet<_> = runtime_hosts.iter().map(String::as_str).collect();
+    if saved_hosts == runtime_hosts {
+        HttpsApplyState::HostListMatches {
+            other_restart_pending: restart_required,
+        }
+    } else {
+        HttpsApplyState::HostListsDiffer
+    }
+}
 
 /// A field's reader and writer are paired at declaration. A stale form must
 /// never replace a newer rule, mode, host, hidden value or another field.
@@ -397,11 +429,64 @@ impl Form {
         }
         let hosts = &s.settings.ssl_proxying_hosts;
         let label = s.t("HTTPS inspection", "HTTPS 监听");
-        let help = s.t("Inspect listed hosts only when SNI matches. Missing or mismatched SNI passes through. Changes save immediately for new connections.",
-            "仅解密名单内且 SNI 一致的主机，缺少 SNI 或名称冲突时直通。更改立即保存，仅影响新连接。");
+        let help = s.t("Inspect listed hosts only when SNI matches. Missing or mismatched SNI passes through. Saved hosts affect new connections only.",
+            "仅解密名单内且 SNI 一致的主机，缺少 SNI 或名称冲突时直通。保存的主机设置仅影响新连接。");
+        let apply_state = https_apply_state(
+            s.running.is_some(),
+            hosts,
+            s.runtime_ssl_hosts.as_ref(),
+            s.restart_required,
+        );
+        let apply_status = match apply_state {
+            HttpsApplyState::ProxyStopped => s.t(
+                "Saved hosts apply when the proxy starts.",
+                "已保存的主机设置将在代理启动时应用。",
+            ),
+            HttpsApplyState::RuntimeUnknown => s.t(
+                "The running HTTPS host list is unknown; whether saved hosts are active cannot be confirmed.",
+                "当前运行中的 HTTPS 主机名单未知，无法确认已保存的主机是否生效。",
+            ),
+            HttpsApplyState::HostListsDiffer => s.t(
+                "Saved and running HTTPS host lists differ. Restart the proxy to apply the saved list.",
+                "已保存与运行中的 HTTPS 主机名单不同。重启代理后应用已保存名单。",
+            ),
+            HttpsApplyState::HostListMatches {
+                other_restart_pending: true,
+            } => s.t(
+                "The saved HTTPS host list matches the running proxy. A restart is pending for other settings.",
+                "已保存的 HTTPS 主机名单与运行中的代理一致。其他设置仍需重启。",
+            ),
+            HttpsApplyState::HostListMatches {
+                other_restart_pending: false,
+            } => s.t(
+                "Host changes apply to new matching connections.",
+                "主机更改仅应用于匹配的新连接。",
+            ),
+        };
+        let apply_status_is_warning = matches!(
+            apply_state,
+            HttpsApplyState::RuntimeUnknown | HttpsApplyState::HostListsDiffer
+        ) || matches!(
+            apply_state,
+            HttpsApplyState::HostListMatches {
+                other_restart_pending: true
+            }
+        );
         let mut allowlist = v_flex().gap_2()
             .child(heading(format!("{label} · {}", hosts.len())))
             .child(hint(help,cx))
+            .child(
+                div()
+                    .id("https-apply-status")
+                    .role(Role::Status)
+                    .text_xs()
+                    .text_color(if apply_status_is_warning {
+                        cx.theme().warning
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(apply_status),
+            )
             .child(h_flex().gap_2()
                 .child(div().flex_1().min_w_0().child(crate::ui::field(&self.host,31.,cx).id("https-host").aria_label(s.t("Exact host","精确主机名")).small()))
                 .child(Button::new("add-https-host").small().ghost().label(s.t("Add host","添加主机"))
@@ -584,6 +669,58 @@ impl Form {
                             .on_click(cx.listener(|s, _, w, cx| Self::save(s, w, cx))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod apply_state_tests {
+    use super::{HttpsApplyState, https_apply_state};
+    use std::collections::HashSet;
+
+    fn hosts(values: &[&str]) -> HashSet<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn unrelated_restart_does_not_mark_matching_https_hosts_pending() {
+        let saved = vec!["active.example.test".to_owned()];
+        let runtime = hosts(&["active.example.test"]);
+        assert_eq!(
+            https_apply_state(true, &saved, Some(&runtime), true),
+            HttpsApplyState::HostListMatches {
+                other_restart_pending: true
+            }
+        );
+    }
+
+    #[test]
+    fn saved_and_runtime_host_sets_are_compared_without_order_dependence() {
+        let saved = vec!["a.example.test".to_owned(), "b.example.test".to_owned()];
+        let same = hosts(&["b.example.test", "a.example.test"]);
+        assert_eq!(
+            https_apply_state(true, &saved, Some(&same), false),
+            HttpsApplyState::HostListMatches {
+                other_restart_pending: false
+            }
+        );
+        let different = hosts(&["a.example.test"]);
+        assert_eq!(
+            https_apply_state(true, &saved, Some(&different), false),
+            HttpsApplyState::HostListsDiffer
+        );
+    }
+
+    #[test]
+    fn unknown_runtime_and_stopped_proxy_keep_distinct_states() {
+        let saved = vec!["a.example.test".to_owned()];
+        assert_eq!(
+            https_apply_state(true, &saved, None, true),
+            HttpsApplyState::RuntimeUnknown
+        );
+        assert_eq!(
+            https_apply_state(false, &saved, None, false),
+            HttpsApplyState::ProxyStopped
+        );
     }
 }
 
