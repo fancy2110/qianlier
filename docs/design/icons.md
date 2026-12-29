@@ -246,11 +246,13 @@ keep text confirmation.
   exact status code (always readable), tooltips with full URL/error detail.
 - **Change to icon button**: group host listening toggle (`已加入/监听` text →
   `Shield`/`LockOpen` toggle with `ListenerState` readout, tooltip and a11y);
-  passthrough row/notice allowlist action (`Add to allowlist/Listed` text →
-  `LockOpen`/`Check` icon button); row CONNECT state text (`TLS 已建立/TLS 握手失败/
-  直通/隧道错误`) → shared `StateGlyph` (not a button; icon-only status with
-  `status_a11y`); row tail SSL state icon from `status_class` rather than separate
-  `Lock/LockOpen` inference.
+  passthrough row allowlist action (`Add to allowlist/Listed` text →
+  `LockOpen`/`Check` icon button; the detail notice now uses a compact
+  `ShieldOff` header plus a `Switch` bound to the same `ListenerState`, with the
+  new-connection-only note in its tooltip/a11y name); row CONNECT state text
+  (`TLS 已建立/TLS 握手失败/直通/隧道错误`) → shared `StateGlyph` (not a button;
+  icon-only status with `status_a11y`); row tail SSL state icon from
+  `status_class` rather than separate `Lock/LockOpen` inference.
 - **Defer**: `+N` badge count; filters menu labels; group added `+N` text; replay
   thread labels. Narrow column: exact code and method remain readable for abnormal
   rows; hide duration/size first (see §4).
@@ -259,7 +261,8 @@ keep text confirmation.
 
 - **Keep text**: detail tab labels (Request/Response/Overview/Timing/GraphQL/
   WebSocket/Tags/Notes); method/URL/status/duration heading; target expansion
-  text; passthrough notice description; `ssl-feedback` message; body format names
+  text; compact passthrough notice labels (`TLS 透传`/`未解密` + host);
+  `ssl-feedback` message; body format names
   (Pretty/Raw/Hex/JSON); `Wrap` until a semantic icon exists; `Go to line`;
   `View earlier 200 response`; source tree node labels; network stats/DNS/load
   labels, metrics, and explanations; replay editor fields/actions.
