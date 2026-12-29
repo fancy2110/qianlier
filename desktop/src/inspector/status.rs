@@ -130,17 +130,6 @@ pub(super) fn bucket_status(classes: &[StatusClass]) -> Option<StatusClass> {
     common_status(classes)
 }
 
-/// Stable failure-stage code derived from the shared status classification.
-/// Only native CONNECT failure stages are exposed; presentation labels and
-/// localized copy never become part of a bucket key or stage readout.
-pub(super) fn failure_stage(kind: StatusKind) -> Option<&'static str> {
-    match kind {
-        StatusKind::ConnectClientTlsFailed => Some("client-tls"),
-        StatusKind::ConnectDialFailed => Some("upstream-connect"),
-        _ => None,
-    }
-}
-
 fn content_note(state: ContentState, locale: Locale) -> Option<&'static str> {
     match state {
         ContentState::Truncated => Some(locale.text("body truncated", "正文已截断")),

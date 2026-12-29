@@ -286,7 +286,10 @@ fn connect_buckets_keep_first_slot_member_order_and_time_range() {
     assert_eq!(info.state, StatusKind::ConnectClientTlsFailed);
     assert_eq!(info.earliest_start, 100);
     assert_eq!(info.latest_start, 300);
-    assert_eq!(info.failure_stage(), Some("client-tls"));
+    assert_eq!(
+        info.status.map(|status| status.kind),
+        Some(StatusKind::ConnectClientTlsFailed)
+    );
     assert_eq!(projection.rows[2].id, "b1");
     assert!(projection.rows[2].is_entity());
 
@@ -707,7 +710,6 @@ fn failed_bucket_plus_passthrough_instance_and_common_failure_stage() {
     assert_eq!(info.state, StatusKind::ConnectClientTlsFailed);
     assert_eq!(info.earliest_start, 1000);
     assert_eq!(info.latest_start, 1040);
-    assert_eq!(info.failure_stage(), Some("client-tls"));
     let instance = projection
         .rows
         .iter()
@@ -744,7 +746,6 @@ fn failed_bucket_plus_passthrough_instance_and_common_failure_stage() {
         .iter()
         .find(|info| info.state == StatusKind::ConnectClientTlsFailed)
         .expect("TLS failure bucket");
-    assert_eq!(tls.failure_stage(), Some("client-tls"));
     assert_eq!(
         tls.status.map(|status| status.kind),
         Some(StatusKind::ConnectClientTlsFailed)
@@ -753,7 +754,6 @@ fn failed_bucket_plus_passthrough_instance_and_common_failure_stage() {
         .iter()
         .find(|info| info.state == StatusKind::ConnectDialFailed)
         .expect("dial failure bucket");
-    assert_eq!(dial.failure_stage(), Some("upstream-connect"));
     assert_eq!(
         dial.status.map(|status| status.kind),
         Some(StatusKind::ConnectDialFailed)
@@ -762,6 +762,30 @@ fn failed_bucket_plus_passthrough_instance_and_common_failure_stage() {
         dial.status.map(|status| status.code),
         Some(Some(200)),
         "dial failure keeps the 200 already sent for filters"
+    );
+
+    let mut uncertain_code = failed("u1", "uncertain.test", 443, 10);
+    uncertain_code.status_code = Some(526);
+    let uncertain = project_tree(
+        vec![failed("u2", "uncertain.test", 443, 20), uncertain_code],
+        Tree::default(),
+        &Filters::default(),
+        "",
+    );
+    let uncertain_bucket = uncertain
+        .rows
+        .iter()
+        .find(|row| tunnel_key_of(row).is_some())
+        .expect("same-stage bucket with differing response codes");
+    assert_eq!(uncertain_bucket.count, 2);
+    assert_eq!(
+        uncertain_bucket
+            .bucket
+            .as_ref()
+            .and_then(|info| info.status)
+            .and_then(|status| status.code),
+        None,
+        "a bucket with non-identical evidence must not guess a shared code"
     );
 }
 
@@ -1309,8 +1333,12 @@ fn hot_and_cold_summaries_share_the_same_bucket_key_and_state() {
         .expect("shared bucket");
     assert_eq!(bucket.count, 2);
     assert_eq!(
-        bucket.bucket.as_ref().and_then(|info| info.failure_stage()),
-        Some("client-tls")
+        bucket
+            .bucket
+            .as_ref()
+            .and_then(|info| info.status)
+            .map(|status| status.kind),
+        Some(StatusKind::ConnectClientTlsFailed)
     );
 }
 

@@ -31,9 +31,23 @@ fn failed_connect(id: &str, start: u64) -> TrafficRecord {
     TrafficRecord::Proxy(Box::new(record))
 }
 
+fn dial_failed_connect(id: &str, start: u64) -> TrafficRecord {
+    let TrafficRecord::Proxy(mut record) = failed_connect(id, start) else {
+        unreachable!("the synthetic helper constructs proxy rows")
+    };
+    record.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+        failure: Some(proxy::timing::Failure::Dial),
+        ..Default::default()
+    }));
+    if let Some(response) = record.response.as_mut() {
+        response.status_code = 200;
+    }
+    TrafficRecord::Proxy(record)
+}
+
 #[gpui_kit::test]
 fn tree_bucket_keyboard_fold_and_group_headers_keep_the_selected_session(cx: &mut TestAppContext) {
-    let app = Harness::new(cx);
+    let app = Harness::sized(cx, 880., 540.);
     let store = &app.owner.state.traffic_store;
     store
         .blocking_lock()
@@ -49,8 +63,14 @@ fn tree_bucket_keyboard_fold_and_group_headers_keep_the_selected_session(cx: &mu
     app.wait(cx, |s| {
         s.ins.tree && s.ins.rows.len() == 2 && s.ins.rows[1].record_type == "Group"
     });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let width = w.find("traffic-list").bounds().size.width;
+        assert!(width <= px(320.), "narrow list pane is {width:?}");
+    })
+    .unwrap();
     let bucket = cx.update(|cx| app.view.read(cx).ins.rows[1].id.clone());
-    app.click(cx, bucket);
+    app.click(cx, bucket.clone());
     app.wait(cx, |s| {
         s.ins.rows.len() == 4
             && s.ins
@@ -61,6 +81,19 @@ fn tree_bucket_keyboard_fold_and_group_headers_keep_the_selected_session(cx: &mu
                 .collect::<Vec<_>>()
                 == vec!["connect-new", "connect-old"]
     });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.find(bucket.clone()).label().is_some_and(|label| {
+                label.contains("隧道组")
+                    && label.contains("2 条会话")
+                    && label.contains("525")
+                    && !label.contains("client-tls")
+            }),
+            "the group exposes its common native code in its accessible name"
+        );
+    })
+    .unwrap();
     app.click(cx, "connect-new");
     app.wait(cx, |s| {
         s.ins.selected == "connect-new" && s.ins.record.is_some()
@@ -110,4 +143,91 @@ fn tree_bucket_keyboard_fold_and_group_headers_keep_the_selected_session(cx: &mu
         assert_eq!(proxy.request.uri, "https://example.test:443");
         assert_eq!(proxy.response.as_ref().map(|r| r.status_code), Some(525));
     }
+}
+
+#[gpui_kit::test]
+fn focusing_search_does_not_change_the_selected_session_or_details(cx: &mut TestAppContext) {
+    let app = Harness::sized(cx, 880., 540.);
+    let store = &app.owner.state.traffic_store;
+    store
+        .blocking_lock()
+        .add_traffic_record(failed_connect("focus-target", 100));
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 1);
+
+    app.click(cx, "focus-target");
+    app.wait(cx, |s| {
+        s.ins.selected == "focus-target" && s.ins.record.is_some()
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let row_before = w.find("focus-target").bounds();
+        assert_eq!(w.find("traffic-list").focused(), Some(true));
+        w.click("traffic-query", cx);
+        assert_eq!(w.find("traffic-query").focused(), Some(true));
+        assert_eq!(w.find("traffic-list").focused(), Some(false));
+        assert_eq!(w.find("focus-target").bounds(), row_before);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.update(|cx| app.view.read(cx).ins.selected.clone()),
+        "focus-target",
+        "moving focus to search preserves the selected entity"
+    );
+    assert!(cx.update(|cx| app.view.read(cx).ins.record.is_some()));
+}
+
+#[gpui_kit::test]
+fn folded_dial_failure_keeps_200_and_shows_localized_failure_text(cx: &mut TestAppContext) {
+    let app = Harness::sized(cx, 880., 540.);
+    let store = &app.owner.state.traffic_store;
+    for (id, start) in [("dial-new", 200), ("dial-old", 100)] {
+        store
+            .blocking_lock()
+            .add_traffic_record(dial_failed_connect(id, start));
+    }
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+    app.dispatch(cx, DesktopCommand::ToggleTree);
+    app.wait(cx, |s| {
+        s.ins.tree && s.ins.rows.len() == 2 && s.ins.rows[1].record_type == "Group"
+    });
+    let bucket = cx.update(|cx| app.view.read(cx).ins.rows[1].id.clone());
+    let label_id = format!("tunnel-failure-label-{bucket}");
+
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let row_bounds = w.find(bucket.clone()).bounds();
+        assert!(
+            w.find(bucket.clone())
+                .label()
+                .is_some_and(|label| label.contains("200") && label.contains("上游 TCP")),
+            "the group's actual common CONNECT response code remains 200"
+        );
+        assert!(w.find(label_id.clone()).visible());
+        let label_bounds = w.find(label_id.clone()).bounds();
+        assert!(label_bounds.size.width > px(0.));
+        assert!(
+            label_bounds.right() <= row_bounds.right(),
+            "localized failure cue fits within the compact row: {label_bounds:?} / {row_bounds:?}"
+        );
+        assert!(
+            row_bounds.size.width <= px(320.),
+            "narrow row {row_bounds:?}"
+        );
+    })
+    .unwrap();
+
+    app.click(cx, "locale");
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let row = w.find(bucket.clone());
+        assert!(row.label().is_some_and(|label| {
+            label.contains("200") && label.contains("upstream TCP connection failed")
+        }));
+        assert!(w.find(label_id).visible());
+        let row_bounds = row.bounds();
+        assert!(row_bounds.size.width <= px(320.));
+    })
+    .unwrap();
 }
