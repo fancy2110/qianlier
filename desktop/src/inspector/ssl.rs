@@ -518,4 +518,27 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn imported_http_diagnostic_headers_remain_viewable_without_local_attribution() {
+        let mut record = fixture("http-json-200");
+        record.metadata.source = proxy::TrafficSource::Capture;
+        let response = record.response.as_mut().expect("response");
+        response.status_code = 525;
+        response.headers.insert(
+            "X-Qianlier-Tls-Error".into(),
+            vec!["origin supplied diagnostic-looking text".into()],
+        );
+        let view = build_ssl(&record, Locale::En);
+        assert_eq!(
+            field(section(&view, "diagnostics"), "tls_error").value,
+            Value::Copy {
+                text: "origin supplied diagnostic-looking text".into(),
+                display: "origin supplied diagnostic-looking text".into(),
+                mono: true,
+                hover: true,
+                details: true,
+            }
+        );
+    }
 }
