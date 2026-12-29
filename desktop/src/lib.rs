@@ -82,6 +82,12 @@ pub struct Workspace {
     menu_focus: ui::MenuFocus,
     query: Entity<InputState>,
     scope_name: Entity<InputState>,
+    #[cfg(test)]
+    window_activation_observer_hits: usize,
+    #[cfg(test)]
+    window_reactivation_branch_hits: usize,
+    #[cfg(test)]
+    system_refresh_entry_hits: usize,
 }
 impl Workspace {
     fn new(
@@ -130,6 +136,12 @@ impl Workspace {
             menu_focus: ui::MenuFocus::new(cx),
             query,
             scope_name: cx.new(|cx| InputState::new(window, cx)),
+            #[cfg(test)]
+            window_activation_observer_hits: 0,
+            #[cfg(test)]
+            window_reactivation_branch_hits: 0,
+            #[cfg(test)]
+            system_refresh_entry_hits: 0,
         };
         cx.subscribe_in(&s.find, window, Self::find_event).detach();
         // A host edit can precede the first visit to Settings or Rules.
@@ -159,8 +171,16 @@ impl Workspace {
         s.listen(window, cx);
         s.events(window, cx);
         cx.observe_window_activation(window, |s, w, cx| {
+            #[cfg(test)]
+            {
+                s.window_activation_observer_hits += 1;
+            }
             s.notification_activation(w, cx);
             if w.is_window_active() && !s.system_writing() {
+                #[cfg(test)]
+                {
+                    s.window_reactivation_branch_hits += 1;
+                }
                 s.refresh_system(true, w, cx);
             }
         })
@@ -250,6 +270,8 @@ impl Render for Workspace {
     }
 }
 actions!(qianlier, [TogglePacketDetail]);
+#[cfg(test)]
+mod backend_isolation_tests;
 mod body;
 mod events;
 mod inspector;

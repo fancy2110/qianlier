@@ -15,11 +15,28 @@ pub(in crate::routes) struct Lab {
 
 impl Lab {
     pub(in crate::routes) fn new(cx: &mut TestAppContext, width: f32, height: f32) -> Self {
+        Self::new_with_device_data_dir(cx, width, height, None)
+    }
+
+    fn new_with_device_data_dir(
+        cx: &mut TestAppContext,
+        width: f32,
+        height: f32,
+        device_data_dir: Option<std::path::PathBuf>,
+    ) -> Self {
+        if let Some(path) = &device_data_dir {
+            std::fs::create_dir_all(path).expect("create isolated device fixture directory");
+        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let owner = runtime.block_on(async { Arc::new(Backend::for_ui_tests()) });
+        let owner = runtime.block_on(async {
+            Arc::new(match device_data_dir {
+                Some(path) => Backend::for_ui_tests_with_device_data_dir(path),
+                None => Backend::for_ui_tests(),
+            })
+        });
         cx.update(gpui_kit::init);
         let mut view = None;
         let window = cx
@@ -91,7 +108,7 @@ fn gateway_pair_cancel_revoke_and_stop(cx: &mut TestAppContext) {
         for dir in [dirs::home_dir(), dirs::config_dir(), dirs::data_dir()] {
             assert!(dir.unwrap().starts_with(&path));
         }
-        exercise(cx);
+        exercise(cx, path.join("device-data"));
         std::fs::write("passed", []).unwrap();
         return;
     }
@@ -117,8 +134,8 @@ fn gateway_pair_cancel_revoke_and_stop(cx: &mut TestAppContext) {
     );
 }
 
-fn exercise(cx: &mut TestAppContext) {
-    let lab = Lab::new(cx, 880., 540.);
+fn exercise(cx: &mut TestAppContext, device_data_dir: std::path::PathBuf) {
+    let lab = Lab::new_with_device_data_dir(cx, 880., 540., Some(device_data_dir.clone()));
     lab.click(cx, "Devices");
     let gateway = &lab.owner.gateway;
     let sessions = gateway.session_manager();
@@ -173,7 +190,7 @@ fn exercise(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(500));
     lab.settle(cx);
     assert_eq!(sessions.authorized_devices().len(), 1);
-    let path = qianlier::settings::config_dir().join("devices.json");
+    let path = device_data_dir.join("devices.json");
     let saved = path.with_extension("saved");
     std::fs::rename(&path, &saved).unwrap();
     std::fs::create_dir(&path).unwrap();

@@ -131,12 +131,45 @@ pub struct TunnelService {
 
 impl TunnelService {
     pub fn new(config: TunnelConfig, traffic_tx: broadcast::Sender<TrafficRecord>) -> Self {
+        Self::with_session_manager(
+            config,
+            traffic_tx,
+            Arc::new(SessionManager::with_data_dir(crate::settings::config_dir())),
+        )
+    }
+
+    /// Build a tunnel gateway with a memory-only session registry for UI fixtures.
+    #[cfg(feature = "test-support")]
+    pub fn for_ui_tests(
+        config: TunnelConfig,
+        traffic_tx: broadcast::Sender<TrafficRecord>,
+    ) -> Self {
+        Self::with_session_manager(config, traffic_tx, Arc::new(SessionManager::new()))
+    }
+
+    /// Build an isolated UI fixture whose device registry lives in a test-owned directory.
+    #[cfg(feature = "test-support")]
+    pub fn for_ui_tests_with_data_dir(
+        config: TunnelConfig,
+        traffic_tx: broadcast::Sender<TrafficRecord>,
+        data_dir: std::path::PathBuf,
+    ) -> Self {
+        Self::with_session_manager(
+            config,
+            traffic_tx,
+            Arc::new(SessionManager::with_data_dir(data_dir)),
+        )
+    }
+
+    fn with_session_manager(
+        config: TunnelConfig,
+        traffic_tx: broadcast::Sender<TrafficRecord>,
+        session_manager: Arc<SessionManager>,
+    ) -> Self {
         Self {
             config: RwLock::new(config),
             state: Arc::new(RwLock::new(TunnelGatewayState::Idle)),
-            // Persist paired devices under the shared Qianlier data directory
-            // so pairings survive app restarts.
-            session_manager: Arc::new(SessionManager::with_data_dir(crate::settings::config_dir())),
+            session_manager,
             running: Default::default(),
             traffic_tx,
         }

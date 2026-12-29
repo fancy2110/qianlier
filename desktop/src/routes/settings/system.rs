@@ -531,6 +531,10 @@ impl Workspace {
     }
 
     pub(crate) fn refresh_system(&mut self, force: bool, w: &mut Window, cx: &mut Cx) {
+        #[cfg(test)]
+        {
+            self.system_refresh_entry_hits += 1;
+        }
         let panel = &self.pages.settings.system;
         #[cfg(test)]
         if panel.fake.is_none() {

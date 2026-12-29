@@ -19,6 +19,8 @@ pub struct SystemProxyManager {
     recovery_path: PathBuf,
     recovery: Option<RecoverySnapshot>,
     startup_recovery: bool,
+    allow_endpoint_probe: bool,
+    ui_test_isolation: bool,
 }
 
 impl SystemProxyManager {
@@ -42,6 +44,23 @@ impl SystemProxyManager {
             recovery_path,
             startup_recovery: recovery.is_some(),
             recovery,
+            allow_endpoint_probe: true,
+            ui_test_isolation: false,
+        }
+    }
+
+    /// Construct the system-proxy seam used by the explicit desktop UI fixture.
+    /// It neither probes host availability nor reads a persisted recovery file.
+    #[cfg(feature = "test-support")]
+    pub fn for_ui_tests() -> Self {
+        Self {
+            backend: Box::new(UiTestSystemProxyBackend),
+            native_read_available: false,
+            recovery_path: PathBuf::new(),
+            recovery: None,
+            startup_recovery: false,
+            allow_endpoint_probe: false,
+            ui_test_isolation: true,
         }
     }
 
@@ -121,9 +140,10 @@ impl SystemProxyManager {
             .is_some_and(|s| s.environment.has_competing_proxy());
         let external_conflict = managed.is_none() && current.as_ref().is_some_and(unmanaged_proxy);
         let endpoint_ready = if let Some(managed) = &managed {
-            check_port_ready(&managed.web.server, managed.web.port).is_ok()
+            self.allow_endpoint_probe
+                && check_port_ready(&managed.web.server, managed.web.port).is_ok()
         } else {
-            endpoint.is_some_and(is_endpoint_ready)
+            self.allow_endpoint_probe && endpoint.is_some_and(is_endpoint_ready)
         };
         Ok(SystemProxyStatus {
             services,
@@ -146,6 +166,10 @@ impl SystemProxyManager {
         host: &str,
         http_port: u16,
     ) -> anyhow::Result<SystemProxyStatus> {
+        anyhow::ensure!(
+            !self.ui_test_isolation,
+            "System proxy access is unavailable in UI tests"
+        );
         let request = EnableSystemProxyRequest {
             service: service.to_string(),
             endpoint: AppliedProxyEndpoint {
@@ -171,6 +195,14 @@ impl SystemProxyManager {
     }
 
     pub fn restore(&mut self) -> anyhow::Result<()> {
+        if self.ui_test_isolation && self.recovery.is_none() {
+            self.startup_recovery = false;
+            return Ok(());
+        }
+        anyhow::ensure!(
+            !self.ui_test_isolation,
+            "System proxy access is unavailable in UI tests"
+        );
         self.startup_recovery = false;
         let Some(snapshot) = self.recovery.clone() else {
             anyhow::ensure!(
@@ -368,6 +400,28 @@ impl SystemProxyManager {
         // Both the Web and Secure Web slots bind to the single plaintext proxy
         // listener, so only that port must be reachable.
         check_port_ready(&endpoint.host, endpoint.http_port)
+    }
+}
+
+#[cfg(feature = "test-support")]
+struct UiTestSystemProxyBackend;
+
+#[cfg(feature = "test-support")]
+impl SystemProxyBackend for UiTestSystemProxyBackend {
+    fn kind(&self) -> super::model::SystemProxyBackendKind {
+        super::model::SystemProxyBackendKind::NetworkSetup
+    }
+
+    fn list_services(&self) -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn query_service(&self, service: &str) -> anyhow::Result<NetworkServiceProxyState> {
+        anyhow::bail!("System proxy access is unavailable in UI tests: {service}")
+    }
+
+    fn apply_state(&self, _state: &NetworkServiceProxyState) -> anyhow::Result<()> {
+        anyhow::bail!("System proxy writes are unavailable in UI tests")
     }
 }
 

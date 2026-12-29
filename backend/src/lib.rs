@@ -31,16 +31,51 @@ impl Backend {
     /// load saved sessions or write fixtures to the user's disk cache.
     #[cfg(feature = "test-support")]
     pub fn for_ui_tests() -> Self {
-        Self::start(
+        Self::for_ui_tests_with_device_data_dir_inner(None)
+    }
+
+    /// UI fixture with device persistence rooted in a caller-owned test directory.
+    #[cfg(feature = "test-support")]
+    pub fn for_ui_tests_with_device_data_dir(data_dir: std::path::PathBuf) -> Self {
+        Self::for_ui_tests_with_device_data_dir_inner(Some(data_dir))
+    }
+
+    #[cfg(feature = "test-support")]
+    fn for_ui_tests_with_device_data_dir_inner(
+        device_data_dir: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self::start_with_system_proxy(
             settings::DaoSettings {
                 body_spill_enabled: false,
                 ..Default::default()
             },
             false,
+            SystemProxyManager::for_ui_tests(),
+            true,
+            device_data_dir,
         )
     }
     fn start(settings: settings::DaoSettings, recover: bool) -> Self {
-        let store = TrafficStore::new(settings.full_persistence, settings.body_spill_enabled);
+        Self::start_with_system_proxy(settings, recover, SystemProxyManager::new(), false, None)
+    }
+    fn start_with_system_proxy(
+        settings: settings::DaoSettings,
+        recover: bool,
+        system_proxy: SystemProxyManager,
+        ui_fixture: bool,
+        device_data_dir: Option<std::path::PathBuf>,
+    ) -> Self {
+        #[cfg(feature = "test-support")]
+        let store = if ui_fixture {
+            TrafficStore::for_ui_tests()
+        } else {
+            TrafficStore::new(settings.full_persistence, settings.body_spill_enabled)
+        };
+        #[cfg(not(feature = "test-support"))]
+        let store = {
+            let _ = ui_fixture;
+            TrafficStore::new(settings.full_persistence, settings.body_spill_enabled)
+        };
         let (tx, mut rx) = broadcast::channel(1024);
         let (status, _) = broadcast::channel(64);
         let mut service = Service::new(settings.network_mode, tx.clone(), status);
@@ -56,16 +91,28 @@ impl Backend {
         } else {
             BindPolicy::default()
         };
-        let gateway = Arc::new(TunnelService::new(
-            TunnelConfig {
-                bind_policy,
-                cert_path: None,
-                key_path: None,
-            },
-            tx.clone(),
-        ));
+        let tunnel_config = TunnelConfig {
+            bind_policy,
+            cert_path: None,
+            key_path: None,
+        };
+        #[cfg(feature = "test-support")]
+        let gateway = Arc::new(if ui_fixture {
+            match device_data_dir {
+                Some(data_dir) => {
+                    TunnelService::for_ui_tests_with_data_dir(tunnel_config, tx.clone(), data_dir)
+                }
+                None => TunnelService::for_ui_tests(tunnel_config, tx.clone()),
+            }
+        } else {
+            TunnelService::new(tunnel_config, tx.clone())
+        });
+        #[cfg(not(feature = "test-support"))]
+        let _ = device_data_dir;
+        #[cfg(not(feature = "test-support"))]
+        let gateway = Arc::new(TunnelService::new(tunnel_config, tx.clone()));
         service.set_tunnel_service(gateway.clone());
-        let state = AppState::new(store, service, settings, tx, SystemProxyManager::new());
+        let state = AppState::new(store, service, settings, tx, system_proxy);
         if recover {
             let manager = state.system_proxy.clone();
             tokio::task::spawn_blocking(move || {
