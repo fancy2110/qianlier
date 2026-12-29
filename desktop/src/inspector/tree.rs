@@ -121,15 +121,6 @@ pub(super) struct TunnelBucketInfo {
     pub unknown_source: bool,
 }
 
-impl TunnelBucketInfo {
-    /// Shared failure stage (only when every member agrees), derived from the
-    /// same status table as the bucket glyph and accessible description.
-    pub(super) fn failure_stage(&self) -> Option<&'static str> {
-        self.status
-            .and_then(|status| super::status::failure_stage(status.kind))
-    }
-}
-
 #[derive(Clone)]
 pub(super) struct Tree {
     pub paths: bool,

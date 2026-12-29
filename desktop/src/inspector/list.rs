@@ -1,3 +1,4 @@
+use super::tree::GroupKey;
 use super::*;
 use crate::Locale;
 use gpui_kit::base::ElementExt as _;
@@ -437,11 +438,13 @@ fn meta_text(duration: Option<&str>, size: Option<&str>, fit: MetaFit) -> Option
 }
 
 fn group_a11y(row: &Row, locale: Locale, closed: bool) -> String {
-    let kind = match (locale, row.depth) {
-        (Locale::En, 0) => "Host group".to_owned(),
-        (Locale::En, depth) => format!("Path group level {depth}"),
-        (Locale::ZhCn, 0) => "主机组".to_owned(),
-        (Locale::ZhCn, depth) => format!("路径组第 {depth} 层"),
+    let kind = match (locale, row.group_key()) {
+        (Locale::En, Some(GroupKey::Tunnel(_))) => "CONNECT tunnel group".to_owned(),
+        (Locale::ZhCn, Some(GroupKey::Tunnel(_))) => "CONNECT 隧道组".to_owned(),
+        (Locale::En, _) if row.depth == 0 => "Host group".to_owned(),
+        (Locale::En, _) => format!("Path group level {}", row.depth),
+        (Locale::ZhCn, _) if row.depth == 0 => "主机组".to_owned(),
+        (Locale::ZhCn, _) => format!("路径组第 {} 层", row.depth),
     };
     let state = if closed {
         locale.text("collapsed", "已折叠")
@@ -455,6 +458,10 @@ fn group_a11y(row: &Row, locale: Locale, closed: bool) -> String {
     let mut label = format!("{kind} · {} · {count} · {state}", row.title);
     if let Some(status) = row.bucket.as_ref().and_then(|bucket| bucket.status) {
         label.push_str(" · ");
+        if let Some(code) = status.code {
+            label.push_str(&code.to_string());
+            label.push_str(" · ");
+        }
         label.push_str(super::status::kind_description(status.kind, locale));
     }
     if row.added > 0 {
@@ -465,6 +472,26 @@ fn group_a11y(row: &Row, locale: Locale, closed: bool) -> String {
         }
     }
     label
+}
+
+fn group_display_title(row: &Row, parent_visible: bool) -> String {
+    if parent_visible && let Some(GroupKey::Tunnel(key)) = row.group_key() {
+        format!(":{}", key.port)
+    } else {
+        row.title.clone()
+    }
+}
+
+fn group_status_code(row: &Row) -> Option<u16> {
+    row.bucket
+        .as_ref()
+        .and_then(|bucket| bucket.status)
+        .and_then(|status| status.code)
+}
+
+fn tunnel_failure_label(row: &Row, locale: Locale) -> Option<&'static str> {
+    (row.bucket.as_ref()?.state == StatusKind::ConnectDialFailed)
+        .then(|| locale.text("Dial failed", "上游拨号失败"))
 }
 
 // A leaf may shorten its path only when every visible ancestor group row is
@@ -951,17 +978,6 @@ impl Workspace {
                 .pl(unit(row_indent(r.depth)))
                 .pr(unit(ROW_INSET_RIGHT))
                 .gap_1();
-            if selected {
-                row = row.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(unit(2.))
-                        .bg(cx.theme().primary),
-                );
-            }
             if r.is_group() {
                 let closed = r
                     .group_key()
@@ -972,7 +988,21 @@ impl Workspace {
                     .and_then(commands::ssl_proxying::normalize_host)
                     .filter(|_| r.depth == 0);
                 let label = group_a11y(r, locale, closed);
+                let display_title = group_display_title(r, grouped);
+                let common_code = group_status_code(r);
+                let failure_label = tunnel_failure_label(r, locale);
                 let group_key = r.group_key().cloned();
+                let title = div()
+                    .truncate()
+                    .when(r.depth == 0, |d| {
+                        d.font_weight(FontWeight::SEMIBOLD).text_size(unit(13.))
+                    })
+                    .when(r.depth > 0, |d| {
+                        d.font_family(cx.theme().mono_font_family.clone())
+                    })
+                    .flex_1()
+                    .min_w_0()
+                    .child(display_title);
                 row = row
                     .tab_stop(true)
                     .aria_expanded(!closed)
@@ -1007,39 +1037,36 @@ impl Workspace {
                             })
                         },
                     )
-                    .child(
-                        div()
-                            .truncate()
-                            .when(r.depth == 0, |d| {
-                                d.font_weight(FontWeight::SEMIBOLD).text_size(unit(13.))
-                            })
-                            .when(r.depth > 0, |d| {
-                                d.font_family(cx.theme().mono_font_family.clone())
-                            })
-                            .flex_1()
-                            .min_w_0()
-                            .child(r.title.clone()),
-                    )
-                    .when_some(
-                        r.bucket.as_ref().and_then(|bucket| bucket.failure_stage()),
-                        |v, stage| {
-                            v.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(unit(11.))
-                                    .text_color(muted)
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .child(stage),
-                            )
-                        },
-                    )
+                    .child(title)
+                    .when_some(common_code, |v, code| {
+                        v.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(unit(11.))
+                                .text_color(muted)
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .child(code.to_string()),
+                        )
+                    })
+                    .when_some(failure_label, |v, label| {
+                        let label = div()
+                            .flex_shrink_0()
+                            .text_size(unit(11.))
+                            .text_color(muted)
+                            .child(label);
+                        #[cfg(test)]
+                        let label = label
+                            .id(format!("tunnel-failure-label-{}", r.id))
+                            .test_support();
+                        v.child(label)
+                    })
                     .child(
                         div()
                             .flex_shrink_0()
                             .text_size(unit(11.))
                             .text_color(muted)
                             .font_family(cx.theme().mono_font_family.clone())
-                            .child(r.count.to_string()),
+                            .child(format!("×{}", r.count)),
                     )
                     .when(r.added > 0, |v| {
                         v.child(
@@ -1507,8 +1534,10 @@ impl Workspace {
                 )
                 .into_any_element();
         }
-        let list = div()
-            .id("traffic-list")
+        let list = div().id("traffic-list");
+        #[cfg(test)]
+        let list = list.test_support();
+        let list = list
             .bg(cx.theme().colors.list)
             .flex_1()
             .min_h_0()
@@ -1555,8 +1584,6 @@ impl Workspace {
                 .track_scroll(&self.ins.scroll)
                 .size_full(),
             );
-        #[cfg(test)]
-        let list = list.test_support();
         list.into_any_element()
     }
 
@@ -2132,11 +2159,15 @@ mod authority_tests {
 #[cfg(test)]
 mod layout_tests {
     use super::{
-        MetaFit, Row, RowFlags, ancestors_visible, assign_target_context, group_a11y, meta_parts,
-        meta_text, row_fit, row_meta, split_path_tail, target_display,
+        MetaFit, Row, RowFlags, ancestors_visible, assign_target_context, group_a11y,
+        group_display_title, group_status_code, meta_parts, meta_text, row_fit, row_meta,
+        split_path_tail, target_display, tunnel_failure_label,
     };
     use crate::Locale;
-    use qianlier::model::status::{ConnectionStage, StatusEvidence, StatusTone, classify_status};
+    use crate::inspector::tree::{GroupKey, TunnelBucketInfo, TunnelKey, TunnelSource};
+    use qianlier::model::status::{
+        ConnectionStage, StatusClass, StatusEvidence, StatusKind, StatusTone, classify_status,
+    };
 
     fn proxy_row(id: &str, method: &str, url: &str, host: &str, path: &str) -> Row {
         Row {
@@ -2469,6 +2500,84 @@ mod layout_tests {
             group_a11y(&host, Locale::ZhCn, true)
                 .starts_with("主机组 · one.test · 1 条会话 · 已折叠")
         );
+    }
+
+    #[test]
+    fn tunnel_group_keeps_parent_context_and_only_exposes_a_common_code() {
+        let status = classify_status(StatusEvidence {
+            stage: ConnectionStage::ConnectClientTlsFailed,
+            status_code: Some(525),
+            ..Default::default()
+        });
+        let mut row = Row {
+            id: "group-tunnel".into(),
+            record_type: "Group".into(),
+            group: Some(GroupKey::Tunnel(TunnelKey {
+                host: "shared-error.test".into(),
+                port: 443,
+                state: StatusKind::ConnectClientTlsFailed,
+                source: TunnelSource::Local,
+                device: None,
+                app: None,
+                favorite: false,
+            })),
+            title: "shared-error.test:443".into(),
+            host: Some("shared-error.test".into()),
+            depth: 1,
+            count: 41,
+            added: 2,
+            bucket: Some(TunnelBucketInfo {
+                state: StatusKind::ConnectClientTlsFailed,
+                status: Some(status),
+                earliest_start: 1,
+                latest_start: 41,
+                unknown_source: true,
+            }),
+            ..Default::default()
+        };
+
+        assert_eq!(group_display_title(&row, true), ":443");
+        assert_eq!(
+            group_display_title(&row, false),
+            "shared-error.test:443",
+            "the full host returns when its parent has scrolled away"
+        );
+        assert_eq!(group_status_code(&row), Some(525));
+        let label = group_a11y(&row, Locale::En, true);
+        assert!(label.starts_with("CONNECT tunnel group"));
+        assert!(label.contains("shared-error.test:443"));
+        assert!(label.contains("525"));
+        assert!(label.contains("2 new"));
+        assert!(!label.contains("client-tls"));
+
+        row.bucket.as_mut().expect("test bucket").status = Some(StatusClass {
+            code: None,
+            ..status
+        });
+        assert_eq!(group_status_code(&row), None);
+        assert!(!group_a11y(&row, Locale::En, true).contains("525"));
+    }
+
+    #[test]
+    fn dial_failure_label_is_localized_and_confined_to_dial_buckets() {
+        let mut row = group_row("dial.test:443", "dial.test", 1);
+        row.bucket = Some(TunnelBucketInfo {
+            state: StatusKind::ConnectDialFailed,
+            status: None,
+            earliest_start: 1,
+            latest_start: 2,
+            unknown_source: true,
+        });
+        assert_eq!(tunnel_failure_label(&row, Locale::En), Some("Dial failed"));
+        assert_eq!(
+            tunnel_failure_label(&row, Locale::ZhCn),
+            Some("上游拨号失败")
+        );
+
+        row.bucket.as_mut().expect("dial bucket").state = StatusKind::ConnectClientTlsFailed;
+        assert_eq!(tunnel_failure_label(&row, Locale::En), None);
+        row.bucket = None;
+        assert_eq!(tunnel_failure_label(&row, Locale::ZhCn), None);
     }
 
     #[test]
