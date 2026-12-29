@@ -1,7 +1,9 @@
 mod list;
 mod network;
 pub(crate) use network::NetworkTool;
+mod overview;
 mod replay;
+mod ssl;
 mod status;
 mod tree;
 use super::*;
@@ -251,6 +253,8 @@ pub(super) struct Inspector {
     #[cfg(test)]
     ssl_result: Option<commands::ssl_proxying::HostUpdate>,
     record: Option<Arc<TrafficRecord>>,
+    overview: Option<overview::Overview>,
+    overview_raw_open: bool,
     tab: usize,
     mode: usize,
     path: String,
@@ -651,6 +655,8 @@ impl Inspector {
         self.show_find = false;
         self.ssl_feedback = None;
         self.record = None;
+        self.overview = None;
+        self.overview_raw_open = false;
         self.difference = None;
         self.comparing = false;
         self.show_difference = false;
@@ -1099,6 +1105,16 @@ impl Workspace {
         );
     }
     pub(super) fn refresh_detail_locale(&mut self, w: &Window, cx: &Cx) {
+        if self.ins.tab == 0 {
+            let locale = self.locale();
+            self.ins.overview = self
+                .ins
+                .record
+                .as_deref()
+                .and_then(TrafficRecord::as_proxy)
+                .map(|record| overview::build_overview(record, locale));
+            return;
+        }
         if matches!(self.ins.tab, 1..=4) {
             self.format_at(w, cx, self.ins.navigation.current);
         }
@@ -1160,6 +1176,16 @@ impl Workspace {
             );
             return;
         }
+        if tab == 0 {
+            self.ins.overview = record
+                .as_proxy()
+                .map(|record| overview::build_overview(record, locale));
+            return;
+        }
+        self.ins.overview = None;
+        if tab == 8 {
+            return;
+        }
         let metrics = body_view::source::Metrics::new(self.detail_width(w), w, cx);
         let system = cx.text_system().clone();
         let backend = self.backend.clone();
@@ -1171,7 +1197,6 @@ impl Workspace {
                 if let Some(r) = record.as_proxy() {
                     let req = &r.request;
                     match tab {
-                        0 => view.text = pretty(&r.metadata),
                         1 | 2 => {
                             view =
                                 body_view::preview(r, tab == 1, mode, &path, &query, page, locale);
@@ -1201,30 +1226,6 @@ impl Workspace {
                         }
                         4 => view.text = body_view::graphql::render(r, locale),
                         5 => view = body::ws_page(r, page),
-                        8 => {
-                            view.text = format!(
-                                "TLS  ·  {}\n{}",
-                                r.metadata.tls_enabled,
-                                pretty(&r.metadata)
-                            );
-                            if req.method == "CONNECT"
-                                && let Some(response) = r.response.as_ref()
-                            {
-                                for header in [
-                                    "X-Qianlier-Tunnel",
-                                    "X-Qianlier-Failure-Stage",
-                                    "X-Qianlier-Tunnel-Error",
-                                    "X-Qianlier-Tls-Error",
-                                ] {
-                                    if let Some(values) = response.headers.get(header) {
-                                        view.text.push_str(&format!(
-                                            "\n{header}  {}",
-                                            values.join(", ")
-                                        ));
-                                    }
-                                }
-                            }
-                        }
                         _ => {}
                     }
                 }
@@ -1514,17 +1515,19 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let locale = self.locale();
         let muted = cx.theme().muted_foreground;
-        let title = locale.text("TLS pass-through · not decrypted", "TLS 透传 · 未解密");
-        let description = locale.text(
-            "This connection was not decrypted, so there is no URL, request or response content. Adding the host to the HTTPS decryption allowlist only affects new connections; this session stays unchanged.",
-            "此连接未解密，因此没有 URL、请求或响应内容。加入 HTTPS 解密白名单仅影响新连接，当前会话保持不变。",
-        );
+        let title = locale.text("TLS pass-through", "TLS 透传");
+        let state_label = locale.text("Not decrypted", "未解密");
+        let host = match target {
+            AllowlistTarget::Host(host) | AllowlistTarget::Ipv6Literal(host) => Some(host.as_str()),
+            AllowlistTarget::Invalid => None,
+        };
         let mut header = h_flex()
+            .flex_1()
             .min_w_0()
             .gap_1()
             .items_center()
             .child(
-                ui::icon(ui::Glyph::Lock)
+                ui::icon(ui::Glyph::ShieldOff)
                     .size_3()
                     .flex_shrink_0()
                     .text_color(muted),
@@ -1534,11 +1537,9 @@ impl Workspace {
                     .flex_shrink_0()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
-            );
-        if let Some(host) = target.host().or(match target {
-            AllowlistTarget::Ipv6Literal(host) => Some(host.as_str()),
-            _ => None,
-        }) {
+            )
+            .child(div().flex_shrink_0().text_color(muted).child(state_label));
+        if let Some(host) = host {
             header = header.child(
                 div()
                     .min_w_0()
@@ -1549,40 +1550,48 @@ impl Workspace {
             );
         }
         let action: AnyElement = match target {
-            AllowlistTarget::Host(host) if target.listed(&self.settings) => {
-                let label = locale.text(
-                    "Already in HTTPS decryption allowlist",
-                    "已加入 HTTPS 解密白名单",
-                );
-                let tip = format!("{label} · {host}");
-                Button::new("passthrough-allowlist")
-                    .small()
-                    .ghost()
-                    .icon(ui::icon(ui::Glyph::Check).size_3())
-                    .label(label)
-                    .toggled(true)
-                    .bg(cx.theme().secondary)
-                    .text_color(cx.theme().foreground)
-                    .disabled(true)
-                    .accessibility_label(tip.clone())
-                    .tooltip(tip)
-                    .into_any_element()
-            }
             AllowlistTarget::Host(host) => {
-                let label =
-                    locale.text("Add to HTTPS decryption allowlist", "加入 HTTPS 解密白名单");
-                let tip = format!("{label} · {host}");
-                let host = host.clone();
-                Button::new("passthrough-allowlist")
-                    .primary()
+                let saved = self
+                    .settings
+                    .ssl_proxying_hosts
+                    .iter()
+                    .any(|entry| entry == host);
+                let runtime = self
+                    .runtime_ssl_hosts
+                    .as_ref()
+                    .map(|hosts| hosts.contains(host));
+                let state = status::listener_state(saved, runtime);
+                let pressed = status::listener_pressed(state);
+                let note = locale.text(
+                    "Only affects new connections; this session stays unchanged.",
+                    "仅影响新连接，当前会话保持不变。",
+                );
+                let label = format!("{} · {}", status::listener_a11y(state, host, locale), note);
+                let tip = format!(
+                    "{} · {host}\n{}",
+                    status::listener_label(state, locale),
+                    note
+                );
+                let click_host = host.clone();
+                gpui_kit::component::switch::Switch::new("passthrough-allowlist")
                     .small()
-                    .icon(ui::icon(ui::Glyph::LockOpen).size_3())
-                    .label(label)
-                    .disabled(self.ssl_busy)
-                    .accessibility_label(tip.clone())
+                    .checked(pressed)
+                    .accessibility_label(label)
                     .tooltip(tip)
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.change_ssl_host(host.clone(), false, w, cx);
+                    .disabled(self.ssl_busy)
+                    .on_change(cx.listener(move |s, _, w, cx| {
+                        let saved = s
+                            .settings
+                            .ssl_proxying_hosts
+                            .iter()
+                            .any(|entry| entry == &click_host);
+                        let runtime = s
+                            .runtime_ssl_hosts
+                            .as_ref()
+                            .map(|hosts| hosts.contains(&click_host));
+                        let state = status::listener_state(saved, runtime);
+                        let pressed = status::listener_pressed(state);
+                        s.change_ssl_host(click_host.clone(), pressed, w, cx);
                     }))
                     .into_any_element()
             }
@@ -1602,22 +1611,22 @@ impl Workspace {
                 hint.into_any_element()
             }
         };
-        let notice = v_flex()
+        let notice = h_flex()
             .id("passthrough-notice")
             .flex_shrink_0()
             .mx_3()
             .my_1()
             .px_2()
             .py_1()
-            .gap_1()
+            .gap_2()
+            .items_center()
             .rounded(cx.theme().radius)
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
             .text_xs()
             .child(header)
-            .child(div().text_color(muted).child(description))
-            .child(h_flex().min_w_0().child(action));
+            .child(action);
         #[cfg(test)]
         let notice = notice.test_support();
         notice
@@ -2189,6 +2198,14 @@ impl Workspace {
                     )))
                     .into_any_element();
             }
+            if self.ins.tab == 0 {
+                return pane
+                    .child(self.overview_view(width, w, cx))
+                    .into_any_element();
+            }
+            if self.ins.tab == 8 {
+                return pane.child(self.ssl_view(width, w, cx)).into_any_element();
+            }
         }
         self.body_view(pane, short, width, w, cx)
     }
@@ -2441,6 +2458,7 @@ mod interactions {
 
     mod body_ui;
     mod network_ui;
+    mod overview_ui;
     mod replay_ui;
     mod tree_ui;
 
@@ -3588,13 +3606,15 @@ mod interactions {
         cx.update_window(app.window, |_, w, cx| {
             w.render_frame(cx);
             assert!(w.find("passthrough-notice").visible());
-            let button = w.find("passthrough-allowlist");
-            assert!(button.visible() && button.disabled() != Some(true));
+            let switch = w.find("passthrough-allowlist");
+            assert!(switch.visible() && switch.disabled() != Some(true));
+            assert_eq!(switch.checked(), Some(false));
+            let label = switch.label().unwrap();
             assert!(
-                button
-                    .label()
-                    .unwrap()
-                    .contains("加入 HTTPS 解密白名单 · pinned.example.com")
+                label.contains("未加入 HTTPS 解密白名单")
+                    && label.contains("pinned.example.com")
+                    && label.contains("仅影响新连接，当前会话保持不变"),
+                "{label}"
             );
         })
         .unwrap();
@@ -3645,12 +3665,14 @@ mod interactions {
                 Some("已保存，仅尝试解密 SNI 匹配的新连接。")
             );
             let detail = w.find("passthrough-allowlist");
-            assert_eq!(detail.disabled(), Some(true));
+            assert_eq!(detail.checked(), Some(true));
+            assert_ne!(detail.disabled(), Some(true));
+            let label = detail.label().unwrap();
             assert!(
-                detail
-                    .label()
-                    .unwrap()
-                    .contains("已加入 HTTPS 解密白名单 · pinned.example.com")
+                label.contains("已加入 HTTPS 解密白名单")
+                    && label.contains("pinned.example.com")
+                    && label.contains("仅影响新连接，当前会话保持不变"),
+                "{label}"
             );
             let row = w.find("allowlist-pass");
             assert_eq!(row.disabled(), Some(true));
@@ -3665,6 +3687,48 @@ mod interactions {
                 label.contains("TLS 透传") && label.contains("没有 URL"),
                 "{label}"
             );
+        })
+        .unwrap();
+        // Toggling the switch off removes the host without changing this
+        // session's pass-through mode.
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.ins.ssl_result = Some(HostUpdate {
+                    running: true,
+                    decrypting: false,
+                    restart_required: false,
+                })
+            })
+        });
+        app.click(cx, "passthrough-allowlist");
+        app.wait(cx, |s| {
+            s.settings.ssl_proxying_hosts.is_empty()
+                && app
+                    .events
+                    .borrow()
+                    .iter()
+                    .filter(|e| matches!(e, WorkspaceEvent::SettingsSaved { .. }))
+                    .count()
+                    == 2
+        });
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert_eq!(
+                s.ins
+                    .record
+                    .as_deref()
+                    .and_then(|r| r.as_proxy())
+                    .and_then(|r| r.metadata.inspection_mode),
+                Some(proxy::InspectionMode::TlsPassthrough)
+            );
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("ssl-feedback").label(),
+                Some("已移除主机，新连接将直接转发。")
+            );
+            assert_eq!(w.find("passthrough-allowlist").checked(), Some(false));
         })
         .unwrap();
     }
@@ -3763,7 +3827,16 @@ mod interactions {
                 Some("已保存，重启代理后才能解密此主机。")
             );
             assert_eq!(w.find("allowlist-row-add").disabled(), Some(true));
-            assert_eq!(w.find("passthrough-allowlist").disabled(), Some(true));
+            let detail = w.find("passthrough-allowlist");
+            assert_eq!(detail.checked(), Some(true));
+            assert_ne!(detail.disabled(), Some(true));
+            let label = detail.label().unwrap();
+            assert!(
+                label.contains("已保存到 HTTPS 解密白名单")
+                    && label.contains("需重启代理生效")
+                    && label.contains("row.example.com"),
+                "{label}"
+            );
         })
         .unwrap();
         for (id, needle) in [("pass-ipv6", "IPv6"), ("pass-bad", "有效主机名")] {

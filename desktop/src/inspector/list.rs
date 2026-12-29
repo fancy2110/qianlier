@@ -395,7 +395,7 @@ fn row_fit(usable: f32, method: &str, status: &StatusClass, flags: RowFlags) -> 
     }
 }
 
-fn format_size(bytes: u64) -> String {
+pub(super) fn format_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if bytes < 1024 * 1024 {
