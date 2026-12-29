@@ -31,16 +31,36 @@ impl Backend {
     /// load saved sessions or write fixtures to the user's disk cache.
     #[cfg(feature = "test-support")]
     pub fn for_ui_tests() -> Self {
-        Self::start(
+        Self::start_with_system_proxy(
             settings::DaoSettings {
                 body_spill_enabled: false,
                 ..Default::default()
             },
             false,
+            SystemProxyManager::for_ui_tests(),
+            true,
         )
     }
     fn start(settings: settings::DaoSettings, recover: bool) -> Self {
-        let store = TrafficStore::new(settings.full_persistence, settings.body_spill_enabled);
+        Self::start_with_system_proxy(settings, recover, SystemProxyManager::new(), false)
+    }
+    fn start_with_system_proxy(
+        settings: settings::DaoSettings,
+        recover: bool,
+        system_proxy: SystemProxyManager,
+        ui_fixture: bool,
+    ) -> Self {
+        #[cfg(feature = "test-support")]
+        let store = if ui_fixture {
+            TrafficStore::for_ui_tests()
+        } else {
+            TrafficStore::new(settings.full_persistence, settings.body_spill_enabled)
+        };
+        #[cfg(not(feature = "test-support"))]
+        let store = {
+            let _ = ui_fixture;
+            TrafficStore::new(settings.full_persistence, settings.body_spill_enabled)
+        };
         let (tx, mut rx) = broadcast::channel(1024);
         let (status, _) = broadcast::channel(64);
         let mut service = Service::new(settings.network_mode, tx.clone(), status);
@@ -56,16 +76,21 @@ impl Backend {
         } else {
             BindPolicy::default()
         };
-        let gateway = Arc::new(TunnelService::new(
-            TunnelConfig {
-                bind_policy,
-                cert_path: None,
-                key_path: None,
-            },
-            tx.clone(),
-        ));
+        let tunnel_config = TunnelConfig {
+            bind_policy,
+            cert_path: None,
+            key_path: None,
+        };
+        #[cfg(feature = "test-support")]
+        let gateway = Arc::new(if ui_fixture {
+            TunnelService::for_ui_tests(tunnel_config, tx.clone())
+        } else {
+            TunnelService::new(tunnel_config, tx.clone())
+        });
+        #[cfg(not(feature = "test-support"))]
+        let gateway = Arc::new(TunnelService::new(tunnel_config, tx.clone()));
         service.set_tunnel_service(gateway.clone());
-        let state = AppState::new(store, service, settings, tx, SystemProxyManager::new());
+        let state = AppState::new(store, service, settings, tx, system_proxy);
         if recover {
             let manager = state.system_proxy.clone();
             tokio::task::spawn_blocking(move || {

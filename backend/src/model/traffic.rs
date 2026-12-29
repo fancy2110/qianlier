@@ -519,6 +519,11 @@ fn memory_only_replay(record: &proxy::TrafficRecord) -> bool {
 }
 
 impl TrafficStore {
+    #[cfg(feature = "test-support")]
+    pub(crate) fn for_ui_tests() -> Self {
+        Self::new_in(std::path::Path::new(""), false, false)
+    }
+
     /// Construct the store. When `body_spill` is enabled, records leaving the
     /// hot window keep a cold summary in memory and their full payload is
     /// paged out to a local SQLite cache, extending history without growing
