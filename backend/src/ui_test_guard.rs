@@ -32,6 +32,10 @@ struct FixtureState {
     certificate_source_reads: AtomicUsize,
     certificate_default_path_resolutions: AtomicUsize,
     certificate_real_io: AtomicUsize,
+    certificate_export_blocked: AtomicUsize,
+    certificate_export_path_resolutions: AtomicUsize,
+    certificate_export_reads: AtomicUsize,
+    certificate_export_writes: AtomicUsize,
 }
 
 #[derive(Clone)]
@@ -48,6 +52,10 @@ impl UiFixtureContext {
             certificate_source_reads: AtomicUsize::new(0),
             certificate_default_path_resolutions: AtomicUsize::new(0),
             certificate_real_io: AtomicUsize::new(0),
+            certificate_export_blocked: AtomicUsize::new(0),
+            certificate_export_path_resolutions: AtomicUsize::new(0),
+            certificate_export_reads: AtomicUsize::new(0),
+            certificate_export_writes: AtomicUsize::new(0),
         }))
     }
 
@@ -78,6 +86,10 @@ impl UiFixtureContext {
             certificate_source_reads: AtomicUsize::new(0),
             certificate_default_path_resolutions: AtomicUsize::new(0),
             certificate_real_io: AtomicUsize::new(0),
+            certificate_export_blocked: AtomicUsize::new(0),
+            certificate_export_path_resolutions: AtomicUsize::new(0),
+            certificate_export_reads: AtomicUsize::new(0),
+            certificate_export_writes: AtomicUsize::new(0),
         }))
     }
 
@@ -133,6 +145,44 @@ impl UiFixtureContext {
                 .certificate_default_path_resolutions
                 .load(Ordering::SeqCst),
             self.0.certificate_real_io.load(Ordering::SeqCst),
+        ]
+    }
+
+    pub fn record_device_certificate_export_blocked(&self) {
+        self.0
+            .certificate_export_blocked
+            .fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn device_certificate_export_blocked(&self) -> usize {
+        self.0.certificate_export_blocked.load(Ordering::SeqCst)
+    }
+
+    pub fn record_certificate_export_path_resolution(&self) {
+        self.0
+            .certificate_export_path_resolutions
+            .fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn record_certificate_export_read(&self) {
+        self.0
+            .certificate_export_reads
+            .fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn record_certificate_export_write(&self) {
+        self.0
+            .certificate_export_writes
+            .fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn certificate_export_io_counts(&self) -> [usize; 3] {
+        [
+            self.0
+                .certificate_export_path_resolutions
+                .load(Ordering::SeqCst),
+            self.0.certificate_export_reads.load(Ordering::SeqCst),
+            self.0.certificate_export_writes.load(Ordering::SeqCst),
         ]
     }
 }

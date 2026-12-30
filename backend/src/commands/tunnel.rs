@@ -606,6 +606,7 @@ pub async fn device_certificate(
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ExportError {
+    Blocked,
     Changed,
     Exists,
     Write,
@@ -613,14 +614,32 @@ pub enum ExportError {
 
 /// Validate after path selection. Never truncate a pre-existing destination.
 pub fn export_device_certificate(
+    state: &crate::state::AppState,
     displayed: &[u8],
     path: &std::path::Path,
 ) -> Result<(), ExportError> {
+    #[cfg(feature = "test-support")]
+    if let Some(context) = state.fixture_context() {
+        context.record_device_certificate_export_blocked();
+        return Err(ExportError::Blocked);
+    }
     use std::io::Write;
+    #[cfg(feature = "test-support")]
+    if let Some(context) = state.fixture_context() {
+        context.record_certificate_export_path_resolution();
+    }
+    #[cfg(feature = "test-support")]
+    if let Some(context) = state.fixture_context() {
+        context.record_certificate_export_read();
+    }
     let current = proxy::ca::read_public_cert(&proxy::ca::RootCa::default_cert_path())
         .map_err(|_| ExportError::Changed)?;
     if current != displayed {
         return Err(ExportError::Changed);
+    }
+    #[cfg(feature = "test-support")]
+    if let Some(context) = state.fixture_context() {
+        context.record_certificate_export_write();
     }
     let mut file = std::fs::File::create_new(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => ExportError::Exists,

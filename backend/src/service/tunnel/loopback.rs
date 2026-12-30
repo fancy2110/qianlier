@@ -397,10 +397,10 @@ async fn certificate(backend: &Backend) {
         panic!("missing public certificate")
     };
     let target = std::path::Path::new("export.pem");
-    export_device_certificate(&pem, target).unwrap();
+    export_device_certificate(&backend.state, &pem, target).unwrap();
     assert!(fs::read(target).unwrap() == pem.as_ref());
     assert_eq!(
-        export_device_certificate(&pem, target),
+        export_device_certificate(&backend.state, &pem, target),
         Err(ExportError::Exists)
     );
     fs::remove_file(target).unwrap();
@@ -413,7 +413,7 @@ async fn certificate(backend: &Backend) {
         fs::write(&path, invalid).unwrap();
         assert!(matches!(snapshot().await, Certificate::Unavailable));
         assert_eq!(
-            export_device_certificate(&pem, target),
+            export_device_certificate(&backend.state, &pem, target),
             Err(ExportError::Changed)
         );
         assert!(!target.exists());
@@ -421,13 +421,13 @@ async fn certificate(backend: &Backend) {
     let other = rcgen::generate_simple_self_signed(vec!["other.invalid".into()]).unwrap();
     fs::write(&path, other.cert.pem()).unwrap();
     assert_eq!(
-        export_device_certificate(&pem, target),
+        export_device_certificate(&backend.state, &pem, target),
         Err(ExportError::Changed)
     );
     assert!(!target.exists());
     fs::remove_file(&path).unwrap();
     assert_eq!(
-        export_device_certificate(&pem, target),
+        export_device_certificate(&backend.state, &pem, target),
         Err(ExportError::Changed)
     );
     assert!(!target.exists());
@@ -435,7 +435,7 @@ async fn certificate(backend: &Backend) {
     std::os::unix::fs::symlink(env::current_dir().unwrap().join("sample.pem"), &path).unwrap();
     assert!(matches!(snapshot().await, Certificate::Unavailable));
     assert_eq!(
-        export_device_certificate(&pem, target),
+        export_device_certificate(&backend.state, &pem, target),
         Err(ExportError::Changed)
     );
     assert!(!target.exists());

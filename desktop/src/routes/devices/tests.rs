@@ -142,6 +142,42 @@ fn gateway_pair_cancel_revoke_and_stop(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn certificate_export_fixture_blocks_direct_call(cx: &mut TestAppContext) {
+    let first = Lab::new(cx, 880., 540.);
+    let second_runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let second = second_runtime.block_on(async { Backend::for_ui_tests() });
+    let first_context = first
+        .owner
+        .fixture_context()
+        .expect("first fixture context");
+    let second_context = second.fixture_context().expect("second fixture context");
+    let root = std::env::current_dir().unwrap();
+    let existing = root.join("certificate-existing.sentinel");
+    let absent = root.join("certificate-absent.sentinel");
+    std::fs::write(&existing, b"keep-existing-sentinel").unwrap();
+    assert_eq!(
+        tunnel::export_device_certificate(&first.owner.state, b"synthetic certificate", &existing),
+        Err(tunnel::ExportError::Blocked)
+    );
+    assert_eq!(first_context.device_certificate_export_blocked(), 1);
+    assert_eq!(second_context.device_certificate_export_blocked(), 0);
+    assert_eq!(first_context.certificate_export_io_counts(), [0, 0, 0]);
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep-existing-sentinel");
+    assert_eq!(
+        tunnel::export_device_certificate(&second.state, b"synthetic certificate", &absent),
+        Err(tunnel::ExportError::Blocked)
+    );
+    assert_eq!(first_context.device_certificate_export_blocked(), 1);
+    assert_eq!(second_context.device_certificate_export_blocked(), 1);
+    assert_eq!(second_context.certificate_export_io_counts(), [0, 0, 0]);
+    assert!(!absent.exists());
+    std::fs::remove_file(existing).unwrap();
+}
+
 fn exercise(
     cx: &mut TestAppContext,
     device_data_dir: qianlier::TestDeviceDataDir,
@@ -155,6 +191,33 @@ fn exercise(
         Some(device_data_dir),
         Some(memory_gateway.clone()),
     );
+    let first_context = lab.owner.fixture_context().expect("first fixture context");
+    let second = lab.runtime.block_on(async { Backend::for_ui_tests() });
+    let second_context = second.fixture_context().expect("second fixture context");
+    let existing = std::env::current_dir()
+        .unwrap()
+        .join("certificate-existing.sentinel");
+    let absent = std::env::current_dir()
+        .unwrap()
+        .join("certificate-absent.sentinel");
+    std::fs::write(&existing, b"keep-existing-sentinel").unwrap();
+    assert_eq!(
+        tunnel::export_device_certificate(&lab.owner.state, b"synthetic certificate", &existing),
+        Err(tunnel::ExportError::Blocked)
+    );
+    assert_eq!(first_context.device_certificate_export_blocked(), 1);
+    assert_eq!(second_context.device_certificate_export_blocked(), 0);
+    assert_eq!(first_context.certificate_export_io_counts(), [0, 0, 0]);
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep-existing-sentinel");
+    assert_eq!(
+        tunnel::export_device_certificate(&second.state, b"synthetic certificate", &absent),
+        Err(tunnel::ExportError::Blocked)
+    );
+    assert_eq!(first_context.device_certificate_export_blocked(), 1);
+    assert_eq!(second_context.device_certificate_export_blocked(), 1);
+    assert_eq!(second_context.certificate_export_io_counts(), [0, 0, 0]);
+    assert!(!absent.exists());
+    std::fs::remove_file(existing).unwrap();
     lab.click(cx, "Devices");
     let gateway = &lab.owner.gateway;
     let sessions = gateway.session_manager();

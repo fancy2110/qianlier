@@ -1622,6 +1622,7 @@ impl State {
             Some("qianlier-ca.pem"),
         );
         let locale = s.locale();
+        let backend = s.backend.clone();
         let task = async move {
             let prompt_error = locale.text("Could not select a destination.", "无法选择保存路径。");
             let Some(path) = reply
@@ -1631,7 +1632,11 @@ impl State {
             else {
                 return Ok(None);
             };
-            Ok(Some(tunnel::export_device_certificate(&displayed, &path)))
+            Ok(Some(tunnel::export_device_certificate(
+                &backend.state,
+                &displayed,
+                &path,
+            )))
         };
         s.run(w, cx, task, |s, result, w, cx| {
             use tunnel::ExportError;
@@ -1652,6 +1657,15 @@ impl State {
                         "The certificate changed or is unavailable. Review it before exporting.",
                         "证书已更改或不可用，请重新核对后导出。",
                     )
+                }
+                Some(Err(ExportError::Blocked)) => {
+                    return w.push_notification(
+                        s.t(
+                            "Certificate export is unavailable in this fixture.",
+                            "测试夹具中不可导出证书。",
+                        ),
+                        cx,
+                    );
                 }
                 Some(Err(ExportError::Exists)) => s.t(
                     "File already exists. Choose a new name.",
