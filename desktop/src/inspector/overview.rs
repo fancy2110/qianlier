@@ -33,6 +33,7 @@ pub(super) struct OverviewAlert {
     pub(super) tone: AlertTone,
     pub(super) title: String,
     pub(super) detail: String,
+    pub(super) tab: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -423,48 +424,37 @@ fn tags_section(record: &TrafficRecord, locale: Locale) -> Option<Section> {
 }
 
 fn alert(record: &TrafficRecord, locale: Locale) -> Option<OverviewAlert> {
-    let failure_stage = response_header(record, "X-Qianlier-Failure-Stage");
-    let tls_reason = response_header(record, "X-Qianlier-Tls-Reason");
-    let tls_error = response_header(record, "X-Qianlier-Tls-Error");
-    let tunnel_error = response_header(record, "X-Qianlier-Tunnel-Error");
     let stage = ConnectionStage::from_proxy(record);
-    let native_failure = record
-        .timing
-        .network
-        .as_ref()
-        .and_then(|network| network.failure);
-    let failed = failure_stage.is_some()
-        || tunnel_error.is_some()
-        || tls_error.is_some()
-        || matches!(
-            stage,
-            ConnectionStage::ConnectClientTlsFailed | ConnectionStage::ConnectDialFailed
-        )
-        || matches!(
-            native_failure,
-            Some(proxy::timing::Failure::ClientTls | proxy::timing::Failure::Dial)
-        );
-    if !failed {
-        return None;
-    }
-    let danger = tls_error.is_some()
-        || failure_stage.as_deref() == Some("client-tls")
-        || stage == ConnectionStage::ConnectClientTlsFailed
-        || native_failure == Some(proxy::timing::Failure::ClientTls);
+    // Response headers can come from an ordinary server or an imported HAR.
+    // Only the shared classifier's native CONNECT evidence can attribute a
+    // local TLS or upstream dial failure.
+    let (danger, tab) = match stage {
+        ConnectionStage::ConnectClientTlsFailed => (true, 8),
+        ConnectionStage::ConnectDialFailed => (false, 3),
+        _ => return None,
+    };
+    let (failure_stage, tls_reason, tls_error, tunnel_error) = match stage {
+        ConnectionStage::ConnectClientTlsFailed => (
+            locale.text("client TLS", "客户端 TLS"),
+            response_header(record, "X-Qianlier-Tls-Reason"),
+            response_header(record, "X-Qianlier-Tls-Error"),
+            None,
+        ),
+        ConnectionStage::ConnectDialFailed => (
+            locale.text("upstream connect", "上游连接"),
+            None,
+            None,
+            response_header(record, "X-Qianlier-Tunnel-Error"),
+        ),
+        _ => return None,
+    };
     let title = if danger {
         locale.text("TLS handshake failed", "TLS 握手失败")
     } else {
-        locale.text("Tunnel error", "隧道错误")
+        locale.text("Upstream connection failed", "上游连接失败")
     };
     let mut parts = Vec::new();
-    if let Some(value) = failure_stage {
-        let value = match value.as_str() {
-            "client-tls" => locale.text("client TLS", "客户端 TLS").to_owned(),
-            "upstream-connect" => locale.text("upstream connect", "上游连接").to_owned(),
-            _ => value,
-        };
-        parts.push(format!("{}: {value}", locale.text("Stage", "阶段")));
-    }
+    parts.push(format!("{}: {failure_stage}", locale.text("Stage", "阶段")));
     if let Some(value) = tls_reason {
         parts.push(format!("{}: {value}", locale.text("Reason", "原因")));
     }
@@ -495,6 +485,7 @@ fn alert(record: &TrafficRecord, locale: Locale) -> Option<OverviewAlert> {
         },
         title: title.to_owned(),
         detail,
+        tab,
     })
 }
 
@@ -802,20 +793,34 @@ impl Workspace {
                 AlertTone::Warning => Alert::warning("overview-alert", alert.detail.clone()),
             }
             .title(alert.title.clone());
-            let view_ssl = locale.text("View SSL details", "查看 SSL 详情");
+            let jump_tab = alert.tab;
+            let view_details = if jump_tab == 8 {
+                locale.text("View SSL details", "查看 SSL 详情")
+            } else {
+                locale.text("View timing details", "查看耗时详情")
+            };
             let block = v_flex()
                 .id("overview-alert-block")
                 .min_w_0()
                 .gap_1()
                 .child(variant)
                 .child(
-                    Button::new("overview-view-ssl")
+                    Button::new("overview-view-failure-details")
                         .small()
                         .ghost()
-                        .icon(ui::icon(ui::Glyph::ShieldAlert).size_3())
-                        .label(view_ssl)
-                        .tooltip(view_ssl)
-                        .on_click(cx.listener(|s, _, w, cx| s.select_detail_tab(8, w, cx))),
+                        .icon(
+                            ui::icon(if jump_tab == 8 {
+                                ui::Glyph::ShieldAlert
+                            } else {
+                                ui::Glyph::Clock
+                            })
+                            .size_3(),
+                        )
+                        .label(view_details)
+                        .tooltip(view_details)
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.select_detail_tab(jump_tab, w, cx)),
+                        ),
                 );
             #[cfg(test)]
             let block = block.test_support();
@@ -1237,7 +1242,7 @@ mod tests {
         assert_eq!(alert.tone, AlertTone::Danger);
         assert_eq!(alert.title, "TLS 握手失败");
         assert!(
-            alert.detail.contains("客户端 TLS 握手失败"),
+            alert.detail.contains("阶段: 客户端 TLS"),
             "{}",
             alert.detail
         );
@@ -1250,7 +1255,27 @@ mod tests {
         let passthrough = fixture("connect-passthrough");
         assert!(build_overview(&passthrough, Locale::ZhCn).alert.is_none());
 
-        let mut tls_error = passthrough.clone();
+        let mut spoofed = ordinary.clone();
+        spoofed.response.as_mut().expect("response").headers.insert(
+            "X-Qianlier-Tls-Error".into(),
+            vec!["server says bad record".into()],
+        );
+        assert!(build_overview(&spoofed, Locale::En).alert.is_none());
+        spoofed.response.as_mut().expect("response").status_code = 525;
+        spoofed.metadata.source = TrafficSource::Capture;
+        spoofed
+            .response
+            .as_mut()
+            .expect("response")
+            .headers
+            .insert("X-Qianlier-Failure-Stage".into(), vec!["client-tls".into()]);
+        assert!(build_overview(&spoofed, Locale::En).alert.is_none());
+
+        let mut tls_error = fixture("connect-passthrough");
+        tls_error.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+            failure: Some(proxy::timing::Failure::ClientTls),
+            ..Default::default()
+        }));
         tls_error
             .response
             .as_mut()
@@ -1268,6 +1293,7 @@ mod tests {
             .expect("tls alert");
         assert_eq!(alert.tone, AlertTone::Danger);
         assert_eq!(alert.title, "TLS handshake failed");
+        assert_eq!(alert.tab, 8);
         assert!(
             alert.detail.contains("Reason: UnknownCA"),
             "{}",
@@ -1279,7 +1305,11 @@ mod tests {
             alert.detail
         );
 
-        let mut dial_error = passthrough;
+        let mut dial_error = fixture("connect-passthrough");
+        dial_error.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+            failure: Some(proxy::timing::Failure::Dial),
+            ..Default::default()
+        }));
         let headers = &mut dial_error.response.as_mut().expect("response").headers;
         headers.insert(
             "X-Qianlier-Failure-Stage".into(),
@@ -1293,7 +1323,8 @@ mod tests {
             .alert
             .expect("dial alert");
         assert_eq!(alert.tone, AlertTone::Warning);
-        assert_eq!(alert.title, "隧道错误");
+        assert_eq!(alert.title, "上游连接失败");
+        assert_eq!(alert.tab, 3);
         assert!(alert.detail.contains("阶段: 上游连接"), "{}", alert.detail);
         assert!(
             alert.detail.contains("隧道: ConnectionReset"),
@@ -1301,22 +1332,17 @@ mod tests {
             alert.detail
         );
 
-        let mut stage_only = fixture("connect-passthrough");
-        stage_only
-            .response
-            .as_mut()
-            .expect("response")
+        let mut ordinary_525 = ordinary;
+        let response = ordinary_525.response.as_mut().expect("response");
+        response.status_code = 525;
+        response.headers.insert(
+            "X-Qianlier-Tls-Error".into(),
+            vec!["untrusted server header".into()],
+        );
+        response
             .headers
             .insert("X-Qianlier-Failure-Stage".into(), vec!["client-tls".into()]);
-        let alert = build_overview(&stage_only, Locale::ZhCn)
-            .alert
-            .expect("stage alert");
-        assert_eq!(alert.tone, AlertTone::Danger);
-        assert!(
-            alert.detail.contains("阶段: 客户端 TLS"),
-            "{}",
-            alert.detail
-        );
+        assert!(build_overview(&ordinary_525, Locale::ZhCn).alert.is_none());
     }
 
     #[test]
