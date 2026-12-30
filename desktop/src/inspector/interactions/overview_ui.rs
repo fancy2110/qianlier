@@ -1406,7 +1406,14 @@ fn no_input_settings_roundtrip_and_tab_focus_stay_in_proxy(cx: &mut TestAppConte
     );
     cx.update_window(app.window, |_, w, cx| {
         w.click("traffic-query", cx);
-        w.press("cmd-a", cx);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
         w.press("backspace", cx);
     })
     .unwrap();
@@ -2221,4 +2228,150 @@ fn stage5_two_test_windows_keep_route_and_query_focus_independent(cx: &mut TestA
         second_focus.0, first_focus.0,
         "window focus owners remain distinct"
     );
+}
+
+fn run_long_tls_to_dial_case(cx: &mut TestAppContext, width: f32, height: f32, chinese: bool) {
+    let app = Harness::sized(cx, width, height);
+    cx.update(|cx| {
+        gpui_kit::component::Theme::change(
+            if chinese {
+                gpui_kit::component::ThemeMode::Light
+            } else {
+                gpui_kit::component::ThemeMode::Dark
+            },
+            None,
+            cx,
+        )
+    });
+    if cx.update(|cx| app.view.read(cx).chinese) != chinese {
+        app.click(cx, "locale");
+    }
+    let mut tls = fixture_record("connect-passthrough", "ui-tls-long-detail");
+    let TrafficRecord::Proxy(tls_proxy) = &mut tls else {
+        unreachable!()
+    };
+    tls_proxy.request.uri = "https://client-tls-long.synthetic.invalid:8443/".into();
+    tls_proxy.request.host = Some("client-tls-long.synthetic.invalid:8443".into());
+    if let Some(response) = tls_proxy.response.as_mut() {
+        response.status_code = 525;
+        response.headers.insert(
+            "X-Qianlier-Tls-Error".into(),
+            vec!["synthetic ClientHello rejected; no external connection".into()],
+        );
+    }
+    tls_proxy.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+        failure: Some(proxy::timing::Failure::ClientTls),
+        ..Default::default()
+    }));
+    add_record(&app, tls);
+    let mut dial = fixture_record("connect-passthrough", "ui-dial-failure");
+    let TrafficRecord::Proxy(dial_proxy) = &mut dial else {
+        unreachable!()
+    };
+    dial_proxy.request.uri = "https://dial-failure.synthetic.invalid:443/".into();
+    dial_proxy.request.host = Some("dial-failure.synthetic.invalid:443".into());
+    dial_proxy.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+        failure: Some(proxy::timing::Failure::Dial),
+        ..Default::default()
+    }));
+    if let Some(response) = dial_proxy.response.as_mut() {
+        response.status_code = 200;
+    }
+    add_record(&app, dial);
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| {
+        s.ins.rows.iter().any(|row| row.id == "ui-tls-long-detail")
+            && s.ins.rows.iter().any(|row| row.id == "ui-dial-failure")
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let tls_row = w.find("ui-tls-long-detail");
+        assert!(tls_row.visible());
+        assert!(tls_row.label().unwrap_or_default().contains("8443"));
+        w.click("ui-tls-long-detail", cx);
+    })
+    .unwrap();
+    app.wait(cx, |s| {
+        s.ins.selected == "ui-tls-long-detail"
+            && s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id)
+                == Some("ui-tls-long-detail")
+    });
+    app.click(cx, "Overview");
+    app.wait(cx, |s| s.ins.tab == 0 && s.ins.overview.is_some());
+    app.click(cx, "overview-view-failure-details");
+    app.wait(cx, |s| s.ins.tab == 8);
+    let trigger = "ssl-details-diagnostics-tls_error";
+    cx.update_window(app.window, |_, w, cx| {
+        for _ in 0..8 {
+            w.render_frame(cx);
+            if w.find(trigger).visible() {
+                break;
+            }
+            w.scroll(
+                "ssl-scroll",
+                gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., -8.)),
+                cx,
+            );
+        }
+        w.render_frame(cx);
+        assert!(
+            w.find(trigger).visible(),
+            "SSL detail action must become visible through normal scrolling"
+        );
+    })
+    .unwrap();
+    app.click(cx, trigger);
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.has_active_dialog(cx));
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(!w.has_active_dialog(cx));
+        assert_eq!(w.find(trigger).focused(), Some(true));
+    })
+    .unwrap();
+    assert_eq!(
+        cx.update(|cx| app.view.read(cx).ins.selected.as_str().to_owned()),
+        "ui-tls-long-detail"
+    );
+    app.click(cx, "ui-dial-failure");
+    app.wait(cx, |s| {
+        s.ins.selected == "ui-dial-failure"
+            && s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id)
+                == Some("ui-dial-failure")
+    });
+    cx.update(|cx| {
+        let record = app
+            .view
+            .read(cx)
+            .ins
+            .record
+            .clone()
+            .expect("dial detail loaded");
+        let proxy = record.as_proxy().expect("dial proxy record");
+        assert_eq!(
+            proxy.response.as_ref().map(|response| response.status_code),
+            Some(200)
+        );
+        assert_eq!(
+            qianlier::model::status::ConnectionStage::from_proxy(proxy),
+            qianlier::model::status::ConnectionStage::ConnectDialFailed
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn long_client_tls_escape_then_dial_880x540_chinese(cx: &mut TestAppContext) {
+    run_long_tls_to_dial_case(cx, 880., 540., true);
+}
+
+#[gpui_kit::test]
+fn long_client_tls_escape_then_dial_1220x790_english(cx: &mut TestAppContext) {
+    run_long_tls_to_dial_case(cx, 1220., 790., false);
 }
