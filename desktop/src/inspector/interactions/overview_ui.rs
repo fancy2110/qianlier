@@ -566,3 +566,228 @@ fn overview_narrow_stays_within_viewport(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn http_525_and_native_connect_dial_failure_are_distinct_in_detail_tabs(cx: &mut TestAppContext) {
+    let app = Harness::sized(cx, 880., 540.);
+    let mut http = fixture_record("http-json-200", "synthetic-http-525-detail");
+    let TrafficRecord::Proxy(http_record) = &mut http else {
+        unreachable!()
+    };
+    http_record.request.method = "GET".into();
+    http_record.request.uri = "http://ordinary-525.example.test/failure".into();
+    http_record.request.host = Some("ordinary-525.example.test".into());
+    http_record.request.path = "/failure".into();
+    http_record.metadata.connection_id = None;
+    http_record.metadata.inspection_mode = None;
+    http_record.metadata.tls_enabled = false;
+    http_record.metadata.source = proxy::TrafficSource::Proxy;
+    http_record.timing.total_duration_ms = Some(37);
+    http_record.timing.network = None;
+    let http_response = http_record
+        .response
+        .as_mut()
+        .expect("synthetic HTTP response");
+    http_response.status_code = 525;
+    http_response.status_text = "Synthetic HTTP 525".into();
+    http_response.headers.clear();
+    http_response.content_type = Some("text/plain".into());
+    http_response.body = Some(proxy::BodyRecord::new_text(
+        "HTTP-525-ONLY-91D2".into(),
+        false,
+    ));
+    http_response.content_length = Some(18);
+    http_response.body_omitted = false;
+
+    let mut connect = fixture_record("connect-passthrough", "synthetic-connect-dial-failure");
+    let TrafficRecord::Proxy(connect_record) = &mut connect else {
+        unreachable!()
+    };
+    connect_record.request.method = "CONNECT".into();
+    connect_record.request.uri = "https://dial-fail.example.test:443".into();
+    connect_record.request.host = Some("dial-fail.example.test".into());
+    connect_record.request.path.clear();
+    connect_record.metadata.connection_id = None;
+    connect_record.metadata.inspection_mode = None;
+    connect_record.metadata.tls_enabled = true;
+    connect_record.metadata.source = proxy::TrafficSource::Proxy;
+    connect_record.timing.total_duration_ms = None;
+    connect_record.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+        total: 42_000,
+        failure: Some(proxy::timing::Failure::Dial),
+        error: Some("synthetic upstream TCP refusal".into()),
+        ..Default::default()
+    }));
+    let connect_response = connect_record
+        .response
+        .as_mut()
+        .expect("synthetic CONNECT response");
+    connect_response.status_code = 200;
+    connect_response.status_text = "Connection Established".into();
+    connect_response.headers.clear();
+    connect_response.body = None;
+    connect_response.content_length = None;
+    connect_response.content_type = None;
+    connect_response.body_omitted = false;
+
+    add_record(&app, http);
+    add_record(&app, connect);
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+
+    app.click(cx, "synthetic-http-525-detail");
+    app.wait(cx, |s| {
+        s.ins.selected == "synthetic-http-525-detail" && s.ins.record.is_some()
+    });
+    app.click(cx, "Request");
+    app.wait(cx, |s| {
+        s.ins.selected == "synthetic-http-525-detail" && s.ins.tab == 1 && !s.ins.lines.is_empty()
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("Request").visible());
+        assert!(w.find("body-source").visible());
+    })
+    .unwrap();
+    app.click(cx, "Response");
+    app.wait(cx, |s| {
+        s.ins.selected == "synthetic-http-525-detail"
+            && s.ins.tab == 2
+            && s.ins
+                .lines
+                .iter()
+                .any(|line| line.contains("HTTP-525-ONLY-91D2"))
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("Response").visible());
+        assert!(w.find("body-source").visible());
+    })
+    .unwrap();
+    app.click(cx, "Timing");
+    app.wait(cx, |s| {
+        s.ins.selected == "synthetic-http-525-detail" && s.ins.tab == 3
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("Timing").visible());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        let record = s
+            .ins
+            .record
+            .as_ref()
+            .and_then(|r| r.as_proxy())
+            .expect("HTTP record");
+        assert_eq!(record.id, "synthetic-http-525-detail");
+        assert_eq!(record.request.method, "GET");
+        assert_eq!(record.response.as_ref().map(|r| r.status_code), Some(525));
+        assert_eq!(record.timing.total_duration_ms, Some(37));
+        assert!(record.timing.network.is_none());
+    });
+    app.click(cx, "Overview");
+    app.wait(cx, |s| {
+        s.ins.selected == "synthetic-http-525-detail" && s.ins.tab == 0 && s.ins.overview.is_some()
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("overview-field-summary-status").visible());
+        assert!(w.find("overview-jump-summary-duration").visible());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let overview = app.view.read(cx).ins.overview.clone().expect("HTTP overview");
+        let status = &overview.sections[0].fields[0].value;
+        assert!(matches!(status, super::super::overview::Value::Status { class, .. }
+            if class.kind == qianlier::model::status::StatusKind::ServerError && class.code == Some(525)));
+        assert!(overview.sections[0].fields.iter().any(|field|
+            field.id == "duration" && matches!(&field.value, super::super::overview::Value::Jump { text, .. } if text == "37 ms")));
+    });
+
+    app.click(cx, "synthetic-connect-dial-failure");
+    app.wait(cx, |s| {
+        s.ins.selected == "synthetic-connect-dial-failure" && s.ins.record.is_some()
+    });
+    app.click(cx, "Request");
+    app.wait(cx, |s| {
+        s.ins.selected == "synthetic-connect-dial-failure"
+            && s.ins.tab == 1
+            && s.ins.lines.iter().any(|line| line.contains("CONNECT"))
+    });
+    app.click(cx, "Response");
+    app.wait(cx, |s| {
+        s.ins.selected == "synthetic-connect-dial-failure" && s.ins.tab == 2
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        let record = s
+            .ins
+            .record
+            .as_ref()
+            .and_then(|r| r.as_proxy())
+            .expect("CONNECT record");
+        assert_eq!(record.id, "synthetic-connect-dial-failure");
+        assert_eq!(record.request.method, "CONNECT");
+        assert_eq!(record.response.as_ref().map(|r| r.status_code), Some(200));
+        assert!(record.response.as_ref().is_some_and(|r| r.body.is_none()));
+        assert!(
+            !s.ins
+                .lines
+                .iter()
+                .any(|line| line.contains("HTTP-525-ONLY-91D2"))
+        );
+    });
+    app.click(cx, "Timing");
+    app.wait(cx, |s| {
+        s.ins.selected == "synthetic-connect-dial-failure" && s.ins.tab == 3
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("Timing").visible());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        let record = s
+            .ins
+            .record
+            .as_ref()
+            .and_then(|r| r.as_proxy())
+            .expect("CONNECT record");
+        assert_eq!(record.id, "synthetic-connect-dial-failure");
+        assert_eq!(record.timing.total_duration_ms, None);
+        let network = record
+            .timing
+            .network
+            .as_ref()
+            .expect("synthetic dial timing");
+        assert_eq!(network.failure, Some(proxy::timing::Failure::Dial));
+        assert_eq!(
+            network.total, 42_000,
+            "synthetic dial setup duration is 42 ms"
+        );
+    });
+    app.click(cx, "Overview");
+    app.wait(cx, |s| {
+        s.ins.selected == "synthetic-connect-dial-failure"
+            && s.ins.tab == 0
+            && s.ins.overview.is_some()
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("overview-field-summary-status").visible());
+        assert!(w.try_find("overview-jump-summary-duration").is_none());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let overview = app.view.read(cx).ins.overview.clone().expect("CONNECT overview");
+        let status = &overview.sections[0].fields[0].value;
+        assert!(matches!(status, super::super::overview::Value::Status { class, .. }
+            if class.kind == qianlier::model::status::StatusKind::ConnectDialFailed && class.code == Some(200)));
+        assert!(overview.alert.as_ref().is_some_and(|alert|
+            alert.tone == super::super::overview::AlertTone::Warning));
+        assert!(!overview.sections[0].fields.iter().any(|field| field.id == "duration"));
+    });
+}
