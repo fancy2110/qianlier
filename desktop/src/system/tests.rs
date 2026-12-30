@@ -1,6 +1,6 @@
 use super::*;
 use gpui_kit::{AppContext, TestAppContext, WindowOptions, px, size, test::TestWindowExt};
-use qianlier::{Backend, settings::DaoSettings};
+use qianlier::{Backend, model::traffic::TrafficRecord, settings::DaoSettings};
 use qianlier_desktop::{DesktopCommand::*, Locale, Route};
 use std::{cell::RefCell, rc::Rc};
 
@@ -170,6 +170,41 @@ async fn workspace_dialog_cancellation_clipboard_and_window_lifetime(cx: &mut Te
         assert_eq!(w.find("traffic-query").value(), Some(""));
     })
     .unwrap();
+    let mut records = proxy::mock::create_mock_traffic_records();
+    for (record, (id, host)) in records.iter_mut().take(2).zip([
+        ("visible-range", "visible-range.example"),
+        ("hidden-range", "hidden-range.example"),
+    ]) {
+        record.id = id.into();
+        record.request.host = Some(host.into());
+        record.request.uri = format!("http://{host}/synthetic");
+        record.request.path = "/synthetic".into();
+    }
+    {
+        let mut store = backend.state.traffic_store.blocking_lock();
+        for record in records.into_iter().take(2) {
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        }
+    }
+    cx.dispatch_action(window, Intent::Dispatch(Refresh));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("traffic-query", cx);
+        w.input("visible-range", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    for _ in 0..100 {
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+        })
+        .unwrap();
+    }
     let errors = Rc::new(std::cell::Cell::new(0));
     let count = errors.clone();
     let exports = Rc::new(std::cell::Cell::new(0));
@@ -185,6 +220,14 @@ async fn workspace_dialog_cancellation_clipboard_and_window_lifetime(cx: &mut Te
         })
     });
     cx.simulate_keystrokes(window, "secondary-s");
+    assert!(!cx.did_prompt_for_new_path());
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("har-export-cancel").is_some());
+        assert!(w.try_find("har-export-matching").is_some());
+        w.click("har-export-matching", cx);
+    })
+    .unwrap();
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| None);
     cx.dispatch_action(window, Intent::Dispatch(ImportHar));
@@ -203,6 +246,12 @@ async fn workspace_dialog_cancellation_clipboard_and_window_lifetime(cx: &mut Te
     assert!(cx.read(|cx| cx.global::<System>().export.is_none()));
     let file = dir.path().join("测试 文件.har");
     cx.simulate_keystrokes(window, "secondary-s");
+    assert!(!cx.did_prompt_for_new_path());
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("har-export-matching", cx);
+    })
+    .unwrap();
     assert_eq!((errors.get(), exports.get()), (0, 0));
     // Readonly file in a disposable directory. A privileged runner can still
     // write it, so use the directory itself as a deterministic failure there.
@@ -229,6 +278,12 @@ async fn workspace_dialog_cancellation_clipboard_and_window_lifetime(cx: &mut Te
     assert_eq!(fs::read(&protected).unwrap(), b"original");
     assert!(cx.read(|cx| cx.global::<System>().export.is_none()));
     cx.simulate_keystrokes(window, "secondary-s");
+    assert!(!cx.did_prompt_for_new_path());
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("har-export-matching", cx);
+    })
+    .unwrap();
     cx.simulate_new_path_selection(|_| Some(file.clone()));
     for _ in 0..100 {
         pump(cx);
