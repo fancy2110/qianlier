@@ -2747,8 +2747,10 @@ mod interactions {
     use super::{TrafficRecord, Workspace};
     use crate::{DesktopCommand, Route, WorkspaceEvent, mount};
     use gpui_kit::{
-        AnyWindowHandle, AppContext, Entity, SharedString, TestAppContext, component::Root, px,
-        size, test::TestWindowExt,
+        AnyWindowHandle, AppContext, Entity, SharedString, TestAppContext,
+        component::{Root, WindowExt},
+        px, size,
+        test::TestWindowExt,
     };
     use qianlier::{
         Backend,
@@ -4347,7 +4349,9 @@ mod interactions {
     }
 
     #[gpui_kit::test]
-    fn delayed_ssl_results_never_put_targets_or_service_errors_in_history(cx: &mut TestAppContext) {
+    fn delayed_ssl_results_keep_kit_notifications_generic_and_session_scoped(
+        cx: &mut TestAppContext,
+    ) {
         use qianlier::commands::ssl_proxying::HostUpdate;
 
         let start = |app: &Harness, cx: &mut TestAppContext, id: &str, host: &str, uri: &str| {
@@ -4436,12 +4440,22 @@ mod interactions {
             assert!(s.ins.record.as_deref().is_some_and(|record| {
                 qianlier::model::traffic::record_id(record) == Some("late-b-session")
             }));
-            let payload = s.ins.ssl_notification_payloads.join(" ");
-            assert!(payload.contains("新连接"), "{payload}");
-            assert!(!payload.contains("late-a.private.test"));
-            assert!(!payload.contains("late-b.private.test"));
-            let history = s.notification_texts_for_test().join(" ");
-            assert!(!history.contains("late-a.private.test"));
+            let payload = s.ins.ssl_notification_payloads.as_slice();
+            assert_eq!(payload, ["已保存，仅尝试解密 SNI 匹配的新连接。"]);
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            assert_eq!(
+                w.notifications(cx).len(),
+                1,
+                "one GPUI Kit notice is mounted"
+            );
+        })
+        .unwrap();
+        cx.update(|cx| {
+            let payload = app.view.read(cx).ins.ssl_notification_payloads.as_slice();
+            for forbidden in ["late-a.private.test", "late-b.private.test"] {
+                assert!(!payload.iter().any(|notice| notice.contains(forbidden)));
+            }
         });
 
         let app = Harness::new(cx);
@@ -4488,13 +4502,25 @@ mod interactions {
             assert!(s.ins.record.as_deref().is_some_and(|record| {
                 qianlier::model::traffic::record_id(record) == Some("same-host-session-b")
             }));
-            let payload = s.ins.ssl_notification_payloads.join(" ");
-            assert!(payload.contains("已保存，但运行中更新失败"), "{payload}");
-            assert!(!payload.contains("same.private.test"));
-            assert!(!payload.contains("secret backend endpoint"));
-            assert!(!payload.contains("address"));
-            let history = s.notification_texts_for_test().join(" ");
-            assert!(!history.contains("same.private.test"));
+            let payload = s.ins.ssl_notification_payloads.as_slice();
+            assert_eq!(
+                payload,
+                ["已保存，但运行中更新失败。重启代理后再重新连接。"]
+            );
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            assert_eq!(
+                w.notifications(cx).len(),
+                1,
+                "one GPUI Kit notice is mounted"
+            );
+        })
+        .unwrap();
+        cx.update(|cx| {
+            let payload = app.view.read(cx).ins.ssl_notification_payloads.as_slice();
+            for forbidden in ["same.private.test", "secret backend endpoint", "address"] {
+                assert!(!payload.iter().any(|notice| notice.contains(forbidden)));
+            }
         });
 
         let app = Harness::new(cx);
@@ -4528,13 +4554,22 @@ mod interactions {
             assert_eq!(s.route, Route::Capture);
             assert!(s.ins.ssl_feedback.is_none());
             assert!(s.ins.ssl_error_feedback.is_none());
-            let payload = s.ins.ssl_notification_payloads.join(" ");
-            assert!(payload.contains("更改 HTTPS 监听失败"), "{payload}");
-            assert!(!payload.contains("route-left.private.test"));
-            assert!(!payload.contains("persistence error"));
-            assert!(!payload.contains("address"));
-            let history = s.notification_texts_for_test().join(" ");
-            assert!(!history.contains("route-left.private.test"));
+            let payload = s.ins.ssl_notification_payloads.as_slice();
+            assert_eq!(payload, ["更改 HTTPS 监听失败，请重试。"]);
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            assert_eq!(
+                w.notifications(cx).len(),
+                1,
+                "one GPUI Kit notice is mounted"
+            );
+        })
+        .unwrap();
+        cx.update(|cx| {
+            let payload = app.view.read(cx).ins.ssl_notification_payloads.as_slice();
+            for forbidden in ["route-left.private.test", "persistence error", "address"] {
+                assert!(!payload.iter().any(|notice| notice.contains(forbidden)));
+            }
         });
     }
 
