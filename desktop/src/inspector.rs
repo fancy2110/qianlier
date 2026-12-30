@@ -276,6 +276,7 @@ pub(super) struct Inspector {
     request: u64,
     lines: Vec<SharedString>,
     route_return: Option<RouteReturn>,
+    route_drafts: Option<RouteDrafts>,
 }
 
 /// Bounded navigation state kept while the proxy view is unmounted. It holds
@@ -286,6 +287,14 @@ struct RouteReturn {
     tab: usize,
     scroll: UniformListScrollHandle,
     detail_scroll: UniformListScrollHandle,
+}
+
+#[derive(Clone)]
+struct RouteDrafts {
+    dataset: u64,
+    request: u64,
+    selected: String,
+    selection_epoch: u64,
 }
 
 struct RestoredRoute {
@@ -668,6 +677,7 @@ impl Inspector {
     }
 
     fn begin_detail(&mut self, id: String) -> u64 {
+        self.route_drafts = None;
         self.target_expanded = false;
         self.replay_cancel = None;
         self.replay = None;
@@ -1036,6 +1046,12 @@ impl Workspace {
                     if let Some(target) = target {
                         let selected = target.selected;
                         s.open_detail(selected.clone(), false, w, cx);
+                        s.ins.route_drafts = Some(RouteDrafts {
+                            dataset,
+                            request: s.ins.request,
+                            selected,
+                            selection_epoch: s.ins.selection_epoch,
+                        });
                         s.ins.navigation.scroll = target.detail_scroll;
                     } else {
                         s.alert(
@@ -1259,13 +1275,21 @@ impl Workspace {
                     s.alert(s.t("Session expired", "记录已过期"), w, cx);
                     return;
                 };
+                let restoring_drafts = s.ins.route_drafts.take().is_some_and(|draft| {
+                    draft.dataset == s.ins.dataset
+                        && draft.request == request
+                        && draft.selected == id
+                        && draft.selection_epoch == s.ins.selection_epoch
+                });
                 if let Some(r) = r.as_proxy() {
                     s.find.update(cx, |q, cx| q.set_value("", w, cx));
-                    s.notes.update(cx, |n, cx| {
-                        n.set_value(r.metadata.notes.clone().unwrap_or_default(), w, cx)
-                    });
-                    s.tags
-                        .update(cx, |n, cx| n.set_value(r.metadata.tags.join(", "), w, cx));
+                    if !restoring_drafts {
+                        s.notes.update(cx, |n, cx| {
+                            n.set_value(r.metadata.notes.clone().unwrap_or_default(), w, cx)
+                        });
+                        s.tags
+                            .update(cx, |n, cx| n.set_value(r.metadata.tags.join(", "), w, cx));
+                    }
                 }
                 s.ins.show_difference = difference.is_some();
                 s.ins.difference = difference;
@@ -2744,7 +2768,7 @@ mod tests {
 }
 #[cfg(test)]
 mod interactions {
-    use super::{TrafficRecord, Workspace};
+    use super::{Inspector, RouteDrafts, TrafficRecord, Workspace};
     use crate::{DesktopCommand, Route, WorkspaceEvent, mount};
     use gpui_kit::{
         AnyWindowHandle, AppContext, Entity, SharedString, TestAppContext,
@@ -4945,5 +4969,20 @@ mod interactions {
         cx.update(|cx| {
             assert_eq!(app.view.read(cx).ins.selected, "one");
         });
+    }
+
+    #[test]
+    fn route_draft_token_is_invalidated_by_new_selection() {
+        let mut state = Inspector::default();
+        state.route_drafts = Some(RouteDrafts {
+            dataset: state.dataset,
+            request: state.request,
+            selected: "draft-a".to_owned(),
+            selection_epoch: state.selection_epoch,
+        });
+
+        state.begin_detail("record-b".to_owned());
+
+        assert!(state.route_drafts.is_none());
     }
 }

@@ -2374,3 +2374,98 @@ fn long_client_tls_escape_then_dial_880x540_chinese(cx: &mut TestAppContext) {
 fn long_client_tls_escape_then_dial_1220x790_english(cx: &mut TestAppContext) {
     run_long_tls_to_dial_case(cx, 1220., 790., false);
 }
+
+#[gpui_kit::test]
+fn route_return_keeps_unsaved_note_and_tag_drafts(cx: &mut TestAppContext) {
+    let app = Harness::new(cx);
+    let record = fixture_record("http-json-200", "draft-session");
+    add_record(&app, record);
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 1);
+    app.click(cx, "draft-session");
+    app.wait(cx, |s| s.ins.record.is_some());
+    cx.update_window(app.window, |_, w, cx| {
+        app.view.read(cx).notes.clone().update(cx, |n, cx| {
+            n.set_value("unsaved note", w, cx);
+        });
+        app.view.read(cx).tags.clone().update(cx, |t, cx| {
+            t.set_value("unsaved, labels", w, cx);
+        });
+    })
+    .unwrap();
+
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| {
+        s.route == Route::Proxy && s.ins.selected == "draft-session" && s.ins.record.is_some()
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.notes.read(cx).value(), "unsaved note");
+        assert_eq!(s.tags.read(cx).value(), "unsaved, labels");
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        app.view.read(cx).notes.clone().update(cx, |n, cx| {
+            n.set_value("", w, cx);
+        });
+        app.view.read(cx).tags.clone().update(cx, |t, cx| {
+            t.set_value("", w, cx);
+        });
+    })
+    .unwrap();
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| {
+        s.ins.selected == "draft-session" && s.ins.record.is_some()
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(s.notes.read(cx).value().is_empty());
+        assert!(s.tags.read(cx).value().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn repeated_route_changes_keep_pending_context_and_drafts(cx: &mut TestAppContext) {
+    let app = Harness::new(cx);
+    add_record(&app, fixture_record("http-json-200", "pending-context"));
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 1);
+    app.click(cx, "pending-context");
+    app.wait(cx, |s| s.ins.record.is_some());
+    app.click(cx, "Timing");
+    app.wait(cx, |s| s.ins.tab == 3);
+    cx.update_window(app.window, |_, w, cx| {
+        app.view.read(cx).notes.clone().update(cx, |n, cx| {
+            n.set_value("pending note", w, cx);
+        });
+        app.view.read(cx).tags.clone().update(cx, |t, cx| {
+            t.set_value("pending tag", w, cx);
+        });
+    })
+    .unwrap();
+
+    let store_gate = app
+        .runtime
+        .block_on(app.owner.state.traffic_store.clone().lock_owned());
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| s.route == Route::Proxy && s.ins.selected.is_empty());
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| s.route == Route::Proxy && s.ins.selected.is_empty());
+    drop(store_gate);
+
+    app.wait(cx, |s| {
+        s.ins.selected == "pending-context" && s.ins.record.is_some() && s.ins.tab == 3
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.notes.read(cx).value(), "pending note");
+        assert_eq!(s.tags.read(cx).value(), "pending tag");
+    });
+}
