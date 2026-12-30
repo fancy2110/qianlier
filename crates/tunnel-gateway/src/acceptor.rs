@@ -1,8 +1,8 @@
 use bytes::BytesMut;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
@@ -19,10 +19,20 @@ const MAX_FRAME_PAYLOAD: usize = 65535;
 
 /// Accepts encrypted tunnel connections from mobile clients.
 pub struct TunnelAcceptor {
-    listener: TcpListener,
+    listener: GatewayListener,
     tls_acceptor: TlsAcceptor,
     session_manager: Arc<SessionManager>,
     ingress: Arc<TransparentIngress>,
+}
+
+trait TunnelIo: AsyncRead + AsyncWrite {}
+impl<T: AsyncRead + AsyncWrite> TunnelIo for T {}
+type BoxedTunnelIo = Box<dyn TunnelIo + Send + Unpin>;
+
+enum GatewayListener {
+    System(TcpListener),
+    #[cfg(feature = "test-support")]
+    Memory(crate::test_guard::TestGatewayListener),
 }
 
 impl TunnelAcceptor {
@@ -33,7 +43,22 @@ impl TunnelAcceptor {
         ingress: Arc<TransparentIngress>,
     ) -> Self {
         Self {
-            listener,
+            listener: GatewayListener::System(listener),
+            tls_acceptor,
+            session_manager,
+            ingress,
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn new_with_test_listener(
+        listener: crate::test_guard::TestGatewayListener,
+        tls_acceptor: TlsAcceptor,
+        session_manager: Arc<SessionManager>,
+        ingress: Arc<TransparentIngress>,
+    ) -> Self {
+        Self {
+            listener: GatewayListener::Memory(listener),
             tls_acceptor,
             session_manager,
             ingress,
@@ -41,7 +66,10 @@ impl TunnelAcceptor {
     }
 
     /// Start accepting connections until `cancel` is fired.
-    pub async fn serve(&self, cancel: tokio_util::sync::CancellationToken) -> anyhow::Result<()> {
+    pub async fn serve(
+        &mut self,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> anyhow::Result<()> {
         let mut tasks = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
@@ -71,9 +99,25 @@ impl TunnelAcceptor {
     }
 }
 
+impl GatewayListener {
+    async fn accept(&mut self) -> std::io::Result<(BoxedTunnelIo, SocketAddr)> {
+        match self {
+            Self::System(listener) => {
+                let (stream, address) = listener.accept().await?;
+                Ok((Box::new(stream), address))
+            }
+            #[cfg(feature = "test-support")]
+            Self::Memory(listener) => {
+                let (stream, address) = listener.accept().await?;
+                Ok((Box::new(stream), address))
+            }
+        }
+    }
+}
+
 /// Handle a single mobile-client connection.
 async fn handle_connection(
-    stream: TcpStream,
+    stream: BoxedTunnelIo,
     peer_addr: SocketAddr,
     tls_acceptor: TlsAcceptor,
     ingress: Arc<TransparentIngress>,

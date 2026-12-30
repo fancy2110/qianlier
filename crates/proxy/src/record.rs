@@ -2,7 +2,140 @@ use crate::websocket::WsFrame;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::mpsc;
+
+#[derive(Debug, Clone)]
+pub struct StampedTrafficRecord {
+    pub record: TrafficRecord,
+    pub dataset_generation: u64,
+}
+
+#[derive(Clone)]
+pub struct TrafficRecordSender {
+    sender: TrafficSenderKind,
+    dataset_epoch: Arc<AtomicU64>,
+    fixed_generation: Option<u64>,
+}
+
+#[derive(Clone)]
+enum TrafficSenderKind {
+    Stamped(mpsc::UnboundedSender<StampedTrafficRecord>),
+    Legacy(mpsc::UnboundedSender<TrafficRecord>),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TrafficRecordSendError;
+
+impl std::fmt::Display for TrafficRecordSendError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("traffic record receiver closed")
+    }
+}
+
+impl TrafficRecordSender {
+    pub fn new(
+        sender: mpsc::UnboundedSender<StampedTrafficRecord>,
+        dataset_epoch: Arc<AtomicU64>,
+    ) -> Self {
+        Self {
+            sender: TrafficSenderKind::Stamped(sender),
+            dataset_epoch,
+            fixed_generation: None,
+        }
+    }
+
+    pub fn legacy(sender: mpsc::UnboundedSender<TrafficRecord>) -> Self {
+        Self {
+            sender: TrafficSenderKind::Legacy(sender),
+            dataset_epoch: Arc::new(AtomicU64::new(0)),
+            fixed_generation: None,
+        }
+    }
+
+    pub fn capture(&self) -> Self {
+        Self {
+            sender: self.sender.clone(),
+            dataset_epoch: self.dataset_epoch.clone(),
+            fixed_generation: Some(self.dataset_epoch.load(Ordering::Acquire)),
+        }
+    }
+
+    pub fn send(&self, record: TrafficRecord) -> Result<(), TrafficRecordSendError> {
+        let dataset_generation = self
+            .fixed_generation
+            .unwrap_or_else(|| self.dataset_epoch.load(Ordering::Acquire));
+        match &self.sender {
+            TrafficSenderKind::Stamped(sender) => sender
+                .send(StampedTrafficRecord {
+                    record,
+                    dataset_generation,
+                })
+                .map_err(|_| TrafficRecordSendError),
+            TrafficSenderKind::Legacy(sender) => {
+                sender.send(record).map_err(|_| TrafficRecordSendError)
+            }
+        }
+    }
+}
+
+impl From<mpsc::UnboundedSender<TrafficRecord>> for TrafficRecordSender {
+    fn from(sender: mpsc::UnboundedSender<TrafficRecord>) -> Self {
+        Self::legacy(sender)
+    }
+}
+
+#[cfg(test)]
+mod publication_epoch_tests {
+    use super::*;
+
+    fn record(path: &str) -> TrafficRecord {
+        let request = RequestRecord {
+            method: "GET".into(),
+            uri: format!("https://epoch.test{path}"),
+            scheme: Some("https".into()),
+            host: Some("epoch.test".into()),
+            path: path.into(),
+            query: None,
+            headers: HashMap::new(),
+            body: None,
+            content_type: None,
+            content_length: None,
+        };
+        TrafficRecord::new(
+            request,
+            "127.0.0.1:10000".parse().expect("client address"),
+            "127.0.0.1:443".parse().expect("server address"),
+        )
+    }
+
+    #[test]
+    fn record_sender_keeps_flow_epoch_through_terminal_and_new_b() {
+        let dataset_epoch = Arc::new(AtomicU64::new(41));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let sender = TrafficRecordSender::new(tx, dataset_epoch.clone());
+        let flow_sender = sender.capture();
+        flow_sender.send(record("/A-initial")).expect("queue A");
+
+        dataset_epoch.store(42, Ordering::Release);
+        flow_sender
+            .send(record("/A-terminal"))
+            .expect("queue A terminal");
+        let old_a = rx.try_recv().expect("release A after clear");
+        let old_a_terminal = rx.try_recv().expect("release terminal A after clear");
+        assert_eq!(old_a.dataset_generation, 41);
+        assert_eq!(old_a_terminal.dataset_generation, 41);
+
+        sender.capture().send(record("/B")).expect("queue B");
+        let new_b = rx.try_recv().expect("receive B");
+        assert_eq!(new_b.dataset_generation, 42);
+        assert_eq!(new_b.record.request.path, "/B");
+    }
+}
 
 /// How a TrafficRecord was sourced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use tokio::sync::mpsc;
 
 use crate::error::ProxyResult;
 use crate::pipeline::middleware::{Middleware, NextMiddleware, RequestContext};
@@ -9,11 +8,11 @@ use crate::types::response::ProxyResponse;
 
 /// Records every request/response pair as a TrafficRecord
 pub struct RecordMiddleware {
-    traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    traffic_sender: crate::record::TrafficRecordSender,
 }
 
 impl RecordMiddleware {
-    pub fn new(traffic_sender: mpsc::UnboundedSender<TrafficRecord>) -> Self {
+    pub fn new(traffic_sender: crate::record::TrafficRecordSender) -> Self {
         Self { traffic_sender }
     }
 }

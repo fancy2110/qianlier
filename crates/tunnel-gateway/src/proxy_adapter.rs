@@ -14,15 +14,20 @@ use proxy::TrafficRecord;
 use proxy::ingress::IngressStream;
 
 use crate::ingress::detect_protocol;
+use crate::record_channel::TunnelRecordSender;
 
 /// Adapts tunnel streams to the proxy engine, attaching tunnel source metadata
 /// to every TrafficRecord.
 pub struct ProxyIngressAdapter {
-    traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    traffic_sender: TunnelRecordSender,
 }
 
 impl ProxyIngressAdapter {
     pub fn new(traffic_sender: mpsc::UnboundedSender<TrafficRecord>) -> Self {
+        Self::new_with_sender(TunnelRecordSender::legacy(traffic_sender))
+    }
+
+    pub fn new_with_sender(traffic_sender: TunnelRecordSender) -> Self {
         Self { traffic_sender }
     }
 

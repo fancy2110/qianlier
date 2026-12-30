@@ -15,6 +15,101 @@ fn group_bytes(n: u64) -> String {
     grouped
 }
 
+pub(super) fn activity_label(
+    connected: bool,
+    session_count: usize,
+    active_streams: u64,
+    chinese: bool,
+) -> String {
+    if !connected {
+        "—".into()
+    } else if chinese {
+        format!("当前会话 {session_count} · 活动流 {active_streams}")
+    } else {
+        let sessions = if session_count == 1 {
+            "session"
+        } else {
+            "sessions"
+        };
+        let streams = if active_streams == 1 {
+            "stream"
+        } else {
+            "streams"
+        };
+        format!("{session_count} current {sessions} · {active_streams} active {streams}")
+    }
+}
+
+fn vertical_reveal_delta(
+    top: Pixels,
+    bottom: Pixels,
+    viewport_top: Pixels,
+    viewport_bottom: Pixels,
+) -> Pixels {
+    if top < viewport_top {
+        viewport_top - top
+    } else if bottom > viewport_bottom {
+        viewport_bottom - bottom
+    } else {
+        px(0.)
+    }
+}
+
+fn clamped_vertical_offset(offset: Pixels, delta: Pixels, max_offset: Pixels) -> Pixels {
+    let next = offset + delta;
+    if next > px(0.) {
+        px(0.)
+    } else if next < -max_offset {
+        -max_offset
+    } else {
+        next
+    }
+}
+
+fn reveal_request_is_current(pending_id: &str, row_id: &str, is_focused: bool) -> bool {
+    pending_id == row_id && is_focused
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RevealAttempt {
+    row: Bounds<Pixels>,
+    viewport: Bounds<Pixels>,
+    offset: Point<Pixels>,
+    max_offset: Pixels,
+}
+
+fn observe_row_focus(
+    focused_row: &mut Option<String>,
+    user_scrolled_focus: &mut Option<String>,
+    pending: &mut Option<String>,
+    last_attempt: &mut Option<RevealAttempt>,
+    device_id: &str,
+    is_focused: bool,
+) {
+    if is_focused {
+        if focused_row.as_deref() != Some(device_id) {
+            *focused_row = Some(device_id.to_string());
+            if user_scrolled_focus.take().as_deref() != Some(device_id) {
+                *pending = Some(device_id.to_string());
+                last_attempt.take();
+            }
+        }
+    } else if focused_row.as_deref() == Some(device_id) {
+        focused_row.take();
+        if user_scrolled_focus.as_deref() == Some(device_id) {
+            user_scrolled_focus.take();
+        }
+        cancel_reveal(pending, Some(device_id));
+        last_attempt.take();
+    }
+}
+
+pub(super) fn cancel_reveal(pending: &mut Option<String>, device_id: Option<&str>) {
+    if device_id.is_none() || pending.as_deref() == device_id {
+        pending.take();
+    }
+}
+
 fn title(text: &'static str) -> Div {
     div()
         .text_size(unit(14.))
@@ -252,6 +347,28 @@ impl State {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
+                            .on_scroll({
+                                let pending = self.pending_reveal.clone();
+                                let focused = self.focused_row.clone();
+                                let user_scrolled = self.user_scrolled_focus.clone();
+                                let last_attempt = self.last_reveal_attempt.clone();
+                                move |_, _, _| {
+                                    *user_scrolled.borrow_mut() = focused.borrow().clone();
+                                    cancel_reveal(&mut pending.borrow_mut(), None);
+                                    last_attempt.borrow_mut().take();
+                                }
+                            })
+                            .on_mouse_down(gpui_kit::MouseButton::Left, {
+                                let pending = self.pending_reveal.clone();
+                                let focused = self.focused_row.clone();
+                                let user_scrolled = self.user_scrolled_focus.clone();
+                                let last_attempt = self.last_reveal_attempt.clone();
+                                move |_, _, _| {
+                                    *user_scrolled.borrow_mut() = focused.borrow().clone();
+                                    cancel_reveal(&mut pending.borrow_mut(), None);
+                                    last_attempt.borrow_mut().take();
+                                }
+                            })
                             .child(body)
                             .vertical_scrollbar(&self.scroll),
                     ),
@@ -1049,6 +1166,9 @@ impl State {
             let id = d.device_id.clone();
             let name = d.device_name.clone();
             let at = d.paired_at.clone();
+            let id_text = hint(id.clone(), cx).font_family(cx.theme().mono_font_family.clone());
+            #[cfg(test)]
+            let id_text = gpui_kit::base::TestTextExt::test_text(id_text, id.clone());
             let selected = self.authorized.as_ref().filter(|(key, _)| key == &id);
             let identity = v_flex()
                 .id(format!("identity-{id}"))
@@ -1057,7 +1177,7 @@ impl State {
                 .gap_1()
                 .when_some(selected, |v, (_, focus)| v.track_focus(focus))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
-                .child(hint(id.clone(), cx).font_family(cx.theme().mono_font_family.clone()))
+                .child(id_text)
                 .when(selected.is_some() && !d.connected, |v| {
                     v.child(
                         hint(
@@ -1071,6 +1191,8 @@ impl State {
                         .role(Role::Status),
                     )
                 });
+            #[cfg(test)]
+            let identity = gpui_kit::test::TestSupportExt::test_support(identity);
             let connected = status(
                 format!("connection-{id}"),
                 if d.connected {
@@ -1088,6 +1210,8 @@ impl State {
                 })
                 .read(cx)
                 .clone();
+            let revoke_focus = focus.clone();
+            let revoke_id = id.clone();
             let revoke = Button::new(SharedString::from(format!("revoke-{id}")))
                 .ghost()
                 .small()
@@ -1102,20 +1226,11 @@ impl State {
                 .disabled(self.busy.is_some() || self.refresh_failed)
                 .on_click(cx.listener(move |s, _, w, cx| {
                     if s.pages.devices.visit == visit {
-                        w.focus(&focus, cx);
-                        Self::confirm_revoke(s, &name, id.clone(), at.clone(), w, cx);
+                        w.focus(&revoke_focus, cx);
+                        Self::confirm_revoke(s, &name, revoke_id.clone(), at.clone(), w, cx);
                     }
                 }));
-            let counts = if !d.connected {
-                "—".into()
-            } else if s.chinese {
-                format!("{} 会话 · {} 流", d.session_count, d.active_streams)
-            } else {
-                format!(
-                    "{} sessions · {} streams",
-                    d.session_count, d.active_streams
-                )
-            };
+            let counts = activity_label(d.connected, d.session_count, d.active_streams, s.chinese);
             let traffic = if d.connected {
                 let mut lines = if narrow {
                     h_flex().flex_wrap().gap_3()
@@ -1156,7 +1271,7 @@ impl State {
                         h_flex()
                             .flex_wrap()
                             .gap_2()
-                            .child(hint(counts, cx))
+                            .child(hint(counts, cx).id(format!("device-activity-{id}")))
                             .child(div().flex_1())
                             .child(traffic),
                     )
@@ -1180,13 +1295,68 @@ impl State {
                     .child(traffic.w(traffic_width))
                     .child(revoke.w(action))
             };
-            table = table.child(
-                row.min_h(unit(58.))
-                    .p_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .when(selected.is_some(), |v| v.bg(cx.theme().secondary)),
-            );
+            let focus_scroll = self.scroll.clone();
+            let focus_pending = self.pending_reveal.clone();
+            let focus_seen = self.focused_row.clone();
+            let user_scrolled = self.user_scrolled_focus.clone();
+            let last_attempt = self.last_reveal_attempt.clone();
+            let paint_focus = focus.clone();
+            let paint_id = id.clone();
+            let row = row
+                .min_h(unit(58.))
+                .p_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .when(selected.is_some(), |v| v.bg(cx.theme().secondary))
+                .id(format!("device-row-{id}"))
+                .on_prepaint(move |bounds, w, _| {
+                    observe_row_focus(
+                        &mut focus_seen.borrow_mut(),
+                        &mut user_scrolled.borrow_mut(),
+                        &mut focus_pending.borrow_mut(),
+                        &mut last_attempt.borrow_mut(),
+                        &paint_id,
+                        paint_focus.is_focused(w),
+                    );
+                    let Some(pending_id) = focus_pending.borrow().clone() else {
+                        return;
+                    };
+                    if !reveal_request_is_current(&pending_id, &paint_id, paint_focus.is_focused(w))
+                    {
+                        return;
+                    }
+                    let viewport = focus_scroll.bounds();
+                    let offset = focus_scroll.offset();
+                    let max_offset = focus_scroll.max_offset().y;
+                    let delta = vertical_reveal_delta(
+                        bounds.top(),
+                        bounds.bottom(),
+                        viewport.top(),
+                        viewport.bottom(),
+                    );
+                    if delta == px(0.) {
+                        focus_pending.borrow_mut().take();
+                        last_attempt.borrow_mut().take();
+                        return;
+                    }
+                    let attempt = RevealAttempt {
+                        row: bounds,
+                        viewport,
+                        offset,
+                        max_offset,
+                    };
+                    let next = clamped_vertical_offset(offset.y, delta, max_offset);
+                    if next == offset.y || last_attempt.borrow().as_ref() == Some(&attempt) {
+                        *last_attempt.borrow_mut() = Some(attempt);
+                        return;
+                    }
+                    *last_attempt.borrow_mut() = Some(attempt);
+                    focus_scroll.set_offset(point(offset.x, next));
+                    w.request_animation_frame();
+                });
+            #[cfg(test)]
+            let row = gpui_kit::test::TestSupportExt::test_support(row);
+            table = table.child(row);
         }
         list.child(table.on_prepaint(Workspace::protect_toolbar))
     }
@@ -1494,5 +1664,82 @@ impl State {
             };
             s.alert(message, w, cx);
         });
+    }
+}
+
+#[cfg(test)]
+mod focused_unit_tests {
+    use super::{
+        activity_label, cancel_reveal, clamped_vertical_offset, reveal_request_is_current,
+        vertical_reveal_delta,
+    };
+    use gpui_kit::px;
+
+    #[test]
+    fn device_activity_labels_distinguish_current_counts_and_offline() {
+        assert_eq!(activity_label(false, 0, 0, false), "—");
+        assert_eq!(
+            activity_label(true, 0, 0, false),
+            "0 current sessions · 0 active streams"
+        );
+        assert_eq!(
+            activity_label(true, 1, 1, false),
+            "1 current session · 1 active stream"
+        );
+        assert_eq!(
+            activity_label(true, 3, 12, false),
+            "3 current sessions · 12 active streams"
+        );
+        assert_eq!(activity_label(true, 0, 0, true), "当前会话 0 · 活动流 0");
+        assert_eq!(activity_label(true, 1, 1, true), "当前会话 1 · 活动流 1");
+        assert_eq!(activity_label(true, 3, 12, true), "当前会话 3 · 活动流 12");
+    }
+
+    #[test]
+    fn focused_rows_reveal_minimally_in_both_directions() {
+        assert_eq!(
+            vertical_reveal_delta(px(120.), px(180.), px(100.), px(300.)),
+            px(0.)
+        );
+        assert_eq!(
+            vertical_reveal_delta(px(80.), px(160.), px(100.), px(300.)),
+            px(20.)
+        );
+        assert_eq!(
+            vertical_reveal_delta(px(250.), px(330.), px(100.), px(300.)),
+            px(-30.)
+        );
+        assert_eq!(
+            clamped_vertical_offset(px(-50.), px(20.), px(200.)),
+            px(-30.)
+        );
+        assert_eq!(
+            clamped_vertical_offset(px(-50.), px(-500.), px(200.)),
+            px(-200.)
+        );
+        assert_eq!(clamped_vertical_offset(px(-50.), px(80.), px(200.)), px(0.));
+    }
+
+    #[test]
+    fn reveal_requests_keep_identity_and_cancel_on_focus_or_user_scroll() {
+        assert!(reveal_request_is_current("device-b", "device-b", true));
+        assert!(!reveal_request_is_current("device-a", "device-b", true));
+        assert!(!reveal_request_is_current("device-b", "device-b", false));
+        let offset_before_layout = px(-360.);
+        let offset_after_max_shrinks =
+            clamped_vertical_offset(offset_before_layout, px(0.), px(240.));
+        assert_ne!(offset_before_layout, offset_after_max_shrinks);
+        // Layout-driven offset clamping does not invalidate a focused ID request.
+        assert!(reveal_request_is_current("device-b", "device-b", true));
+        assert_eq!(
+            clamped_vertical_offset(offset_after_max_shrinks, px(18.), px(240.)),
+            px(-222.)
+        );
+
+        let mut pending = Some("device-b".to_string());
+        cancel_reveal(&mut pending, Some("device-a"));
+        assert_eq!(pending.as_deref(), Some("device-b"));
+        cancel_reveal(&mut pending, None);
+        assert_eq!(pending, None);
     }
 }

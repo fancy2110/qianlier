@@ -4,7 +4,7 @@ use gpui_kit::{
     test::TestWindowExt,
 };
 use qianlier::{Backend, commands::tunnel, settings::DaoSettings};
-use std::{env, net::TcpListener, process::Command, sync::Arc, time::Duration};
+use std::{env, net::SocketAddr, process::Command, sync::Arc, time::Duration};
 
 pub(in crate::routes) struct Lab {
     pub(in crate::routes) owner: Arc<Backend>,
@@ -15,25 +15,29 @@ pub(in crate::routes) struct Lab {
 
 impl Lab {
     pub(in crate::routes) fn new(cx: &mut TestAppContext, width: f32, height: f32) -> Self {
-        Self::new_with_device_data_dir(cx, width, height, None)
+        Self::new_with_device_data_dir(cx, width, height, None, None)
     }
 
     fn new_with_device_data_dir(
         cx: &mut TestAppContext,
         width: f32,
         height: f32,
-        device_data_dir: Option<std::path::PathBuf>,
+        device_data_dir: Option<qianlier::TestDeviceDataDir>,
+        memory_gateway: Option<qianlier::TestGatewayIo>,
     ) -> Self {
-        if let Some(path) = &device_data_dir {
-            std::fs::create_dir_all(path).expect("create isolated device fixture directory");
-        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let owner = runtime.block_on(async {
             Arc::new(match device_data_dir {
-                Some(path) => Backend::for_ui_tests_with_device_data_dir(path),
+                Some(directory) if memory_gateway.is_some() => {
+                    Backend::for_ui_tests_with_memory_gateway(
+                        directory,
+                        memory_gateway.expect("memory gateway fixture"),
+                    )
+                }
+                Some(directory) => Backend::for_ui_tests_with_device_data_dir(directory),
                 None => Backend::for_ui_tests(),
             })
         });
@@ -108,7 +112,11 @@ fn gateway_pair_cancel_revoke_and_stop(cx: &mut TestAppContext) {
         for dir in [dirs::home_dir(), dirs::config_dir(), dirs::data_dir()] {
             assert!(dir.unwrap().starts_with(&path));
         }
-        exercise(cx, path.join("device-data"));
+        exercise(
+            cx,
+            qianlier::TestDeviceDataDir::create().expect("create owned device fixture directory"),
+            qianlier::TestGatewayIo::default(),
+        );
         std::fs::write("passed", []).unwrap();
         return;
     }
@@ -134,30 +142,114 @@ fn gateway_pair_cancel_revoke_and_stop(cx: &mut TestAppContext) {
     );
 }
 
-fn exercise(cx: &mut TestAppContext, device_data_dir: std::path::PathBuf) {
-    let lab = Lab::new_with_device_data_dir(cx, 880., 540., Some(device_data_dir.clone()));
+fn exercise(
+    cx: &mut TestAppContext,
+    device_data_dir: qianlier::TestDeviceDataDir,
+    memory_gateway: qianlier::TestGatewayIo,
+) {
+    let path = device_data_dir.path().to_owned();
+    let lab = Lab::new_with_device_data_dir(
+        cx,
+        880.,
+        540.,
+        Some(device_data_dir),
+        Some(memory_gateway.clone()),
+    );
     lab.click(cx, "Devices");
     let gateway = &lab.owner.gateway;
     let sessions = gateway.session_manager();
     lab.window(cx, |w, _| {
         assert_eq!(w.find("gateway-host").value(), Some("127.0.0.1"))
     });
-    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = occupied.local_addr().unwrap();
+    let addr: SocketAddr = "127.0.0.1:19843".parse().unwrap();
+    let occupied = memory_gateway.occupy(addr).unwrap();
     lab.input(cx, "gateway-port", "0");
     lab.click(cx, "gateway-start");
     cx.update(|cx| assert!(lab.view.read(cx).pages.devices.error.is_some()));
     lab.input(cx, "gateway-port", &addr.port().to_string());
     lab.click(cx, "gateway-start");
     assert_eq!(gateway.state().as_str(), "failed");
+    assert_eq!(memory_gateway.bind_attempts(), 1);
+    assert_eq!(memory_gateway.active_listeners(), 0);
+    cx.update(|cx| {
+        let state = &lab.view.read(cx).pages.devices;
+        assert_eq!(lab.view.read(cx).route(), crate::Route::Devices);
+        assert!(state.busy.is_none(), "gateway retry remained busy");
+    });
+    lab.click(cx, "notifications");
+    lab.window(cx, |w, cx| {
+        assert!(w.find("notifications-close").visible());
+        w.click("notifications-close", cx);
+    });
+    cx.executor().advance_clock(Duration::from_millis(500));
+    lab.settle(cx);
+    cx.update(|cx| {
+        let workspace = lab.view.read(cx);
+        assert_eq!(workspace.route(), crate::Route::Devices);
+        let fields = workspace
+            .pages
+            .devices
+            .bind
+            .as_ref()
+            .expect("gateway bind fields remain mounted");
+        assert_eq!(fields.port.read(cx).value(), addr.port().to_string());
+    });
+    for _ in 0..32 {
+        let failed_snapshot = cx.update(|cx| {
+            lab.view
+                .read(cx)
+                .pages
+                .devices
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.status.state == "failed")
+        });
+        if failed_snapshot {
+            break;
+        }
+        lab.settle(cx);
+    }
+    assert!(
+        cx.update(|cx| {
+            lab.view
+                .read(cx)
+                .pages
+                .devices
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.status.state == "failed")
+        }),
+        "UI did not paint the failed gateway state before retry"
+    );
+    cx.update(|cx| {
+        assert!(
+            !lab.view.read(cx).pages.devices.refresh_failed,
+            "device refresh is failed"
+        );
+    });
+    drop(occupied);
+    lab.window(cx, |w, _| {
+        assert_ne!(w.find("gateway-start").disabled(), Some(true))
+    });
+    lab.click(cx, "gateway-start");
+    assert_eq!(
+        gateway.state().as_str(),
+        "listening",
+        "gateway start error: {:?}; listeners={}; bind={:?}",
+        cx.update(|cx| lab.view.read(cx).pages.devices.error.clone()),
+        memory_gateway.active_listeners(),
+        gateway.bind_policy()
+    );
+    assert_eq!(gateway.bind_policy().to_socket_addr().unwrap(), addr);
+    assert_eq!(memory_gateway.bind_attempts(), 2);
+    let client = lab.runtime.block_on(memory_gateway.connect(addr)).unwrap();
+    drop(client);
+    lab.settle(cx);
+    assert_eq!(memory_gateway.accepted_connections(), 1);
     lab.click(cx, "notifications");
     lab.window(cx, |w, cx| w.press("escape", cx));
     cx.executor().advance_clock(Duration::from_millis(500));
     lab.settle(cx);
-    drop(occupied);
-    lab.click(cx, "gateway-start");
-    assert_eq!(gateway.state().as_str(), "listening");
-    assert_eq!(gateway.bind_policy().to_socket_addr().unwrap(), addr);
     // Navigate before the Tokio worker can return the newly created lease.
     lab.window(cx, |w, cx| {
         w.click("pair-start", cx);
@@ -190,7 +282,7 @@ fn exercise(cx: &mut TestAppContext, device_data_dir: std::path::PathBuf) {
     cx.executor().advance_clock(Duration::from_millis(500));
     lab.settle(cx);
     assert_eq!(sessions.authorized_devices().len(), 1);
-    let path = device_data_dir.join("devices.json");
+    let path = path.join("devices.json");
     let saved = path.with_extension("saved");
     std::fs::rename(&path, &saved).unwrap();
     std::fs::create_dir(&path).unwrap();
@@ -208,7 +300,10 @@ fn exercise(cx: &mut TestAppContext, device_data_dir: std::path::PathBuf) {
     lab.click(cx, "Settings");
     lab.click(cx, "Devices");
     lab.click(cx, "notifications");
-    lab.window(cx, |w, cx| w.press("escape", cx));
+    lab.window(cx, |w, cx| {
+        assert!(w.find("notifications-close").visible());
+        w.click("notifications-close", cx);
+    });
     cx.executor().advance_clock(Duration::from_millis(500));
     lab.settle(cx);
     lab.click(cx, "devices-retry-save");
@@ -259,7 +354,13 @@ fn exercise(cx: &mut TestAppContext, device_data_dir: std::path::PathBuf) {
     lab.click(cx, "ok");
     assert_eq!(gateway.state().as_str(), "idle");
     assert_eq!(sessions.authorized_devices().len(), 1);
-    assert!(TcpListener::bind(addr).is_ok());
+    assert_eq!(memory_gateway.active_listeners(), 0);
+    let context = lab.owner.fixture_context().expect("isolated UI fixture");
+    assert_eq!(context.device_io_counts(), [0, 0, 0]);
+    assert!(context.device_certificate_counts()[0] > 0);
+    assert_eq!(context.device_certificate_counts()[1..], [0, 0]);
+    assert_eq!(lab.owner.listener_bind_hits(), 0);
+    assert!(context.counts().0.iter().all(|count| *count == 0));
 }
 
 #[gpui_kit::test]
@@ -720,4 +821,238 @@ fn regular_proxy_explains_missing_lan_address(cx: &mut TestAppContext) {
         assert!(w.try_find("proxy-cert-url").is_none());
         assert!(w.try_find("proxy-unavailable").is_none());
     });
+}
+
+const FOCUS_DEVICE_A: &str = "lab-same-name-device-a-0123456789abcdef0123456789abcdef";
+const FOCUS_DEVICE_B: &str = "lab-same-name-device-b-fedcba9876543210fedcba9876543210";
+
+fn focus_device_snapshot() -> super::Snapshot {
+    use qianlier::commands::tunnel::{Certificate, TunnelDeviceDto, TunnelGatewayStatusDto};
+
+    let device = |device_id: &str, connected: bool, session_count: usize, active_streams: u64| {
+        TunnelDeviceDto {
+            paired_at: "2026-12-30T00:00:00Z".into(),
+            session_count,
+            device_id: device_id.into(),
+            device_name: "Same synthetic device".into(),
+            connected,
+            bytes_received: 0,
+            bytes_sent: 0,
+            active_streams,
+        }
+    };
+    super::Snapshot {
+        status: TunnelGatewayStatusDto {
+            unsaved_devices: false,
+            state: "listening".into(),
+            host: "192.0.2.44".into(),
+            port: 18443,
+            error: None,
+            devices: vec![
+                device(FOCUS_DEVICE_A, false, 0, 0),
+                device(FOCUS_DEVICE_B, true, 3, 8),
+            ],
+        },
+        lan: Vec::new(),
+        proxy: None,
+        certificate: Certificate::Unavailable,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct DeviceFocusFrame {
+    scroll_viewport: gpui_kit::Bounds<gpui_kit::Pixels>,
+    scroll_offset: gpui_kit::Point<gpui_kit::Pixels>,
+    row_bounds: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
+    identity_bounds: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
+    revoke_bounds: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
+    row_full: bool,
+    identity_full: bool,
+    revoke_full: bool,
+    id_text_count: usize,
+    id_text_bounds: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
+    id_text_full: bool,
+    revoke_focus: Option<Result<Option<bool>, String>>,
+    dialog_closed: bool,
+}
+
+fn bounds_inside(
+    clip: gpui_kit::Bounds<gpui_kit::Pixels>,
+    target: gpui_kit::Bounds<gpui_kit::Pixels>,
+) -> bool {
+    target.left() >= clip.left()
+        && target.top() >= clip.top()
+        && target.right() <= clip.right()
+        && target.bottom() <= clip.bottom()
+}
+
+fn focus_frame(lab: &Lab, w: &Window, cx: &App, device_id: &str) -> DeviceFocusFrame {
+    let (scroll_viewport, scroll_offset) = {
+        let view = lab.view.read(cx);
+        let scroll = &view.pages.devices.scroll;
+        (scroll.bounds(), scroll.offset())
+    };
+    let row = w.try_find(format!("device-row-{device_id}"));
+    let identity = w.try_find(format!("identity-{device_id}"));
+    let revoke = w.try_find(format!("revoke-{device_id}"));
+    let row_bounds = row.as_ref().map(|element| element.bounds());
+    let identity_bounds = identity.as_ref().map(|element| element.bounds());
+    let revoke_bounds = revoke.as_ref().map(|element| element.bounds());
+    let identity_key = gpui_kit::ElementId::from(format!("identity-{device_id}"));
+    let id_texts: Vec<_> = gpui_kit::base::test_support::texts(w)
+        .into_iter()
+        .filter(|text| text.text() == device_id && text.path().contains(&identity_key))
+        .collect();
+    let id_text_bounds = id_texts.first().map(|text| text.bounds());
+    let id_text_full = id_texts.len() == 1
+        && id_texts[0].visible()
+        && bounds_inside(scroll_viewport, id_texts[0].bounds());
+    DeviceFocusFrame {
+        scroll_viewport,
+        scroll_offset,
+        row_full: row.as_ref().is_some_and(|element| {
+            element.visible() && bounds_inside(scroll_viewport, element.bounds())
+        }),
+        identity_full: identity.as_ref().is_some_and(|element| {
+            element.visible() && bounds_inside(scroll_viewport, element.bounds())
+        }),
+        revoke_full: revoke.as_ref().is_some_and(|element| {
+            element.visible() && bounds_inside(scroll_viewport, element.bounds())
+        }),
+        id_text_count: id_texts.len(),
+        id_text_full,
+        row_bounds,
+        identity_bounds,
+        revoke_bounds,
+        id_text_bounds,
+        revoke_focus: revoke.map(|element| element.try_focused()),
+        dialog_closed: w.try_find("cancel").is_none() && w.try_find("ok").is_none(),
+    }
+}
+
+fn assert_device_visible_frame(frame: &DeviceFocusFrame, device_id: &str) {
+    assert!(
+        frame.dialog_closed,
+        "dialog still open for {device_id}: {frame:#?}"
+    );
+    assert!(
+        frame.row_full,
+        "device row is not fully inside the scroll viewport for {device_id}: {frame:#?}"
+    );
+    assert!(
+        frame.identity_full,
+        "device identity is not fully inside the scroll viewport for {device_id}: {frame:#?}"
+    );
+    assert!(
+        frame.revoke_full,
+        "revoke button is not fully inside the scroll viewport for {device_id}: {frame:#?}"
+    );
+    assert_eq!(
+        frame.id_text_count, 1,
+        "expected one painted full-ID text for {device_id}: {frame:#?}"
+    );
+    assert!(
+        frame.id_text_full,
+        "full-ID text is not visible inside the scroll viewport for {device_id}: {frame:#?}"
+    );
+}
+
+fn assert_device_focus_frame(frame: &DeviceFocusFrame, device_id: &str) {
+    assert_device_visible_frame(frame, device_id);
+    assert_eq!(
+        frame.revoke_focus,
+        Some(Ok(Some(true))),
+        "wrong focused revoke target for {device_id}: {frame:#?}"
+    );
+}
+
+#[gpui_kit::test]
+fn synthetic_same_name_device_tab_focus_reveals_and_escape_keeps_returned_focus_stable(
+    cx: &mut TestAppContext,
+) {
+    let lab = Lab::new(cx, 880., 540.);
+    let snapshot = focus_device_snapshot();
+
+    // Do not navigate through the Devices panel: that calls Snapshot::load.
+    // The memory-only Lab and this direct state setup only render the synthetic snapshot.
+    lab.window(cx, |w, cx| {
+        lab.view.update(cx, |s, cx| {
+            assert_eq!(s.route(), crate::Route::Proxy);
+            s.route = crate::Route::Devices;
+            s.pages.devices.apply(snapshot, w, cx);
+            cx.notify();
+        });
+        w.render_frame(cx);
+    });
+
+    lab.window(cx, |w, cx| {
+        let initial_a = focus_frame(&lab, w, cx, FOCUS_DEVICE_A);
+        let initial_b = focus_frame(&lab, w, cx, FOCUS_DEVICE_B);
+        assert_device_visible_frame(&initial_a, FOCUS_DEVICE_A);
+        let b_was_clipped = !initial_b.row_full
+            || !initial_b.identity_full
+            || !initial_b.revoke_full
+            || !initial_b.id_text_full;
+        let mut reached_a = false;
+        for _ in 0..64 {
+            if w
+                .try_find(format!("revoke-{FOCUS_DEVICE_A}"))
+                .is_some_and(|element| element.try_focused().ok().flatten() == Some(true))
+            {
+                reached_a = true;
+                break;
+            }
+            w.press("tab", cx);
+        }
+        assert!(reached_a, "Tab did not reach the first synthetic revoke button");
+        let focused_a = focus_frame(&lab, w, cx, FOCUS_DEVICE_A);
+        assert_device_focus_frame(&focused_a, FOCUS_DEVICE_A);
+        assert_eq!(focused_a.scroll_offset, initial_a.scroll_offset, "focusing an already-visible row moved the list");
+        assert_eq!(focused_a.row_bounds, initial_a.row_bounds, "focusing an already-visible row changed its geometry");
+        assert_eq!(focused_a.identity_bounds, initial_a.identity_bounds, "focusing an already-visible ID changed its geometry");
+        assert_eq!(focused_a.revoke_bounds, initial_a.revoke_bounds, "focusing an already-visible button changed its geometry");
+        assert_eq!(focused_a.id_text_bounds, initial_a.id_text_bounds, "focusing an already-visible ID text changed its geometry");
+
+        w.press("tab", cx);
+        let focused_b = focus_frame(&lab, w, cx, FOCUS_DEVICE_B);
+        assert_device_focus_frame(&focused_b, FOCUS_DEVICE_B);
+        assert!(
+            !b_was_clipped || focused_b.scroll_offset != initial_b.scroll_offset,
+            "Tab focused a clipped second-row target without moving its scroll viewport: before={initial_b:#?}, after={focused_b:#?}"
+        );
+        w.press("shift-tab", cx);
+        let returned_a = focus_frame(&lab, w, cx, FOCUS_DEVICE_A);
+        assert_device_focus_frame(&returned_a, FOCUS_DEVICE_A);
+        w.press("tab", cx);
+        let returned_b = focus_frame(&lab, w, cx, FOCUS_DEVICE_B);
+        assert_device_focus_frame(&returned_b, FOCUS_DEVICE_B);
+
+        // Enter opens only the synthetic confirmation dialog. Escape is the only
+        // dialog action exercised; the destructive `ok` button is never activated.
+        w.press("enter", cx);
+        assert!(w.try_find("cancel").is_some());
+        assert!(w.try_find("ok").is_some());
+        w.press("escape", cx);
+
+        let mut after_cancel = Vec::with_capacity(5);
+        after_cancel.push(focus_frame(&lab, w, cx, FOCUS_DEVICE_B));
+        for _ in 0..4 {
+            w.render_frame(cx);
+            after_cancel.push(focus_frame(&lab, w, cx, FOCUS_DEVICE_B));
+        }
+        let original_signature = &after_cancel[0];
+        for (frame_index, signature) in after_cancel.iter().enumerate() {
+            assert_device_focus_frame(signature, FOCUS_DEVICE_B);
+            assert_eq!(signature, original_signature, "focus/scroll/geometry drift in post-Escape frame {frame_index}");
+        }
+    });
+
+    // The UI uses only a for_ui_tests memory backend and never invokes revoke.
+    assert!(
+        lab.owner
+            .gateway
+            .session_manager()
+            .authorized_devices()
+            .is_empty()
+    );
 }

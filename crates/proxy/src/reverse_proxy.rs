@@ -40,7 +40,7 @@ pub struct ReverseProxyHandler {
     health_status: Arc<RwLock<Vec<UpstreamHealth>>>,
     sticky_sessions: Arc<RwLock<HashMap<String, usize>>>,
     client_counter: Arc<AtomicUsize>,
-    traffic_sender: Option<tokio::sync::mpsc::UnboundedSender<crate::record::TrafficRecord>>,
+    traffic_sender: Option<crate::record::TrafficRecordSender>,
     static_file_root: PathBuf,
 }
 
@@ -49,6 +49,19 @@ impl ReverseProxyHandler {
         config: Arc<ReverseProxyConfig>,
         proxy_config: Arc<crate::config::ProxyConfig>,
         traffic_sender: Option<tokio::sync::mpsc::UnboundedSender<crate::record::TrafficRecord>>,
+    ) -> ProxyResult<Self> {
+        Self::new_with_sender(
+            config,
+            proxy_config,
+            traffic_sender.map(crate::record::TrafficRecordSender::legacy),
+        )
+        .await
+    }
+
+    pub async fn new_with_sender(
+        config: Arc<ReverseProxyConfig>,
+        proxy_config: Arc<crate::config::ProxyConfig>,
+        traffic_sender: Option<crate::record::TrafficRecordSender>,
     ) -> ProxyResult<Self> {
         if config.upstreams.is_empty() && !config.default_internet_proxy {
             return Err(ProxyError::ConfigError(

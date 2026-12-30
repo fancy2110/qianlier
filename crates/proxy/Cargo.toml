@@ -14,6 +14,7 @@ path = "src/proxy.rs"
 
 [features]
 default = ["rustls-backend"]
+test-support = []
 native-tls-backend = ["hyper-tls"]
 rustls-backend = ["hyper-rustls"]
 

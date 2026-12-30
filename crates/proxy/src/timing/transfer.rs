@@ -11,9 +11,7 @@ use std::{
     sync::{Arc, Mutex},
     task::{Context, Poll},
 };
-use tokio::sync::mpsc::UnboundedSender;
-
-type Completion = (TrafficRecord, UnboundedSender<TrafficRecord>);
+type Completion = (TrafficRecord, crate::record::TrafficRecordSender);
 #[derive(Default)]
 struct Count {
     bytes: u64,
@@ -205,7 +203,11 @@ impl Exchange {
         }))
     }
 
-    pub fn finish(mut self, record: &mut TrafficRecord, sender: &UnboundedSender<TrafficRecord>) {
+    pub fn finish(
+        mut self,
+        record: &mut TrafficRecord,
+        sender: &crate::record::TrafficRecordSender,
+    ) {
         let mut down = self.download.lock().unwrap_or_else(|e| e.into_inner());
         let up = self.upload.lock().unwrap_or_else(|e| e.into_inner());
         if up.end.is_some() {

@@ -571,9 +571,25 @@ pub async fn device_certificate(
     state: &crate::state::AppState,
     lan: Option<std::net::Ipv4Addr>,
 ) -> Certificate {
+    #[cfg(feature = "test-support")]
+    if let Some(context) = state.fixture_context() {
+        return match context.device_certificate_source() {
+            Some(pem) => Certificate::Ready { pem, url: None },
+            None => Certificate::Missing,
+        };
+    }
+    #[cfg(feature = "test-support")]
+    if let Some(context) = state.fixture_context() {
+        context.record_device_certificate_default_path_resolution();
+    }
     use proxy::ca::{RootCa, read_public_cert};
     let port = state.service.lock().await.running_http_port();
-    let pem = match read_public_cert(&RootCa::default_cert_path()) {
+    let path = RootCa::default_cert_path();
+    #[cfg(feature = "test-support")]
+    if let Some(context) = state.fixture_context() {
+        context.record_device_certificate_real_io();
+    }
+    let pem = match read_public_cert(&path) {
         Ok(pem) => pem,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Certificate::Missing,
         Err(_) => return Certificate::Unavailable,

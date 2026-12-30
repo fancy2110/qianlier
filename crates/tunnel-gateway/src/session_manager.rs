@@ -226,6 +226,8 @@ pub struct SessionManager {
     /// Recent failed pairing confirmations, used to throttle code guessing.
     pairing_failures: RwLock<Vec<Instant>>,
     data_dir: Option<PathBuf>,
+    #[cfg(feature = "test-support")]
+    device_io_guard: Option<crate::test_guard::DeviceIoGuard>,
 }
 
 impl SessionManager {
@@ -241,6 +243,30 @@ impl SessionManager {
         };
         mgr.load_from_disk(&data_dir);
         mgr
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn new_with_device_io_guard(guard: crate::test_guard::DeviceIoGuard) -> Self {
+        Self {
+            device_io_guard: Some(guard),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn with_data_dir_guarded(
+        data_dir: PathBuf,
+        guard: crate::test_guard::DeviceIoGuard,
+    ) -> Self {
+        let manager = Self {
+            data_dir: Some(data_dir.clone()),
+            device_io_guard: Some(guard.clone()),
+            ..Self::default()
+        };
+        if !guard.block_device_path(crate::test_guard::Boundary::DeviceLoad, &data_dir) {
+            manager.load_from_disk(&data_dir);
+        }
+        manager
     }
 
     // ── Device management ──
@@ -625,50 +651,75 @@ impl SessionManager {
 
     fn load_from_disk(&self, data_dir: &PathBuf) {
         let path = self.devices_path(data_dir);
-        if !path.exists() {
-            return;
-        }
-        match std::fs::read_to_string(&path) {
-            Ok(json) => match serde_json::from_str::<Vec<PersistedDeviceEntry>>(&json) {
-                Ok(entries) => {
-                    let mut writer = sync::lock(&self.persist, "devices_file");
-                    let mut auth = sync::write(&self.authorized, "authorized_devices");
-                    for e in entries {
-                        let paired_at =
-                            device_time::parse(&e.paired_at).unwrap_or_else(UtcDateTime::now);
-                        let last_seen =
-                            device_time::parse(&e.last_seen).unwrap_or_else(UtcDateTime::now);
-                        writer.last_pairing = writer.last_pairing.max(Some(paired_at));
-                        auth.insert(
-                            e.device_id.clone(),
-                            DeviceInfo {
-                                device_id: DeviceId(e.device_id),
-                                device_name: e.device_name,
-                                public_key_hex: e.public_key_hex,
-                                paired_at,
-                                last_seen,
-                            },
-                        );
+        #[cfg(feature = "test-support")]
+        let json = {
+            let guarded_read = self
+                .device_io_guard
+                .as_ref()
+                .and_then(|guard| guard.read_test_device_registry(data_dir));
+            match guarded_read {
+                Some(Ok(mut file)) => {
+                    use std::io::Read;
+                    let mut json = String::new();
+                    file.read_to_string(&mut json).map(|_| json)
+                }
+                Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Some(Err(error)) => Err(error),
+                None => {
+                    if !path.exists() {
+                        return;
                     }
-                    info!(
-                        target: "qianlier_tunnel",
-                        path = %path.display(),
-                        devices = auth.len(),
-                        "tunnel.devices.loaded"
+                    std::fs::read_to_string(&path)
+                }
+            }
+        };
+        #[cfg(not(feature = "test-support"))]
+        let json = {
+            if !path.exists() {
+                return;
+            }
+            std::fs::read_to_string(&path)
+        };
+        let json = match json {
+            Ok(json) => json,
+            Err(error) => {
+                warn!(target: "qianlier_tunnel", path = %path.display(), error = %error, "tunnel.devices.read_failed");
+                return;
+            }
+        };
+        match serde_json::from_str::<Vec<PersistedDeviceEntry>>(&json) {
+            Ok(entries) => {
+                let mut writer = sync::lock(&self.persist, "devices_file");
+                let mut auth = sync::write(&self.authorized, "authorized_devices");
+                for e in entries {
+                    let paired_at =
+                        device_time::parse(&e.paired_at).unwrap_or_else(UtcDateTime::now);
+                    let last_seen =
+                        device_time::parse(&e.last_seen).unwrap_or_else(UtcDateTime::now);
+                    writer.last_pairing = writer.last_pairing.max(Some(paired_at));
+                    auth.insert(
+                        e.device_id.clone(),
+                        DeviceInfo {
+                            device_id: DeviceId(e.device_id),
+                            device_name: e.device_name,
+                            public_key_hex: e.public_key_hex,
+                            paired_at,
+                            last_seen,
+                        },
                     );
                 }
-                Err(e) => warn!(
+                info!(
                     target: "qianlier_tunnel",
                     path = %path.display(),
-                    error = %e,
-                    "tunnel.devices.parse_failed"
-                ),
-            },
+                    devices = auth.len(),
+                    "tunnel.devices.loaded"
+                );
+            }
             Err(e) => warn!(
                 target: "qianlier_tunnel",
                 path = %path.display(),
                 error = %e,
-                "tunnel.devices.read_failed"
+                "tunnel.devices.parse_failed"
             ),
         }
     }
@@ -677,6 +728,12 @@ impl SessionManager {
         let Some(dir) = &self.data_dir else {
             return Ok(());
         };
+        #[cfg(feature = "test-support")]
+        if self.device_io_guard.as_ref().is_some_and(|guard| {
+            guard.block_device_path(crate::test_guard::Boundary::DevicePersist, dir)
+        }) {
+            return Err(RegistryError::Unsaved);
+        }
         writer.pending = true;
         self.replace_registry(dir).map_err(|error| {
             warn!(target: "qianlier_tunnel", kind = ?error.kind(), "tunnel.devices.write_failed");
@@ -698,6 +755,14 @@ impl SessionManager {
             })
             .collect();
 
+        #[cfg(feature = "test-support")]
+        if let Some(guard) = &self.device_io_guard {
+            if let Some(result) =
+                guard.replace_test_device_registry(dir, &serde_json::to_vec_pretty(&entries)?)
+            {
+                return result;
+            }
+        }
         // Same-directory replacement keeps the previous complete file on write failure.
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer_pretty(file.as_file_mut(), &entries)?;
@@ -719,6 +784,8 @@ impl Default for SessionManager {
             pairing_sessions: RwLock::new(HashMap::new()),
             pairing_failures: RwLock::new(Vec::new()),
             data_dir: None,
+            #[cfg(feature = "test-support")]
+            device_io_guard: None,
         }
     }
 }
@@ -730,6 +797,133 @@ impl Default for SessionManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn guarded_device_load_and_persist_are_fixture_scoped_and_pre_io() {
+        let first_dir = tempfile::tempdir().expect("first fixture directory");
+        let second_dir = tempfile::tempdir().expect("second fixture directory");
+        let first_guard = crate::test_guard::DeviceIoGuard::blocking();
+        let second_guard = crate::test_guard::DeviceIoGuard::blocking();
+        let first =
+            SessionManager::with_data_dir_guarded(first_dir.path().to_owned(), first_guard.clone());
+        let second = SessionManager::with_data_dir_guarded(
+            second_dir.path().to_owned(),
+            second_guard.clone(),
+        );
+
+        assert!(
+            first
+                .authorize_device(DeviceId("blocked-first".into()), "synthetic".into())
+                .is_err()
+        );
+        assert!(
+            second
+                .authorize_device(DeviceId("blocked-second".into()), "synthetic".into())
+                .is_err()
+        );
+        assert_eq!(first_guard.counts(), [1, 1, 0]);
+        assert_eq!(second_guard.counts(), [1, 1, 0]);
+        assert!(!first_dir.path().join(DEVICES_FILE).exists());
+        assert!(!second_dir.path().join(DEVICES_FILE).exists());
+    }
+
+    #[cfg(all(feature = "test-support", unix))]
+    #[test]
+    fn owned_device_directory_reopens_and_rejects_foreign_or_linked_paths() {
+        let directory =
+            crate::test_guard::TestDeviceDataDir::create().expect("owned fixture directory");
+        let guard = crate::test_guard::DeviceIoGuard::allowing_test_directory(directory.clone());
+        let first =
+            SessionManager::with_data_dir_guarded(directory.path().to_owned(), guard.clone());
+        first
+            .authorize_device(DeviceId("synthetic-reopen".into()), "fixture".into())
+            .expect("owned fixture directory permits persistence");
+        drop(first);
+        let reopened =
+            SessionManager::with_data_dir_guarded(directory.path().to_owned(), guard.clone());
+        assert!(reopened.is_device_authorized(&DeviceId("synthetic-reopen".into())));
+
+        let foreign = tempfile::tempdir().expect("foreign synthetic directory");
+        let foreign_path = foreign.path().join(DEVICES_FILE);
+        std::fs::write(&foreign_path, "sentinel").expect("foreign sentinel");
+        let rejected =
+            SessionManager::with_data_dir_guarded(foreign.path().to_owned(), guard.clone());
+        assert!(!rejected.is_device_authorized(&DeviceId("synthetic-reopen".into())));
+        assert!(
+            rejected
+                .authorize_device(DeviceId("foreign-write".into()), "fixture".into())
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&foreign_path).unwrap(), "sentinel");
+
+        let link_dir = crate::test_guard::TestDeviceDataDir::create()
+            .expect("owned symlink fixture directory");
+        let link_guard =
+            crate::test_guard::DeviceIoGuard::allowing_test_directory(link_dir.clone());
+        let outside = tempfile::tempdir().expect("synthetic symlink target");
+        let sentinel = outside.path().join("sentinel.json");
+        std::fs::write(&sentinel, "outside-sentinel").expect("symlink sentinel");
+        std::os::unix::fs::symlink(&sentinel, link_dir.path().join(DEVICES_FILE))
+            .expect("synthetic registry symlink");
+        let linked =
+            SessionManager::with_data_dir_guarded(link_dir.path().to_owned(), link_guard.clone());
+        assert!(!linked.is_device_authorized(&DeviceId("synthetic-reopen".into())));
+        assert!(
+            linked
+                .authorize_device(DeviceId("linked-write".into()), "fixture".into())
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&sentinel).unwrap(),
+            "outside-sentinel"
+        );
+        assert_eq!(guard.counts(), [1, 1, 0]);
+        assert_eq!(link_guard.counts(), [1, 1, 0]);
+        assert!(guard.block(crate::test_guard::Boundary::ListenerBind));
+        assert_eq!(guard.counts(), [1, 1, 1]);
+    }
+
+    #[cfg(all(feature = "test-support", unix))]
+    #[test]
+    fn replaced_owned_device_directory_rejects_io_and_preserves_replacement_on_drop() {
+        let directory = crate::test_guard::TestDeviceDataDir::create()
+            .expect("owned replacement fixture directory");
+        let guard = crate::test_guard::DeviceIoGuard::allowing_test_directory(directory.clone());
+        let path = directory.path().to_owned();
+        let parent = path.parent().expect("fixture parent").to_owned();
+        let saved = parent.join(format!(
+            "{}-held",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::rename(&path, &saved).expect("move original fixture aside");
+        std::fs::create_dir(&path).expect("place replacement fixture directory");
+        let sentinel = path.join(DEVICES_FILE);
+        std::fs::write(&sentinel, "replacement-sentinel").expect("replacement sentinel");
+
+        let replacement = SessionManager::with_data_dir_guarded(path.clone(), guard.clone());
+        assert!(!replacement.is_device_authorized(&DeviceId("synthetic-reopen".into())));
+        assert!(
+            replacement
+                .authorize_device(DeviceId("replacement-write".into()), "fixture".into())
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&sentinel).unwrap(),
+            "replacement-sentinel"
+        );
+        drop(replacement);
+        assert_eq!(guard.counts(), [1, 1, 0]);
+
+        drop(guard);
+        drop(directory);
+        assert_eq!(
+            std::fs::read_to_string(&sentinel).unwrap(),
+            "replacement-sentinel"
+        );
+        std::fs::remove_dir_all(&path).expect("remove our replacement sentinel directory");
+        std::fs::remove_dir_all(&saved).expect("remove our displaced original fixture");
+    }
 
     #[test]
     fn authorize_device_basic() {

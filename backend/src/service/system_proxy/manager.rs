@@ -21,6 +21,8 @@ pub struct SystemProxyManager {
     startup_recovery: bool,
     allow_endpoint_probe: bool,
     ui_test_isolation: bool,
+    #[cfg(feature = "test-support")]
+    fixture_context: Option<crate::ui_test_guard::UiFixtureContext>,
 }
 
 impl SystemProxyManager {
@@ -46,13 +48,15 @@ impl SystemProxyManager {
             recovery,
             allow_endpoint_probe: true,
             ui_test_isolation: false,
+            #[cfg(feature = "test-support")]
+            fixture_context: None,
         }
     }
 
     /// Construct the system-proxy seam used by the explicit desktop UI fixture.
     /// It neither probes host availability nor reads a persisted recovery file.
     #[cfg(feature = "test-support")]
-    pub fn for_ui_tests() -> Self {
+    pub fn for_ui_tests(context: crate::ui_test_guard::UiFixtureContext) -> Self {
         Self {
             backend: Box::new(UiTestSystemProxyBackend),
             native_read_available: false,
@@ -61,6 +65,7 @@ impl SystemProxyManager {
             startup_recovery: false,
             allow_endpoint_probe: false,
             ui_test_isolation: true,
+            fixture_context: Some(context),
         }
     }
 
@@ -166,10 +171,13 @@ impl SystemProxyManager {
         host: &str,
         http_port: u16,
     ) -> anyhow::Result<SystemProxyStatus> {
-        anyhow::ensure!(
-            !self.ui_test_isolation,
-            "System proxy access is unavailable in UI tests"
-        );
+        if self.ui_test_isolation {
+            #[cfg(feature = "test-support")]
+            if let Some(context) = &self.fixture_context {
+                context.block(crate::ui_test_guard::Boundary::SystemProvider);
+            }
+            anyhow::bail!("System proxy access is unavailable in UI tests");
+        }
         let request = EnableSystemProxyRequest {
             service: service.to_string(),
             endpoint: AppliedProxyEndpoint {

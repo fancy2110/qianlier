@@ -10,9 +10,11 @@ use tokio::sync::broadcast;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, error, info};
 
-use tunnel_gateway::{SessionManager, TransparentIngress, TunnelAcceptor};
+use tunnel_gateway::{
+    QueuedTunnelRecord, SessionManager, TransparentIngress, TunnelAcceptor, TunnelRecordSender,
+};
 
-use crate::model::traffic::TrafficRecord;
+use crate::model::traffic::{TrafficEpoch, TrafficPublication, TrafficRecord};
 
 // ---------------------------------------------------------------------------
 // Gateway lifecycle state
@@ -120,21 +122,32 @@ struct Running {
     task: tokio::task::JoinHandle<()>,
 }
 
+#[cfg(feature = "test-support")]
+enum LaunchListener {
+    Memory(tunnel_gateway::test_guard::TestGatewayListener),
+    System(tokio::net::TcpListener),
+}
+
 /// The tunnel gateway service handle.
 pub struct TunnelService {
     config: RwLock<TunnelConfig>,
     state: Arc<RwLock<TunnelGatewayState>>,
     session_manager: Arc<SessionManager>,
     running: tokio::sync::Mutex<Option<Running>>,
-    traffic_tx: broadcast::Sender<TrafficRecord>,
+    traffic_tx: broadcast::Sender<TrafficPublication>,
+    publication_epoch: std::sync::RwLock<TrafficEpoch>,
+    #[cfg(feature = "test-support")]
+    fixture_guard: Option<tunnel_gateway::test_guard::DeviceIoGuard>,
 }
 
 impl TunnelService {
-    pub fn new(config: TunnelConfig, traffic_tx: broadcast::Sender<TrafficRecord>) -> Self {
+    pub fn new(config: TunnelConfig, traffic_tx: broadcast::Sender<TrafficPublication>) -> Self {
         Self::with_session_manager(
             config,
             traffic_tx,
             Arc::new(SessionManager::with_data_dir(crate::settings::config_dir())),
+            #[cfg(feature = "test-support")]
+            None,
         )
     }
 
@@ -142,29 +155,45 @@ impl TunnelService {
     #[cfg(feature = "test-support")]
     pub fn for_ui_tests(
         config: TunnelConfig,
-        traffic_tx: broadcast::Sender<TrafficRecord>,
+        traffic_tx: broadcast::Sender<TrafficPublication>,
+        fixture_guard: tunnel_gateway::test_guard::DeviceIoGuard,
     ) -> Self {
-        Self::with_session_manager(config, traffic_tx, Arc::new(SessionManager::new()))
+        Self::with_session_manager(
+            config,
+            traffic_tx,
+            Arc::new(SessionManager::new_with_device_io_guard(
+                fixture_guard.clone(),
+            )),
+            Some(fixture_guard),
+        )
     }
 
     /// Build an isolated UI fixture whose device registry lives in a test-owned directory.
     #[cfg(feature = "test-support")]
     pub fn for_ui_tests_with_data_dir(
         config: TunnelConfig,
-        traffic_tx: broadcast::Sender<TrafficRecord>,
-        data_dir: std::path::PathBuf,
+        traffic_tx: broadcast::Sender<TrafficPublication>,
+        data_dir: tunnel_gateway::test_guard::TestDeviceDataDir,
+        fixture_guard: tunnel_gateway::test_guard::DeviceIoGuard,
     ) -> Self {
         Self::with_session_manager(
             config,
             traffic_tx,
-            Arc::new(SessionManager::with_data_dir(data_dir)),
+            Arc::new(SessionManager::with_data_dir_guarded(
+                data_dir.path().to_owned(),
+                fixture_guard.clone(),
+            )),
+            Some(fixture_guard),
         )
     }
 
     fn with_session_manager(
         config: TunnelConfig,
-        traffic_tx: broadcast::Sender<TrafficRecord>,
+        traffic_tx: broadcast::Sender<TrafficPublication>,
         session_manager: Arc<SessionManager>,
+        #[cfg(feature = "test-support")] fixture_guard: Option<
+            tunnel_gateway::test_guard::DeviceIoGuard,
+        >,
     ) -> Self {
         Self {
             config: RwLock::new(config),
@@ -172,7 +201,17 @@ impl TunnelService {
             session_manager,
             running: Default::default(),
             traffic_tx,
+            publication_epoch: std::sync::RwLock::new(TrafficEpoch::new()),
+            #[cfg(feature = "test-support")]
+            fixture_guard,
         }
+    }
+
+    pub(crate) fn set_publication_epoch(&self, epoch: TrafficEpoch) {
+        *self
+            .publication_epoch
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = epoch;
     }
 
     // ── Accessors ──
@@ -239,6 +278,14 @@ impl TunnelService {
     }
 
     async fn start_inner(&self, policy: Option<BindPolicy>) -> anyhow::Result<()> {
+        #[cfg(feature = "test-support")]
+        if self
+            .fixture_guard
+            .as_ref()
+            .is_some_and(|guard| guard.block(tunnel_gateway::test_guard::Boundary::ListenerBind))
+        {
+            anyhow::bail!("Tunnel listener bind is unavailable in this UI fixture");
+        }
         let mut running = self.running.lock().await;
         if !matches!(
             self.state(),
@@ -274,23 +321,69 @@ impl TunnelService {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let listener = TcpListener::bind(config.bind_policy.to_socket_addr()?)?;
-        listener.set_nonblocking(true)?;
-        let listener = tokio::net::TcpListener::from_std(listener)?;
+        let address = config.bind_policy.to_socket_addr()?;
+        #[cfg(feature = "test-support")]
+        let listener = if let Some(memory_gateway) = self
+            .fixture_guard
+            .as_ref()
+            .and_then(tunnel_gateway::test_guard::DeviceIoGuard::memory_gateway)
+        {
+            LaunchListener::Memory(memory_gateway.bind(address)?)
+        } else {
+            let listener = TcpListener::bind(address)?;
+            listener.set_nonblocking(true)?;
+            LaunchListener::System(tokio::net::TcpListener::from_std(listener)?)
+        };
+        #[cfg(not(feature = "test-support"))]
+        let listener = {
+            let listener = TcpListener::bind(address)?;
+            listener.set_nonblocking(true)?;
+            tokio::net::TcpListener::from_std(listener)?
+        };
         let tls = TlsAcceptor::from(Arc::new(build_tls_config(&config)?));
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let ingress = Arc::new(TransparentIngress::new(tx));
-        let acceptor = TunnelAcceptor::new(listener, tls, self.session_manager.clone(), ingress);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<QueuedTunnelRecord>();
+        let ingress = Arc::new(TransparentIngress::new_with_sender(
+            TunnelRecordSender::new(
+                tx,
+                self.publication_epoch
+                    .read()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .shared_counter(),
+            ),
+        ));
+        #[cfg(feature = "test-support")]
+        let mut acceptor = match listener {
+            LaunchListener::Memory(listener) => TunnelAcceptor::new_with_test_listener(
+                listener,
+                tls,
+                self.session_manager.clone(),
+                ingress,
+            ),
+            LaunchListener::System(listener) => {
+                TunnelAcceptor::new(listener, tls, self.session_manager.clone(), ingress)
+            }
+        };
+        #[cfg(not(feature = "test-support"))]
+        let mut acceptor =
+            TunnelAcceptor::new(listener, tls, self.session_manager.clone(), ingress);
         let traffic = self.traffic_tx.clone();
         let cancel = tokio_util::sync::CancellationToken::new();
         let stop = cancel.clone().drop_guard();
         let state = self.state.clone();
+        #[cfg(feature = "test-support")]
+        let fixture_guard = self.fixture_guard.clone();
         self.set_state(TunnelGatewayState::Listening);
         let task = tokio::spawn(async move {
+            #[cfg(feature = "test-support")]
+            let _fixture_guard = fixture_guard;
             let relay = async move {
-                while let Some(record) = rx.recv().await {
+                while let Some(queued) = rx.recv().await {
                     if traffic
-                        .send(TrafficRecord::Proxy(Box::new(record)))
+                        .send(TrafficPublication::with_generation(
+                            TrafficRecord::Proxy(Box::new(queued.record)),
+                            None,
+                            queued.dataset_generation,
+                        ))
                         .is_err()
                     {
                         debug!("No tunnel traffic subscribers");

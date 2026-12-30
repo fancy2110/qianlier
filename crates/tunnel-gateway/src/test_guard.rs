@@ -1,0 +1,529 @@
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+};
+use tokio::{io::DuplexStream, sync::mpsc};
+
+static NEXT_TEST_DIRECTORY: AtomicUsize = AtomicUsize::new(1);
+
+#[derive(Debug)]
+struct TestDirectoryInner {
+    path: PathBuf,
+    workspace: PathBuf,
+    target_root: PathBuf,
+    directory: std::fs::File,
+    owned_files: Mutex<HashSet<String>>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl Drop for TestDirectoryInner {
+    fn drop(&mut self) {
+        let owned_files = self
+            .owned_files
+            .get_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        for name in owned_files {
+            if let Err(error) =
+                rustix::fs::unlinkat(&self.directory, name.as_str(), rustix::fs::AtFlags::empty())
+            {
+                if error != rustix::io::Errno::NOENT {
+                    tracing::warn!(target: "qianli_tunnel", kind = ?error, "test device fixture file cleanup failed");
+                }
+            }
+        }
+    }
+}
+
+/// A disposable device registry directory created and owned by one test fixture.
+#[derive(Clone, Debug)]
+pub struct TestDeviceDataDir(Arc<TestDirectoryInner>);
+
+impl TestDeviceDataDir {
+    pub fn create() -> std::io::Result<Self> {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).canonicalize()?;
+        let workspace = manifest.parent().and_then(Path::parent).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "gateway workspace root missing",
+            )
+        })?;
+        let target_parent = workspace.join("target");
+        let target_metadata = std::fs::symlink_metadata(&target_parent)?;
+        if !target_metadata.is_dir() || target_metadata.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "workspace target must be a real directory",
+            ));
+        }
+        let target = target_parent.join("ui-device-fixtures");
+        match std::fs::create_dir(&target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let metadata = std::fs::symlink_metadata(&target)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "test device fixture root must not be a symlink",
+            ));
+        }
+        let target = target.canonicalize()?;
+        for attempt in 0..32 {
+            let sequence = NEXT_TEST_DIRECTORY.fetch_add(1, Ordering::Relaxed);
+            let path = target.join(format!("fixture-{}-{sequence}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    let identity = {
+                        use std::os::unix::fs::MetadataExt;
+                        let metadata = std::fs::symlink_metadata(&path)?;
+                        (metadata.dev(), metadata.ino())
+                    };
+                    let directory = std::fs::File::open(&path)?;
+                    return Ok(Self(Arc::new(TestDirectoryInner {
+                        path,
+                        workspace: workspace.to_owned(),
+                        target_root: target,
+                        directory,
+                        owned_files: Mutex::new(HashSet::new()),
+                        #[cfg(unix)]
+                        identity,
+                    })));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 31 => {
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not allocate test device directory",
+        ))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0.path
+    }
+
+    fn is_safe_device_path(&self, directory: &Path) -> bool {
+        if directory != self.path() {
+            return false;
+        }
+        let Ok(root_metadata) = std::fs::symlink_metadata(&self.0.target_root) else {
+            return false;
+        };
+        let Ok(target_metadata) = std::fs::symlink_metadata(self.0.workspace.join("target")) else {
+            return false;
+        };
+        let Ok(metadata) = std::fs::symlink_metadata(directory) else {
+            return false;
+        };
+        let identity_matches = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                metadata.dev() == self.0.identity.0 && metadata.ino() == self.0.identity.1
+            }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        };
+        root_metadata.is_dir()
+            && !root_metadata.file_type().is_symlink()
+            && target_metadata.is_dir()
+            && !target_metadata.file_type().is_symlink()
+            && metadata.is_dir()
+            && !metadata.file_type().is_symlink()
+            && identity_matches
+    }
+
+    fn open_registry(&self, directory: &Path) -> std::io::Result<std::fs::File> {
+        if !self.is_safe_device_path(directory) {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        }
+        let fd = rustix::fs::openat(
+            &self.0.directory,
+            "devices.json",
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(std::io::Error::from)?;
+        Ok(std::fs::File::from(fd))
+    }
+
+    fn replace_registry(&self, directory: &Path, contents: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        static NEXT_TEMP: AtomicUsize = AtomicUsize::new(1);
+        if !self.is_safe_device_path(directory) {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        }
+        let temporary = format!(
+            ".devices-{}-{}.tmp",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        );
+        let fd = rustix::fs::openat(
+            &self.0.directory,
+            &temporary,
+            rustix::fs::OFlags::WRONLY
+                | rustix::fs::OFlags::CREATE
+                | rustix::fs::OFlags::EXCL
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        )
+        .map_err(std::io::Error::from)?;
+        let mut file = std::fs::File::from(fd);
+        self.0
+            .owned_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(temporary.clone());
+        let result = (|| {
+            file.write_all(contents)?;
+            file.sync_all()?;
+            rustix::fs::renameat(
+                &self.0.directory,
+                &temporary,
+                &self.0.directory,
+                "devices.json",
+            )
+            .map_err(std::io::Error::from)?;
+            let mut owned = self
+                .0
+                .owned_files
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            owned.remove(&temporary);
+            owned.insert("devices.json".to_owned());
+            self.0.directory.sync_all()
+        })();
+        if result.is_err() {
+            let _ =
+                rustix::fs::unlinkat(&self.0.directory, &temporary, rustix::fs::AtFlags::empty());
+            self.0
+                .owned_files
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&temporary);
+        }
+        result
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+#[repr(usize)]
+pub enum Boundary {
+    DeviceLoad = 0,
+    DevicePersist = 1,
+    ListenerBind = 2,
+}
+
+#[derive(Debug)]
+struct Counts([AtomicUsize; 3]);
+
+/// Cloneable guard owned by one UI fixture and shared with gateway async work.
+#[derive(Clone, Debug)]
+pub struct DeviceIoGuard {
+    blocked: [bool; 3],
+    counts: Arc<Counts>,
+    test_directory: Option<TestDeviceDataDir>,
+    memory_gateway: Option<TestGatewayIo>,
+}
+
+impl DeviceIoGuard {
+    pub fn blocking() -> Self {
+        Self {
+            blocked: [true; 3],
+            counts: Arc::new(Counts([const { AtomicUsize::new(0) }; 3])),
+            test_directory: None,
+            memory_gateway: None,
+        }
+    }
+
+    pub fn allowing_test_directory(test_directory: TestDeviceDataDir) -> Self {
+        Self {
+            blocked: [false, false, true],
+            counts: Arc::new(Counts([const { AtomicUsize::new(0) }; 3])),
+            test_directory: Some(test_directory),
+            memory_gateway: None,
+        }
+    }
+
+    pub fn allowing_test_directory_with_memory_gateway(
+        test_directory: TestDeviceDataDir,
+        memory_gateway: TestGatewayIo,
+    ) -> Self {
+        Self {
+            blocked: [false, false, false],
+            counts: Arc::new(Counts([const { AtomicUsize::new(0) }; 3])),
+            test_directory: Some(test_directory),
+            memory_gateway: Some(memory_gateway),
+        }
+    }
+
+    /// Return true only after recording a rejected side effect.
+    pub fn block(&self, boundary: Boundary) -> bool {
+        if self.blocked[boundary as usize] {
+            self.counts.0[boundary as usize].fetch_add(1, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn counts(&self) -> [usize; 3] {
+        std::array::from_fn(|index| self.counts.0[index].load(Ordering::SeqCst))
+    }
+
+    pub fn test_device_directory(&self) -> Option<TestDeviceDataDir> {
+        self.test_directory.clone()
+    }
+
+    pub fn memory_gateway(&self) -> Option<TestGatewayIo> {
+        self.memory_gateway.clone()
+    }
+
+    pub fn read_test_device_registry(
+        &self,
+        directory: &Path,
+    ) -> Option<std::io::Result<std::fs::File>> {
+        self.test_directory
+            .as_ref()
+            .map(|owned| owned.open_registry(directory))
+    }
+
+    pub fn replace_test_device_registry(
+        &self,
+        directory: &Path,
+        contents: &[u8],
+    ) -> Option<std::io::Result<()>> {
+        self.test_directory
+            .as_ref()
+            .map(|owned| owned.replace_registry(directory, contents))
+    }
+
+    pub fn block_device_path(&self, boundary: Boundary, directory: &Path) -> bool {
+        let file = directory.join("devices.json");
+        let unsafe_path = self
+            .test_directory
+            .as_ref()
+            .map_or(true, |owned| !owned.is_safe_device_path(directory))
+            || match std::fs::symlink_metadata(&file) {
+                Ok(metadata) => metadata.file_type().is_symlink(),
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            };
+        if self.blocked[boundary as usize] || unsafe_path {
+            self.counts.0[boundary as usize].fetch_add(1, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[derive(Default)]
+struct GatewayState {
+    occupied: HashSet<SocketAddr>,
+    listeners: HashMap<SocketAddr, (u64, mpsc::Sender<(DuplexStream, SocketAddr)>)>,
+    next_id: u64,
+    bind_attempts: usize,
+    accepted_connections: usize,
+}
+
+/// Per-fixture listener and transport used by the device UI integration test.
+/// No OS socket or host configuration is touched by this implementation.
+#[derive(Clone, Default)]
+pub struct TestGatewayIo(Arc<Mutex<GatewayState>>);
+
+impl std::fmt::Debug for TestGatewayIo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestGatewayIo")
+            .field("active_listeners", &self.active_listeners())
+            .finish()
+    }
+}
+
+impl TestGatewayIo {
+    pub fn occupy(&self, address: SocketAddr) -> std::io::Result<TestOccupiedAddress> {
+        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if state.listeners.contains_key(&address) || !state.occupied.insert(address) {
+            return Err(std::io::Error::from(std::io::ErrorKind::AddrInUse));
+        }
+        Ok(TestOccupiedAddress {
+            gateway: self.clone(),
+            address,
+        })
+    }
+
+    pub fn bind(&self, address: SocketAddr) -> std::io::Result<TestGatewayListener> {
+        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        state.bind_attempts += 1;
+        if state.occupied.contains(&address) || state.listeners.contains_key(&address) {
+            return Err(std::io::Error::from(std::io::ErrorKind::AddrInUse));
+        }
+        let (sender, receiver) = mpsc::channel(8);
+        state.next_id += 1;
+        let id = state.next_id;
+        state.listeners.insert(address, (id, sender));
+        Ok(TestGatewayListener {
+            gateway: self.clone(),
+            address,
+            id,
+            receiver,
+        })
+    }
+
+    pub async fn connect(&self, address: SocketAddr) -> std::io::Result<DuplexStream> {
+        let sender = self
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .listeners
+            .get(&address)
+            .map(|(_, sender)| sender.clone())
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::ConnectionRefused))?;
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        sender
+            .send((server, address))
+            .await
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::ConnectionRefused))?;
+        Ok(client)
+    }
+
+    pub fn active_listeners(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .listeners
+            .len()
+    }
+
+    pub fn bind_attempts(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .bind_attempts
+    }
+
+    pub fn accepted_connections(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .accepted_connections
+    }
+}
+
+pub struct TestOccupiedAddress {
+    gateway: TestGatewayIo,
+    address: SocketAddr,
+}
+
+impl Drop for TestOccupiedAddress {
+    fn drop(&mut self) {
+        self.gateway
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .occupied
+            .remove(&self.address);
+    }
+}
+
+pub struct TestGatewayListener {
+    gateway: TestGatewayIo,
+    address: SocketAddr,
+    id: u64,
+    receiver: mpsc::Receiver<(DuplexStream, SocketAddr)>,
+}
+
+impl TestGatewayListener {
+    pub async fn accept(&mut self) -> std::io::Result<(DuplexStream, SocketAddr)> {
+        let accepted = self
+            .receiver
+            .recv()
+            .await
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::ConnectionAborted))?;
+        self.gateway
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .accepted_connections += 1;
+        Ok(accepted)
+    }
+}
+
+impl Drop for TestGatewayListener {
+    fn drop(&mut self) {
+        let mut state = self
+            .gateway
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if state
+            .listeners
+            .get(&self.address)
+            .is_some_and(|(id, _)| *id == self.id)
+        {
+            state.listeners.remove(&self.address);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TestGatewayIo;
+    use std::{
+        net::SocketAddr,
+        sync::{Arc, Barrier},
+    };
+
+    #[test]
+    fn memory_gateway_instances_isolate_occupied_bind_retry_and_release() {
+        let first = TestGatewayIo::default();
+        let second = TestGatewayIo::default();
+        let address: SocketAddr = "127.0.0.1:19843".parse().unwrap();
+        let occupied = first.occupy(address).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let (first_result, second_result) = std::thread::scope(|scope| {
+            let barrier_a = barrier.clone();
+            let first = first.clone();
+            let a = scope.spawn(move || {
+                barrier_a.wait();
+                first.bind(address).is_err()
+            });
+            let barrier_b = barrier.clone();
+            let second = second.clone();
+            let b = scope.spawn(move || {
+                barrier_b.wait();
+                second
+                    .bind(address)
+                    .expect("separate fixture bind succeeds")
+            });
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert!(first_result);
+        assert_eq!(first.active_listeners(), 0);
+        assert_eq!(second.active_listeners(), 1);
+        assert_eq!(first.bind_attempts(), 1);
+        assert_eq!(second.bind_attempts(), 1);
+        drop(occupied);
+        let first_listener = first.bind(address).expect("released fixture retries");
+        assert_eq!(first.active_listeners(), 1);
+        assert_eq!(first.bind_attempts(), 2);
+        drop(first_listener);
+        drop(second_result);
+        assert_eq!(first.active_listeners(), 0);
+        assert_eq!(second.active_listeners(), 0);
+    }
+}

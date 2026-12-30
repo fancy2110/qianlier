@@ -5,7 +5,7 @@ use crate::error::ProxyResult;
 use crate::executor::{LocalExecutor, TokioTimer};
 use crate::forwarder::create_forwarder;
 use crate::handler::{HttpMessageHandler, HttpMessageHandlerBuilder};
-use crate::record::TrafficRecord;
+use crate::record::{StampedTrafficRecord, TrafficRecordSender};
 use crate::source_app::{ClientAppResolver, NoopClientAppResolver, SharedClientAppResolver};
 use crate::storage::TrafficStorage;
 use http::Request;
@@ -23,6 +23,42 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
+/// Per-fixture listener policy for UI tests. Clones share only this fixture's
+/// counter, so overlapping UI fixtures cannot affect each other's guard.
+#[derive(Clone)]
+pub struct ListenerBindGuard {
+    blocked: bool,
+    loopback_only: bool,
+    hits: Arc<AtomicUsize>,
+}
+
+impl ListenerBindGuard {
+    #[cfg(feature = "test-support")]
+    pub fn blocking() -> Self {
+        Self {
+            blocked: true,
+            loopback_only: false,
+            hits: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Permit only explicitly configured loopback listeners in an isolated
+    /// integration fixture. The default UI fixture remains fully blocked.
+    #[cfg(feature = "test-support")]
+    pub fn loopback_only() -> Self {
+        Self {
+            blocked: false,
+            loopback_only: true,
+            hits: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn blocked_attempts(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+}
+
 pub struct ProxyServer {
     config: Arc<ProxyConfig>,
     storage: Option<Arc<TrafficStorage>>,
@@ -33,6 +69,9 @@ pub struct ProxyServer {
     breakpoint_coordinator: Arc<BreakpointCoordinator>,
     policy: ProxyPolicyConfig,
     client_app_resolver: SharedClientAppResolver,
+    dataset_epoch: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(feature = "test-support")]
+    listener_bind_guard: Option<ListenerBindGuard>,
 }
 
 impl ProxyServer {
@@ -47,7 +86,16 @@ impl ProxyServer {
             breakpoint_coordinator: Arc::new(BreakpointCoordinator::new(Duration::from_secs(60))),
             policy: ProxyPolicyConfig::default(),
             client_app_resolver: Arc::new(NoopClientAppResolver),
+            dataset_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(feature = "test-support")]
+            listener_bind_guard: None,
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn with_listener_bind_guard(mut self, guard: ListenerBindGuard) -> Self {
+        self.listener_bind_guard = Some(guard);
+        self
     }
 
     pub fn with_client_app_resolver(mut self, resolver: Arc<dyn ClientAppResolver>) -> Self {
@@ -75,11 +123,35 @@ impl ProxyServer {
         self
     }
 
+    pub fn with_dataset_epoch(mut self, dataset_epoch: Arc<std::sync::atomic::AtomicU64>) -> Self {
+        self.dataset_epoch = dataset_epoch;
+        self
+    }
+
     pub async fn start(
         &self,
         cancel_token: CancellationToken,
     ) -> ProxyResult<(
-        mpsc::UnboundedReceiver<TrafficRecord>,
+        mpsc::UnboundedReceiver<crate::record::TrafficRecord>,
+        mpsc::UnboundedReceiver<crate::notice::ProxyNotice>,
+    )> {
+        let (mut stamped_receiver, notice_receiver) = self.start_stamped(cancel_token).await?;
+        let (sender, receiver) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(stamped) = stamped_receiver.recv().await {
+                if sender.send(stamped.record).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok((receiver, notice_receiver))
+    }
+
+    pub async fn start_stamped(
+        &self,
+        cancel_token: CancellationToken,
+    ) -> ProxyResult<(
+        mpsc::UnboundedReceiver<StampedTrafficRecord>,
         mpsc::UnboundedReceiver<crate::notice::ProxyNotice>,
     )> {
         info!(
@@ -97,13 +169,14 @@ impl ProxyServer {
         debug!(target: "qianlier_proxy", "proxy.server.forwarder_ready");
 
         let (traffic_sender, traffic_receiver) = mpsc::unbounded_channel();
+        let traffic_sender = TrafficRecordSender::new(traffic_sender, self.dataset_epoch.clone());
         let (notice_sender, notice_receiver) =
             mpsc::unbounded_channel::<crate::notice::ProxyNotice>();
 
         let mut handler_builder = HttpMessageHandlerBuilder::new()
             .config(self.config.clone())
             .forwarder(forwarder)
-            .traffic_sender(traffic_sender)
+            .stamped_traffic_sender(traffic_sender)
             .notice_sender(notice_sender)
             .policy(self.policy.clone());
 
@@ -124,7 +197,7 @@ impl ProxyServer {
         let mut join_handles = Vec::new();
 
         for socket_addr in &self.config.listen_sockets {
-            let listener = Self::bind_tcp_listener(socket_addr).await?;
+            let listener = self.bind_tcp_listener(socket_addr).await?;
             info!(
                 target: "qianlier_proxy",
                 address = %socket_addr,
@@ -152,7 +225,7 @@ impl ProxyServer {
 
             if !already_listening {
                 let addr = SocketAddr::from(([0, 0, 0, 0], http_port));
-                let listener = Self::bind_tcp_listener(&addr).await?;
+                let listener = self.bind_tcp_listener(&addr).await?;
                 info!(
                     target: "qianlier_proxy",
                     address = %addr,
@@ -181,7 +254,7 @@ impl ProxyServer {
 
             if !already_listening {
                 let addr = SocketAddr::from(([0, 0, 0, 0], https_port));
-                let listener = Self::bind_tcp_listener(&addr).await?;
+                let listener = self.bind_tcp_listener(&addr).await?;
                 info!(
                     target: "qianlier_proxy",
                     address = %addr,
@@ -208,7 +281,7 @@ impl ProxyServer {
                 address = %default_addr,
                 "proxy.server.default_listener"
             );
-            let listener = Self::bind_tcp_listener(&default_addr).await?;
+            let listener = self.bind_tcp_listener(&default_addr).await?;
             let handle = self.spawn_listener(
                 listener,
                 default_addr,
@@ -438,26 +511,48 @@ impl ProxyServer {
         })
     }
 
-    async fn bind_tcp_listener(addr: &SocketAddr) -> ProxyResult<TcpListener> {
-        let socket = if addr.is_ipv6() {
-            TcpSocket::new_v6()?
-        } else {
-            TcpSocket::new_v4()?
-        };
+    async fn bind_tcp_listener(&self, addr: &SocketAddr) -> ProxyResult<TcpListener> {
+        #[cfg(feature = "test-support")]
+        let guard = self.listener_bind_guard.as_ref();
+        #[cfg(not(feature = "test-support"))]
+        let guard: Option<&ListenerBindGuard> = None;
+        Self::bind_tcp_listener_with(addr, guard, |addr| {
+            let socket = if addr.is_ipv6() {
+                TcpSocket::new_v6()?
+            } else {
+                TcpSocket::new_v4()?
+            };
+            socket.set_reuseaddr(true)?;
+            // Keep the bind exclusive so a duplicate instance fails visibly.
+            socket
+                .bind(*addr)
+                .and_then(|()| socket.listen(1024))
+                .map_err(|source| crate::error::ProxyError::Listen {
+                    addr: *addr,
+                    source,
+                })
+        })
+        .await
+    }
 
-        socket.set_reuseaddr(true)?;
-        // SO_REUSEPORT lets a second Qianlier instance bind the same port and
-        // silently split incoming connections across separate in-memory
-        // session stores. Keep the bind exclusive so a duplicate instance
-        // fails with a visible address-in-use error instead.
-
-        socket
-            .bind(*addr)
-            .and_then(|()| socket.listen(1024))
-            .map_err(|source| crate::error::ProxyError::Listen {
+    async fn bind_tcp_listener_with(
+        addr: &SocketAddr,
+        guard: Option<&ListenerBindGuard>,
+        system_bind: impl FnOnce(&SocketAddr) -> ProxyResult<TcpListener>,
+    ) -> ProxyResult<TcpListener> {
+        if let Some(guard) =
+            guard.filter(|guard| guard.blocked || (guard.loopback_only && !addr.ip().is_loopback()))
+        {
+            guard.hits.fetch_add(1, Ordering::SeqCst);
+            return Err(crate::error::ProxyError::Listen {
                 addr: *addr,
-                source,
-            })
+                source: std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "UI fixture listener bind blocked",
+                ),
+            });
+        }
+        system_bind(addr)
     }
 
     pub fn current_connections(&self) -> usize {
@@ -485,6 +580,9 @@ pub struct ProxyServerBuilder {
     policy: ProxyPolicyConfig,
     mitm_policy: Option<crate::mitm_policy::SharedMitmPolicy>,
     client_app_resolver: Option<SharedClientAppResolver>,
+    dataset_epoch: Option<Arc<std::sync::atomic::AtomicU64>>,
+    #[cfg(feature = "test-support")]
+    listener_bind_guard: Option<ListenerBindGuard>,
 }
 
 impl ProxyServerBuilder {
@@ -497,6 +595,9 @@ impl ProxyServerBuilder {
             policy: ProxyPolicyConfig::default(),
             mitm_policy: None,
             client_app_resolver: None,
+            dataset_epoch: None,
+            #[cfg(feature = "test-support")]
+            listener_bind_guard: None,
         }
     }
 
@@ -535,6 +636,17 @@ impl ProxyServerBuilder {
         self
     }
 
+    pub fn dataset_epoch(mut self, dataset_epoch: Arc<std::sync::atomic::AtomicU64>) -> Self {
+        self.dataset_epoch = Some(dataset_epoch);
+        self
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn listener_bind_guard(mut self, guard: ListenerBindGuard) -> Self {
+        self.listener_bind_guard = Some(guard);
+        self
+    }
+
     pub fn build(self) -> ProxyServer {
         let mut server = ProxyServer::new(self.config);
         server.policy = self.policy;
@@ -559,6 +671,13 @@ impl ProxyServerBuilder {
             server = server.with_client_app_resolver(resolver);
         }
 
+        if let Some(dataset_epoch) = self.dataset_epoch {
+            server = server.with_dataset_epoch(dataset_epoch);
+        }
+        #[cfg(feature = "test-support")]
+        if let Some(guard) = self.listener_bind_guard {
+            server = server.with_listener_bind_guard(guard);
+        }
         server
     }
 }
@@ -585,21 +704,135 @@ mod tests {
     #[tokio::test]
     async fn test_tcp_listener_bind() {
         let addr: SocketAddr = "127.0.0.1:0".parse().expect("valid address");
-        let listener = ProxyServer::bind_tcp_listener(&addr).await;
+        let server = ProxyServer::new(ProxyConfig::default());
+        let listener = server.bind_tcp_listener(&addr).await;
         assert!(listener.is_ok());
     }
 
     #[tokio::test]
     async fn test_tcp_listener_rejects_duplicate_bind() {
         let addr: SocketAddr = "127.0.0.1:0".parse().expect("valid address");
-        let first = ProxyServer::bind_tcp_listener(&addr)
+        let server = ProxyServer::new(ProxyConfig::default());
+        let first = server
+            .bind_tcp_listener(&addr)
             .await
             .expect("first bind succeeds");
         let bound = first.local_addr().expect("listener addr");
-        let second = ProxyServer::bind_tcp_listener(&bound).await;
+        let second = server.bind_tcp_listener(&bound).await;
         assert!(
             matches!(second, Err(crate::ProxyError::Listen { .. })),
             "second listener on the same port must be rejected, got {second:?}"
         );
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn listener_guard_is_fixture_scoped_and_runs_before_system_bind() {
+        let first = ListenerBindGuard::blocking();
+        let second = ListenerBindGuard::blocking();
+        let first_native_calls = Arc::new(AtomicUsize::new(0));
+        let second_native_calls = Arc::new(AtomicUsize::new(0));
+        let addr: SocketAddr = "127.0.0.1:0".parse().expect("valid address");
+        let first_call_counter = first_native_calls.clone();
+        let second_call_counter = second_native_calls.clone();
+        let ordinary_server = ProxyServer::new(ProxyConfig::default());
+
+        let (first_result, second_result, ordinary_result) = tokio::join!(
+            ProxyServer::bind_tcp_listener_with(&addr, Some(&first), move |_| {
+                first_call_counter.fetch_add(1, Ordering::SeqCst);
+                Err(crate::ProxyError::Listen {
+                    addr,
+                    source: std::io::Error::other("unexpected system bind"),
+                })
+            }),
+            ProxyServer::bind_tcp_listener_with(&addr, Some(&second), move |_| {
+                second_call_counter.fetch_add(1, Ordering::SeqCst);
+                Err(crate::ProxyError::Listen {
+                    addr,
+                    source: std::io::Error::other("unexpected system bind"),
+                })
+            }),
+            ordinary_server.bind_tcp_listener(&addr)
+        );
+
+        assert!(matches!(
+            first_result,
+            Err(crate::ProxyError::Listen { .. })
+        ));
+        assert!(matches!(
+            second_result,
+            Err(crate::ProxyError::Listen { .. })
+        ));
+        assert_eq!(first.blocked_attempts(), 1);
+        assert_eq!(second.blocked_attempts(), 1);
+        assert_eq!(first_native_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(second_native_calls.load(Ordering::SeqCst), 0);
+        let ordinary = ordinary_result.expect("unrelated controlled loopback bind succeeds");
+        assert!(
+            ordinary
+                .local_addr()
+                .expect("bound address")
+                .ip()
+                .is_loopback()
+        );
+
+        let loopback_guard = ListenerBindGuard::loopback_only();
+        let loopback_addr: SocketAddr = "127.0.0.1:0".parse().expect("valid loopback");
+        let listener =
+            ProxyServer::bind_tcp_listener_with(&loopback_addr, Some(&loopback_guard), |addr| {
+                let listener = std::net::TcpListener::bind(addr).map_err(|source| {
+                    crate::ProxyError::Listen {
+                        addr: *addr,
+                        source,
+                    }
+                })?;
+                listener
+                    .set_nonblocking(true)
+                    .map_err(|source| crate::ProxyError::Listen {
+                        addr: *addr,
+                        source,
+                    })?;
+                TcpListener::from_std(listener).map_err(|source| crate::ProxyError::Listen {
+                    addr: *addr,
+                    source,
+                })
+            })
+            .await
+            .expect("explicit local fixture permits a controlled loopback bind");
+        assert!(
+            listener
+                .local_addr()
+                .expect("local listener address")
+                .ip()
+                .is_loopback()
+        );
+        drop(listener);
+
+        let external_addr: SocketAddr =
+            "203.0.113.9:19843".parse().expect("synthetic non-loopback");
+        let external_native_calls = AtomicUsize::new(0);
+        let rejected =
+            ProxyServer::bind_tcp_listener_with(&external_addr, Some(&loopback_guard), |_| {
+                external_native_calls.fetch_add(1, Ordering::SeqCst);
+                Err(crate::ProxyError::Listen {
+                    addr: external_addr,
+                    source: std::io::Error::other("unexpected external bind"),
+                })
+            })
+            .await;
+        assert!(matches!(rejected, Err(crate::ProxyError::Listen { .. })));
+        assert_eq!(loopback_guard.blocked_attempts(), 1);
+        assert_eq!(external_native_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn ordinary_loopback_listener_still_binds_and_rejects_duplicate() {
+        let addr: SocketAddr = "127.0.0.1:0".parse().expect("valid address");
+        let server = ProxyServer::new(ProxyConfig::default());
+        let first = server.bind_tcp_listener(&addr).await.expect("first bind");
+        let bound = first.local_addr().expect("bound address");
+        let second = server.bind_tcp_listener(&bound).await;
+        assert!(matches!(second, Err(crate::ProxyError::Listen { .. })));
     }
 }

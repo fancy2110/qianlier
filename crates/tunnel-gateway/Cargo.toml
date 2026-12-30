@@ -28,9 +28,13 @@ time.workspace = true
 hex = "0.4"
 rand = { workspace = true }
 tempfile.workspace = true
+rustix = { version = "1.1.6", features = ["fs"] }
 
 [lib]
 path = "src/lib.rs"
+
+[features]
+test-support = []
 
 [lints]
 workspace = true

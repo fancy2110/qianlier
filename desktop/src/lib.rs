@@ -88,6 +88,32 @@ pub struct Workspace {
     window_reactivation_branch_hits: usize,
     #[cfg(test)]
     system_refresh_entry_hits: usize,
+    #[cfg(test)]
+    previous_response_test_gate: Option<std::sync::Arc<PreviousResponseTestGate>>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct PreviousResponseTestGate {
+    pub(crate) started: std::sync::atomic::AtomicBool,
+    pub(crate) release: tokio::sync::Notify,
+    pub(crate) completion_read_started: std::sync::atomic::AtomicBool,
+    pub(crate) completion_read_generation: std::sync::atomic::AtomicU64,
+    pub(crate) completion_read_release: tokio::sync::Notify,
+    pub(crate) callback_ran: std::sync::atomic::AtomicBool,
+    pub(crate) callback_completed: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+struct PreviousResponseCompletion(std::sync::Arc<PreviousResponseTestGate>);
+
+#[cfg(test)]
+impl Drop for PreviousResponseCompletion {
+    fn drop(&mut self) {
+        self.0
+            .callback_completed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 impl Workspace {
     fn new(
@@ -142,6 +168,8 @@ impl Workspace {
             window_reactivation_branch_hits: 0,
             #[cfg(test)]
             system_refresh_entry_hits: 0,
+            #[cfg(test)]
+            previous_response_test_gate: None,
         };
         cx.subscribe_in(&s.find, window, Self::find_event).detach();
         // A host edit can precede the first visit to Settings or Rules.
@@ -379,6 +407,18 @@ impl Workspace {
             self.show_notifications(false, w, cx);
         }
         if self.route != ix {
+            if self.route == Route::Proxy
+                && ix != Route::Capture
+                && !self.stash_annotation_drafts(cx)
+            {
+                return;
+            }
+            if self.route == Route::Proxy
+                && ix == Route::Capture
+                && !self.stash_annotation_drafts(cx)
+            {
+                return;
+            }
             // An unmounted search input cannot forward Tab to the new route.
             if w.has_focused_input(cx)
                 && !(self.query.focus_handle(cx).is_focused(w)
@@ -387,7 +427,14 @@ impl Workspace {
                 w.focus(&self.menu_focus.active_route, cx);
             }
             self.dismiss_pickers();
-            self.ins.reset();
+            if self.route == Route::Proxy {
+                self.ins.leave_proxy_route();
+            } else {
+                self.ins.reset();
+                if self.route == Route::Capture && ix != Route::Proxy {
+                    self.ins.discard_route_return();
+                }
+            }
         }
         self.route = ix;
         self.sync_query_hint(w, cx);

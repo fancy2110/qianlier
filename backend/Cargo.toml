@@ -53,4 +53,8 @@ dispatch2 = "0.3"
 workspace = true
 
 [features]
-test-support = []
+test-support = ["tunnel-gateway/test-support", "proxy/test-support"]
+
+[dev-dependencies.proxy]
+path = "../crates/proxy"
+features = ["test-support"]

@@ -1,12 +1,10 @@
 use async_trait::async_trait;
 use std::sync::Arc;
-
 use tokio::sync::mpsc;
 
 use crate::ca::CertCache;
 use crate::error::ProxyResult;
 use crate::pipeline::middleware::Pipeline;
-use crate::record::TrafficRecord;
 use crate::transport::connector::UpstreamConnector;
 use crate::types::request::ProxyRequest;
 use crate::types::response::ProxyResponse;
@@ -16,13 +14,23 @@ use super::handler::ProtocolHandler;
 /// CONNECT / MITM tunnel handler — decrypts client TLS, connects upstream
 pub struct ConnectHandler {
     cert_cache: Arc<CertCache>,
-    traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    traffic_sender: crate::record::TrafficRecordSender,
 }
 
 impl ConnectHandler {
     pub fn new(
         cert_cache: Arc<CertCache>,
-        traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+        traffic_sender: mpsc::UnboundedSender<crate::record::TrafficRecord>,
+    ) -> Self {
+        Self::new_with_sender(
+            cert_cache,
+            crate::record::TrafficRecordSender::legacy(traffic_sender),
+        )
+    }
+
+    pub fn new_with_sender(
+        cert_cache: Arc<CertCache>,
+        traffic_sender: crate::record::TrafficRecordSender,
     ) -> Self {
         Self {
             cert_cache,

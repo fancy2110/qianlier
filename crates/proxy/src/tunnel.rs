@@ -17,6 +17,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::TcpStream;
+#[cfg(test)]
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, error, info, warn};
@@ -88,7 +89,7 @@ pub(crate) async fn handle_connect_tunnel(
     client_addr: SocketAddr,
     server_addr: SocketAddr,
     cert_cache: Arc<CertCache>,
-    traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    traffic_sender: crate::record::TrafficRecordSender,
     handler: Arc<HttpMessageHandler>,
     source_app: Option<SourceApp>,
 ) -> Result<Response<http_body_util::Full<Bytes>>, hyper::Error> {
@@ -296,7 +297,7 @@ pub async fn handle_connect_passthrough(
     req: Request<Incoming>,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
-    traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    traffic_sender: crate::record::TrafficRecordSender,
     source_app: Option<SourceApp>,
 ) -> Result<Response<http_body_util::Full<Bytes>>, hyper::Error> {
     use http_body_util::Full;
@@ -372,7 +373,7 @@ async fn passthrough_relay<I>(
     upstream_port: u16,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
-    traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    traffic_sender: crate::record::TrafficRecordSender,
     source_app: Option<SourceApp>,
     diagnostics: Option<TunnelDiagnostics>,
 ) where
@@ -442,7 +443,7 @@ async fn mitm_relay<I>(
     upstream_port: u16,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
-    traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    traffic_sender: crate::record::TrafficRecordSender,
     handler: Arc<HttpMessageHandler>,
     source_app: Option<SourceApp>,
 ) where
@@ -658,7 +659,7 @@ fn send_connect_record(
     server_addr: SocketAddr,
     status: ConnectStatus,
     observation: Option<(u64, Option<std::net::IpAddr>)>,
-    traffic_sender: &mpsc::UnboundedSender<TrafficRecord>,
+    traffic_sender: &crate::record::TrafficRecordSender,
     source_app: Option<SourceApp>,
     diagnostics: Option<&TunnelDiagnostics>,
 ) {
@@ -887,7 +888,13 @@ impl WsConnectionTracker {
 
     /// Flush one aggregated record carrying every collected frame. No record
     /// is emitted when the connection carried no recognizable frames.
-    pub fn finish(self, traffic_sender: &mpsc::UnboundedSender<TrafficRecord>) {
+    pub fn finish(self, traffic_sender: &tokio::sync::mpsc::UnboundedSender<TrafficRecord>) {
+        self.finish_with_sender(&crate::record::TrafficRecordSender::legacy(
+            traffic_sender.clone(),
+        ));
+    }
+
+    pub fn finish_with_sender(self, traffic_sender: &crate::record::TrafficRecordSender) {
         if self.capture.frames.is_empty() {
             return;
         }
@@ -918,7 +925,7 @@ fn sniff_ws_frames(
     hostname: &str,
     client_addr: SocketAddr,
     server_addr: SocketAddr,
-    traffic_sender: &mpsc::UnboundedSender<TrafficRecord>,
+    traffic_sender: &crate::record::TrafficRecordSender,
     source_app: &Option<SourceApp>,
 ) {
     if data.len() < 2 {
@@ -968,6 +975,7 @@ mod tests {
         // Mask key: 0x37FA213D, payload: "Hello" (5 bytes)
         let frame = b"\x81\x85\x37\xFA\x21\x3D\x7F\x9F\x4D\x51\x58";
         let (tx, mut rx) = mpsc::unbounded_channel();
+        let tx = crate::record::TrafficRecordSender::legacy(tx);
         let mut seq: u64 = 0;
 
         sniff_ws_frames(
@@ -1000,6 +1008,7 @@ mod tests {
         // Server frame, unmasked, binary opcode, payload: 0x01 0x02 0x03
         let frame = b"\x82\x03\x01\x02\x03";
         let (tx, mut rx) = mpsc::unbounded_channel();
+        let tx = crate::record::TrafficRecordSender::legacy(tx);
         let mut seq: u64 = 5;
 
         sniff_ws_frames(
@@ -1028,6 +1037,7 @@ mod tests {
     #[test]
     fn test_sniff_control_frames() {
         let (tx, rx) = mpsc::unbounded_channel();
+        let tx = crate::record::TrafficRecordSender::legacy(tx);
         let mut seq: u64 = 0;
 
         // Ping
@@ -1075,6 +1085,7 @@ mod tests {
         // HTTP/1.1 response line: "HTTP/1.1 200 OK\r\n"
         let http_data = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>";
         let (tx, rx) = mpsc::unbounded_channel();
+        let tx = crate::record::TrafficRecordSender::legacy(tx);
         let mut seq: u64 = 0;
 
         sniff_ws_frames(
@@ -1094,6 +1105,7 @@ mod tests {
     #[test]
     fn test_sniff_empty_data() {
         let (tx, rx) = mpsc::unbounded_channel();
+        let tx = crate::record::TrafficRecordSender::legacy(tx);
         let mut seq: u64 = 0;
 
         sniff_ws_frames(
@@ -1127,6 +1139,7 @@ mod tests {
         let mut data = vec![0x00u8]; // garbage byte
         data.extend_from_slice(b"\x81\x05Hello");
         let (tx, mut rx) = mpsc::unbounded_channel();
+        let tx = crate::record::TrafficRecordSender::legacy(tx);
         let mut seq: u64 = 0;
 
         // sniff_ws_frames checks offsets 0..=3, so it should find the frame at offset 1
@@ -1148,6 +1161,7 @@ mod tests {
     #[test]
     fn test_ws_connection_tracker_aggregates_frames() {
         let (tx, mut rx) = mpsc::unbounded_channel();
+        let tx = crate::record::TrafficRecordSender::legacy(tx);
         let mut tracker =
             WsConnectionTracker::new("ws.example.com".to_string(), test_addr(), test_addr(), None);
 
@@ -1161,7 +1175,7 @@ mod tests {
         // Nothing emitted until finish.
         assert!(rx.try_recv().is_err());
 
-        tracker.finish(&tx);
+        tracker.finish_with_sender(&tx);
         let record = rx.try_recv().unwrap();
         assert_eq!(record.ws_frames.len(), 2);
         assert_eq!(record.ws_frames[0].sequence, 0);

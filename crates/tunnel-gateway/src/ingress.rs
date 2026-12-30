@@ -1,3 +1,4 @@
+use crate::record_channel::TunnelRecordSender;
 use crate::{dns_proxy::DnsProxy, session_manager::Connection};
 use futures::{StreamExt, stream::FuturesUnordered};
 use proxy::{TrafficRecord, TunnelType};
@@ -29,7 +30,7 @@ pub enum ProtocolHint {
 }
 
 pub struct TransparentIngress {
-    traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    traffic_sender: TunnelRecordSender,
     dns_proxy: Option<DnsProxy>,
     udp_bind: Option<SocketAddr>,
 }
@@ -38,6 +39,10 @@ type Frames = mpsc::Sender<StreamFrame>;
 
 impl TransparentIngress {
     pub fn new(traffic_sender: mpsc::UnboundedSender<TrafficRecord>) -> Self {
+        Self::new_with_sender(TunnelRecordSender::legacy(traffic_sender))
+    }
+
+    pub fn new_with_sender(traffic_sender: TunnelRecordSender) -> Self {
         Self {
             traffic_sender,
             dns_proxy: None,

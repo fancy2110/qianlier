@@ -10,7 +10,7 @@ use proxy::{ProxyConfig, ProxyOptions, ProxyRuntime};
 use tokio::sync::{broadcast, oneshot};
 use tracing::{debug, error, info, warn};
 
-use crate::model::traffic::TrafficRecord;
+use crate::model::traffic::{TrafficEpoch, TrafficPublication, TrafficRecord};
 use crate::service::agent::NetAgent;
 use crate::settings::{BreakpointPhase, DaoSettings, MapType, RewriteAction};
 
@@ -234,9 +234,12 @@ pub(crate) struct ProxyService {
     storage_enabled: bool,
     policy: proxy::ProxyPolicyConfig,
     running: bool,
-    traffic_tx: broadcast::Sender<TrafficRecord>,
+    traffic_tx: broadcast::Sender<TrafficPublication>,
+    publication_epoch: TrafficEpoch,
     breakpoint_tx: super::BreakpointBus,
     notice_tx: broadcast::Sender<proxy::ProxyNotice>,
+    #[cfg(feature = "test-support")]
+    listener_bind_guard: Option<proxy::ListenerBindGuard>,
 }
 
 impl ProxyService {
@@ -244,6 +247,8 @@ impl ProxyService {
         config: ProxyLaunchConfig,
         breakpoint_tx: super::BreakpointBus,
         notice_tx: broadcast::Sender<proxy::ProxyNotice>,
+        publication_epoch: TrafficEpoch,
+        #[cfg(feature = "test-support")] listener_bind_guard: Option<proxy::ListenerBindGuard>,
     ) -> Self {
         let (traffic_tx, _) = broadcast::channel(1024);
         Self {
@@ -257,8 +262,11 @@ impl ProxyService {
             policy: config.policy,
             running: false,
             traffic_tx,
+            publication_epoch,
             breakpoint_tx,
             notice_tx,
+            #[cfg(feature = "test-support")]
+            listener_bind_guard,
         }
     }
 
@@ -342,10 +350,13 @@ impl NetAgent for ProxyService {
         let storage_enabled = self.storage_enabled;
         let policy = self.policy.clone();
         let traffic_tx = self.traffic_tx.clone();
+        let publication_epoch = self.publication_epoch.clone();
         let breakpoint_tx = self.breakpoint_tx.clone();
         let notice_tx = self.notice_tx.clone();
         let proxy_rt_ref = self.proxy_runtime.clone();
         let policy_for_runtime = mitm_policy.clone();
+        #[cfg(feature = "test-support")]
+        let listener_bind_guard = self.listener_bind_guard.clone();
         let (startup_tx, startup_rx) = mpsc::sync_channel(1);
         let (relay_stop_tx, mut relay_stop_rx) = oneshot::channel();
 
@@ -376,6 +387,12 @@ impl NetAgent for ProxyService {
                         .with_client_app_resolver(
                             crate::service::source_app::default_resolver(),
                         );
+                    #[cfg(feature = "test-support")]
+                    let options = if let Some(guard) = listener_bind_guard.clone() {
+                        options.with_listener_bind_guard(guard)
+                    } else {
+                        options
+                    };
                     info!(
                         target: "qianlier_proxy",
                         http_port = ?config.http_port,
@@ -384,7 +401,13 @@ impl NetAgent for ProxyService {
                         "proxy.runtime.create"
                     );
 
-                    let proxy_rt = match ProxyRuntime::new(options, cert_cache).await {
+                    let proxy_rt = match ProxyRuntime::new_with_epoch(
+                        options,
+                        cert_cache,
+                        publication_epoch.shared_counter(),
+                    )
+                    .await
+                    {
                         Ok(rt) => rt,
                         Err(e) => {
                             let msg = format!("Failed to create proxy runtime: {}", e);
@@ -396,7 +419,7 @@ impl NetAgent for ProxyService {
                         }
                     };
 
-                    let (receiver, mut notice_rx) = match proxy_rt.run().await {
+                    let (receiver, mut notice_rx) = match proxy_rt.run_with_identity().await {
                         Ok(channels) => channels,
                         Err(e) => {
                             let msg = format!("Failed to start proxy server: {}", e);
@@ -440,9 +463,10 @@ impl NetAgent for ProxyService {
                         tokio::select! {
                             _ = &mut relay_stop_rx => break,
                             record = rx.recv() => {
-                                let Some(proxy_record) = record else {
+                                let Some(stored) = record else {
                                     break;
                                 };
+                                let proxy_record = stored.record;
                                 debug!(
                                     target: "qianlier_proxy",
                                     record_id = %proxy_record.id,
@@ -452,8 +476,12 @@ impl NetAgent for ProxyService {
                                     source = ?proxy_record.metadata.source,
                                     "proxy.record.emit"
                                 );
-                                let record = Self::convert_record(proxy_record);
-                                if let Err(err) = traffic_tx.send(record) {
+                                let publication = TrafficPublication::with_generation(
+                                    Self::convert_record(proxy_record),
+                                    stored.instance,
+                                    stored.dataset_generation,
+                                );
+                                if let Err(err) = traffic_tx.send(publication) {
                                     debug!(target: "qianlier_proxy", "Proxy traffic relay has no receivers: {}", err);
                                 }
                             }
@@ -579,7 +607,7 @@ impl NetAgent for ProxyService {
         );
     }
 
-    fn subscribe(&self) -> broadcast::Receiver<TrafficRecord> {
+    fn subscribe(&self) -> broadcast::Receiver<TrafficPublication> {
         self.traffic_tx.subscribe()
     }
 
@@ -617,8 +645,17 @@ pub(crate) fn factory_proxy(
     config: ProxyLaunchConfig,
     breakpoint_tx: super::BreakpointBus,
     notice_tx: broadcast::Sender<proxy::ProxyNotice>,
+    publication_epoch: TrafficEpoch,
+    #[cfg(feature = "test-support")] listener_bind_guard: Option<proxy::ListenerBindGuard>,
 ) -> Box<dyn NetAgent> {
-    Box::new(ProxyService::new(config, breakpoint_tx, notice_tx))
+    Box::new(ProxyService::new(
+        config,
+        breakpoint_tx,
+        notice_tx,
+        publication_epoch,
+        #[cfg(feature = "test-support")]
+        listener_bind_guard,
+    ))
 }
 
 #[cfg(test)]
@@ -693,7 +730,14 @@ pub(super) mod tests {
         let config = ProxyLaunchConfig::try_from(&settings).expect("valid launch config");
         let breakpoint_tx = super::super::BreakpointBus::new();
         let (notice_tx, _) = broadcast::channel(4);
-        let mut service = ProxyService::new(config, breakpoint_tx, notice_tx);
+        let mut service = ProxyService::new(
+            config,
+            breakpoint_tx,
+            notice_tx,
+            TrafficEpoch::new(),
+            #[cfg(feature = "test-support")]
+            None,
+        );
 
         service.start().expect("proxy should start");
         assert!(service.running);
@@ -701,6 +745,30 @@ pub(super) mod tests {
 
         service.stop();
         assert_listeners([http_port, https_port], false);
+        assert!(!service.running);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn ui_fixture_guard_reaches_the_proxy_server_before_listener_bind() {
+        let (http_port, https_port) = available_ports();
+        let mut settings = DaoSettings::default();
+        settings.http_port = Some(http_port);
+        settings.https_port = Some(https_port);
+        settings.storage_enabled = false;
+        let config = ProxyLaunchConfig::try_from(&settings).expect("valid launch config");
+        let guard = proxy::ListenerBindGuard::blocking();
+        let mut service = ProxyService::new(
+            config,
+            super::super::BreakpointBus::new(),
+            broadcast::channel(4).0,
+            TrafficEpoch::new(),
+            Some(guard.clone()),
+        );
+
+        let result = service.start();
+        assert!(result.is_err(), "fixture listener must be refused");
+        assert_eq!(guard.blocked_attempts(), 1);
         assert!(!service.running);
     }
 
