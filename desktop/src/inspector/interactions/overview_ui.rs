@@ -606,10 +606,15 @@ fn overview_alert_ssl_facts_and_jumps(cx: &mut TestAppContext) {
     }));
     add_record(&app, dial);
     app.dispatch(cx, DesktopCommand::Refresh);
-    app.wait(cx, |s| s.ins.rows.len() == 1);
+    app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == "dial-failed"));
     app.click(cx, "dial-failed");
     app.wait(cx, |s| {
-        s.ins.selected == "dial-failed" && s.ins.record.is_some()
+        s.ins.selected == "dial-failed"
+            && s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id)
+                == Some("dial-failed")
     });
     app.click(cx, "Overview");
     app.wait(cx, |s| s.ins.tab == 0 && s.ins.overview.is_some());
