@@ -5719,11 +5719,19 @@ mod interactions {
         wide.wait(cx, |s| {
             s.ins.selected == http_id
                 && s.ins.tab == 2
+                && s.ins.record.is_some()
                 && s.ins
                     .lines
                     .iter()
                     .any(|line| line.contains("HTTP-200-ONLY-4C3A"))
+                && !s.ins.lines.iter().any(|line| line.contains("#0  C → S"))
         });
+        cx.update_window(wide.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find("Response").visible());
+            assert!(w.find("response-detail-scroll").visible());
+        })
+        .unwrap();
         cx.update(|cx| {
             let state = wide.view.read(cx);
             let record = state
@@ -5799,7 +5807,14 @@ mod interactions {
                     .lines
                     .iter()
                     .any(|line| line.contains("HTTP-200-ONLY-4C3A"))
+                && !s.ins.lines.iter().any(|line| line.contains("#0  C → S"))
         });
+        cx.update_window(narrow.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find("Response").visible());
+            assert!(w.find("response-detail-scroll").visible());
+        })
+        .unwrap();
         cx.update(|cx| {
             let state = narrow.view.read(cx);
             let record = state
