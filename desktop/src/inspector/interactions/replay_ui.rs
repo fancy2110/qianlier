@@ -1,6 +1,5 @@
 // Shares the inspector's in-memory Workspace harness. No service is started.
 use super::*;
-use gpui_kit::component::WindowExt as _;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

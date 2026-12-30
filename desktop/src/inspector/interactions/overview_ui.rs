@@ -1,6 +1,5 @@
 use super::*;
 use gpui_kit::Focusable;
-use gpui_kit::component::WindowExt as _;
 
 fn fixture_record(key: &str, id: &str) -> TrafficRecord {
     let scenario = proxy::fixtures::scenario(key).expect("scenario");
