@@ -81,6 +81,7 @@ struct Harness {
     http: SocketAddr,
     https: SocketAddr,
     gateway: SocketAddr,
+    memory_gateway: qianlier::TestGatewayIo,
 }
 
 impl Harness {
@@ -89,8 +90,14 @@ impl Harness {
             .enable_all()
             .build()
             .unwrap();
-        let (owner, origin, http, https, gateway, initial) = rt.block_on(async {
-            let owner = Arc::new(Backend::for_ui_tests());
+        let (owner, origin, http, https, gateway, memory_gateway, initial) = rt.block_on(async {
+            let memory_gateway = qianlier::TestGatewayIo::default();
+            let owner = Arc::new(
+                Backend::for_ui_tests_with_loopback_proxy_and_memory_gateway(
+                    qianlier::TestDeviceDataDir::create().unwrap(),
+                    memory_gateway.clone(),
+                ),
+            );
             let reserve = || TcpListener::bind("127.0.0.1:0");
             let origin = reserve().await.unwrap();
             let plain = reserve().await.unwrap();
@@ -118,7 +125,7 @@ impl Harness {
             .await
             .unwrap();
             let initial = owner.state.settings.lock().await.clone();
-            (owner, origin, http, https, gateway, initial)
+            (owner, origin, http, https, gateway, memory_gateway, initial)
         });
         cx.update(gpui_kit::init);
         let ids = Rc::new(RefCell::new(Vec::new()));
@@ -148,6 +155,7 @@ impl Harness {
             http,
             https,
             gateway,
+            memory_gateway,
         }
     }
 
@@ -206,7 +214,7 @@ impl Harness {
                 .collect();
             let mut expected = vec![self.addr()];
             if running {
-                expected.extend([self.http, self.https, self.gateway]);
+                expected.extend([self.http, self.https]);
             }
             actual.sort();
             expected.sort();
@@ -214,12 +222,13 @@ impl Harness {
             assert_eq!(actual, expected);
         }
         if !running {
-            for addr in [self.http, self.https, self.gateway] {
+            for addr in [self.http, self.https] {
                 assert!(
                     std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(250))
                         .is_err()
                 );
             }
+            assert_eq!(self.memory_gateway.active_listeners(), 0);
         }
     }
 
@@ -246,6 +255,7 @@ impl Harness {
         });
         self.wait(cx, |s| s.status() == "Running");
         assert_eq!(self.owner.gateway.state().as_str(), "listening");
+        assert_eq!(self.memory_gateway.active_listeners(), 1);
         self.listeners(true);
         disk
     }
@@ -263,6 +273,7 @@ impl Harness {
         });
         self.wait(cx, |s| s.status() == "Idle" && !s.restart_required);
         assert_eq!(self.owner.gateway.state().as_str(), "idle");
+        assert_eq!(self.memory_gateway.active_listeners(), 0);
         self.listeners(false);
     }
 }

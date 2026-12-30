@@ -1,3 +1,4 @@
+mod annotation_drafts;
 mod list;
 mod network;
 pub(crate) use network::NetworkTool;
@@ -6,6 +7,7 @@ mod replay;
 mod ssl;
 mod status;
 mod tree;
+pub(super) mod ws_selection;
 use super::*;
 mod filters;
 use filters::Filters;
@@ -13,6 +15,13 @@ use filters::Filters;
 use gpui_kit::test::TestSupportExt;
 use qianlier::model::status::ListenerState;
 use std::collections::HashSet;
+
+#[cfg(test)]
+static HAR_BEFORE_FILE_WRITE_GATE: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>> =
+    std::sync::Mutex::new(None);
+#[cfg(test)]
+static HAR_FAIL_AFTER_PREFIX: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 mod body_view;
 #[cfg(test)]
 mod tree_projection_tests;
@@ -207,6 +216,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
 
 #[derive(Default)]
 pub(super) struct Inspector {
+    annotation_drafts: annotation_drafts::AnnotationDrafts,
     tools: network::Tools,
     filters: Filters,
     devices: filters::Devices,
@@ -214,6 +224,13 @@ pub(super) struct Inspector {
     library: filters::Library,
     editor: Option<filters::Editor>,
     matched: usize,
+    export_ids: Vec<String>,
+    all_export_ids: Vec<String>,
+    hidden_count: usize,
+    hidden_favorites: usize,
+    scope_ready: bool,
+    source_revision: u64,
+    store_revision: u64,
     secure_packets: usize,
     download: u64,
     tunnel: bool,
@@ -247,6 +264,7 @@ pub(super) struct Inspector {
     show_find: bool,
     packet_expanded: bool,
     scroll: UniformListScrollHandle,
+    response_scroll: ScrollHandle,
     sidebar_width: Option<Pixels>,
     revision: u64,
     selected: String,
@@ -265,6 +283,7 @@ pub(super) struct Inspector {
     overview: Option<overview::Overview>,
     overview_raw_open: bool,
     tab: usize,
+    tab_manually_selected: bool,
     mode: usize,
     path: String,
     page: usize,
@@ -275,6 +294,46 @@ pub(super) struct Inspector {
     back_to_304: Option<String>,
     request: u64,
     lines: Vec<SharedString>,
+    route_return: Option<RouteReturn>,
+    route_drafts: Option<RouteDrafts>,
+    annotation_feedback: [Option<String>; 2],
+    annotation_suppressed: bool,
+    annotation_instance: Option<proxy::RecordInstance>,
+    #[cfg(test)]
+    annotation_receipt_pauses: std::collections::HashMap<
+        (
+            u64,
+            String,
+            Option<proxy::RecordInstance>,
+            annotation_drafts::Field,
+        ),
+        annotation_drafts::ReceiptPause,
+    >,
+    #[cfg(test)]
+    fail_clear_before_command_once: bool,
+}
+
+/// Bounded navigation state kept while the proxy view is unmounted. It holds
+/// only identity and a scroll handle, never a TrafficRecord or body bytes.
+struct RouteReturn {
+    dataset: u64,
+    selected: String,
+    annotation_instance: Option<proxy::RecordInstance>,
+    tab: usize,
+    scroll: UniformListScrollHandle,
+    detail_scroll: UniformListScrollHandle,
+}
+
+struct RestoredRoute {
+    selected: String,
+    annotation_instance: Option<proxy::RecordInstance>,
+    detail_scroll: UniformListScrollHandle,
+}
+
+struct RouteDrafts {
+    request: u64,
+    selected: String,
+    annotation_instance: Option<proxy::RecordInstance>,
 }
 const TABS: [(&str, &str); 9] = [
     ("Overview", "概览"),
@@ -385,6 +444,12 @@ struct Projection {
     groups: tree::Tree,
     rows: Vec<Row>,
     matched: usize,
+    export_ids: Vec<String>,
+    all_export_ids: Vec<String>,
+    hidden_count: usize,
+    hidden_favorites: usize,
+    source_revision: u64,
+    store_revision: u64,
     secure_packets: usize,
     download: u64,
     tunnel: bool,
@@ -536,6 +601,14 @@ fn project(
         groups.observe(&records, &filters.favorites);
     }
     let matches = filters.matcher(query, capture);
+    let mut all_seen = HashSet::new();
+    let all_export_ids = records
+        .iter()
+        .filter(|row| {
+            row.is_entity() && row.record_type == "Proxy" && all_seen.insert(row.id.clone())
+        })
+        .map(|row| row.id.clone())
+        .collect::<Vec<_>>();
     let mut secure_packets = 0;
     let mut download = 0u64;
     let mut tunnel = false;
@@ -555,6 +628,35 @@ fn project(
         true
     });
     let matched = records.len();
+    let mut matched_seen = HashSet::new();
+    let export_ids = if capture {
+        Vec::new()
+    } else {
+        records
+            .iter()
+            .filter(|row| {
+                row.is_entity() && row.record_type == "Proxy" && matched_seen.insert(row.id.clone())
+            })
+            .map(|row| row.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let matched_set = export_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    let hidden_favorites = if capture {
+        0
+    } else {
+        all_export_ids
+            .iter()
+            .filter(|id| filters.favorites.contains(*id) && !matched_set.contains(id.as_str()))
+            .count()
+    };
+    let hidden_count = if capture {
+        0
+    } else {
+        all_export_ids.len().saturating_sub(export_ids.len())
+    };
     let report = analysis.map(|options| options.compute(&records));
     let pinned = !capture && !filters.favorites.is_empty();
     if !capture {
@@ -605,6 +707,12 @@ fn project(
         secure_packets,
         rows: records,
         matched,
+        export_ids,
+        all_export_ids,
+        hidden_count,
+        hidden_favorites,
+        source_revision: 0,
+        store_revision: 0,
     }
 }
 
@@ -632,6 +740,28 @@ async fn load_record(backend: &Backend, id: &str) -> Option<Arc<TrafficRecord>> 
         .or_else(|| store.get_by_id(id).map(Arc::new))
 }
 
+async fn load_record_with_instance(
+    backend: &Backend,
+    id: &str,
+) -> (
+    Option<Arc<TrafficRecord>>,
+    u64,
+    Option<proxy::RecordInstance>,
+) {
+    let store = backend.state.traffic_store.lock().await;
+    let record = store
+        .hot_records()
+        .iter()
+        .find(|record| qianlier::model::traffic::record_id(record) == Some(id))
+        .cloned()
+        .or_else(|| store.get_by_id(id).map(Arc::new));
+    let instance = record
+        .as_deref()
+        .and_then(TrafficRecord::as_proxy)
+        .and_then(|record| store.proxy_instance(&record.id));
+    (record, store.generation(), instance)
+}
+
 impl Inspector {
     pub(super) fn proxy() -> Self {
         Self {
@@ -641,6 +771,9 @@ impl Inspector {
     }
 
     fn begin_detail(&mut self, id: String) -> u64 {
+        self.route_drafts = None;
+        self.annotation_feedback = [None, None];
+        self.annotation_instance = None;
         self.target_expanded = false;
         self.replay_cancel = None;
         self.replay = None;
@@ -667,6 +800,7 @@ impl Inspector {
         self.record = None;
         self.overview = None;
         self.overview_raw_open = false;
+        self.tab_manually_selected = false;
         self.difference = None;
         self.comparing = false;
         self.show_difference = false;
@@ -683,12 +817,17 @@ impl Inspector {
         self.request
     }
     fn accepts_detail(&self, id: &str, request: u64) -> bool {
-        self.request == request && self.selected == id
+        ws_selection::accepts_detail_result(&self.selected, self.request, id, request)
     }
     pub(super) fn reset(&mut self) {
         self.revision += 1;
         self.tools.reset();
         self.rows.clear();
+        self.export_ids.clear();
+        self.all_export_ids.clear();
+        self.hidden_count = 0;
+        self.hidden_favorites = 0;
+        self.scope_ready = false;
 
         self.scroll = Default::default();
         self.matched = 0;
@@ -705,6 +844,38 @@ impl Inspector {
         self.reveal_selection = false;
         self.begin_detail(String::new());
     }
+
+    pub(super) fn leave_proxy_route(&mut self) {
+        if !self.selected.is_empty() {
+            self.route_return = Some(RouteReturn {
+                dataset: self.dataset,
+                selected: self.selected.clone(),
+                annotation_instance: self.annotation_instance,
+                tab: self.tab,
+                scroll: self.scroll.clone(),
+                detail_scroll: self.navigation.scroll.clone(),
+            });
+        }
+        self.reset();
+    }
+
+    fn take_route_return(&mut self, dataset: u64) -> Option<Option<RestoredRoute>> {
+        let context = self.route_return.take()?;
+        if context.dataset != dataset {
+            return Some(None);
+        }
+        self.tab = context.tab;
+        self.scroll = context.scroll;
+        Some(Some(RestoredRoute {
+            selected: context.selected,
+            annotation_instance: context.annotation_instance,
+            detail_scroll: context.detail_scroll,
+        }))
+    }
+
+    pub(super) fn discard_route_return(&mut self) {
+        self.route_return = None;
+    }
     fn apply_rows(&mut self, revision: u64, projection: Projection, expired: Option<String>) {
         if revision != self.revision {
             return;
@@ -714,6 +885,12 @@ impl Inspector {
         }
         self.groups = projection.groups;
         self.rows = projection.rows;
+        self.export_ids = projection.export_ids;
+        self.all_export_ids = projection.all_export_ids;
+        self.hidden_count = projection.hidden_count;
+        self.hidden_favorites = projection.hidden_favorites;
+        self.source_revision = projection.source_revision;
+        self.scope_ready = true;
         self.selected_ix = self
             .rows
             .iter()
@@ -744,6 +921,121 @@ impl Inspector {
 }
 
 impl Workspace {
+    fn track_annotation_edit(&mut self, field: annotation_drafts::Field, cx: &Cx) {
+        if self.ins.annotation_suppressed
+            || self.route != Route::Proxy
+            || self.ins.selected.is_empty()
+        {
+            return;
+        }
+        let Some(record) = self.ins.record.as_deref().and_then(TrafficRecord::as_proxy) else {
+            return;
+        };
+        let (text, saved) = match field {
+            annotation_drafts::Field::Tags => (
+                self.tags.read(cx).value().to_string(),
+                record.metadata.tags.join(", "),
+            ),
+            annotation_drafts::Field::Notes => (
+                self.notes.read(cx).value().to_string(),
+                record.metadata.notes.clone().unwrap_or_default(),
+            ),
+        };
+        let index = annotation_drafts::AnnotationDrafts::field_index(field);
+        if self
+            .ins
+            .annotation_drafts
+            .sync_editor_value(
+                self.ins.dataset,
+                &self.ins.selected,
+                self.ins.annotation_instance,
+                field,
+                text,
+                saved,
+            )
+            .is_err()
+        {
+            self.ins.annotation_feedback[index] = Some(
+                self.t(
+                    "Draft limit reached; current editor value is retained.",
+                    "草稿空间已满，编辑器中的内容仍保留。",
+                )
+                .into(),
+            );
+        } else if !self.ins.annotation_drafts.is_in_flight(
+            self.ins.dataset,
+            &self.ins.selected,
+            self.ins.annotation_instance,
+            field,
+        ) {
+            self.ins.annotation_feedback[index] = None;
+        }
+    }
+
+    pub(super) fn stash_annotation_drafts(&mut self, cx: &Cx) -> bool {
+        let Some(record) = self.ins.record.as_deref().and_then(TrafficRecord::as_proxy) else {
+            return true;
+        };
+        let id = self.ins.selected.clone();
+        let dataset = self.ins.dataset;
+        let instance = self.ins.annotation_instance;
+        let note = self.notes.read(cx).value().to_string();
+        let saved_note = record.metadata.notes.clone().unwrap_or_default();
+        let tags = self.tags.read(cx).value().to_string();
+        let saved_tags = record.metadata.tags.join(", ");
+        for (field, value, saved) in [
+            (annotation_drafts::Field::Notes, note, saved_note),
+            (annotation_drafts::Field::Tags, tags, saved_tags),
+        ] {
+            let index = annotation_drafts::AnnotationDrafts::field_index(field);
+            if self
+                .ins
+                .annotation_drafts
+                .sync_editor_value(dataset, &id, instance, field, value, saved)
+                .is_err()
+            {
+                self.ins.annotation_feedback[index] = Some(
+                    self.t(
+                        "Draft limit reached; current editor value is retained.",
+                        "草稿空间已满，编辑器中的内容仍保留。",
+                    )
+                    .into(),
+                );
+                return false;
+            }
+        }
+        true
+    }
+
+    fn restore_annotation_drafts(
+        &mut self,
+        id: &str,
+        instance: Option<proxy::RecordInstance>,
+        record: &proxy::TrafficRecord,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let dataset = self.ins.dataset;
+        let note = self
+            .ins
+            .annotation_drafts
+            .get(dataset, id, instance, annotation_drafts::Field::Notes)
+            .map(|draft| draft.text.clone())
+            .unwrap_or_else(|| record.metadata.notes.clone().unwrap_or_default());
+        let tags = self
+            .ins
+            .annotation_drafts
+            .get(dataset, id, instance, annotation_drafts::Field::Tags)
+            .map(|draft| draft.text.clone())
+            .unwrap_or_else(|| record.metadata.tags.join(", "));
+        self.ins.annotation_suppressed = true;
+        self.notes
+            .update(cx, |state, cx| state.set_value(note, w, cx));
+        self.tags
+            .update(cx, |state, cx| state.set_value(tags, w, cx));
+        self.ins.annotation_suppressed = false;
+    }
+
     pub(super) fn restore_favorites(&mut self, ids: HashSet<String>, w: &Window, cx: &Cx) {
         if !ids.is_empty() {
             self.ins.filters.favorites = Arc::new(ids);
@@ -838,23 +1130,32 @@ impl Workspace {
             return;
         }
         self.ins.clearing = true;
-        self.ins.drafts.clear();
-        self.ins.reset();
-        self.ins.library.clear_selection();
         let b = self.backend.clone();
+        #[cfg(test)]
+        let fail_clear = std::mem::take(&mut self.ins.fail_clear_before_command_once);
+        #[cfg(not(test))]
+        let fail_clear = false;
         self.run(
             w,
             cx,
-            async move { Ok(b.clear_traffic().await) },
+            async move {
+                if fail_clear {
+                    Ok(Err("injected clear failure before command".to_owned()))
+                } else {
+                    Ok(b.clear_traffic().await)
+                }
+            },
             |s, result, w, cx| {
                 s.ins.clearing = false;
-                s.ins.reset();
-                s.notes.update(cx, |n, cx| n.set_value("", w, cx));
-                s.tags.update(cx, |n, cx| n.set_value("", w, cx));
-                s.refresh(w, cx);
                 if let Err(error) = result {
                     s.failure(s.t("Couldn’t clear sessions", "无法清空会话"), error, w, cx)
                 } else {
+                    s.ins.drafts.clear();
+                    s.ins.reset();
+                    s.ins.library.clear_selection();
+                    s.notes.update(cx, |n, cx| n.set_value("", w, cx));
+                    s.tags.update(cx, |n, cx| n.set_value("", w, cx));
+                    s.refresh(w, cx);
                     cx.emit(WorkspaceEvent::Cleared)
                 }
             },
@@ -866,6 +1167,7 @@ impl Workspace {
             return;
         }
         let query = self.query.read(cx).value().to_lowercase();
+        self.ins.scope_ready = false;
         let b = self.backend.clone();
         let capture = self.route == Route::Capture;
         let tree = self.ins.tree;
@@ -888,14 +1190,10 @@ impl Workspace {
             w,
             cx,
             async move {
-                let (hot, mut records, latest, dataset) = {
+                let (hot, mut records, latest, dataset, source_revision, store_revision) = {
                     let store = b.state.traffic_store.lock().await;
                     let hot = store.hot_records().to_vec();
-                    let cold = if capture {
-                        vec![]
-                    } else {
-                        store.cold_summaries().iter().map(cold_summary).collect()
-                    };
+                    let cold: Vec<Row> = store.cold_summaries().iter().map(cold_summary).collect();
                     let latest = if !capture && pending {
                         hot.iter()
                             .find(|item| {
@@ -918,10 +1216,21 @@ impl Workspace {
                     } else {
                         None
                     };
-                    (hot, cold, latest, store.generation())
+                    let source_revision = *b.revision.borrow();
+                    (
+                        hot,
+                        cold,
+                        latest,
+                        store.generation(),
+                        source_revision,
+                        store.change_revision(),
+                    )
                 };
-                let mut rows = Vec::with_capacity(hot.len() + records.len());
-                rows.extend(hot.iter().filter_map(|record| hot_summary(record, capture)));
+                let mut rows = Vec::with_capacity(hot.len() * 2 + records.len());
+                if capture {
+                    rows.extend(hot.iter().filter_map(|record| hot_summary(record, true)));
+                }
+                rows.extend(hot.iter().filter_map(|record| hot_summary(record, false)));
                 // Keep at most the selected connection. Release other Arcs
                 // before filtering and sorting, even if a clear raced this job.
                 drop(hot);
@@ -946,33 +1255,89 @@ impl Workspace {
                 if !capture {
                     groups.set_dataset(dataset);
                 }
+                let total = records
+                    .iter()
+                    .filter(|row| row.capture.is_some() == capture)
+                    .count();
+                let preview_rows = records
+                    .iter()
+                    .filter(|row| row.capture.is_some() == capture)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let preview = preview.map(|request| request.evaluate(&preview_rows, &filters));
+                let mut projection =
+                    project(records, capture, query, tree, groups, &filters, analysis);
+                projection.source_revision = source_revision;
+                projection.store_revision = store_revision;
                 Ok((
                     dataset,
+                    source_revision,
+                    store_revision,
                     removed,
-                    records.len(),
-                    preview.map(|request| request.evaluate(&records, &filters)),
-                    project(records, capture, query, tree, groups, &filters, analysis),
+                    total,
+                    preview,
+                    projection,
                     expired,
                     threads,
                     latest,
                 ))
             },
-            move |s, (dataset, removed, total, preview, rows, expired, threads, latest), w, cx| {
+            move |s,
+                  (
+                dataset,
+                source_revision,
+                store_revision,
+                removed,
+                total,
+                preview,
+                rows,
+                expired,
+                threads,
+                latest,
+            ),
+                  w,
+                  cx| {
                 if revision != s.ins.revision {
                     return;
                 }
                 if s.ins.dataset != dataset {
                     s.ins.dataset = dataset;
+                    s.ins.annotation_drafts.retain_dataset(dataset);
                     s.ins.tools.reset();
                     s.ins.drafts.clear();
                     s.ins.begin_detail(String::new());
                 }
+                s.ins.source_revision = source_revision;
+                s.ins.store_revision = store_revision;
                 s.ins.drafts.retain(|id, _| !removed.contains(id));
                 s.ins.total = total;
                 s.receive_preview(preview);
                 s.ins.threads = threads;
                 let expired = expired.filter(|_| s.ins.selection_epoch == epoch);
                 s.ins.apply_rows(revision, rows, expired);
+                if s.route == Route::Proxy
+                    && let Some(target) = s.ins.take_route_return(dataset)
+                {
+                    if let Some(target) = target {
+                        let selected = target.selected;
+                        s.open_detail(selected.clone(), false, w, cx);
+                        s.ins.route_drafts = Some(RouteDrafts {
+                            request: s.ins.request,
+                            selected,
+                            annotation_instance: target.annotation_instance,
+                        });
+                        s.ins.navigation.scroll = target.detail_scroll;
+                    } else {
+                        s.alert(
+                            s.t(
+                                "Traffic changed; session wasn’t restored",
+                                "流量已变化，未恢复原记录",
+                            ),
+                            w,
+                            cx,
+                        );
+                    }
+                }
                 if let Some(editor) = &s.ins.replay {
                     editor.update(cx, |e, cx| e.sync_history(&s.ins.threads, cx));
                 }
@@ -986,8 +1351,22 @@ impl Workspace {
                     && old.id == now.id
                     && pending_relay(old)
                 {
+                    let kind = ws_selection::kind_for_record(now);
+                    let next_tab = ws_selection::refresh_tab_after_record(
+                        s.ins.tab,
+                        s.ins.tab_manually_selected,
+                        &s.ins.selected,
+                        s.ins.selection_epoch,
+                        &now.id,
+                        epoch,
+                        kind,
+                    );
                     s.ins.record = Some(record);
-                    s.format_at(w, cx, s.ins.navigation.current);
+                    if next_tab != s.ins.tab {
+                        s.set_detail_tab(next_tab, false, w, cx);
+                    } else {
+                        s.format_at(w, cx, s.ins.navigation.current);
+                    }
                 }
                 // Advance after explicitly unstarring a result. Filtering alone
                 // must not replace a selected request or discard its drafts.
@@ -1026,6 +1405,237 @@ impl Workspace {
         self.open_checked_detail(id, compare_live, None, w, cx)
     }
 
+    fn open_replay_original(&mut self, id: String, w: &mut Window, cx: &mut Cx) {
+        let Some(child) = self.ins.record.as_deref().and_then(TrafficRecord::as_proxy) else {
+            return;
+        };
+        let Some(original) = child.metadata.replay_of.as_deref() else {
+            return;
+        };
+        if original != id || self.route != Route::Proxy {
+            return;
+        }
+        let child_id = self.ins.selected.clone();
+        let epoch = self.ins.selection_epoch;
+        let dataset = self.ins.dataset;
+        let source_id = id.clone();
+        let backend = self.backend.clone();
+        self.run(
+            w,
+            cx,
+            async move {
+                let store = backend.state.traffic_store.lock().await;
+                let generation = store.generation();
+                let record = store
+                    .hot_records()
+                    .iter()
+                    .find(|record| {
+                        qianlier::model::traffic::record_id(record) == Some(source_id.as_str())
+                    })
+                    .cloned()
+                    .or_else(|| store.get_by_id(&source_id).map(Arc::new));
+                let instance = record
+                    .as_deref()
+                    .and_then(TrafficRecord::as_proxy)
+                    .and_then(|record| store.proxy_instance(&record.id));
+                Ok((generation, record, instance))
+            },
+            move |s, (generation, record, instance), w, cx| {
+                if s.route != Route::Proxy
+                    || s.ins.dataset != dataset
+                    || generation != dataset
+                    || s.ins.selection_epoch != epoch
+                    || s.ins.selected != child_id
+                {
+                    return;
+                }
+                let Some(record) = record else {
+                    s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
+                    return;
+                };
+                if record.as_proxy().is_none() {
+                    s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
+                    return;
+                }
+                s.open_loaded_detail(id, record, instance, w, cx);
+            },
+        );
+    }
+
+    fn open_loaded_detail(
+        &mut self,
+        id: String,
+        record: Arc<TrafficRecord>,
+        instance: Option<proxy::RecordInstance>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.route != Route::Proxy {
+            return;
+        }
+        if let Some(ix) = self
+            .ins
+            .rows
+            .iter()
+            .position(|row| row.is_entity() && row.id == id)
+        {
+            self.ins.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+        if self.ins.selected == id || !self.stash_annotation_drafts(cx) {
+            return;
+        }
+        self.ins.begin_detail(id);
+        self.ins.annotation_instance = instance;
+        if let Some(proxy) = record.as_proxy() {
+            self.find.update(cx, |q, cx| q.set_value("", w, cx));
+            self.restore_annotation_drafts(&proxy.id, instance, proxy, w, cx);
+        }
+        let pending = record.as_proxy().is_some_and(pending_relay);
+        self.ins.record = Some(record);
+        self.ins.difference = None;
+        self.ins.show_difference = false;
+        self.format(w, cx);
+        if pending {
+            self.refresh(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn open_previous_response(
+        &mut self,
+        id: String,
+        expected_request: u64,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.ins.request != expected_request {
+            return;
+        }
+        let current_id = self.ins.selected.clone();
+        let Some(current) = self.ins.record.clone() else {
+            return;
+        };
+        if current.as_proxy().is_none_or(|record| {
+            record.id != current_id
+                || record
+                    .response
+                    .as_ref()
+                    .is_none_or(|response| response.status_code != 304)
+        }) {
+            return;
+        }
+        if !self.stash_annotation_drafts(cx) {
+            return;
+        }
+        let epoch = self.ins.selection_epoch;
+        let dataset = self.ins.dataset;
+        let load_id = id.clone();
+        let backend = self.backend.clone();
+        #[cfg(test)]
+        let test_gate = self.previous_response_test_gate.clone();
+        self.run(
+            w,
+            cx,
+            async move {
+                #[cfg(test)]
+                if let Some(gate) = &test_gate {
+                    gate.started
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    gate.release.notified().await;
+                }
+                let (actual_dataset, record, candidate_revision, candidate_instance) = {
+                    let store = backend.state.traffic_store.lock().await;
+                    let record = store
+                        .hot_records()
+                        .iter()
+                        .find(|record| {
+                            qianlier::model::traffic::record_id(record) == Some(load_id.as_str())
+                        })
+                        .cloned()
+                        .or_else(|| store.get_by_id(&load_id).map(Arc::new));
+                    let candidate_revision = store.track_candidate_revision(&load_id);
+                    let candidate_instance = store.proxy_instance(&load_id);
+                    (
+                        store.generation(),
+                        record,
+                        candidate_revision,
+                        candidate_instance,
+                    )
+                };
+                #[cfg(test)]
+                if let Some(gate) = &test_gate {
+                    gate.completion_read_generation
+                        .store(actual_dataset, std::sync::atomic::Ordering::SeqCst);
+                    gate.completion_read_started
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    gate.completion_read_release.notified().await;
+                }
+                let record = (actual_dataset == dataset)
+                    .then_some(record)
+                    .flatten()
+                    .filter(|candidate| {
+                        current.as_proxy().zip(candidate.as_proxy()).is_some_and(
+                            |(now, previous)| body_view::history::matches(now, previous),
+                        )
+                    });
+                Ok((
+                    actual_dataset,
+                    record,
+                    candidate_revision,
+                    candidate_instance,
+                ))
+            },
+            move |s, (actual_dataset, record, candidate_revision, candidate_instance), w, cx| {
+                #[cfg(test)]
+                let _completion = s.previous_response_test_gate.take().map(|gate| {
+                    gate.callback_ran
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    PreviousResponseCompletion(gate)
+                });
+                if actual_dataset != dataset
+                    || s.ins.dataset != dataset
+                    || s.ins.selection_epoch != epoch
+                    || !s.ins.accepts_detail(&current_id, expected_request)
+                {
+                    return;
+                }
+                let (revision_cell, read_revision) = match candidate_revision {
+                    Some(revision) => revision,
+                    None => {
+                        s.ins.formatted.previous = None;
+                        cx.notify();
+                        return;
+                    }
+                };
+                let Some(record) = record else {
+                    s.ins.formatted.previous = None;
+                    cx.notify();
+                    return;
+                };
+                let revision = revision_cell
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if *revision != read_revision {
+                    drop(revision);
+                    s.open_previous_response(id, expected_request, w, cx);
+                    return;
+                }
+                let request = s.ins.begin_detail(id.clone());
+                s.ins.annotation_instance = candidate_instance;
+                s.ins.back_to_304 = Some(current_id.clone());
+                s.find.update(cx, |query, cx| query.set_value("", w, cx));
+                if let Some(previous) = record.as_proxy() {
+                    s.restore_annotation_drafts(&id, candidate_instance, previous, w, cx);
+                }
+                s.ins.record = Some(record);
+                drop(revision);
+                if s.route == Route::Proxy && s.ins.accepts_detail(&id, request) {
+                    s.format(w, cx);
+                }
+            },
+        );
+    }
+
     fn open_checked_detail(
         &mut self,
         id: String,
@@ -1055,6 +1665,9 @@ impl Workspace {
         }
         // The original may still be selected after sending, even if it has
         // left the hot window. Share it only for this comparison.
+        if !self.stash_annotation_drafts(cx) {
+            return;
+        }
         let source = self.ins.record.as_ref().filter(|_| compare_live).cloned();
         let request = self.ins.begin_detail(id.clone());
         cx.notify();
@@ -1063,7 +1676,8 @@ impl Workspace {
             w,
             cx,
             async move {
-                let record = load_record(&b, &id).await.filter(|candidate| {
+                let (record, generation, instance) = load_record_with_instance(&b, &id).await;
+                let record = record.filter(|candidate| {
                     history.as_ref().is_none_or(|record| {
                         record
                             .as_proxy()
@@ -1078,31 +1692,49 @@ impl Workspace {
                 } else {
                     None
                 };
-                Ok((id, record, difference))
+                Ok((id, generation, record, instance, difference))
             },
-            move |s, (id, r, difference), w, cx| {
+            move |s, (id, generation, r, instance, difference), w, cx| {
                 if !s.ins.accepts_detail(&id, request) {
+                    return;
+                }
+                if generation != s.ins.dataset {
                     return;
                 }
                 let Some(r) = r else {
                     s.ins.begin_detail(String::new());
+                    s.notes.update(cx, |n, cx| n.set_value("", w, cx));
+                    s.tags.update(cx, |n, cx| n.set_value("", w, cx));
                     s.alert(s.t("Session expired", "记录已过期"), w, cx);
                     return;
                 };
+                s.ins.annotation_instance = instance;
                 if let Some(r) = r.as_proxy() {
                     s.find.update(cx, |q, cx| q.set_value("", w, cx));
-                    s.notes.update(cx, |n, cx| {
-                        n.set_value(r.metadata.notes.clone().unwrap_or_default(), w, cx)
+                    let restoring_drafts = s.ins.route_drafts.take().is_some_and(|draft| {
+                        draft.request == request
+                            && draft.selected == id
+                            && draft.annotation_instance == instance
                     });
-                    s.tags
-                        .update(cx, |n, cx| n.set_value(r.metadata.tags.join(", "), w, cx));
+                    if !restoring_drafts {
+                        s.restore_annotation_drafts(&id, instance, r, w, cx);
+                    }
                 }
                 s.ins.show_difference = difference.is_some();
                 s.ins.difference = difference;
                 let pending = r.as_proxy().is_some_and(pending_relay);
+                let kind = r
+                    .as_proxy()
+                    .map(ws_selection::kind_for_record)
+                    .unwrap_or(ws_selection::WsRecordKind::Unknown);
                 s.ins.record = Some(r);
                 if s.route == Route::Proxy {
-                    s.format(w, cx);
+                    let tab = ws_selection::selected_tab_after_detail(s.ins.tab, kind);
+                    if tab != s.ins.tab {
+                        s.set_detail_tab(tab, false, w, cx);
+                    } else {
+                        s.format(w, cx);
+                    }
                     // Close the race with a terminal event during detail load.
                     if pending {
                         s.refresh(w, cx);
@@ -1235,7 +1867,7 @@ impl Workspace {
                             }
                         }
                         4 => view.text = body_view::graphql::render(r, locale),
-                        5 => view = body::ws_page(r, page),
+                        5 => view = body::ws_page(r, page, locale),
                         _ => {}
                     }
                 }
@@ -1283,10 +1915,26 @@ impl Workspace {
             },
         );
     }
-    pub(super) fn har(&self, import: bool, w: &Window, cx: &Cx) {
+    pub(super) fn har(&mut self, import: bool, w: &mut Window, cx: &mut Cx) {
         self.har_selection(import, None, w, cx)
     }
-    fn har_selection(&self, import: bool, ids: Option<Vec<String>>, w: &Window, cx: &Cx) {
+    fn har_selection(
+        &mut self,
+        import: bool,
+        ids: Option<Vec<String>>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.har_selection_with_restore(import, ids, None, w, cx)
+    }
+    fn har_selection_with_restore(
+        &mut self,
+        import: bool,
+        ids: Option<Vec<String>>,
+        restore_focus: Option<FocusHandle>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         let b = self.backend.clone();
         let quiet = self.route == Route::Proxy;
         if import {
@@ -1325,41 +1973,438 @@ impl Workspace {
                 },
             );
         } else {
-            let reply = cx.prompt_for_new_path(
-                &dirs::download_dir().unwrap_or_default(),
-                Some("Qianlier.har"),
-            );
-            self.run_named(
-                self.t("HAR export failed", "导出 HAR 失败"),
-                w,
-                cx,
-                async move {
-                    let Some(file) = reply
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())?
-                    else {
-                        return Ok(None);
-                    };
-                    let text = commands::traffic::export_traffic_har(&b.state, ids).await?;
-                    tokio::fs::write(&file, text)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    Ok(Some(file))
-                },
-                move |s, saved, w, cx| {
-                    if let Some(file) = saved {
-                        cx.emit(WorkspaceEvent::HarExported(file));
-                        if quiet {
-                            s.proxy_feedback(s.t("HAR saved", "已导出 HAR"), w, cx)
-                        } else {
-                            w.push_notification(s.t("HAR saved", "已导出 HAR"), cx)
-                        }
+            let locale = self.locale();
+            let is_single = ids.is_some();
+            let current_ids = ids.unwrap_or_else(|| self.ins.export_ids.clone());
+            let all_ids = self.ins.all_export_ids.clone();
+            let hidden_count = self.ins.hidden_count;
+            let hidden_favorites = self.ins.hidden_favorites;
+            let source_revision = self.ins.source_revision;
+            let store_revision = self.ins.store_revision;
+            let scope_ready =
+                self.ins.scope_ready && *self.backend.revision.borrow() == source_revision;
+            let capture_route = self.route == Route::Capture;
+            let dataset = self.ins.dataset;
+            let owner = cx.weak_entity();
+            let original_focus = restore_focus
+                .or_else(|| w.focused(cx))
+                .unwrap_or_else(|| cx.focus_handle().tab_stop(true));
+            let fallback_focus = self.menu_focus.sessions.clone();
+            let cancel_focus = cx.focus_handle().tab_stop(true);
+            let initial_focus = std::cell::Cell::new(true);
+            let target_is_live = scope_ready && current_ids.iter().all(|id| all_ids.contains(id));
+            w.open_dialog(cx, move |dialog, w, cx| {
+                if initial_focus.replace(false) {
+                    w.focus(&cancel_focus, cx);
+                }
+                let title = locale.text("Export HAR", "导出 HAR");
+                let warning = locale.text(
+                    "URLs, queries and request or response bodies may contain sensitive information. Review the file before sharing.",
+                    "URL、查询参数以及请求或响应正文可能包含敏感信息。分享前请检查文件。",
+                );
+                let mut choices = v_flex().gap_2();
+                if is_single {
+                    if current_ids.len() == 1 && target_is_live {
+                        let target = current_ids.clone();
+                        let owner = owner.clone();
+                        choices = choices.child(
+                            Button::new("har-export-target")
+                                .primary()
+                                .label(locale.text("Export this session · 1", "导出此会话 · 1"))
+                                .on_click(move |_, w, cx| {
+                                    w.close_dialog(cx);
+                                    if let Some(owner) = owner.upgrade() {
+                                        owner.update(cx, |s, cx| {
+                                            s.write_har_snapshot(target.clone(), dataset, source_revision, store_revision, w, cx)
+                                        });
+                                    }
+                                }),
+                        );
+                    } else {
+                        choices = choices.child(
+                            div().text_color(cx.theme().danger)
+                                .child(locale.text("This session is no longer available.", "此会话已不可用。")),
+                        );
                     }
-                },
-            );
+                } else {
+                    let matching_label = if capture_route {
+                        locale.text("Current matches unavailable on Capture", "抓包页无当前代理筛选结果").to_owned()
+                    } else if scope_ready {
+                        format!(
+                            "{} · {}",
+                            locale.text("Current matching sessions", "当前筛选结果"),
+                            current_ids.len()
+                        )
+                    } else {
+                        locale.text("Updating matches…", "正在更新筛选结果…").to_owned()
+                    };
+                    let matching_over_limit = current_ids.len() > proxy::har::MAX_HAR_ENTRIES;
+                    let matching_label = if matching_over_limit {
+                        format!("{matching_label} · {}", locale.text("over 5,000; narrow filters", "超过 5,000 条，请收窄筛选"))
+                    } else if !capture_route && current_ids.is_empty() {
+                        format!("{matching_label} · {}", locale.text("no sessions", "无会话"))
+                    } else {
+                        matching_label
+                    };
+                    let target = current_ids.clone();
+                    let matching_owner = owner.clone();
+                    let matching_button = Button::new("har-export-matching")
+                        .primary()
+                        .label(matching_label)
+                        .disabled(capture_route || !scope_ready || current_ids.is_empty() || matching_over_limit)
+                        .on_click(move |_, w, cx| {
+                            w.close_dialog(cx);
+                            if let Some(owner) = matching_owner.upgrade() {
+                                owner.update(cx, |s, cx| {
+                                    s.write_har_snapshot(target.clone(), dataset, source_revision, store_revision, w, cx)
+                                });
+                            }
+                        });
+                    choices = choices.child(matching_button);
+                    if !all_ids.is_empty() {
+                        let target = all_ids.clone();
+                        let all_owner = owner.clone();
+                        let over_limit = target.len() > proxy::har::MAX_HAR_ENTRIES;
+                        let detail = if hidden_count > 0 {
+                            format!(
+                                "{} · {}  ({})",
+                                locale.text("All proxy sessions", "全部代理会话"),
+                                target.len(),
+                                locale.text(
+                                    &format!("{hidden_count} hidden · {hidden_favorites} favorites"),
+                                    &format!("隐藏 {hidden_count} · 收藏 {hidden_favorites}"),
+                                )
+                            )
+                        } else {
+                            format!("{} · {}", locale.text("All proxy sessions", "全部代理会话"), target.len())
+                        };
+                        let detail = if over_limit {
+                            format!("{detail} · {}", locale.text("over 5,000; narrow filters", "超过 5,000 条，请收窄筛选"))
+                        } else {
+                            detail
+                        };
+                        let detail = if !scope_ready {
+                            locale.text("Updating snapshot…", "正在更新快照…").to_owned()
+                        } else {
+                            detail
+                        };
+                        let all_button = Button::new("har-export-all")
+                                .label(detail)
+                                .disabled(!scope_ready || over_limit)
+                                .on_click(move |_, w, cx| {
+                                    w.close_dialog(cx);
+                                    if let Some(owner) = all_owner.upgrade() {
+                                        owner.update(cx, |s, cx| {
+                                            s.write_har_snapshot(target.clone(), dataset, source_revision, store_revision, w, cx)
+                                        });
+                                    }
+                                });
+                        choices = choices.child(all_button);
+                    }
+                    if current_ids.is_empty() && all_ids.is_empty() {
+                        choices = choices.child(
+                            div().child(locale.text("No proxy sessions can be exported.", "没有可导出的代理会话。")),
+                        );
+                    }
+                }
+                dialog
+                    .title(title)
+                    .close_button(false)
+                    .centered()
+                    .w((w.viewport_size().width - w.rem_size() * 2.).min(w.rem_size() * 32.))
+                    .child(
+                        v_flex()
+                            .gap_3()
+                            .child(choices)
+                            .child(div().text_color(cx.theme().danger).child(warning))
+                            .child(
+                                Button::new("har-export-cancel")
+                                    .ghost()
+                                    .track_focus(&cancel_focus)
+                                    .label(locale.text("Cancel", "取消"))
+                                    .on_click(|_, w, cx| w.close_dialog(cx)),
+                            ),
+                    )
+                    .on_close({
+                        let original_focus = original_focus.clone();
+                        let fallback_focus = fallback_focus.clone();
+                        move |_, w, cx| {
+                        w.focus(&original_focus, cx);
+                        if w.focused(cx).is_none() {
+                            w.focus(&fallback_focus, cx);
+                        }
+                    }})
+            });
         }
     }
+    fn write_har_snapshot(
+        &mut self,
+        ids: Vec<String>,
+        dataset: u64,
+        source_revision: u64,
+        store_revision: u64,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if ids.is_empty()
+            || ids.len() > proxy::har::MAX_HAR_ENTRIES
+            || self.ins.dataset != dataset
+            || !self.ins.scope_ready
+            || *self.backend.revision.borrow() != source_revision
+        {
+            self.failure(
+                self.t("HAR export failed", "导出 HAR 失败"),
+                "The selected sessions are no longer available.".into(),
+                w,
+                cx,
+            );
+            return;
+        }
+        let reply = cx.prompt_for_new_path(
+            &dirs::download_dir().unwrap_or_default(),
+            Some("Qianlier.har"),
+        );
+        let b = self.backend.clone();
+        let quiet = self.route == Route::Proxy;
+        let locale = self.locale();
+        let return_focus = w
+            .focused(cx)
+            .unwrap_or_else(|| self.menu_focus.sessions.clone());
+        self.run_named(
+            self.t("HAR export failed", "导出 HAR 失败"),
+            w,
+            cx,
+            async move {
+                let Some(file) = reply
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?
+                else {
+                    return Ok(None);
+                };
+                let (before, before_change) = {
+                    let store = b.state.traffic_store.lock().await;
+                    (store.generation(), store.change_revision())
+                };
+                if before != dataset
+                    || before_change != store_revision
+                    || *b.revision.borrow() != source_revision
+                {
+                    return Err("Traffic changed while the export range was open".into());
+                }
+                let text =
+                    commands::traffic::export_traffic_har_at_revision(
+                        &b.state,
+                        ids,
+                        dataset,
+                        store_revision,
+                    )
+                    .await
+                    .map_err(|error| {
+                        match error.as_str() {
+                        "HAR exceeds 64 MiB" => locale.text(
+                            "HAR exceeds 64 MiB; narrow the matching range and try again.",
+                            "HAR 超过 64 MiB；请收窄筛选范围后重试。",
+                        ).to_owned(),
+                        "HAR selection exceeds 5000 IDs" => locale.text(
+                            "HAR exceeds 5,000 sessions; narrow the matching range and try again.",
+                            "HAR 超过 5,000 条会话；请收窄筛选范围后重试。",
+                        ).to_owned(),
+                        _ => error,
+                    }
+                    })?;
+                let (current_generation, current_change) = {
+                    let store = b.state.traffic_store.lock().await;
+                    (store.generation(), store.change_revision())
+                };
+                if current_generation != dataset
+                    || current_change != store_revision
+                    || *b.revision.borrow() != source_revision
+                {
+                    return Err("Traffic changed during HAR export".into());
+                }
+                // This validation is the export's linearization point. Later
+                // clears do not alter the already serialized immutable text.
+                #[cfg(test)]
+                let before_write_gate = HAR_BEFORE_FILE_WRITE_GATE.lock().unwrap().take();
+                #[cfg(test)]
+                if let Some(gate) = before_write_gate {
+                    gate.await
+                        .map_err(|_| "HAR test write barrier was dropped".to_owned())?;
+                }
+                let write_file = file.clone();
+                tokio::task::spawn_blocking(move || {
+                    Self::write_har_atomically(&write_file, text.as_bytes())
+                })
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?;
+                Ok(Some(file))
+            },
+            move |s, saved, w, cx| {
+                if let Some(file) = saved {
+                    cx.emit(WorkspaceEvent::HarExported(file));
+                    if quiet {
+                        s.proxy_feedback(s.t("HAR saved", "已导出 HAR"), w, cx)
+                    } else {
+                        w.push_notification(s.t("HAR saved", "已导出 HAR"), cx)
+                    }
+                } else {
+                    w.focus(&return_focus, cx);
+                }
+            },
+        );
+    }
+    fn write_har_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+        Self::write_har_atomically_with_ops(
+            path,
+            bytes,
+            |file, bytes| {
+                #[cfg(test)]
+                if HAR_FAIL_AFTER_PREFIX.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    let split = bytes.len().min(8);
+                    std::io::Write::write_all(file, &bytes[..split])?;
+                    return Err(std::io::Error::other(
+                        "injected post-prefix HAR write failure",
+                    ));
+                }
+                std::io::Write::write_all(file, bytes)
+            },
+            |file| file.sync_all(),
+            || Ok(()),
+            |temporary, target| std::fs::rename(temporary, target),
+        )
+    }
+
+    fn write_har_atomically_with_ops(
+        path: &std::path::Path,
+        bytes: &[u8],
+        write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+        sync: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+        before_target_recheck: impl FnOnce() -> std::io::Result<()>,
+        replace: impl FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let existing = match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "refusing a symbolic-link HAR target",
+                ));
+            }
+            Ok(metadata) if !metadata.file_type().is_file() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "HAR target must be a regular file",
+                ));
+            }
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        if existing.is_some() {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NOFOLLOW);
+            }
+            // Opening without truncation verifies the caller can replace a
+            // writable file under its mode and ACL. O_NOFOLLOW prevents an
+            // intervening path swap from opening a symlink referent.
+            drop(options.open(path)?);
+        }
+        #[cfg(unix)]
+        let existing_identity = existing.as_ref().map(|metadata| {
+            use std::os::unix::fs::MetadataExt;
+            (metadata.dev(), metadata.ino())
+        });
+
+        let (temporary_path, mut temporary) = (0..64)
+            .find_map(|_| {
+                let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+                let candidate = parent.join(format!(
+                    ".qianlier-har-{}-{sequence}.tmp",
+                    std::process::id()
+                ));
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                match options.open(&candidate) {
+                    Ok(file) => Some(Ok((candidate, file))),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(error) => Some(Err(error)),
+                }
+            })
+            .transpose()?
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "could not reserve a temporary HAR file name",
+                )
+            })?;
+
+        let cleanup_error = |error: std::io::Error| match std::fs::remove_file(&temporary_path) {
+            Ok(()) => error,
+            Err(cleanup) => {
+                std::io::Error::other(format!("{error}; temporary-file cleanup failed: {cleanup}"))
+            }
+        };
+        if let Err(error) = write(&mut temporary, bytes) {
+            return Err(cleanup_error(error));
+        }
+        if let Err(error) = sync(&temporary) {
+            return Err(cleanup_error(error));
+        }
+        drop(temporary);
+        if let Err(error) = before_target_recheck() {
+            return Err(cleanup_error(error));
+        }
+        let current = match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_file() => Some(metadata),
+            Ok(_) => {
+                return Err(cleanup_error(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "HAR target changed to a non-regular file",
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(cleanup_error(error)),
+        };
+        #[cfg(unix)]
+        let same_entry = {
+            use std::os::unix::fs::MetadataExt;
+            match (&existing_identity, &current) {
+                (Some((expected_dev, expected_ino)), Some(metadata)) => {
+                    metadata.dev() == *expected_dev && metadata.ino() == *expected_ino
+                }
+                (None, None) => true,
+                _ => false,
+            }
+        };
+        #[cfg(not(unix))]
+        let same_entry = existing.is_none() == current.is_none();
+        if !same_entry {
+            return Err(cleanup_error(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "HAR target changed during export",
+            )));
+        }
+        replace(&temporary_path, path).map_err(cleanup_error)?;
+        Ok(())
+    }
+
     fn reveal_after_switch(&mut self) {
         self.ins.reveal_selection = true;
         if self.ins.tree && !self.ins.selected.is_empty() {
@@ -1737,6 +2782,11 @@ impl Workspace {
     }
 
     fn select_detail_tab(&mut self, ix: usize, w: &mut Window, cx: &mut Cx) {
+        self.set_detail_tab(ix, true, w, cx);
+    }
+
+    fn set_detail_tab(&mut self, ix: usize, manually_selected: bool, w: &mut Window, cx: &mut Cx) {
+        self.ins.tab_manually_selected = manually_selected;
         if self.ins.tab == ix {
             return;
         }
@@ -1896,7 +2946,19 @@ impl Workspace {
                         if let Some(owner) = owner.upgrade() {
                             owner.update(cx, |s, cx| {
                                 if s.ins.selected == selected {
-                                    s.run_row_action(action, w, cx);
+                                    if matches!(action, list::RowAction::Export) {
+                                        let selected = s.ins.selected.clone();
+                                        let restore_focus = s.menu_focus.request.clone();
+                                        s.har_selection_with_restore(
+                                            false,
+                                            Some(vec![selected]),
+                                            Some(restore_focus),
+                                            w,
+                                            cx,
+                                        );
+                                    } else {
+                                        s.run_row_action(action, w, cx);
+                                    }
                                 }
                             });
                         }
@@ -2218,6 +3280,17 @@ impl Workspace {
             }
             if self.ins.tab == 6 || self.ins.tab == 7 {
                 let tags = self.ins.tab == 6;
+                let annotation_field = if tags {
+                    annotation_drafts::Field::Tags
+                } else {
+                    annotation_drafts::Field::Notes
+                };
+                let draft_status = self.ins.annotation_drafts.status(
+                    self.ins.dataset,
+                    &self.ins.selected,
+                    self.ins.annotation_instance,
+                    annotation_field,
+                );
                 let editor = if tags {
                     Input::new(&self.tags).id("edit-tags").into_any_element()
                 } else {
@@ -2227,73 +3300,198 @@ impl Workspace {
                 };
                 return pane
                     .child(editor)
-                    .child(button("save", self.t("Save", "保存")).on_click(cx.listener(
-                        move |s, _, w, cx| {
+                    .when_some(self.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(annotation_field)].clone(), |pane, message| {
+                        let feedback = div()
+                            .id("annotation-feedback")
+                            .role(Role::Status)
+                            .aria_label(message.clone())
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(message);
+                        #[cfg(test)]
+                        let feedback = feedback.test_support();
+                        pane.child(feedback)
+                    })
+                    .when_some(draft_status, |pane, (en, zh)| {
+                        let message = self.t(en, zh);
+                        pane.child(div().id("annotation-save-state").role(Role::Status).text_xs().child(message))
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(button("save", self.t("Save", "保存")).on_click(cx.listener(
+                                move |s, _, w, cx| {
                             let b = s.backend.clone();
                             let id = s.ins.selected.clone();
                             let epoch = s.ins.selection_epoch;
-                            let text = s.notes.read(cx).value().to_string();
-                            let values = s
-                                .tags
-                                .read(cx)
-                                .value()
-                                .split(',')
-                                .map(str::trim)
-                                .filter(|v| !v.is_empty())
-                                .map(str::to_owned)
-                                .collect();
-                            s.run_named(
-                                s.t("Couldn’t update the session", "无法更新会话"),
-                                w,
-                                cx,
-                                async move {
-                                    if tags {
-                                        b.state
-                                            .traffic_store
-                                            .lock()
-                                            .await
-                                            .update_tags(&id, values)
-                                            .map_err(|e| e.to_string())?;
-                                    } else {
-                                        commands::traffic::update_traffic_notes(
-                                            &b.state,
-                                            id.clone(),
-                                            text,
-                                        )
-                                        .await?;
-                                    }
-                                    b.notify_traffic_changed();
-                                    let record = load_record(&b, &id).await;
-                                    Ok((id, record))
-                                },
-                                move |s, (id, record), w, cx| {
-                                    if s.ins.selected == id && s.ins.selection_epoch == epoch {
-                                        // A save can finish just after the terminal
-                                        // update. Never replace it with an older handshake.
-                                        if record
-                                            .as_deref()
-                                            .and_then(TrafficRecord::as_proxy)
-                                            .is_some_and(pending_relay)
-                                            && s.ins
-                                                .record
+                            let dataset = s.ins.dataset;
+                            let instance = s.ins.annotation_instance;
+                            let field = if tags {
+                                annotation_drafts::Field::Tags
+                            } else {
+                                annotation_drafts::Field::Notes
+                            };
+                            let text = if tags {
+                                s.tags.read(cx).value().to_string()
+                            } else {
+                                s.notes.read(cx).value().to_string()
+                            };
+                            if s.ins.annotation_drafts.edit(
+                                dataset,
+                                &id,
+                                instance,
+                                field,
+                                text.clone(),
+                            ).is_err() {
+                                s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = Some(s.t(
+                                        "Draft limit reached; save or cancel this edit first.",
+                                        "草稿空间已满，请先保存或取消当前编辑。",
+                                    ).into());
+                                cx.notify();
+                                return;
+                            }
+                            let Some(revision) = s.ins.annotation_drafts.begin_save(dataset, &id, instance, field) else {
+                                s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = Some(s.t("This field is already saving.", "此字段正在保存。").into());
+                                cx.notify();
+                                return;
+                            };
+                            #[cfg(test)]
+                            let receipt_pause = s.ins.annotation_receipt_pauses.remove(&(dataset, id.clone(), instance, field));
+                            s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = None;
+                            let save_id = id.clone();
+                            let handle = s.runtime.spawn(async move {
+                                let result = if tags {
+                                    let values = text
+                                        .split(',')
+                                        .map(str::trim)
+                                        .filter(|value| !value.is_empty())
+                                        .map(str::to_owned)
+                                        .collect();
+                                    commands::traffic::update_traffic_tags_for_generation(
+                                        &b.state,
+                                        dataset,
+                                        save_id.clone(),
+                                        values,
+                                        instance,
+                                    )
+                                    .await
+                                } else {
+                                    commands::traffic::update_traffic_notes_for_generation(
+                                        &b.state,
+                                        dataset,
+                                        save_id.clone(),
+                                        text,
+                                        instance,
+                                    )
+                                    .await
+                                };
+                                result?;
+                                b.notify_traffic_changed();
+                                let (record, generation, loaded_instance) = load_record_with_instance(&b, &save_id).await;
+                                Ok::<_, String>((save_id, record, generation, loaded_instance))
+                            });
+                            cx.spawn_in(w, async move |this, cx| {
+                                let result = handle.await.map_err(|error| error.to_string()).and_then(|result| result);
+                                #[cfg(test)]
+                                if let Some(pause) = receipt_pause { pause.wait().await; }
+                                if let Err(error) = this.update_in(cx, |s, w, cx| {
+                                    let still_current = s.ins.dataset == dataset && s.ins.selected == id && s.ins.selection_epoch == epoch && s.ins.annotation_instance == instance;
+                                    match result {
+                                        Ok((_, record, generation, loaded_instance)) => {
+                                            if still_current { s.track_annotation_edit(field, cx); }
+                                            if still_current {
+                                                match s.ins.annotation_drafts.saved(dataset, &id, instance, field, revision) {
+                                                    annotation_drafts::Finish::Clean => s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = Some(s.t("Saved", "已保存").into()),
+                                                    annotation_drafts::Finish::NewerDraft => s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = None,
+                                                    annotation_drafts::Finish::Stale | annotation_drafts::Finish::FailedCurrent | annotation_drafts::Finish::FailedOlder => {}
+                                                }
+                                            } else {
+                                                s.ins.annotation_drafts.saved(dataset, &id, instance, field, revision);
+                                                cx.notify();
+                                                return;
+                                            }
+                                            if generation != dataset || loaded_instance != instance { cx.notify(); return; }
+                                            // Keep a newer editor value visible; only update the stored record.
+                                            if record
                                                 .as_deref()
                                                 .and_then(TrafficRecord::as_proxy)
-                                                .is_some_and(
-                                                    qianlier::model::traffic::is_relay_update,
-                                                )
-                                        {
-                                            return;
+                                                .is_some_and(pending_relay)
+                                                && s.ins
+                                                    .record
+                                                    .as_deref()
+                                                    .and_then(TrafficRecord::as_proxy)
+                                                    .is_some_and(qianlier::model::traffic::is_relay_update)
+                                            {
+                                                cx.notify();
+                                                return;
+                                            }
+                                            if let Some(record) = record {
+                                                s.ins.record = Some(record);
+                                            }
+                                            s.format(w, cx);
                                         }
-                                        s.ins.record = record;
-                                        if s.ins.record.is_none() {
-                                            s.ins.begin_detail(String::new());
+                                        Err(error) => {
+                                            eprintln!("annotation-save-result=error:{error}");
+                                            if still_current { s.track_annotation_edit(field, cx); }
+                                            let finish = s.ins.annotation_drafts.failed(dataset, &id, instance, field, revision);
+                                            if still_current && matches!(finish, annotation_drafts::Finish::FailedCurrent | annotation_drafts::Finish::FailedOlder) { s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = Some(s.t(
+                                                "Couldn’t save this field. Your draft is still here; retry Save.",
+                                                "保存失败，草稿仍保留；可再次点击保存。",
+                                            ).into()); }
                                         }
-                                        s.format(w, cx);
                                     }
+                                    cx.notify();
+                                }) {
+                                    eprintln!("Window closed while saving session annotation: {error}");
+                                }
+                            }).detach();
                                 },
-                            );
-                        },
-                    )))
+                            )))
+                            .child(button("cancel", self.t("Cancel", "取消")).on_click(cx.listener(
+                                move |s, _, w, cx| {
+                                    let field = if tags {
+                                        annotation_drafts::Field::Tags
+                                    } else {
+                                        annotation_drafts::Field::Notes
+                                    };
+                                    let id = s.ins.selected.clone();
+                                    let dataset = s.ins.dataset;
+                                    if !s.ins.annotation_drafts.cancel(dataset, &id, s.ins.annotation_instance, field) {
+                                        s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = Some(s.t("Save is already in progress; Cancel cannot undo it.", "保存已提交，取消无法撤回。").into());
+                                        cx.notify();
+                                        return;
+                                    }
+                                    let current = s.ins.record.clone();
+                                    if let Some(proxy) = current
+                                        .as_deref()
+                                        .and_then(TrafficRecord::as_proxy)
+                                        .filter(|proxy| proxy.id == id)
+                                    {
+                                        s.restore_annotation_drafts(&id, s.ins.annotation_instance, proxy, w, cx);
+                                    }
+                                    s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = None;
+                                    cx.notify();
+                                },
+                            )))
+                            .child(button(if tags { "annotation-tags-undo" } else { "annotation-notes-undo" }, self.t("Undo", "撤销")).on_click(cx.listener(
+                                move |s, _, w, cx| {
+                                    let id = s.ins.selected.clone();
+                                    let dataset = s.ins.dataset;
+                                    let instance = s.ins.annotation_instance;
+                                    let field = if tags { annotation_drafts::Field::Tags } else { annotation_drafts::Field::Notes };
+                                    if s.ins.annotation_drafts.undo(dataset, &id, instance, field) {
+                                        if let Some(text) = s.ins.annotation_drafts.get(dataset, &id, instance, field).map(|draft| draft.text.clone()) {
+                                            s.ins.annotation_suppressed = true;
+                                            if tags { s.tags.update(cx, |state, cx| state.set_value(text, w, cx)); }
+                                            else { s.notes.update(cx, |state, cx| state.set_value(text, w, cx)); }
+                                            s.ins.annotation_suppressed = false;
+                                        }
+                                        s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = None;
+                                    }
+                                    cx.notify();
+                                },
+                            ))),
+                    )
                     .into_any_element();
             }
             if self.ins.tab == 0 {
@@ -2311,12 +3509,83 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::filters::Filters;
     use super::{Inspector, Projection, Row, TrafficRecord, hot_summary, project};
     fn records() -> Vec<Row> {
         proxy::mock::create_mock_traffic_records()
             .into_iter()
             .map(|r| hot_summary(&TrafficRecord::Proxy(Box::new(r)), false).unwrap())
             .collect()
+    }
+    #[test]
+    fn har_scope_snapshot_includes_hidden_proxy_rows_once_before_tree_and_cap() {
+        use std::{collections::HashSet, sync::Arc};
+
+        let sample = records().remove(0);
+        let make = |id: &str, title: &str| Row {
+            id: id.into(),
+            title: title.into(),
+            ..sample.clone()
+        };
+        let rows = vec![
+            make("A", "hidden favorite"),
+            make("B", "matches"),
+            make("C", "matches"),
+            Row {
+                id: "capture-only".into(),
+                record_type: "Capture".into(),
+                title: "matches".into(),
+                ..sample.clone()
+            },
+        ];
+        let mut filters = Filters::default();
+        filters.favorites = Arc::new(HashSet::from(["A".to_owned()]));
+        let projected = project(
+            rows,
+            false,
+            "matches".into(),
+            true,
+            Default::default(),
+            &filters,
+            None,
+        );
+
+        assert_eq!(projected.export_ids, ["B", "C"]);
+        assert_eq!(projected.all_export_ids, ["A", "B", "C"]);
+        assert_eq!(projected.hidden_count, 1);
+        assert_eq!(projected.hidden_favorites, 1);
+    }
+    #[test]
+    fn capture_projection_keeps_proxy_export_snapshot_separate_from_capture_matches() {
+        let sample = records().remove(0);
+        let projected = project(
+            vec![
+                Row {
+                    id: "proxy-session".into(),
+                    ..sample
+                },
+                Row {
+                    id: "packet".into(),
+                    record_type: "Capture".into(),
+                    capture: Some(super::Endpoints {
+                        timestamp: 0,
+                        source: String::new(),
+                        destination: String::new(),
+                    }),
+                    ..Default::default()
+                },
+            ],
+            true,
+            String::new(),
+            false,
+            Default::default(),
+            &Filters::default(),
+            None,
+        );
+        assert!(projected.export_ids.is_empty());
+        assert_eq!(projected.all_export_ids, ["proxy-session"]);
+        assert_eq!(projected.rows.len(), 1);
+        assert_eq!(projected.rows[0].id, "packet");
     }
     #[test]
     fn packet_counts_ignore_proxy_and_apply_query_before_display_limit() {
@@ -2539,8 +3808,8 @@ mod interactions {
     use super::{TrafficRecord, Workspace};
     use crate::{DesktopCommand, Route, WorkspaceEvent, mount};
     use gpui_kit::{
-        AnyWindowHandle, AppContext, Entity, SharedString, TestAppContext, component::Root, px,
-        size, test::TestWindowExt,
+        AnyWindowHandle, AppContext, Entity, Focusable, SharedString, TestAppContext,
+        component::Root, px, size, test::TestWindowExt,
     };
     use qianlier::{
         Backend,
@@ -2572,11 +3841,28 @@ mod interactions {
             Self::sized(cx, 1220., 790.)
         }
         fn sized(cx: &mut TestAppContext, width: f32, height: f32) -> Self {
+            Self::sized_with_memory_gateway(cx, width, height, false)
+        }
+        fn sized_with_memory_gateway(
+            cx: &mut TestAppContext,
+            width: f32,
+            height: f32,
+            memory_gateway: bool,
+        ) -> Self {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap();
-            let owner = runtime.block_on(async { Arc::new(Backend::for_ui_tests()) });
+            let owner = runtime.block_on(async {
+                Arc::new(if memory_gateway {
+                    Backend::for_ui_tests_with_loopback_proxy_and_memory_gateway(
+                        qianlier::TestDeviceDataDir::create().unwrap(),
+                        qianlier::TestGatewayIo::default(),
+                    )
+                } else {
+                    Backend::for_ui_tests()
+                })
+            });
             cx.update(gpui_kit::init);
             let mut view = None;
             let events = Rc::new(RefCell::new(vec![]));
@@ -2669,6 +3955,145 @@ mod interactions {
             layers: vec![],
         })
     }
+    #[gpui_kit::test]
+    fn failed_clear_before_command_preserves_dirty_notes_and_tags(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let id = "clear-dirty-annotations".to_owned();
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = id.clone();
+        record.metadata.notes = Some("stored note".into());
+        record.metadata.tags = vec!["stored tag".into()];
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| s.ins.selected == id && s.ins.record.is_some());
+        app.choose(cx, "request-more", "备注");
+        app.wait(cx, |s| s.ins.tab == 7);
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).notes.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("dirty note", cx);
+        })
+        .unwrap();
+        app.choose(cx, "request-more", "标签");
+        app.wait(cx, |s| s.ins.tab == 6);
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).tags.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("dirty tag", cx);
+        })
+        .unwrap();
+        let dataset = cx.update(|cx| app.view.read(cx).ins.dataset);
+        app.view
+            .update(cx, |s, _| s.ins.fail_clear_before_command_once = true);
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| !s.ins.clearing);
+        let stored = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id)
+            .and_then(|r| {
+                r.as_proxy()
+                    .map(|p| (p.metadata.notes.clone(), p.metadata.tags.clone()))
+            });
+        assert_eq!(
+            stored,
+            Some((Some("stored note".into()), vec!["stored tag".into()]))
+        );
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert_eq!(view.ins.selected, id);
+            assert_eq!(view.ins.dataset, dataset);
+            assert_eq!(view.notes.read(cx).value(), "dirty note");
+            assert_eq!(view.tags.read(cx).value(), "dirty tag");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn successful_clear_invalidates_dirty_note_and_tag_drafts(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let id = "clear-success-drafts".to_owned();
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = id.clone();
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| s.ins.selected == id && s.ins.record.is_some());
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .notes
+                .clone()
+                .update(cx, |n, cx| n.set_value("dirty note", w, cx));
+        })
+        .unwrap();
+        app.choose(cx, "request-more", "标签");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .tags
+                .clone()
+                .update(cx, |n, cx| n.set_value("dirty tag", w, cx));
+        })
+        .unwrap();
+        let (dataset, instance) = cx.update(|cx| {
+            let view = app.view.read(cx);
+            (view.ins.dataset, view.ins.annotation_instance)
+        });
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| !s.ins.clearing && s.ins.selected.is_empty());
+        assert!(
+            app.owner
+                .state
+                .traffic_store
+                .blocking_lock()
+                .get_by_id(&id)
+                .is_none()
+        );
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert!(
+                view.ins
+                    .annotation_drafts
+                    .get(
+                        dataset,
+                        &id,
+                        instance,
+                        super::annotation_drafts::Field::Notes
+                    )
+                    .is_none()
+            );
+            assert!(
+                view.ins
+                    .annotation_drafts
+                    .get(
+                        dataset,
+                        &id,
+                        instance,
+                        super::annotation_drafts::Field::Tags
+                    )
+                    .is_none()
+            );
+        });
+    }
+
     #[gpui_kit::test]
     fn same_timestamp_clicks_filter_eviction_and_clear(cx: &mut TestAppContext) {
         let app = Harness::new(cx);
@@ -2787,7 +4212,7 @@ mod interactions {
             return;
         };
         assert!(DaoSettings::config_dir().starts_with(&home));
-        let app = Harness::new(cx);
+        let app = Harness::sized_with_memory_gateway(cx, 1220., 790., true);
         let bind = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let sockets = [bind(), bind(), bind(), bind(), bind()];
         let [http, https, next, tls, gateway] =
@@ -2862,8 +4287,15 @@ mod interactions {
             w.click("notifications", cx);
             assert!(w.find("proxy-retry").visible());
             w.press("escape", cx);
-            assert!(w.try_find("proxy-retry").is_none());
+            w.render_frame(cx);
+            assert!(
+                app.view.read(cx).notifications.open,
+                "the active failure must keep notification history available"
+            );
             assert_eq!(w.find("notifications").focused(), Some(true));
+            w.click("notifications", cx);
+            w.render_frame(cx);
+            assert!(!app.view.read(cx).notifications.open);
             w.press("enter", cx);
             drop(owner);
             w.click("proxy-retry", cx);
@@ -2896,8 +4328,21 @@ mod interactions {
         );
         // The current-thread backend cannot consume until we yield. Deliberately
         // overrun both the 1,024-record relay and the 32-update telemetry queue.
+        let publication_epoch = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .publication_epoch();
         for _ in 0..1031 {
-            app.owner.state.traffic_tx.send(packet(1)).unwrap();
+            app.owner
+                .state
+                .traffic_tx
+                .send(qianlier::model::traffic::TrafficPublication::untracked(
+                    packet(1),
+                    &publication_epoch,
+                ))
+                .unwrap();
         }
         app.wait(cx, |s| s.dropped == 7);
         let telemetry = app.owner.state.service.blocking_lock().dropped_traffic();
@@ -2976,17 +4421,619 @@ mod interactions {
         app.runtime.block_on(async {
             let mut service = app.owner.state.service.lock().await;
             service.set_mode(NetworkMode::Vpn).unwrap();
-            assert!(service.connect(&DaoSettings::default()).await.is_err());
+            let error = service
+                .connect(&DaoSettings::default())
+                .await
+                .expect_err("UI fixture must reject system capture before startup");
+            assert!(error.to_string().contains("System capture is unavailable"));
+            assert_eq!(service.status(), &qianlier::service::ServiceStatus::Idle);
         });
-        app.wait(cx, |s| s.status().starts_with("Failed"));
+        let context = app
+            .owner
+            .fixture_context()
+            .expect("owned UI fixture context");
+        assert_eq!(
+            context.counts().0[qianlier::ui_test_guard::Boundary::ServiceStart as usize],
+            1,
+            "blocked service start must be attributed to this fixture"
+        );
         assert!(
-            app.events
+            !app.events
                 .borrow()
                 .contains(&WorkspaceEvent::ServiceChanged("Starting".into()))
+        );
+        assert_eq!(
+            cx.update(|cx| app.view.read(cx).status().to_owned()),
+            "Idle"
         );
         assert!(!app.owner.revision.has_changed().unwrap());
     }
 
+    #[gpui_kit::test]
+    fn har_scope_first_tab_focuses_matching_and_escape_returns_without_write(
+        cx: &mut TestAppContext,
+    ) {
+        let app = Harness::new(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("escape-no-write.har");
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = "B".into();
+        record.response.as_mut().unwrap().body =
+            Some(proxy::BodyRecord::new_text("focus-B".into(), false));
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == "B"));
+        app.click(cx, "B");
+        app.wait(cx, |s| {
+            s.ins.selected == "B"
+                && s.ins.record.is_some()
+                && s.ins.scope_ready
+                && s.ins.export_ids == vec!["B".to_owned()]
+                && *app.owner.revision.borrow() == s.ins.source_revision
+        });
+        let trigger_focus = cx
+            .update_window(app.window, |_, w, cx| {
+                w.render_frame(cx);
+                w.click("traffic-query", cx);
+                w.focused(cx)
+            })
+            .unwrap();
+        app.wait(cx, |s| {
+            s.ins.scope_ready
+                && s.ins.export_ids == vec!["B".to_owned()]
+                && *app.owner.revision.borrow() == s.ins.source_revision
+        });
+        app.dispatch(cx, DesktopCommand::ExportHar);
+        cx.run_until_parked();
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(
+                w.try_find("har-export-cancel").is_some(),
+                "dialog frame must be ready"
+            );
+            assert!(
+                w.try_find("har-export-matching").is_some(),
+                "general HAR scope must be rendered"
+            );
+            assert_eq!(w.find("har-export-cancel").focused(), Some(true));
+        })
+        .unwrap();
+        cx.update_window(app.window, |_, w, app_cx| w.press("tab", app_cx))
+            .unwrap();
+        cx.update_window(app.window, |_, w, app_cx| {
+            assert!(w.try_find("har-export-matching").is_some(), "matching scope must remain registered after Tab");
+            assert!(
+                w.find("har-export-matching").focused() == Some(true),
+                "first Tab from Cancel must focus the matching export button; focused={:?}, cancel={:?}, all={:?}, dialog={:?}, trigger={:?}",
+                w.focused(app_cx),
+                w.find("har-export-cancel").focused(),
+                w.try_find("har-export-all").map(|element| element.focused()),
+                w.try_find(("dialog-host", 0usize)).map(|element| element.focused()),
+                w.try_find("traffic-query").map(|element| element.focused()),
+            );
+        })
+        .unwrap();
+        cx.simulate_keystrokes(app.window, "escape");
+        cx.run_until_parked();
+        assert!(!target.exists());
+        assert!(!app.events.borrow().iter().any(|e| matches!(
+            e,
+            WorkspaceEvent::HarExported(_) | WorkspaceEvent::Notice(_)
+        )));
+        assert_eq!(
+            cx.update_window(app.window, |_, w, cx| w.focused(cx))
+                .unwrap(),
+            trigger_focus
+        );
+
+        let single_target = dir.path().join("single-escape-no-write.har");
+        app.choose(cx, "request-more", "导出所选 HAR…");
+        cx.run_until_parked();
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(
+                w.try_find("har-export-target").is_some(),
+                "single-session target must be rendered"
+            );
+            assert_eq!(w.find("har-export-cancel").focused(), Some(true));
+        })
+        .unwrap();
+        cx.update_window(app.window, |_, w, cx| w.press("tab", cx))
+            .unwrap();
+        cx.update_window(app.window, |_, w, _| {
+            assert_eq!(w.find("har-export-target").focused(), Some(true));
+        })
+        .unwrap();
+        cx.update_window(app.window, |_, w, cx| w.press("escape", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!single_target.exists());
+        assert!(!app.events.borrow().iter().any(|e| matches!(
+            e,
+            WorkspaceEvent::HarExported(_) | WorkspaceEvent::Notice(_)
+        )));
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let workspace = app.view.read(cx);
+            assert_eq!(
+                w.find("request-more").focused(),
+                Some(true),
+                "single-session Escape must restore request-more; focused={:?}, request_handle={}, session_handle={}, trigger={:?}",
+                w.focused(cx),
+                workspace.menu_focus.request.is_focused(w),
+                workspace.menu_focus.sessions.is_focused(w),
+                w.find("request-more").focused(),
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn har_original_context_menu_after_b_row_hit_targets_b_not_c(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("context-b-target.har");
+        let mut contexts = vec![("B".to_owned(), "visible-marker-B".to_owned())];
+        contexts.extend((0..10).map(|index| {
+            (
+                format!("padding-{index}"),
+                format!("padding-marker-{index}"),
+            )
+        }));
+        contexts.push(("C".into(), "previous-marker-C".into()));
+        for (id, marker) in contexts {
+            let mut record = proxy::mock::create_mock_traffic_records()
+                .into_iter()
+                .next()
+                .unwrap();
+            record.id = id;
+            record.response.as_mut().unwrap().body =
+                Some(proxy::BodyRecord::new_text(marker, false));
+            app.owner
+                .state
+                .traffic_store
+                .blocking_lock()
+                .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| {
+            s.ins.rows.iter().any(|row| row.id == "B") && s.ins.rows.iter().any(|row| row.id == "C")
+        });
+        app.click(cx, "C");
+        app.wait(cx, |s| s.ins.selected == "C" && s.ins.record.is_some());
+
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click("C", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let (menu_bounds, b_bounds) = cx
+            .update_window(app.window, |_, window, cx| {
+                window.render_frame(cx);
+                let menu_bounds = window.find("popup-menu").bounds();
+                let menu_item = window.within("popup-menu").find_by_label("导出 HAR…");
+                assert!(menu_item.visible());
+                let b_row = window.find("B");
+                assert!(b_row.visible());
+                (menu_bounds, b_row.bounds())
+            })
+            .unwrap();
+        let b_is_outside_c_menu = b_bounds.right() <= menu_bounds.left()
+            || menu_bounds.right() <= b_bounds.left()
+            || b_bounds.bottom() <= menu_bounds.top()
+            || menu_bounds.bottom() <= b_bounds.top();
+        assert!(
+            b_is_outside_c_menu,
+            "B must be visibly outside C's open menu; menu={menu_bounds:?}, B={b_bounds:?}"
+        );
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("B", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        app.wait(cx, |s| s.ins.selected == "B" && s.ins.record.is_some());
+        assert_eq!(
+            app.events
+                .borrow()
+                .iter()
+                .filter(|event| matches!(event, WorkspaceEvent::HarExported(_)))
+                .count(),
+            0
+        );
+
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click("B", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            let mut menu = window.within("popup-menu");
+            let item = menu.find_by_label("导出 HAR…");
+            assert!(item.visible());
+            menu.click(item.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        app.click(cx, "har-export-target");
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        app.wait(cx, |_| {
+            target.exists()
+                && app
+                    .events
+                    .borrow()
+                    .iter()
+                    .any(|event| matches!(event, WorkspaceEvent::HarExported(_)))
+        });
+        let har: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+        let entries = har["log"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        let serialized = har.to_string();
+        assert!(serialized.contains("visible-marker-B"));
+        assert!(!serialized.contains("previous-marker-C"));
+        assert_eq!(
+            app.events
+                .borrow()
+                .iter()
+                .filter(|event| matches!(event, WorkspaceEvent::HarExported(_)))
+                .count(),
+            1
+        );
+    }
+
+    #[gpui_kit::test]
+    fn har_matching_scope_rejects_same_id_update_after_picker_before_write(
+        cx: &mut TestAppContext,
+    ) {
+        let app = Harness::new(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("stale-b-target.har");
+        let sentinel = b"keep-existing-target";
+        std::fs::write(&target, sentinel).unwrap();
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = "B".into();
+        record.response.as_mut().unwrap().body =
+            Some(proxy::BodyRecord::new_text("before-B".into(), false));
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == "B"));
+        app.click(cx, "B");
+        app.wait(cx, |s| s.ins.selected == "B" && s.ins.record.is_some());
+        app.dispatch(cx, DesktopCommand::ExportHar);
+        app.click(cx, "har-export-matching");
+        assert!(cx.did_prompt_for_new_path());
+        let mut replacement = proxy::mock::create_mock_traffic_records().remove(0);
+        replacement.id = "B".into();
+        replacement.response.as_mut().unwrap().body =
+            Some(proxy::BodyRecord::new_text("after-B".into(), false));
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(replacement)));
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        app.wait(cx, |_| {
+            app.events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, WorkspaceEvent::Notice(_)))
+        });
+        assert_eq!(std::fs::read(&target).unwrap(), sentinel);
+        assert!(
+            !app.events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, WorkspaceEvent::HarExported(_)))
+        );
+    }
+    fn write_check_record(id: &str, host: &str, marker: &str) -> TrafficRecord {
+        let mut record = proxy::mock::create_mock_traffic_records()
+            .into_iter()
+            .next()
+            .unwrap();
+        record.id = id.to_owned();
+        record.request.host = Some(host.to_owned());
+        record.request.path = format!("/{id}");
+        record.request.uri = format!("https://{host}/{id}");
+        record.response.as_mut().unwrap().body =
+            Some(proxy::BodyRecord::new_text(marker.to_owned(), false));
+        TrafficRecord::Proxy(Box::new(record))
+    }
+
+    fn write_check_count(app: &Harness, success: bool) -> usize {
+        app.events
+            .borrow()
+            .iter()
+            .filter(|event| {
+                matches!(
+                    (success, event),
+                    (true, WorkspaceEvent::HarExported(_)) | (false, WorkspaceEvent::Notice(_))
+                )
+            })
+            .count()
+    }
+
+    #[gpui_kit::test]
+    fn har_unrelated_arrivals_during_picker_reject_old_snapshot_then_reselection_exports_b(
+        cx: &mut TestAppContext,
+    ) {
+        let app = Harness::new(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("arrival-target.har");
+        let sentinel = b"old-target-bytes";
+        std::fs::write(&target, sentinel).unwrap();
+        let store = &app.owner.state.traffic_store;
+        store.blocking_lock().add_traffic_record(write_check_record(
+            "B",
+            "b-scope.invalid",
+            "before-B",
+        ));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == "B"));
+        cx.update_window(app.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("traffic-query", cx);
+            window.input("b-scope.invalid", cx);
+        })
+        .unwrap();
+        app.wait(cx, |s| s.ins.rows.len() == 1 && s.ins.rows[0].id == "B");
+        app.dispatch(cx, DesktopCommand::ExportHar);
+        app.click(cx, "har-export-matching");
+        let mut revision = store.blocking_lock().change_revision();
+        for index in 1..=3 {
+            store.blocking_lock().add_traffic_record(write_check_record(
+                &format!("C{index}"),
+                &format!("unrelated-{index}.invalid"),
+                &format!("unrelated-{index}"),
+            ));
+            let next = store.blocking_lock().change_revision();
+            assert!(next > revision);
+            revision = next;
+        }
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        app.wait(cx, |_| write_check_count(&app, false) == 1);
+        assert_eq!(std::fs::read(&target).unwrap(), sentinel);
+        assert_eq!(write_check_count(&app, true), 0);
+
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1 && s.ins.rows[0].id == "B");
+        app.dispatch(cx, DesktopCommand::ExportHar);
+        app.click(cx, "har-export-matching");
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        app.wait(cx, |_| write_check_count(&app, true) == 1);
+        let har: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+        let entries = har["log"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(har.to_string().contains("before-B"));
+        assert!(!har.to_string().contains("unrelated-"));
+        assert_eq!(write_check_count(&app, false), 1);
+    }
+
+    #[gpui_kit::test]
+    fn har_clear_reuse_after_final_check_writes_only_frozen_b(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("frozen-after-check.har");
+        let store = &app.owner.state.traffic_store;
+        store
+            .blocking_lock()
+            .add_traffic_record(write_check_record("B", "b.invalid", "before-B"));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == "B"));
+        let (release, gate) = tokio::sync::oneshot::channel();
+        *super::HAR_BEFORE_FILE_WRITE_GATE.lock().unwrap() = Some(gate);
+        app.dispatch(cx, DesktopCommand::ExportHar);
+        app.click(cx, "har-export-matching");
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        app.wait(cx, |_| {
+            super::HAR_BEFORE_FILE_WRITE_GATE.lock().unwrap().is_none()
+        });
+        assert_eq!(write_check_count(&app, true), 0);
+        {
+            let mut store = store.blocking_lock();
+            store.clear();
+            store.add_traffic_record(write_check_record("B", "b.invalid", "after-clear-B"));
+        }
+        release.send(()).unwrap();
+        app.wait(cx, |_| write_check_count(&app, true) == 1);
+        let har: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+        assert_eq!(har["log"]["entries"].as_array().unwrap().len(), 1);
+        let serialized = har.to_string();
+        assert!(serialized.contains("before-B"));
+        assert!(!serialized.contains("after-clear-B"));
+        assert_eq!(write_check_count(&app, false), 0);
+    }
+
+    #[gpui_kit::test]
+    fn har_post_prefix_write_failure_keeps_confirmed_target_and_reports_failure(
+        cx: &mut TestAppContext,
+    ) {
+        let app = Harness::new(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("write-failure.har");
+        let sentinel = b"confirmed-original";
+        std::fs::write(&target, sentinel).unwrap();
+        let store = &app.owner.state.traffic_store;
+        store
+            .blocking_lock()
+            .add_traffic_record(write_check_record("B", "b.invalid", "before-B"));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == "B"));
+        app.dispatch(cx, DesktopCommand::ExportHar);
+        app.click(cx, "har-export-matching");
+        super::HAR_FAIL_AFTER_PREFIX.store(true, std::sync::atomic::Ordering::Release);
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        app.wait(cx, |_| write_check_count(&app, false) == 1);
+        assert_eq!(std::fs::read(&target).unwrap(), sentinel);
+        assert_eq!(write_check_count(&app, true), 0);
+        assert_eq!(
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .count(),
+            1,
+            "the temporary sibling must be removed after a post-prefix failure"
+        );
+        assert!(!super::HAR_FAIL_AFTER_PREFIX.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn har_writer_is_private_before_bytes_and_never_widens_existing_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("permissions.har");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let mut observed_mode = None;
+        Workspace::write_har_atomically_with_ops(
+            &target,
+            b"replacement",
+            |file, bytes| {
+                observed_mode = Some(file.metadata()?.permissions().mode() & 0o777);
+                std::io::Write::write_all(file, bytes)
+            },
+            |file| file.sync_all(),
+            || Ok(()),
+            |temporary, target| std::fs::rename(temporary, target),
+        )
+        .unwrap();
+        assert_eq!(observed_mode, Some(0o600));
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"replacement");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn har_writer_rejects_read_only_existing_targets_without_changing_bytes() {
+        use std::io::{Read, Seek, SeekFrom};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [0o400, 0o000] {
+            let target = dir.path().join(format!("readonly-{mode:o}.har"));
+            std::fs::write(&target, b"preserve-original").unwrap();
+            let mut original = std::fs::File::open(&target).unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+            let result = Workspace::write_har_atomically(&target, b"replacement");
+            assert!(result.is_err(), "mode {mode:o} should be rejected");
+            original.seek(SeekFrom::Start(0)).unwrap();
+            let mut bytes = Vec::new();
+            original.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, b"preserve-original");
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn har_writer_respects_deny_write_acl_on_existing_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("acl-denied.har");
+        std::fs::write(&target, b"acl-protected-original").unwrap();
+        let status = std::process::Command::new("/bin/chmod")
+            .arg("+a")
+            .arg("everyone deny write")
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "macOS ACL setup failed: {status}");
+        let result = Workspace::write_har_atomically(&target, b"replacement");
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"acl-protected-original");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn har_writer_short_sync_and_replace_failures_preserve_old_target_and_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        for failure in ["short", "sync", "replace"] {
+            let target = dir.path().join(format!("{failure}.har"));
+            std::fs::write(&target, b"old-complete-target").unwrap();
+            let result = Workspace::write_har_atomically_with_ops(
+                &target,
+                b"new-complete-target",
+                |file, bytes| {
+                    if failure == "short" {
+                        std::io::Write::write_all(file, &bytes[..4])?;
+                        return Err(std::io::Error::other("injected short-write failure"));
+                    }
+                    std::io::Write::write_all(file, bytes)
+                },
+                |file| {
+                    if failure == "sync" {
+                        return Err(std::io::Error::other("injected sync failure"));
+                    }
+                    file.sync_all()
+                },
+                || Ok(()),
+                |temporary, target| {
+                    if failure == "replace" {
+                        return Err(std::io::Error::other("injected replace failure"));
+                    }
+                    std::fs::rename(temporary, target)
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"old-complete-target");
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn har_writer_rejects_nonregular_and_symlink_swapped_before_recheck() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let directory_target = dir.path().join("directory-target");
+        std::fs::create_dir(&directory_target).unwrap();
+        assert!(Workspace::write_har_atomically(&directory_target, b"har").is_err());
+        assert!(directory_target.is_dir());
+
+        let target = dir.path().join("regular-target.har");
+        let referent = dir.path().join("unrelated.txt");
+        std::fs::write(&target, b"old-target").unwrap();
+        std::fs::write(&referent, b"unrelated-object").unwrap();
+        let result = Workspace::write_har_atomically_with_ops(
+            &target,
+            b"new-har",
+            std::io::Write::write_all,
+            |file| file.sync_all(),
+            || {
+                std::fs::remove_file(&target)?;
+                symlink(&referent, &target)
+            },
+            |temporary, target| std::fs::rename(temporary, target),
+        );
+        assert!(result.is_err());
+        assert!(
+            std::fs::symlink_metadata(&target)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read(&referent).unwrap(), b"unrelated-object");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
     #[gpui_kit::test]
     fn host_commands_dispatch_once_and_har_reports_only_success(cx: &mut TestAppContext) {
         let app = Harness::new(cx);
@@ -3025,6 +5072,7 @@ mod interactions {
         assert!(!cx.has_pending_prompt());
         assert_eq!(store.blocking_lock().len(), 1);
         app.dispatch(cx, DesktopCommand::ExportHar);
+        app.click(cx, "har-export-matching");
         assert!(cx.did_prompt_for_new_path());
         cx.simulate_new_path_selection(|_| None);
         assert!(!cx.did_prompt_for_new_path());
@@ -3039,6 +5087,7 @@ mod interactions {
         };
         assert_eq!(exports(), 0);
         app.dispatch(cx, DesktopCommand::ExportHar);
+        app.click(cx, "har-export-matching");
         cx.simulate_new_path_selection(|_| Some(dir.path().to_owned()));
         app.wait(cx, |_| {
             app.events
@@ -3048,6 +5097,7 @@ mod interactions {
         });
         assert_eq!(exports(), 0);
         app.choose(cx, "request-more", "导出所选 HAR…");
+        app.click(cx, "har-export-target");
         cx.simulate_new_path_selection(|_| Some(file.clone()));
         app.wait(cx, |_| exports() == 1);
         assert!(
@@ -3521,29 +5571,289 @@ mod interactions {
             .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
         app.dispatch(cx, DesktopCommand::Refresh);
         app.wait(cx, |s| s.ins.rows.len() == 1);
-        app.click(cx, id);
+        app.click(cx, id.clone());
         app.wait(cx, |s| s.ins.record.is_some());
         app.click(cx, "WS");
-        let first = |s: &Workspace| s.ins.tab == 5 && s.ins.page == 0 && s.ins.formatted.more;
-        app.wait(cx, first);
-        cx.update(|cx| {
-            let s = app.view.read(cx);
+        let count_line = |s: &Workspace| {
+            format!(
+                "{} 101",
+                s.t("Recorded WebSocket frames:", "已记录 WebSocket 帧：")
+            )
+        };
+        let first = |s: &Workspace| {
+            s.ins.tab == 5
+                && s.ins.page == 0
+                && s.ins.formatted.more
+                && s.ins
+                    .lines
+                    .first()
+                    .is_some_and(|line| line.as_ref() == count_line(s).as_str())
+                && s.ins
+                    .lines
+                    .iter()
+                    .any(|line| line.as_ref() == "#0  C → S  Text  5 B")
+        };
+        let assert_first_page = |s: &Workspace| {
             let lines = &s.ins.lines;
-            assert_eq!(lines[0].as_ref(), "#0  C → S  Text  5 B");
-            assert_eq!(lines[1].as_ref(), "\"Hello\"");
-            assert_eq!(lines[2].as_ref(), "#1  S → C  Binary  2 B");
-            assert!(lines[3].contains("01 02"));
-            assert_eq!(lines.last().unwrap().as_ref(), "#99  S → C  Ping  0 B");
-        });
+            let expected_count = count_line(s);
+            assert_eq!(
+                lines.first().map(|line| line.as_ref()),
+                Some(expected_count.as_str())
+            );
+            let first_frame = lines
+                .iter()
+                .position(|line| line.as_ref() == "#0  C → S  Text  5 B")
+                .expect("frame 0 must be visibly rendered after the summary");
+            assert_eq!(
+                lines.get(first_frame + 1).map(|line| line.as_ref()),
+                Some("\"Hello\"")
+            );
+            let second_frame = lines
+                .iter()
+                .position(|line| line.as_ref() == "#1  S → C  Binary  2 B")
+                .expect("frame 1 identity, direction, type and byte count");
+            assert!(
+                lines
+                    .get(second_frame + 1)
+                    .is_some_and(|line| line.contains("01 02"))
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.as_ref() == "#99  S → C  Ping  0 B")
+            );
+        };
+        app.wait(cx, first);
+        cx.update(|cx| assert_first_page(app.view.read(cx)));
         app.click(cx, "next");
-        app.wait(cx, |s| s.ins.page == 1 && s.ins.lines.len() == 1);
+        app.wait(cx, |s| {
+            s.ins.page == 1
+                && !s.ins.formatted.more
+                && s.ins
+                    .lines
+                    .first()
+                    .is_some_and(|line| line.as_ref() == count_line(s).as_str())
+                && s.ins
+                    .lines
+                    .iter()
+                    .any(|line| line.as_ref() == "#100  S → C  Ping  0 B")
+        });
         cx.update(|cx| {
             let s = app.view.read(cx);
-            assert_eq!(s.ins.lines[0].as_ref(), "#100  S → C  Ping  0 B");
+            let expected_count = count_line(s);
+            assert_eq!(
+                s.ins.lines.first().map(|line| line.as_ref()),
+                Some(expected_count.as_str())
+            );
+            assert!(
+                s.ins
+                    .lines
+                    .iter()
+                    .any(|line| line.as_ref() == "#100  S → C  Ping  0 B")
+            );
             assert!(!s.ins.formatted.more);
         });
         app.click(cx, "prev");
         app.wait(cx, first);
+        cx.update(|cx| assert_first_page(app.view.read(cx)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.selected == id && first(s));
+        cx.update(|cx| assert_first_page(app.view.read(cx)));
+    }
+
+    fn synthetic_http_200(id: &str) -> proxy::TrafficRecord {
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = id.to_owned();
+        record.metadata.http_version = "HTTP/1.1".into();
+        record.request.method = "GET".into();
+        record.request.headers.clear();
+        let response = record.response.as_mut().expect("synthetic HTTP response");
+        response.status_code = 200;
+        response.headers.clear();
+        response.body = Some(proxy::BodyRecord::new_text(
+            "HTTP-200-ONLY-4C3A".into(),
+            false,
+        ));
+        response.content_length = Some(18);
+        record
+    }
+
+    fn synthetic_ws_record(id: &str) -> proxy::TrafficRecord {
+        let mut tracker = proxy::tunnel::WsConnectionTracker::new(
+            "ws.example.test".into(),
+            ([127, 0, 0, 1], 1234).into(),
+            ([127, 0, 0, 1], 5678).into(),
+            None,
+        );
+        tracker.observe(b"\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58", true);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tracker.finish(&tx);
+        let mut record = rx.try_recv().expect("synthetic WebSocket record");
+        record.id = id.to_owned();
+        record
+    }
+
+    #[gpui_kit::test]
+    fn ws_tab_returns_to_http_response_and_manual_ws_selection_survives_refresh_at_both_widths(
+        cx: &mut TestAppContext,
+    ) {
+        let ws_id = "synthetic-ws-for-http-switch";
+        let http_id = "synthetic-http-after-ws";
+        let wide = Harness::new(cx);
+        let wide_store = &wide.owner.state.traffic_store;
+        wide_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(synthetic_ws_record(ws_id))));
+        wide_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(synthetic_http_200(http_id))));
+        wide.dispatch(cx, DesktopCommand::Refresh);
+        wide.wait(cx, |s| s.ins.rows.len() == 2);
+        wide.click(cx, ws_id);
+        wide.wait(cx, |s| s.ins.selected == ws_id);
+        wide.click(cx, "WS");
+        wide.wait(cx, |s| {
+            s.ins.tab == 5 && s.ins.lines.iter().any(|line| line.contains("#0  C → S"))
+        });
+        wide.click(cx, http_id);
+        wide.wait(cx, |s| {
+            s.ins.selected == http_id
+                && s.ins.tab == 2
+                && s.ins
+                    .lines
+                    .iter()
+                    .any(|line| line.contains("HTTP-200-ONLY-4C3A"))
+        });
+        cx.update(|cx| {
+            let state = wide.view.read(cx);
+            let record = state
+                .ins
+                .record
+                .as_ref()
+                .and_then(|record| record.as_proxy());
+            assert_eq!(
+                state.ins.tab, 2,
+                "ordinary response did not auto-select Response"
+            );
+            assert_eq!(
+                record.and_then(|record| record.response.as_ref().map(|r| r.status_code)),
+                Some(200)
+            );
+            assert!(
+                state
+                    .ins
+                    .lines
+                    .iter()
+                    .any(|line| line.contains("HTTP-200-ONLY-4C3A"))
+            );
+        });
+        wide.click(cx, ws_id);
+        wide.wait(cx, |s| s.ins.selected == ws_id);
+        wide.click(cx, "WS");
+        wide.wait(cx, |s| {
+            s.ins.tab == 5 && s.ins.lines.iter().any(|line| line.contains("#0  C → S"))
+        });
+        wide.dispatch(cx, DesktopCommand::Refresh);
+        wide.wait(cx, |s| {
+            s.ins.selected == ws_id
+                && s.ins.tab == 5
+                && s.ins.lines.iter().any(|line| line.contains("#0  C → S"))
+        });
+        cx.update(|cx| {
+            let state = wide.view.read(cx);
+            assert_eq!(
+                state.ins.tab, 5,
+                "late refresh replaced the manually selected WS page"
+            );
+            assert!(
+                state
+                    .ins
+                    .lines
+                    .iter()
+                    .any(|line| line.contains("#0  C → S"))
+            );
+        });
+
+        let narrow = Harness::sized(cx, 800., 480.);
+        let narrow_store = &narrow.owner.state.traffic_store;
+        narrow_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(synthetic_ws_record(ws_id))));
+        narrow_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(synthetic_http_200(http_id))));
+        narrow.dispatch(cx, DesktopCommand::Refresh);
+        narrow.wait(cx, |s| s.ins.rows.len() == 2);
+        narrow.click(cx, ws_id);
+        narrow.wait(cx, |s| s.ins.selected == ws_id && s.ins.record.is_some());
+        narrow.click(cx, "WS");
+        narrow.wait(cx, |s| {
+            s.ins.tab == 5 && s.ins.lines.iter().any(|line| line.contains("#0  C → S"))
+        });
+        narrow.click(cx, http_id);
+        narrow.wait(cx, |s| {
+            s.ins.selected == http_id
+                && s.ins.record.is_some()
+                && s.ins.tab == 2
+                && s.ins
+                    .lines
+                    .iter()
+                    .any(|line| line.contains("HTTP-200-ONLY-4C3A"))
+        });
+        cx.update(|cx| {
+            let state = narrow.view.read(cx);
+            let record = state
+                .ins
+                .record
+                .as_ref()
+                .and_then(|record| record.as_proxy());
+            assert_eq!(state.ins.selected, http_id);
+            assert_eq!(state.ins.tab, 2);
+            assert_eq!(
+                record.and_then(|record| record
+                    .response
+                    .as_ref()
+                    .map(|response| response.status_code)),
+                Some(200)
+            );
+            assert!(
+                state
+                    .ins
+                    .lines
+                    .iter()
+                    .any(|line| line.contains("HTTP-200-ONLY-4C3A"))
+            );
+            assert!(
+                !state
+                    .ins
+                    .lines
+                    .iter()
+                    .any(|line| line.contains("#0  C → S"))
+            );
+        });
+        narrow.click(cx, ws_id);
+        narrow.wait(cx, |s| s.ins.selected == ws_id);
+        narrow.click(cx, "WS");
+        narrow.wait(cx, |s| {
+            s.ins.tab == 5 && s.ins.lines.iter().any(|line| line.contains("#0  C → S"))
+        });
+        narrow.dispatch(cx, DesktopCommand::Refresh);
+        narrow.wait(cx, |s| {
+            s.ins.selected == ws_id
+                && s.ins.tab == 5
+                && s.ins.lines.iter().any(|line| line.contains("#0  C → S"))
+        });
+        cx.update(|cx| {
+            let state = narrow.view.read(cx);
+            assert_eq!(state.ins.tab, 5);
+            assert!(
+                state
+                    .ins
+                    .lines
+                    .iter()
+                    .any(|line| line.contains("#0  C → S"))
+            );
+        });
     }
 
     #[gpui_kit::test]
@@ -3615,6 +5925,832 @@ mod interactions {
                 .as_ref()
                 .and_then(|r| r.as_proxy())
                 .is_some_and(|p| p.metadata.notes.is_none() && p.metadata.tags == ["alpha", "beta"])
+        });
+    }
+
+    #[gpui_kit::test]
+    fn explicit_tag_save_commit_failure_keeps_draft_error_and_same_record_retry(
+        cx: &mut TestAppContext,
+    ) {
+        let app = Harness::new(cx);
+        let storage = Arc::new(
+            app.runtime
+                .block_on(proxy::TrafficStorage::memory_for_tests(8)),
+        );
+        app.runtime
+            .block_on(storage.install_deferred_annotation_commit_failure_for_tests())
+            .expect("install synthetic deferred COMMIT failure");
+        app.owner
+            .state
+            .service
+            .blocking_lock()
+            .set_proxy_storage_for_tests(Some(storage.clone()));
+
+        let mut fixture = proxy::mock::create_mock_traffic_records().remove(0);
+        fixture.id = "explicit-save-commit-failure".into();
+        fixture.metadata.tags = vec!["before-tag".into()];
+        fixture.metadata.notes = Some("before-note".into());
+        let id = fixture.id.clone();
+        let instance = proxy::TrafficStorage::new_record_instance().expect("fixture identity");
+        app.runtime.block_on(async {
+            assert!(
+                storage
+                    .reserve_record_instance(&id, instance)
+                    .await
+                    .expect("reserve identity")
+            );
+            storage
+                .save_with_instance(&fixture, instance)
+                .await
+                .expect("seed isolated SQL row");
+        });
+        let epoch = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .publication_epoch();
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_publication(qianlier::model::traffic::TrafficPublication::tracked(
+                TrafficRecord::Proxy(Box::new(fixture)),
+                Some(instance),
+                &epoch,
+            ));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        eprintln!("stage=wait-row");
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        eprintln!("stage=row-ready");
+        app.click(cx, id.clone());
+        eprintln!("stage=wait-detail");
+        app.wait(cx, |s| {
+            s.ins.record.is_some() && s.ins.annotation_instance == Some(instance)
+        });
+        eprintln!("stage=detail-ready");
+        app.choose(cx, "request-more", "标签");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .tags
+                .clone()
+                .update(cx, |tags, cx| tags.set_value("", w, cx));
+        })
+        .unwrap();
+        app.click(cx, "edit-tags");
+        cx.update_window(app.window, |_, w, cx| w.input("after-tag", cx))
+            .unwrap();
+        let sql_before_save = app
+            .runtime
+            .block_on(storage.get(&id))
+            .expect("read SQL before explicit tag Save")
+            .expect("seed row remains");
+        assert_eq!(sql_before_save.metadata.tags, vec!["before-tag"]);
+        assert_eq!(
+            sql_before_save.metadata.notes.as_deref(),
+            Some("before-note")
+        );
+        let dataset = cx.update(|cx| app.view.read(cx).ins.dataset);
+        let notifications_before = cx.update(|cx| app.view.read(cx).notifications.event_count());
+        app.click(cx, "save");
+        eprintln!("stage=wait-failure-feedback");
+        app.wait(cx, |s| {
+            let index = super::annotation_drafts::AnnotationDrafts::field_index(
+                super::annotation_drafts::Field::Tags,
+            );
+            s.ins.annotation_feedback[index]
+                .as_deref()
+                .is_some_and(|text| text.contains("Couldn’t save") || text.contains("保存失败"))
+                && !s.ins.annotation_drafts.is_in_flight(
+                    dataset,
+                    &id,
+                    Some(instance),
+                    super::annotation_drafts::Field::Tags,
+                )
+        });
+        eprintln!("stage=failure-feedback-ready");
+        let (draft, feedback, selected, detail_id, notifications_after) = cx.update(|cx| {
+            let s = app.view.read(cx);
+            let index = super::annotation_drafts::AnnotationDrafts::field_index(
+                super::annotation_drafts::Field::Tags,
+            );
+            (
+                s.tags.read(cx).value().to_string(),
+                s.ins.annotation_feedback[index].clone(),
+                s.ins.selected.clone(),
+                s.ins
+                    .record
+                    .as_deref()
+                    .and_then(TrafficRecord::as_proxy)
+                    .map(|record| record.id.clone()),
+                s.notifications.event_count(),
+            )
+        });
+        assert_eq!(draft, "after-tag");
+        assert!(
+            feedback
+                .as_deref()
+                .is_some_and(|text| text.contains("Couldn’t save") || text.contains("保存失败"))
+        );
+        assert_eq!(selected, id);
+        assert_eq!(detail_id.as_deref(), Some("explicit-save-commit-failure"));
+        assert_eq!(
+            notifications_after, notifications_before,
+            "failed save must not emit a success notification"
+        );
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let feedback = w
+                .try_find("annotation-feedback")
+                .expect("visible error node");
+            assert!(feedback.visible());
+            let label = feedback.label().unwrap_or_default();
+            assert!(label.contains("Couldn’t save") || label.contains("保存失败"));
+        })
+        .unwrap();
+        let sql_after_failure = app
+            .runtime
+            .block_on(storage.get(&id))
+            .expect("read SQL after commit failure")
+            .expect("row remains");
+        assert_eq!(sql_after_failure.metadata.tags, vec!["before-tag"]);
+        assert_eq!(
+            sql_after_failure.metadata.notes.as_deref(),
+            Some("before-note")
+        );
+        let memory_after_failure = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id)
+            .expect("Store row remains");
+        assert_eq!(
+            memory_after_failure.as_proxy().unwrap().metadata.tags,
+            vec!["before-tag"]
+        );
+        assert_eq!(
+            memory_after_failure
+                .as_proxy()
+                .unwrap()
+                .metadata
+                .notes
+                .as_deref(),
+            Some("before-note")
+        );
+
+        app.runtime
+            .block_on(storage.remove_deferred_annotation_commit_failure_for_tests())
+            .expect("remove synthetic failure for retry");
+        app.click(cx, "save");
+        eprintln!("stage=wait-retry-success");
+        app.wait(cx, |s| {
+            s.ins
+                .record
+                .as_deref()
+                .and_then(TrafficRecord::as_proxy)
+                .is_some_and(|record| record.id == id && record.metadata.tags == ["after-tag"])
+        });
+        eprintln!("stage=retry-success-ready");
+        let sql_after_retry = app
+            .runtime
+            .block_on(storage.get(&id))
+            .expect("read SQL after retry")
+            .expect("row remains");
+        assert_eq!(sql_after_retry.metadata.tags, vec!["after-tag"]);
+        assert_eq!(
+            sql_after_retry.metadata.notes.as_deref(),
+            Some("before-note")
+        );
+        let memory_after_retry = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id)
+            .expect("Store row after retry");
+        assert_eq!(
+            memory_after_retry.as_proxy().unwrap().metadata.tags,
+            vec!["after-tag"]
+        );
+        assert_eq!(
+            memory_after_retry
+                .as_proxy()
+                .unwrap()
+                .metadata
+                .notes
+                .as_deref(),
+            Some("before-note")
+        );
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            let index = super::annotation_drafts::AnnotationDrafts::field_index(
+                super::annotation_drafts::Field::Tags,
+            );
+            assert!(
+                s.ins.annotation_feedback[index]
+                    .as_deref()
+                    .is_some_and(|text| text == "Saved" || text == "已保存")
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn explicit_notes_save_commit_failure_keeps_draft_and_same_record_retry_reads_back(
+        cx: &mut TestAppContext,
+    ) {
+        let app = Harness::new(cx);
+        let storage = Arc::new(
+            app.runtime
+                .block_on(proxy::TrafficStorage::memory_for_tests(8)),
+        );
+        app.runtime
+            .block_on(storage.install_deferred_annotation_commit_failure_for_tests())
+            .expect("install synthetic deferred COMMIT failure");
+        app.owner
+            .state
+            .service
+            .blocking_lock()
+            .set_proxy_storage_for_tests(Some(storage.clone()));
+
+        let mut fixture = proxy::mock::create_mock_traffic_records().remove(0);
+        fixture.id = "explicit-note-commit-failure".into();
+        fixture.metadata.notes = Some("before-note".into());
+        fixture.metadata.tags = vec!["kept-tag".into()];
+        let id = fixture.id.clone();
+        let instance = proxy::TrafficStorage::new_record_instance().expect("fixture identity");
+        app.runtime.block_on(async {
+            assert!(
+                storage
+                    .reserve_record_instance(&id, instance)
+                    .await
+                    .expect("reserve")
+            );
+            storage
+                .save_with_instance(&fixture, instance)
+                .await
+                .expect("seed SQL row");
+        });
+        let epoch = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .publication_epoch();
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_publication(qianlier::model::traffic::TrafficPublication::tracked(
+                TrafficRecord::Proxy(Box::new(fixture)),
+                Some(instance),
+                &epoch,
+            ));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| {
+            s.ins.record.is_some() && s.ins.annotation_instance == Some(instance)
+        });
+        app.choose(cx, "request-more", "备注");
+        app.wait(cx, |s| s.ins.tab == 7);
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).notes.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("after-note", cx);
+        })
+        .unwrap();
+        let sql_before_save = app
+            .runtime
+            .block_on(storage.get(&id))
+            .expect("read before Save")
+            .expect("seed row");
+        assert_eq!(
+            sql_before_save.metadata.notes.as_deref(),
+            Some("before-note")
+        );
+        app.click(cx, "save");
+        app.wait(cx, |s| {
+            s.ins.annotation_feedback[super::annotation_drafts::AnnotationDrafts::field_index(
+                super::annotation_drafts::Field::Notes,
+            )]
+            .as_deref()
+            .is_some_and(|text| text.contains("保存失败") || text.contains("Couldn’t save"))
+        });
+        let failed_sql = app
+            .runtime
+            .block_on(storage.get(&id))
+            .expect("read failed SQL")
+            .expect("row remains");
+        assert_eq!(failed_sql.metadata.notes.as_deref(), Some("before-note"));
+        assert_eq!(failed_sql.metadata.tags, vec!["kept-tag"]);
+        let failed_store = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id)
+            .expect("Store row remains");
+        assert_eq!(
+            failed_store
+                .as_proxy()
+                .and_then(|r| r.metadata.notes.as_deref()),
+            Some("before-note")
+        );
+        assert_eq!(
+            failed_store.as_proxy().map(|r| r.metadata.tags.clone()),
+            Some(vec!["kept-tag".into()])
+        );
+        cx.update(|cx| assert_eq!(app.view.read(cx).notes.read(cx).value(), "after-note"));
+
+        app.runtime
+            .block_on(storage.remove_deferred_annotation_commit_failure_for_tests())
+            .expect("remove failure");
+        app.click(cx, "save");
+        app.wait(cx, |s| {
+            s.ins
+                .record
+                .as_deref()
+                .and_then(TrafficRecord::as_proxy)
+                .is_some_and(|record| {
+                    record.id == id && record.metadata.notes.as_deref() == Some("after-note")
+                })
+        });
+        let retried_sql = app
+            .runtime
+            .block_on(storage.get(&id))
+            .expect("read retry SQL")
+            .expect("row remains");
+        assert_eq!(retried_sql.metadata.notes.as_deref(), Some("after-note"));
+        assert_eq!(retried_sql.metadata.tags, vec!["kept-tag"]);
+        let retried_store = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id)
+            .expect("Store row after retry");
+        assert_eq!(
+            retried_store
+                .as_proxy()
+                .and_then(|r| r.metadata.notes.as_deref()),
+            Some("after-note")
+        );
+        assert_eq!(
+            retried_store.as_proxy().map(|r| r.metadata.tags.clone()),
+            Some(vec!["kept-tag".into()])
+        );
+    }
+
+    #[gpui_kit::test]
+    fn same_id_storage_handle_replacement_does_not_cross_write_explicit_note_save(
+        cx: &mut TestAppContext,
+    ) {
+        let app = Harness::new(cx);
+        let storage_a = Arc::new(
+            app.runtime
+                .block_on(proxy::TrafficStorage::memory_for_tests(8)),
+        );
+        let storage_b = Arc::new(
+            app.runtime
+                .block_on(proxy::TrafficStorage::memory_for_tests(8)),
+        );
+        let id = "same-id-different-test-databases".to_owned();
+        let mut record_a = proxy::mock::create_mock_traffic_records().remove(0);
+        record_a.id = id.clone();
+        record_a.metadata.notes = Some("database-A-before".into());
+        let mut record_b = record_a.clone();
+        record_b.metadata.notes = Some("database-B-before".into());
+        let instance_a = proxy::TrafficStorage::new_record_instance().expect("A token");
+        let instance_b = proxy::TrafficStorage::new_record_instance().expect("B token");
+        app.runtime.block_on(async {
+            assert!(
+                storage_a
+                    .reserve_record_instance(&id, instance_a)
+                    .await
+                    .expect("reserve A")
+            );
+            storage_a
+                .save_with_instance(&record_a, instance_a)
+                .await
+                .expect("seed A");
+            assert!(
+                storage_b
+                    .reserve_record_instance(&id, instance_b)
+                    .await
+                    .expect("reserve B")
+            );
+            storage_b
+                .save_with_instance(&record_b, instance_b)
+                .await
+                .expect("seed B");
+        });
+        app.owner
+            .state
+            .service
+            .blocking_lock()
+            .set_proxy_storage_for_tests(Some(storage_a.clone()));
+        let epoch = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .publication_epoch();
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_publication(qianlier::model::traffic::TrafficPublication::tracked(
+                TrafficRecord::Proxy(Box::new(record_a)),
+                Some(instance_a),
+                &epoch,
+            ));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| {
+            s.ins.record.is_some() && s.ins.annotation_instance == Some(instance_a)
+        });
+        app.choose(cx, "request-more", "备注");
+        app.wait(cx, |s| s.ins.tab == 7);
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).notes.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("A-stale-input", cx);
+        })
+        .unwrap();
+        // The selected record still carries A's token, but the service now points at B's DB.
+        app.owner
+            .state
+            .service
+            .blocking_lock()
+            .set_proxy_storage_for_tests(Some(storage_b.clone()));
+        app.click(cx, "save");
+        app.wait(cx, |s| {
+            s.ins.annotation_feedback[super::annotation_drafts::AnnotationDrafts::field_index(
+                super::annotation_drafts::Field::Notes,
+            )]
+            .as_deref()
+            .is_some_and(|text| text.contains("保存失败") || text.contains("Couldn’t save"))
+        });
+        let row_a = app
+            .runtime
+            .block_on(storage_a.get(&id))
+            .expect("read A")
+            .expect("A row");
+        let row_b = app
+            .runtime
+            .block_on(storage_b.get(&id))
+            .expect("read B")
+            .expect("B row");
+        assert_eq!(row_a.metadata.notes.as_deref(), Some("database-A-before"));
+        assert_eq!(row_b.metadata.notes.as_deref(), Some("database-B-before"));
+        let current = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id)
+            .expect("Store row");
+        assert_eq!(
+            current.as_proxy().and_then(|r| r.metadata.notes.as_deref()),
+            Some("database-A-before")
+        );
+        cx.update(|cx| assert_eq!(app.view.read(cx).notes.read(cx).value(), "A-stale-input"));
+    }
+
+    #[gpui_kit::test]
+    fn unsubmitted_annotation_does_not_write_and_route_return_restores_editor(
+        cx: &mut TestAppContext,
+    ) {
+        let app = Harness::new(cx);
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = "unsaved-note".into();
+        record.metadata.notes = None;
+        record.metadata.tags.clear();
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| {
+            s.ins.rows.iter().any(|row| row.id == "unsaved-note")
+        });
+        app.click(cx, "unsaved-note");
+        app.wait(cx, |s| s.ins.record.is_some());
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view.read(cx).notes.clone().update(cx, |notes, cx| {
+                notes.set_value("typed but not submitted", w, cx);
+            });
+        })
+        .unwrap();
+        app.choose(cx, "request-more", "标签");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view.read(cx).tags.clone().update(cx, |tags, cx| {
+                tags.set_value("tag not submitted", w, cx);
+            });
+        })
+        .unwrap();
+        app.click(cx, "Settings");
+        app.wait(cx, |s| s.route == Route::Settings);
+        let stored_before_return = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id("unsaved-note")
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .map(|p| (p.metadata.notes.clone(), p.metadata.tags.clone()))
+            });
+        assert_eq!(stored_before_return, Some((None, Vec::new())));
+        app.click(cx, "Proxy");
+        app.wait(cx, |s| {
+            s.route == Route::Proxy && s.ins.selected == "unsaved-note" && s.ins.record.is_some()
+        });
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert_eq!(view.notes.read(cx).value(), "typed but not submitted");
+            assert_eq!(view.tags.read(cx).value(), "tag not submitted");
+        });
+        let stored_after_return = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id("unsaved-note")
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .map(|p| (p.metadata.notes.clone(), p.metadata.tags.clone()))
+            });
+        assert_eq!(stored_after_return, Some((None, Vec::new())));
+    }
+
+    #[gpui_kit::test]
+    fn same_id_replacement_instance_old_note_receipt_cannot_clear_b_save(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let id = "same-instance-id".to_owned();
+        let instance_a = proxy::TrafficStorage::new_record_instance().expect("A token");
+        let instance_b = proxy::TrafficStorage::new_record_instance().expect("B token");
+        let mut record_a = proxy::mock::create_mock_traffic_records().remove(0);
+        record_a.id = id.clone();
+        record_a.metadata.notes = Some("A-before".into());
+        record_a.metadata.tags = vec!["A-tag".into()];
+        let epoch = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .publication_epoch();
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_publication(qianlier::model::traffic::TrafficPublication::tracked(
+                TrafficRecord::Proxy(Box::new(record_a)),
+                Some(instance_a),
+                &epoch,
+            ));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| {
+            s.ins.record.is_some() && s.ins.annotation_instance == Some(instance_a)
+        });
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .notes
+                .clone()
+                .update(cx, |notes, cx| notes.set_value("A-after", w, cx));
+        })
+        .unwrap();
+        let pause_a = super::annotation_drafts::ReceiptPause::default();
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.ins.annotation_receipt_pauses.insert(
+                    (
+                        s.ins.dataset,
+                        id.clone(),
+                        Some(instance_a),
+                        super::annotation_drafts::Field::Notes,
+                    ),
+                    pause_a.clone(),
+                );
+            })
+        });
+        app.click(cx, "save");
+        app.wait(cx, |_| pause_a.reached());
+
+        let mut record_b = proxy::mock::create_mock_traffic_records().remove(0);
+        record_b.id = id.clone();
+        record_b.metadata.notes = Some("B-before".into());
+        record_b.metadata.tags = vec!["B-tag".into()];
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_publication(qianlier::model::traffic::TrafficPublication::tracked(
+                TrafficRecord::Proxy(Box::new(record_b)),
+                Some(instance_b),
+                &epoch,
+            ));
+        app.click(cx, "Settings");
+        app.wait(cx, |s| s.route == Route::Settings);
+        app.click(cx, "Proxy");
+        app.wait(cx, |s| {
+            s.route == Route::Proxy
+                && s.ins.selected == id
+                && s.ins.record.is_some()
+                && s.ins.annotation_instance == Some(instance_b)
+        });
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert_eq!(s.notes.read(cx).value(), "B-before");
+            assert_eq!(s.tags.read(cx).value(), "B-tag");
+            assert!(
+                s.ins
+                    .annotation_drafts
+                    .get(
+                        s.ins.dataset,
+                        &id,
+                        Some(instance_b),
+                        super::annotation_drafts::Field::Notes
+                    )
+                    .is_none()
+            );
+            assert!(
+                s.ins
+                    .annotation_drafts
+                    .get(
+                        s.ins.dataset,
+                        &id,
+                        Some(instance_b),
+                        super::annotation_drafts::Field::Tags
+                    )
+                    .is_none()
+            );
+            assert_eq!(
+                s.ins.annotation_feedback[super::annotation_drafts::AnnotationDrafts::field_index(
+                    super::annotation_drafts::Field::Notes
+                )],
+                None
+            );
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .notes
+                .clone()
+                .update(cx, |notes, cx| notes.set_value("B-after", w, cx));
+        })
+        .unwrap();
+        let pause_b = super::annotation_drafts::ReceiptPause::default();
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.ins.annotation_receipt_pauses.insert(
+                    (
+                        s.ins.dataset,
+                        id.clone(),
+                        Some(instance_b),
+                        super::annotation_drafts::Field::Notes,
+                    ),
+                    pause_b.clone(),
+                );
+            })
+        });
+        app.click(cx, "save");
+        app.wait(cx, |_| pause_b.reached());
+
+        app.choose(cx, "request-more", "标签");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .tags
+                .clone()
+                .update(cx, |tags, cx| tags.set_value("B-tag-after", w, cx));
+        })
+        .unwrap();
+        let pause_b_tags = super::annotation_drafts::ReceiptPause::default();
+        cx.update(|cx| {
+            app.view.update(cx, |s, _| {
+                s.ins.annotation_receipt_pauses.insert(
+                    (
+                        s.ins.dataset,
+                        id.clone(),
+                        Some(instance_b),
+                        super::annotation_drafts::Field::Tags,
+                    ),
+                    pause_b_tags.clone(),
+                );
+            })
+        });
+        app.click(cx, "save");
+        app.wait(cx, |_| pause_b_tags.reached());
+
+        pause_a.release();
+        app.wait(cx, |s| {
+            !s.ins.annotation_drafts.is_in_flight(
+                s.ins.dataset,
+                &id,
+                Some(instance_a),
+                super::annotation_drafts::Field::Notes,
+            )
+        });
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert!(s.ins.annotation_drafts.is_in_flight(
+                s.ins.dataset,
+                &id,
+                Some(instance_b),
+                super::annotation_drafts::Field::Notes
+            ));
+            assert!(s.ins.annotation_drafts.is_in_flight(
+                s.ins.dataset,
+                &id,
+                Some(instance_b),
+                super::annotation_drafts::Field::Tags
+            ));
+            assert_eq!(s.notes.read(cx).value(), "B-after");
+            assert_eq!(s.tags.read(cx).value(), "B-tag-after");
+            assert_eq!(
+                s.ins.annotation_feedback[super::annotation_drafts::AnnotationDrafts::field_index(
+                    super::annotation_drafts::Field::Notes
+                )],
+                None
+            );
+            assert_eq!(
+                s.ins.annotation_feedback[super::annotation_drafts::AnnotationDrafts::field_index(
+                    super::annotation_drafts::Field::Tags
+                )],
+                None
+            );
+        });
+
+        pause_b.release();
+        pause_b_tags.release();
+        app.wait(cx, |s| {
+            s.ins
+                .annotation_drafts
+                .get(
+                    s.ins.dataset,
+                    &id,
+                    Some(instance_b),
+                    super::annotation_drafts::Field::Notes,
+                )
+                .is_none()
+                && s.ins
+                    .annotation_drafts
+                    .get(
+                        s.ins.dataset,
+                        &id,
+                        Some(instance_b),
+                        super::annotation_drafts::Field::Tags,
+                    )
+                    .is_none()
+        });
+        let stored = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id)
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .map(|p| (p.metadata.notes.clone(), p.metadata.tags.clone()))
+            });
+        assert_eq!(
+            stored,
+            Some((Some("B-after".to_owned()), vec!["B-tag-after".to_owned()]))
+        );
+        cx.update(|cx| {
+            let s = app.view.read(cx);
+            assert_eq!(s.ins.annotation_instance, Some(instance_b));
+            assert_eq!(s.notes.read(cx).value(), "B-after");
+            assert_eq!(s.tags.read(cx).value(), "B-tag-after");
+            assert_eq!(
+                s.ins.annotation_feedback[super::annotation_drafts::AnnotationDrafts::field_index(
+                    super::annotation_drafts::Field::Notes
+                )]
+                .as_deref(),
+                Some("已保存")
+            );
+            assert_eq!(
+                s.ins.annotation_feedback[super::annotation_drafts::AnnotationDrafts::field_index(
+                    super::annotation_drafts::Field::Tags
+                )]
+                .as_deref(),
+                Some("已保存")
+            );
         });
     }
 

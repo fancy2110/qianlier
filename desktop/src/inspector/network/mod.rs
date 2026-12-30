@@ -1,6 +1,8 @@
 use super::*;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::checkbox::Checkbox;
+#[cfg(test)]
+use gpui_kit::test::TestSupportExt;
 use qianlier::service::diagnostics as diag;
 mod stats;
 mod table;
@@ -58,6 +60,8 @@ pub(super) struct Tools {
     invalid: bool,
     stop_focus: Option<FocusHandle>,
     review_focus: Option<FocusHandle>,
+    report_focus: Option<FocusHandle>,
+    report_return: Option<(usize, u64, FocusHandle)>,
     lookup: Option<diag::Lookup>,
     target: Option<diag::Target>,
     steps: bool,
@@ -119,6 +123,31 @@ fn ratio(errors: usize, total: usize) -> String {
     }
 }
 impl Workspace {
+    #[cfg(test)]
+    pub(super) fn seed_completed_load_report_for_test(&mut self) -> u64 {
+        self.ins.tools.progress = Some(diag::Report {
+            levels: vec![diag::Level {
+                rate: 1,
+                started: 1,
+                completed: 1,
+                errors: 0,
+                timeouts: 0,
+                elapsed: std::time::Duration::from_secs(1),
+                latency_us: vec![1_000],
+            }],
+            state: diag::State::Done,
+        });
+        self.ins.tools.run = None;
+        self.ins.tools.generation
+    }
+
+    #[cfg(test)]
+    pub(super) fn expire_load_report_for_test(&mut self, generation: u64) {
+        if self.ins.tools.generation == generation {
+            self.ins.tools.generation = generation.wrapping_add(1);
+        }
+    }
+
     pub(crate) fn has_load_report(&self, generation: u64) -> bool {
         let t = &self.ins.tools;
         t.panel == Panel::Load
@@ -126,13 +155,59 @@ impl Workspace {
             && t.progress.is_some()
             && t.run.is_none()
     }
-    pub(crate) fn focus_load_report(&mut self, generation: u64, w: &mut Window, cx: &mut Cx) {
+    pub(crate) fn focus_load_report(
+        &mut self,
+        generation: u64,
+        entry_id: usize,
+        return_focus: FocusHandle,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         if self.has_load_report(generation)
-            && let Some(handle) = self.ins.tools.review_focus.clone()
+            && let Some(handle) = self.ins.tools.report_focus.clone()
         {
-            self.show_notifications(false, w, cx);
-            w.defer(cx, move |w, cx| w.focus(&handle, cx));
+            self.ins.tools.report_return = Some((entry_id, generation, return_focus));
+            // Move focus outside the Popover before it observes the close. Its
+            // normal restoration then leaves the report reading position alone.
+            w.focus(&handle, cx);
+            self.notifications.open = false;
+            cx.notify();
         }
+    }
+
+    pub(crate) fn return_from_load_report(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(destination) = self.ins.tools.report_return.take() else {
+            return;
+        };
+        let (id, return_generation, handle) = destination;
+        let Some(target) = (self.has_load_report(return_generation)
+            && self
+                .notifications
+                .has_load_report_entry(id, return_generation))
+        .then_some(handle) else {
+            let bell = self.menu_focus.notifications.clone();
+            w.focus(&bell, cx);
+            self.notifications.focus_on_open = None;
+            self.notifications.open = false;
+            cx.notify();
+            return;
+        };
+        let bell = self.menu_focus.notifications.clone();
+        w.focus(&bell, cx);
+        self.notifications.open = true;
+        self.notifications.focus_on_open = Some(target.clone());
+        if let Some(index) = self
+            .notifications
+            .load_report_entry_index(id, return_generation)
+        {
+            // Record the current ID's position before the conditional popover
+            // mounts. GPUI applies this index against the next actual scroll
+            // layout, including rows inserted while history was closed.
+            self.notifications
+                .history_scroll
+                .scroll_to_top_of_item(index);
+        }
+        cx.notify();
     }
     pub(crate) fn in_network_tool(&self) -> bool {
         self.ins.tools.panel != Panel::Sessions
@@ -184,6 +259,8 @@ impl Workspace {
         tools.panel = panel;
         tools.steps = false;
         tools.review_focus = Some(cx.focus_handle().tab_stop(true));
+        tools.report_focus = Some(cx.focus_handle().tab_stop(false));
+        tools.report_return = None;
         tools.stop_focus = Some(cx.focus_handle().tab_stop(true));
         tools.report = None;
         tools.field = None;
@@ -399,9 +476,9 @@ impl Workspace {
                     }
                     if done {
                         if t.stop_focus.as_ref().is_some_and(|f| f.is_focused(w))
-                            && let Some(handle) = t.review_focus.clone()
+                            && let Some(handle) = t.report_focus.clone()
                         {
-                            w.defer(cx, move |w, cx| w.focus(&handle, cx));
+                            defer_completed_load_focus(this.clone(), generation, handle, w, cx);
                         }
                         t.run = None;
                     }
@@ -435,6 +512,11 @@ impl Workspace {
     }
     fn load_view(&self, input: &Entity<InputState>, cx: &Cx) -> AnyElement {
         let t = &self.ins.tools;
+        if let Some(report) = &t.progress
+            && report.state != diag::State::Running
+        {
+            return self.completed_load_view(report, cx);
+        }
         let busy = t.run.is_some();
         let label = self.t("Test URL", "测试地址");
         let mut content=v_flex().px_6().py_4().gap_3()
@@ -635,4 +717,234 @@ impl Workspace {
             .child(content)
             .into_any_element()
     }
+
+    fn completed_load_view(&self, report: &diag::Report, cx: &Cx) -> AnyElement {
+        let tools = &self.ins.tools;
+        let focus = tools.report_focus.as_ref();
+        let completed = report
+            .levels
+            .iter()
+            .map(|level| level.completed)
+            .sum::<usize>();
+        let budget = if tools.steps { 28 } else { 4 };
+        let state = match report.state {
+            diag::State::Done => self.t("Completed", "已完成"),
+            diag::State::Stopped => self.t("Stopped manually", "手动停止"),
+            diag::State::Protected => self.t("Error limit reached", "错误达到上限"),
+            diag::State::Deadline => self.t("Time limit reached", "达到时限"),
+            diag::State::Error => self.t("Test failed", "压测失败"),
+            diag::State::Running => self.t("Running", "进行中"),
+        };
+        let mut summary = v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(state)
+                    .child(format!(
+                        "{} {completed} / {} {budget}",
+                        self.t("Completed", "已完成"),
+                        self.t("Planned", "计划")
+                    )),
+            )
+            .child(
+                div()
+                    .h_2()
+                    .rounded_sm()
+                    .overflow_hidden()
+                    .bg(cx.theme().muted)
+                    .child(
+                        div()
+                            .h_full()
+                            .bg(
+                                if matches!(
+                                    report.state,
+                                    diag::State::Protected
+                                        | diag::State::Deadline
+                                        | diag::State::Error
+                                ) {
+                                    cx.theme().danger
+                                } else {
+                                    cx.theme().primary
+                                },
+                            )
+                            .w(relative(completed as f32 / budget as f32)),
+                    ),
+            )
+            .child(
+                table::columns(
+                    [
+                        self.t("Load/s", "目标/秒").into(),
+                        self.t("Done/start", "完成/启动").into(),
+                        self.t("Done/s", "完成/秒").into(),
+                        "P50".into(),
+                        "P95".into(),
+                        "P99".into(),
+                        self.t("Errors", "错误率").into(),
+                        self.t("Timeouts", "超时").into(),
+                    ],
+                    4,
+                    cx,
+                )
+                .text_color(cx.theme().muted_foreground),
+            );
+        for row in &report.levels {
+            let percentile = |value| time(stats::percentile(&row.latency_us, value));
+            let throughput = if row.elapsed < Duration::from_secs(1) {
+                "—".to_string()
+            } else {
+                format!("{:.2}", row.completed as f64 / row.elapsed.as_secs_f64())
+            };
+            summary = summary.child(table::columns(
+                [
+                    row.rate.to_string(),
+                    format!("{}/{}", row.completed, row.started),
+                    throughput,
+                    percentile(50),
+                    percentile(95),
+                    percentile(99),
+                    ratio(row.errors, row.completed),
+                    row.timeouts.to_string(),
+                ],
+                4,
+                cx,
+            ));
+        }
+        if report.levels.iter().any(|row| row.latency_us.is_empty()) {
+            summary = summary.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.t(
+                        "No successful samples in a level means no percentiles (—).",
+                        "无成功样本的级别无法计算分位值（—）。",
+                    )),
+            );
+        }
+        let sample_counts = report
+            .levels
+            .iter()
+            .map(|row| format!("{} / {}", row.latency_us.len(), row.completed))
+            .collect::<Vec<_>>()
+            .join("    ·    ");
+        summary = summary.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "{}    {sample_counts}",
+                    self.t(
+                        "Percentiles in ms · successful / completed per level",
+                        "分位数单位毫秒 · 每级成功样本 / 完成数"
+                    )
+                )),
+        );
+        if report.state == diag::State::Done && report.levels.len() > 1 {
+            let first = &report.levels[0];
+            let last = &report.levels[report.levels.len() - 1];
+            if let (Some(a), Some(b)) = (
+                stats::percentile(&first.latency_us, 95),
+                stats::percentile(&last.latency_us, 95),
+            ) {
+                summary = summary.child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!(
+                            "P95   {} → {} ms  ·  {}",
+                            time(Some(a)),
+                            time(Some(b)),
+                            self.t(
+                                "Small samples include client and network time. Check server metrics before attributing a cause.",
+                                "小样本含客户端和网络耗时，请对照服务端指标判断原因。"
+                            )
+                        )),
+                );
+            }
+        }
+        let summary = summary.id("load-report-summary");
+        #[cfg(test)]
+        let summary = summary.test_support();
+        let return_focus = tools
+            .report_return
+            .as_ref()
+            .map(|(_, _, handle)| handle.clone());
+        let heading = div().id("load-report-heading");
+        #[cfg(test)]
+        let heading = heading.test_support();
+        let header = h_flex()
+            .justify_between()
+            .items_center()
+            .child(
+                heading
+                    .when_some(focus, |heading, handle| {
+                        heading
+                            .track_focus(handle)
+                            .focus_visible(|d| d.border_1().border_color(cx.theme().ring))
+                    })
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.t("Completed report", "已完成报告")),
+            )
+            .when_some(return_focus.as_ref(), |header, handle| {
+                header.child(
+                    Button::new("load-report-return")
+                        .track_focus(handle)
+                        .small()
+                        .outline()
+                        .label(self.t("Back to notifications", "返回通知记录"))
+                        .on_click(cx.listener(|s, _, w, cx| s.return_from_load_report(w, cx))),
+                )
+            });
+        let view = v_flex()
+            .id("load-report-reading")
+            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape" && !w.has_active_dialog(cx) {
+                    s.return_from_load_report(w, cx);
+                }
+            }))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .px_6()
+            .py_4()
+            .gap_3()
+            .child(header)
+            .child(summary);
+        view.into_any_element()
+    }
+}
+
+fn defer_completed_load_focus(
+    workspace: WeakEntity<Workspace>,
+    generation: u64,
+    handle: FocusHandle,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    w.defer(cx, move |w, cx| {
+        let observations = workspace.update(cx, |s, _| {
+            let current = &s.ins.tools;
+            (
+                current.panel == Panel::Load,
+                current.generation == generation,
+                current.run.is_none(),
+                current
+                    .stop_focus
+                    .as_ref()
+                    .is_some_and(|focus| focus.is_focused(w)),
+                current
+                    .report_focus
+                    .as_ref()
+                    .is_some_and(|focus| focus == &handle),
+            )
+        });
+        let Ok((panel_load, generation_matches, run_finished, stop_focused, heading_matches)) =
+            observations
+        else {
+            return;
+        };
+        if panel_load && generation_matches && run_finished && stop_focused && heading_matches {
+            w.focus(&handle, cx);
+        }
+    });
 }

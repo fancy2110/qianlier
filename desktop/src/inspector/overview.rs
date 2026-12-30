@@ -670,7 +670,7 @@ fn render_value(
             .label(display.clone())
             .tooltip(hint.clone())
             .accessibility_label(hint)
-            .on_click(cx.listener(move |s, _, w, cx| s.open_detail(target.clone(), false, w, cx)))
+            .on_click(cx.listener(move |s, _, w, cx| s.open_replay_original(target.clone(), w, cx)))
             .into_any_element()
         }
         Value::Missing => div().text_color(muted).child("—").into_any_element(),

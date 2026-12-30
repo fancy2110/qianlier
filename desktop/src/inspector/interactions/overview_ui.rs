@@ -17,6 +17,309 @@ fn add_record(app: &Harness, record: TrafficRecord) {
 }
 
 #[gpui_kit::test]
+fn returning_from_settings_restores_proxy_selection_and_tab(cx: &mut TestAppContext) {
+    let app = Harness::new(cx);
+    for (key, id) in [
+        ("http-json-200", "context-a"),
+        ("connect-passthrough", "context-b"),
+        ("http-json-200", "context-c"),
+    ] {
+        add_record(&app, fixture_record(key, id));
+    }
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 3);
+    app.click(cx, "context-b");
+    app.wait(cx, |s| {
+        s.ins.selected == "context-b" && s.ins.record.is_some()
+    });
+    app.click(cx, "Timing");
+    app.wait(cx, |s| s.ins.tab == 3);
+    cx.update_window(app.window, |_, w, cx| {
+        w.click("traffic-query", cx);
+        w.input("no-synthetic-match", cx);
+    })
+    .unwrap();
+    app.wait(cx, |s| s.ins.rows.is_empty() && s.ins.record.is_some());
+    let (list_scroll, detail_scroll) = cx.update(|cx| {
+        let s = app.view.read(cx);
+        (s.ins.scroll.clone(), s.ins.navigation.scroll.clone())
+    });
+
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| {
+        s.route == Route::Proxy
+            && s.ins.selected == "context-b"
+            && s.ins.record.is_some()
+            && s.ins.tab == 3
+            && s.ins.rows.is_empty()
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.query.read(cx).value(), "no-synthetic-match");
+        assert!(std::rc::Rc::ptr_eq(&list_scroll.0, &s.ins.scroll.0));
+        assert!(std::rc::Rc::ptr_eq(
+            &detail_scroll.0,
+            &s.ins.navigation.scroll.0
+        ));
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("Proxy").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn route_return_keeps_unsaved_note_and_tag_drafts(cx: &mut TestAppContext) {
+    let app = Harness::new(cx);
+    let record = fixture_record("http-json-200", "draft-session");
+    add_record(&app, record);
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 1);
+    app.click(cx, "draft-session");
+    app.wait(cx, |s| s.ins.record.is_some());
+    cx.update_window(app.window, |_, w, cx| {
+        app.view.read(cx).notes.clone().update(cx, |n, cx| {
+            n.set_value("unsaved note", w, cx);
+        });
+        app.view.read(cx).tags.clone().update(cx, |t, cx| {
+            t.set_value("unsaved, labels", w, cx);
+        });
+    })
+    .unwrap();
+
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| {
+        s.route == Route::Proxy && s.ins.selected == "draft-session" && s.ins.record.is_some()
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.notes.read(cx).value(), "unsaved note");
+        assert_eq!(s.tags.read(cx).value(), "unsaved, labels");
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        app.view.read(cx).notes.clone().update(cx, |n, cx| {
+            n.set_value("", w, cx);
+        });
+        app.view.read(cx).tags.clone().update(cx, |t, cx| {
+            t.set_value("", w, cx);
+        });
+    })
+    .unwrap();
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| {
+        s.ins.selected == "draft-session" && s.ins.record.is_some()
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(s.notes.read(cx).value().is_empty());
+        assert!(s.tags.read(cx).value().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn repeated_route_changes_keep_pending_context_and_drafts(cx: &mut TestAppContext) {
+    let app = Harness::new(cx);
+    add_record(&app, fixture_record("http-json-200", "pending-context"));
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 1);
+    app.click(cx, "pending-context");
+    app.wait(cx, |s| s.ins.record.is_some());
+    app.click(cx, "Timing");
+    app.wait(cx, |s| s.ins.tab == 3);
+    cx.update_window(app.window, |_, w, cx| {
+        app.view.read(cx).notes.clone().update(cx, |n, cx| {
+            n.set_value("pending note", w, cx);
+        });
+        app.view.read(cx).tags.clone().update(cx, |t, cx| {
+            t.set_value("pending tag", w, cx);
+        });
+    })
+    .unwrap();
+
+    let store_gate = app
+        .runtime
+        .block_on(app.owner.state.traffic_store.clone().lock_owned());
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| s.route == Route::Proxy && s.ins.selected.is_empty());
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| s.route == Route::Proxy && s.ins.selected.is_empty());
+    drop(store_gate);
+
+    app.wait(cx, |s| {
+        s.ins.selected == "pending-context" && s.ins.record.is_some() && s.ins.tab == 3
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.notes.read(cx).value(), "pending note");
+        assert_eq!(s.tags.read(cx).value(), "pending tag");
+    });
+}
+
+#[gpui_kit::test]
+fn route_return_preserves_long_list_visible_anchor(cx: &mut TestAppContext) {
+    let app = Harness::new(cx);
+    cx.update(|cx| app.view.update(cx, |s, _| s.ins.tree = false));
+    for ix in 0..32 {
+        let id = format!("long-list-{ix:02}");
+        let mut record = fixture_record("http-json-200", &id);
+        let TrafficRecord::Proxy(inner) = &mut record else {
+            unreachable!()
+        };
+        inner.request.host = Some(format!("host-{ix:02}.example.test"));
+        inner.request.path = format!("/{ix:02}");
+        inner.request.uri = format!("http://host-{ix:02}.example.test/{ix:02}");
+        if ix == 15 {
+            let response = inner.response.as_mut().expect("fixture response");
+            response.content_type = Some("text/plain".into());
+            response.body = Some(proxy::BodyRecord::new_text(
+                (0..80)
+                    .map(|line| format!("line-{line:02}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                false,
+            ));
+        }
+        add_record(&app, record);
+    }
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 32 && !s.ins.tree);
+    app.click(cx, "long-list-15");
+    app.wait(cx, |s| {
+        s.ins.selected == "long-list-15" && s.ins.record.is_some()
+    });
+    app.click(cx, "Response");
+    app.wait(cx, |s| s.ins.tab == 2 && s.ins.lines.len() > 60);
+    cx.update(|cx| {
+        app.view.update(cx, |s, _| {
+            s.ins
+                .scroll
+                .scroll_to_item(15, gpui_kit::ScrollStrategy::Top);
+            s.ins
+                .navigation
+                .scroll
+                .scroll_to_item(50, gpui_kit::ScrollStrategy::Top);
+        });
+    });
+    let visible_before = cx
+        .update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            ["long-list-14", "long-list-15", "long-list-16"].map(|id| w.find(id).visible())
+        })
+        .unwrap();
+    let detail_offset_before = cx.update(|cx| {
+        app.view
+            .read(cx)
+            .ins
+            .navigation
+            .scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+    });
+
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| {
+        s.ins.selected == "long-list-15" && s.ins.record.is_some() && s.ins.tab == 2
+    });
+    let detail_offset_after = cx.update(|cx| {
+        app.view
+            .read(cx)
+            .ins
+            .navigation
+            .scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+    });
+    assert_eq!(detail_offset_after, detail_offset_before);
+    let visible_after = cx
+        .update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            ["long-list-14", "long-list-15", "long-list-16"].map(|id| w.find(id).visible())
+        })
+        .unwrap();
+    assert_eq!(visible_after, visible_before);
+}
+
+#[gpui_kit::test]
+fn missing_replay_original_keeps_child_selected(cx: &mut TestAppContext) {
+    let app = Harness::new(cx);
+    let mut child = fixture_record("connect-passthrough", "replay-child");
+    let TrafficRecord::Proxy(inner) = &mut child else {
+        unreachable!()
+    };
+    inner.metadata.replay_of = Some("expired-original".into());
+    add_record(&app, child);
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 1);
+    app.click(cx, "replay-child");
+    app.wait(cx, |s| s.ins.record.is_some());
+    app.click(cx, "Overview");
+    app.wait(cx, |s| s.ins.tab == 0 && s.ins.overview.is_some());
+    app.click(cx, "overview-replay-tags-replay_of");
+    app.wait(cx, |s| {
+        s.ins.selected == "replay-child" && s.ins.record.is_some()
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(
+            s.ins
+                .record
+                .as_ref()
+                .and_then(|record| record.as_proxy())
+                .map(|r| r.id.as_str()),
+            Some("replay-child")
+        );
+        assert_eq!(s.ins.tab, 0);
+        assert!(
+            s.notifications.entry_len() > 0,
+            "expired original must report a recoverable error"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn replay_original_entry_opens_live_source(cx: &mut TestAppContext) {
+    let app = Harness::new(cx);
+    cx.update(|cx| app.view.update(cx, |s, _| s.ins.tree = false));
+    add_record(&app, fixture_record("http-json-200", "live-original"));
+    let mut child = fixture_record("http-json-200", "replay-child");
+    let TrafficRecord::Proxy(inner) = &mut child else {
+        unreachable!()
+    };
+    inner.request.host = Some("child.example.test".into());
+    inner.request.path = "/child".into();
+    inner.request.uri = "http://child.example.test/child".into();
+    inner.metadata.replay_of = Some("live-original".into());
+    add_record(&app, child);
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+    app.click(cx, "replay-child");
+    app.wait(cx, |s| s.ins.record.is_some());
+    app.click(cx, "Overview");
+    app.wait(cx, |s| s.ins.tab == 0 && s.ins.overview.is_some());
+    app.click(cx, "overview-replay-tags-replay_of");
+    app.wait(cx, |s| {
+        s.ins.selected == "live-original" && s.ins.record.is_some()
+    });
+}
+
+#[gpui_kit::test]
 fn overview_renders_structured_sections_and_raw_json_collapsed(cx: &mut TestAppContext) {
     let app = Harness::new(cx);
     let mut record = fixture_record("tunnel-http-200", "overview-one");
