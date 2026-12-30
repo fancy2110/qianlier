@@ -99,6 +99,260 @@ fn route_return_reloads_saved_note_and_tags(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn late_a_detail_after_a_b_a_keeps_current_selection_and_annotation_drafts(
+    cx: &mut TestAppContext,
+) {
+    let app = Harness::new(cx);
+    let mut a = fixture_record("http-json-200", "late-detail-a");
+    if let TrafficRecord::Proxy(record) = &mut a {
+        record.metadata.notes = Some("stored a note".into());
+        record.metadata.tags = vec!["stored-a".into()];
+    }
+    let mut b = fixture_record("http-json-200", "late-detail-b");
+    if let TrafficRecord::Proxy(record) = &mut b {
+        record.metadata.notes = Some("stored b note".into());
+        record.metadata.tags = vec!["stored-b".into()];
+    }
+    add_record(&app, a);
+    add_record(&app, b);
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+
+    let (started, release) = app.defer_next_detail(cx);
+    app.click(cx, "late-detail-a");
+    let first_request = cx.update(|cx| app.view.read(cx).ins.request);
+    assert_eq!(app.wait_for_detail_gate(cx, started), "late-detail-a");
+
+    app.click(cx, "late-detail-b");
+    app.wait(cx, |s| {
+        s.ins.selected == "late-detail-b"
+            && s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id)
+                == Some("late-detail-b")
+    });
+    app.click(cx, "late-detail-a");
+    app.wait(cx, |s| {
+        s.ins.selected == "late-detail-a"
+            && s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id)
+                == Some("late-detail-a")
+            && s.ins.request != first_request
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        app.view.read(cx).notes.clone().update(cx, |notes, cx| {
+            notes.set_value("draft after second A", w, cx);
+        });
+        app.view.read(cx).tags.clone().update(cx, |tags, cx| {
+            tags.set_value("draft-tag-after-second-a", w, cx);
+        });
+    })
+    .unwrap();
+
+    assert!(release.send(()).is_ok());
+    app.wait(cx, |s| {
+        s.ins
+            .detail_callback_observations
+            .iter()
+            .any(|(request, id, loaded, accepted)| {
+                *request == first_request && id == "late-detail-a" && *loaded && !accepted
+            })
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, "late-detail-a");
+        assert_eq!(
+            s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id),
+            Some("late-detail-a")
+        );
+        assert_eq!(s.notes.read(cx).value(), "draft after second A");
+        assert_eq!(s.tags.read(cx).value(), "draft-tag-after-second-a");
+    });
+}
+
+#[gpui_kit::test]
+fn same_id_new_dataset_rejects_late_detail_and_preserves_new_drafts(cx: &mut TestAppContext) {
+    let app = Harness::new(cx);
+    let mut original = fixture_record("http-json-200", "same-id-detail");
+    if let TrafficRecord::Proxy(record) = &mut original {
+        record.metadata.notes = Some("old dataset note".into());
+        record.metadata.tags = vec!["old-dataset".into()];
+    }
+    add_record(&app, original);
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 1);
+    let original_dataset = cx.update(|cx| app.view.read(cx).ins.dataset);
+
+    let (started, release) = app.defer_next_detail(cx);
+    app.click(cx, "same-id-detail");
+    let old_request = cx.update(|cx| app.view.read(cx).ins.request);
+    assert_eq!(app.wait_for_detail_gate(cx, started), "same-id-detail");
+
+    let mut replacement = fixture_record("http-json-200", "same-id-detail");
+    if let TrafficRecord::Proxy(record) = &mut replacement {
+        record.metadata.notes = Some("new dataset note".into());
+        record.metadata.tags = vec!["new-dataset".into()];
+    }
+    {
+        let mut store = app.owner.state.traffic_store.blocking_lock();
+        store.clear();
+        store.add_traffic_record(replacement);
+    }
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| {
+        s.ins.dataset != original_dataset && s.ins.rows.len() == 1
+    });
+    app.click(cx, "same-id-detail");
+    app.wait(cx, |s| {
+        s.ins.dataset != original_dataset
+            && s.ins.selected == "same-id-detail"
+            && s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id)
+                == Some("same-id-detail")
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.notes.read(cx).value(), "new dataset note");
+        assert_eq!(s.tags.read(cx).value(), "new-dataset");
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        app.view.read(cx).notes.clone().update(cx, |notes, cx| {
+            notes.set_value("new dataset draft", w, cx);
+        });
+        app.view.read(cx).tags.clone().update(cx, |tags, cx| {
+            tags.set_value("new-dataset-draft", w, cx);
+        });
+    })
+    .unwrap();
+
+    assert!(release.send(()).is_ok());
+    app.wait(cx, |s| {
+        s.ins
+            .detail_callback_observations
+            .iter()
+            .any(|(request, id, loaded, accepted)| {
+                *request == old_request && id == "same-id-detail" && *loaded && !accepted
+            })
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_ne!(s.ins.dataset, original_dataset);
+        assert_eq!(s.ins.selected, "same-id-detail");
+        assert_eq!(
+            s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id),
+            Some("same-id-detail")
+        );
+        assert_eq!(s.notes.read(cx).value(), "new dataset draft");
+        assert_eq!(s.tags.read(cx).value(), "new-dataset-draft");
+    });
+}
+
+#[gpui_kit::test]
+fn expired_route_return_detail_cannot_clear_new_selection_or_consume_drafts(
+    cx: &mut TestAppContext,
+) {
+    let app = Harness::new(cx);
+    let mut original = fixture_record("http-json-200", "expired-route-source");
+    if let TrafficRecord::Proxy(record) = &mut original {
+        record.metadata.notes = Some("source note".into());
+        record.metadata.tags = vec!["source-tag".into()];
+    }
+    add_record(&app, original);
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 1);
+    app.click(cx, "expired-route-source");
+    app.wait(cx, |s| {
+        s.ins.selected == "expired-route-source" && s.ins.record.is_some()
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        app.view.read(cx).notes.clone().update(cx, |notes, cx| {
+            notes.set_value("source route draft", w, cx);
+        });
+        app.view.read(cx).tags.clone().update(cx, |tags, cx| {
+            tags.set_value("source-route-draft", w, cx);
+        });
+    })
+    .unwrap();
+
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    let (started, release) = app.defer_next_detail(cx);
+    app.click(cx, "Proxy");
+    assert_eq!(
+        app.wait_for_detail_gate(cx, started),
+        "expired-route-source"
+    );
+    let old_request = cx.update(|cx| app.view.read(cx).ins.request);
+
+    let mut replacement = fixture_record("http-json-200", "new-route-selection");
+    if let TrafficRecord::Proxy(record) = &mut replacement {
+        record.metadata.notes = Some("replacement note".into());
+        record.metadata.tags = vec!["replacement-tag".into()];
+    }
+    {
+        let mut store = app.owner.state.traffic_store.blocking_lock();
+        store.clear();
+        store.add_traffic_record(replacement);
+    }
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| {
+        s.ins.rows.iter().any(|row| row.id == "new-route-selection")
+    });
+    app.click(cx, "new-route-selection");
+    app.wait(cx, |s| {
+        s.ins.selected == "new-route-selection"
+            && s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id)
+                == Some("new-route-selection")
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        app.view.read(cx).notes.clone().update(cx, |notes, cx| {
+            notes.set_value("replacement draft", w, cx);
+        });
+        app.view.read(cx).tags.clone().update(cx, |tags, cx| {
+            tags.set_value("replacement-draft-tag", w, cx);
+        });
+    })
+    .unwrap();
+
+    assert!(release.send(()).is_ok());
+    app.wait(cx, |s| {
+        s.ins
+            .detail_callback_observations
+            .iter()
+            .any(|(request, id, loaded, accepted)| {
+                *request == old_request && id == "expired-route-source" && !loaded && !accepted
+            })
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, "new-route-selection");
+        assert_eq!(
+            s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id),
+            Some("new-route-selection")
+        );
+        assert_eq!(s.notes.read(cx).value(), "replacement draft");
+        assert_eq!(s.tags.read(cx).value(), "replacement-draft-tag");
+    });
+}
+
+#[gpui_kit::test]
 fn repeated_route_changes_keep_pending_context(cx: &mut TestAppContext) {
     let app = Harness::new(cx);
     add_record(&app, fixture_record("http-json-200", "pending-context"));

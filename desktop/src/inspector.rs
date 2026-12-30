@@ -275,6 +275,10 @@ pub(super) struct Inspector {
         Option<tokio::sync::oneshot::Receiver<Result<commands::ssl_proxying::HostUpdate, String>>>,
     #[cfg(test)]
     ssl_notification_payloads: Vec<String>,
+    #[cfg(test)]
+    detail_load_gate: Option<DetailLoadGate>,
+    #[cfg(test)]
+    detail_callback_observations: Vec<(u64, String, bool, bool)>,
     record: Option<Arc<TrafficRecord>>,
     overview: Option<overview::Overview>,
     overview_raw_open: bool,
@@ -314,6 +318,12 @@ struct RouteDrafts {
 struct RestoredRoute {
     selected: String,
     detail_scroll: UniformListScrollHandle,
+}
+
+#[cfg(test)]
+struct DetailLoadGate {
+    started: tokio::sync::oneshot::Sender<String>,
+    release: tokio::sync::oneshot::Receiver<()>,
 }
 
 const TABS: [(&str, &str); 9] = [
@@ -1259,10 +1269,19 @@ impl Workspace {
         let request = self.ins.begin_detail(id.clone());
         cx.notify();
         let b = self.backend.clone();
+        #[cfg(test)]
+        let detail_load_gate = self.ins.detail_load_gate.take();
         self.run(
             w,
             cx,
             async move {
+                #[cfg(test)]
+                if let Some(gate) = detail_load_gate {
+                    let _ = gate.started.send(id.clone());
+                    gate.release
+                        .await
+                        .map_err(|_| "test detail load gate was dropped".to_owned())?;
+                }
                 let record = load_record(&b, &id).await.filter(|candidate| {
                     history.as_ref().is_none_or(|record| {
                         record
@@ -1281,7 +1300,15 @@ impl Workspace {
                 Ok((id, record, difference))
             },
             move |s, (id, r, difference), w, cx| {
-                if !s.ins.accepts_detail(&id, request) {
+                let accepted = s.ins.accepts_detail(&id, request);
+                #[cfg(test)]
+                s.ins.detail_callback_observations.push((
+                    request,
+                    id.clone(),
+                    r.is_some(),
+                    accepted,
+                ));
+                if !accepted {
                     return;
                 }
                 let Some(r) = r else {
@@ -2803,7 +2830,7 @@ mod tests {
 }
 #[cfg(test)]
 mod interactions {
-    use super::{Inspector, RouteDrafts, TrafficRecord, Workspace};
+    use super::{DetailLoadGate, Inspector, RouteDrafts, TrafficRecord, Workspace};
     use crate::{DesktopCommand, Route, WorkspaceEvent, mount};
     use gpui_kit::{
         AnyWindowHandle, AppContext, Entity, SharedString, TestAppContext,
@@ -2935,6 +2962,47 @@ mod interactions {
                 self.view.update(cx, |s, cx| s.dispatch(cmd, w, cx));
             })
             .unwrap();
+        }
+        fn defer_next_detail(
+            &self,
+            cx: &mut TestAppContext,
+        ) -> (
+            tokio::sync::oneshot::Receiver<String>,
+            tokio::sync::oneshot::Sender<()>,
+        ) {
+            let (started, started_rx) = tokio::sync::oneshot::channel();
+            let (release, release_rx) = tokio::sync::oneshot::channel();
+            cx.update(|cx| {
+                self.view.update(cx, |s, _| {
+                    s.ins.detail_load_gate = Some(DetailLoadGate {
+                        started,
+                        release: release_rx,
+                    });
+                });
+            });
+            (started_rx, release)
+        }
+        fn wait_for_detail_gate(
+            &self,
+            cx: &mut TestAppContext,
+            mut started: tokio::sync::oneshot::Receiver<String>,
+        ) -> String {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                self.runtime.block_on(tokio::task::yield_now());
+                cx.run_until_parked();
+                match started.try_recv() {
+                    Ok(id) => return id,
+                    Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                        panic!("detail load gate closed before the request started")
+                    }
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+                }
+                assert!(
+                    Instant::now() <= deadline,
+                    "timed out waiting for the detail load gate"
+                );
+            }
         }
         fn wait(&self, cx: &mut TestAppContext, ready: impl Fn(&Workspace) -> bool) {
             // Drive both runtimes on GPUI’s deterministic test thread.
