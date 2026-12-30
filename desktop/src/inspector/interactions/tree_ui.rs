@@ -231,3 +231,75 @@ fn folded_dial_failure_keeps_200_and_shows_localized_failure_text(cx: &mut TestA
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn folded_client_tls_failure_shows_only_structured_local_stage_at_narrow_widths(
+    cx: &mut TestAppContext,
+) {
+    for (pane_width, window_width) in [(304., 348.), (356., 400.)] {
+        let app = Harness::sized(cx, window_width, 540.);
+        let store = &app.owner.state.traffic_store;
+        for index in 0..41 {
+            store
+                .blocking_lock()
+                .add_traffic_record(failed_connect(&format!("tls-{index}"), index));
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 41);
+        app.dispatch(cx, DesktopCommand::ToggleTree);
+        app.wait(cx, |s| {
+            s.ins.tree && s.ins.rows.len() == 2 && s.ins.rows[1].record_type == "Group"
+        });
+        let bucket = cx.update(|cx| app.view.read(cx).ins.rows[1].id.clone());
+        let label_id = format!("tunnel-failure-label-{bucket}");
+
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let row = w.find(bucket.clone());
+            let label = w.find(label_id.clone());
+            let code = w.find(format!("tunnel-status-code-{bucket}"));
+            let count = w.find(format!("tunnel-session-count-{bucket}"));
+            let actual_window_width = w.bounds().size.width;
+            let pane_bounds = w.find("traffic-list").bounds();
+            let actual_pane_width = pane_bounds.size.width;
+            eprintln!(
+                "TLS fold measurement: window={actual_window_width:?}, traffic-list pane={actual_pane_width:?}"
+            );
+            assert_eq!(actual_pane_width, px(pane_width));
+            assert_eq!(
+                row.label().map(|s| s.contains("525")),
+                Some(true)
+            );
+            assert_eq!(
+                row.label().map(|s| s.contains("41 条会话")),
+                Some(true)
+            );
+            assert!(label.visible());
+            assert!(
+                row.label()
+                    .is_some_and(|name| name.contains("客户端 TLS 握手失败"))
+            );
+            assert!(label.bounds().right() <= row.bounds().right());
+            assert!(code.bounds().right() <= pane_bounds.right());
+            assert!(label.bounds().left() >= code.bounds().right());
+            assert!(count.bounds().left() >= label.bounds().right());
+            assert!(count.bounds().right() <= pane_bounds.right());
+            assert!(row.bounds().size.width <= actual_pane_width);
+            assert!(row.bounds().right() <= pane_bounds.right());
+        })
+        .unwrap();
+
+        app.click(cx, "locale");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let label = w.find(label_id);
+            assert!(label.visible());
+            assert!(w.find(bucket.clone()).label().is_some_and(|name| {
+                name.contains("client TLS handshake failed at the local proxy")
+                    && name.contains("41 sessions")
+                    && name.contains("525")
+            }));
+        })
+        .unwrap();
+    }
+}

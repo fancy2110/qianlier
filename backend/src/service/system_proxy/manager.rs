@@ -64,6 +64,16 @@ impl SystemProxyManager {
         }
     }
 
+    /// Reports the no-host-access configuration of this manager instance.
+    #[cfg(feature = "test-support")]
+    pub fn is_ui_test_isolated(&self) -> bool {
+        self.ui_test_isolation
+            && !self.native_read_available
+            && !self.allow_endpoint_probe
+            && self.recovery.is_none()
+            && !self.startup_recovery
+    }
+
     pub fn recover_after_unclean_exit(&mut self) -> anyhow::Result<()> {
         // A delayed startup job must never undo a new takeover, even if
         // manual restoration and re-enable raced ahead of this worker.

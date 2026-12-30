@@ -5,6 +5,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Restore the selected Proxy session, detail tab, and list and body scroll positions after visiting another route when the same traffic dataset is still active. Looking up a replay's original session now keeps the child selected and reports a recoverable error when the source has expired.
 - Show whether saved HTTPS inspection hosts match the running proxy, and distinguish unrelated pending restarts.
 - Use a neutral selected-row surface while preserving keyboard focus separately, and make folded CONNECT groups keep visible host context, exact shared status codes, distinct `×N` counts, and localized accessible names with a visible dial-failure cue.
 - Redesign the Proxy detail Overview tab as structured `DescriptionList` cards: summary (status badge, duration jump, sizes, protocol, inspection disposition), connection (source, addresses, encryption, copyable connection ID with hover details), device/app attribution, and tags/notes with edit jumps. Diagnostic headers or native tunnel failures show a top Alert linking to the SSL tab; the full metadata JSON stays available in a collapsed fallback. Replace the SSL tab raw dump with TLS-specific facts and copyable diagnostic headers with explicit missing markers, and turn the TLS passthrough notice into a compact icon header with a `ListenerState` switch (new-connection-only behavior and `ssl-feedback` preserved).

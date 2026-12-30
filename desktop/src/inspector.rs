@@ -275,7 +275,24 @@ pub(super) struct Inspector {
     back_to_304: Option<String>,
     request: u64,
     lines: Vec<SharedString>,
+    route_return: Option<RouteReturn>,
 }
+
+/// Bounded navigation state kept while the proxy view is unmounted. It holds
+/// only identity and a scroll handle, never a TrafficRecord or body bytes.
+struct RouteReturn {
+    dataset: u64,
+    selected: String,
+    tab: usize,
+    scroll: UniformListScrollHandle,
+    detail_scroll: UniformListScrollHandle,
+}
+
+struct RestoredRoute {
+    selected: String,
+    detail_scroll: UniformListScrollHandle,
+}
+
 const TABS: [(&str, &str); 9] = [
     ("Overview", "概览"),
     ("Request", "请求"),
@@ -416,8 +433,14 @@ impl Row {
     fn origin(&self, locale: Locale) -> String {
         let source = if self.tunnel {
             locale.text("Tunnel", "隧道")
+        } else if matches!(
+            self.connection_stage,
+            qianlier::model::status::ConnectionStage::ConnectClientTlsFailed
+                | qianlier::model::status::ConnectionStage::ConnectDialFailed
+        ) {
+            locale.text("Local proxy", "本机代理")
         } else {
-            locale.text("Local", "本地")
+            locale.text("Proxy", "代理")
         };
         let mut text = match self.inspection {
             Some(proxy::InspectionMode::HttpsMitm) => format!("🔓 HTTPS · MITM · {source}"),
@@ -633,6 +656,10 @@ async fn load_record(backend: &Backend, id: &str) -> Option<Arc<TrafficRecord>> 
 }
 
 impl Inspector {
+    pub(super) fn selected_id(&self) -> &str {
+        &self.selected
+    }
+
     pub(super) fn proxy() -> Self {
         Self {
             tab: 2,
@@ -704,6 +731,36 @@ impl Inspector {
         self.groups.reset_data();
         self.reveal_selection = false;
         self.begin_detail(String::new());
+    }
+
+    pub(super) fn leave_proxy_route(&mut self) {
+        if !self.selected.is_empty() {
+            self.route_return = Some(RouteReturn {
+                dataset: self.dataset,
+                selected: self.selected.clone(),
+                tab: self.tab,
+                scroll: self.scroll.clone(),
+                detail_scroll: self.navigation.scroll.clone(),
+            });
+        }
+        self.reset();
+    }
+
+    fn take_route_return(&mut self, dataset: u64) -> Option<Option<RestoredRoute>> {
+        let context = self.route_return.take()?;
+        if context.dataset != dataset {
+            return Some(None);
+        }
+        self.tab = context.tab;
+        self.scroll = context.scroll;
+        Some(Some(RestoredRoute {
+            selected: context.selected,
+            detail_scroll: context.detail_scroll,
+        }))
+    }
+
+    pub(super) fn discard_route_return(&mut self) {
+        self.route_return = None;
     }
     fn apply_rows(&mut self, revision: u64, projection: Projection, expired: Option<String>) {
         if revision != self.revision {
@@ -973,6 +1030,24 @@ impl Workspace {
                 s.ins.threads = threads;
                 let expired = expired.filter(|_| s.ins.selection_epoch == epoch);
                 s.ins.apply_rows(revision, rows, expired);
+                if s.route == Route::Proxy
+                    && let Some(target) = s.ins.take_route_return(dataset)
+                {
+                    if let Some(target) = target {
+                        let selected = target.selected;
+                        s.open_detail(selected.clone(), false, w, cx);
+                        s.ins.navigation.scroll = target.detail_scroll;
+                    } else {
+                        s.alert(
+                            s.t(
+                                "Traffic changed; session wasn’t restored",
+                                "流量已变化，未恢复原记录",
+                            ),
+                            w,
+                            cx,
+                        );
+                    }
+                }
                 if let Some(editor) = &s.ins.replay {
                     editor.update(cx, |e, cx| e.sync_history(&s.ins.threads, cx));
                 }
@@ -1024,6 +1099,101 @@ impl Workspace {
 
     fn open_detail(&mut self, id: String, compare_live: bool, w: &mut Window, cx: &mut Cx) {
         self.open_checked_detail(id, compare_live, None, w, cx)
+    }
+
+    fn open_replay_original(&mut self, id: String, w: &mut Window, cx: &mut Cx) {
+        let Some(child) = self.ins.record.as_deref().and_then(TrafficRecord::as_proxy) else {
+            return;
+        };
+        let Some(original) = child.metadata.replay_of.as_deref() else {
+            return;
+        };
+        if original != id || self.route != Route::Proxy {
+            return;
+        }
+        let child_id = self.ins.selected.clone();
+        let epoch = self.ins.selection_epoch;
+        let dataset = self.ins.dataset;
+        let source_id = id.clone();
+        let backend = self.backend.clone();
+        self.run(
+            w,
+            cx,
+            async move {
+                let store = backend.state.traffic_store.lock().await;
+                let generation = store.generation();
+                let record = store
+                    .hot_records()
+                    .iter()
+                    .find(|record| {
+                        qianlier::model::traffic::record_id(record) == Some(source_id.as_str())
+                    })
+                    .cloned()
+                    .or_else(|| store.get_by_id(&source_id).map(Arc::new));
+                Ok((generation, record))
+            },
+            move |s, (generation, record), w, cx| {
+                if s.route != Route::Proxy
+                    || s.ins.dataset != dataset
+                    || generation != dataset
+                    || s.ins.selection_epoch != epoch
+                    || s.ins.selected != child_id
+                {
+                    return;
+                }
+                let Some(record) = record else {
+                    s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
+                    return;
+                };
+                if record.as_proxy().is_none() {
+                    s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
+                    return;
+                }
+                s.open_loaded_detail(id, record, w, cx);
+            },
+        );
+    }
+
+    fn open_loaded_detail(
+        &mut self,
+        id: String,
+        record: Arc<TrafficRecord>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.route != Route::Proxy {
+            return;
+        }
+        if let Some(ix) = self
+            .ins
+            .rows
+            .iter()
+            .position(|row| row.is_entity() && row.id == id)
+        {
+            self.ins.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+        if self.ins.selected == id {
+            return;
+        }
+        self.ins.begin_detail(id);
+        if let Some(proxy) = record.as_proxy() {
+            self.find.update(cx, |q, cx| q.set_value("", w, cx));
+            self.notes.update(cx, |n, cx| {
+                n.set_value(proxy.metadata.notes.clone().unwrap_or_default(), w, cx)
+            });
+            self.tags.update(cx, |n, cx| {
+                n.set_value(proxy.metadata.tags.join(", "), w, cx)
+            });
+        }
+        let pending = record.as_proxy().is_some_and(pending_relay);
+        self.ins.record = Some(record);
+        self.ins.difference = None;
+        self.ins.show_difference = false;
+        self.format(w, cx);
+        if pending {
+            self.refresh(w, cx);
+        }
+        cx.notify();
     }
 
     fn open_checked_detail(
@@ -1718,7 +1888,13 @@ impl Workspace {
         notice
     }
 
-    fn inspect_text(&self, title: &'static str, text: String, w: &mut Window, cx: &mut Cx) {
+    fn inspect_text(&mut self, title: &'static str, text: String, w: &mut Window, cx: &mut Cx) {
+        #[cfg(test)]
+        {
+            // Capture the exact values passed to the real dialog bindings. This
+            // is binding evidence only; TestPlatform does not expose painted glyphs.
+            self.last_inspected_text = Some((title.to_owned(), text.clone()));
+        }
         let field = cx.new(|cx| TextareaState::new(w, cx).default_value(text));
         let focus = field.clone();
         w.open_dialog(cx, move |dialog, w, _| {
@@ -1769,7 +1945,7 @@ impl Workspace {
             }
     }
 
-    fn details(&self, w: &Window, cx: &mut Cx) -> AnyElement {
+    fn details(&self, w: &Window, cx: &mut Cx, details_focus: Option<&FocusHandle>) -> AnyElement {
         use gpui_kit::component::{
             empty::Empty,
             tab::{Tab, TabBar},
@@ -1988,7 +2164,7 @@ impl Workspace {
                             {
                                 self.t("Device tunnel", "设备隧道")
                             } else {
-                                self.t("Local proxy", "本机代理")
+                                self.t("Proxy", "代理")
                             }
                         ))
                         .on_click(cx.listener(|s, _, w, cx| {
@@ -2022,7 +2198,7 @@ impl Workspace {
                 {
                     self.t("Device tunnel", "设备隧道")
                 } else {
-                    self.t("Local proxy", "本机代理")
+                    self.t("Proxy", "代理")
                 };
                 let mut metadata = vec![r.metadata.http_version.clone()];
                 if r.metadata.tls_enabled {
@@ -2302,7 +2478,9 @@ impl Workspace {
                     .into_any_element();
             }
             if self.ins.tab == 8 {
-                return pane.child(self.ssl_view(width, w, cx)).into_any_element();
+                return pane
+                    .child(self.ssl_view(width, w, details_focus, cx))
+                    .into_any_element();
             }
         }
         self.body_view(pane, short, width, w, cx)
@@ -2312,6 +2490,26 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{Inspector, Projection, Row, TrafficRecord, hot_summary, project};
+
+    #[test]
+    fn detail_header_uses_neutral_proxy_origin_without_native_failure_evidence() {
+        let row = Row {
+            protocol: "HTTPS".into(),
+            ..Default::default()
+        };
+        assert_eq!(row.origin(super::Locale::En), "🔒 HTTPS · Proxy");
+
+        let native_failure = Row {
+            connection_stage: qianlier::model::status::ConnectionStage::ConnectClientTlsFailed,
+            protocol: "HTTPS".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            native_failure.origin(super::Locale::En),
+            "🔒 HTTPS · Local proxy"
+        );
+    }
+
     fn records() -> Vec<Row> {
         proxy::mock::create_mock_traffic_records()
             .into_iter()
@@ -2428,6 +2626,16 @@ mod tests {
         assert!(!state.accepts_detail("a", first));
         assert!(!state.accepts_detail("b", middle));
         assert!(state.accepts_detail("a", last));
+    }
+    #[test]
+    fn route_return_is_discarded_when_dataset_generation_changes() {
+        let mut state = Inspector::proxy();
+        state.dataset = 7;
+        state.selected = "route-return-source".into();
+        state.leave_proxy_route();
+
+        assert!(matches!(state.take_route_return(8), Some(None)));
+        assert!(state.take_route_return(7).is_none());
     }
     #[test]
     fn clear_rejects_pending_rows_detail_and_body() {
@@ -2608,6 +2816,43 @@ mod interactions {
             harness.wait(cx, |s| s.subscriptions.len() == 2);
             harness
         }
+        fn second_window(cx: &mut TestAppContext, first: &Self) -> Self {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let owner = first.owner.clone();
+            let events = Rc::new(RefCell::new(vec![]));
+            let received = events.clone();
+            let mut view = None;
+            let window = cx
+                .open_window(size(px(1220.), px(790.)), |w, cx| {
+                    let workspace = mount(
+                        owner.clone(),
+                        runtime.handle().clone(),
+                        DaoSettings::default(),
+                        w,
+                        cx,
+                    );
+                    cx.subscribe(&workspace, move |_, _, e: &WorkspaceEvent, _| {
+                        received.borrow_mut().push(e.clone())
+                    })
+                    .detach();
+                    view = Some(workspace.clone());
+                    Root::new(workspace, w, cx)
+                })
+                .into();
+            let harness = Self {
+                owner,
+                window,
+                view: view.unwrap(),
+                events,
+                runtime,
+            };
+            harness.wait(cx, |s| s.subscriptions.len() == 2);
+            harness
+        }
+
         fn click(&self, cx: &mut TestAppContext, id: impl Into<SharedString>) {
             cx.update_window(self.window, |_, w, cx| {
                 w.render_frame(cx);
@@ -4434,7 +4679,7 @@ mod interactions {
                 "{label}"
             );
             assert!(label.contains("响应成功"), "{label}");
-            assert!(label.contains("🔓 HTTPS · MITM · 本地"), "{label}");
+            assert!(label.contains("🔓 HTTPS · MITM · 代理"), "{label}");
 
             let missing = w.find("missing");
             let label = missing.label().unwrap();

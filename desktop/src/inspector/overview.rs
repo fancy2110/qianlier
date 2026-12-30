@@ -54,6 +54,12 @@ pub(super) struct Field {
     pub(super) edit_tab: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CopyDetailsSource {
+    LocalClientTls,
+    UnverifiedResponseHeader { header: &'static str },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Value {
     Status {
@@ -67,7 +73,7 @@ pub(super) enum Value {
         display: String,
         mono: bool,
         hover: bool,
-        details: bool,
+        details_source: Option<CopyDetailsSource>,
     },
     Jump {
         text: String,
@@ -79,6 +85,24 @@ pub(super) enum Value {
         display: String,
     },
     Missing,
+}
+
+fn copy_details_title(source: CopyDetailsSource, locale: Locale) -> &'static str {
+    match source {
+        CopyDetailsSource::LocalClientTls => {
+            locale.text("Local client TLS error", "本地客户端 TLS 错误")
+        }
+        CopyDetailsSource::UnverifiedResponseHeader { .. } => {
+            locale.text("Unverified response header", "未经本地验证的响应头原文")
+        }
+    }
+}
+
+fn copy_details_header(source: CopyDetailsSource) -> &'static str {
+    match source {
+        CopyDetailsSource::LocalClientTls => "X-Qianlier-Tls-Error",
+        CopyDetailsSource::UnverifiedResponseHeader { header } => header,
+    }
 }
 
 fn field(id: &str, label: impl Into<String>, value: Value) -> Field {
@@ -302,7 +326,7 @@ fn connection_section(record: &TrafficRecord, locale: Locale) -> Section {
                     display: value.to_owned(),
                     mono: true,
                     hover: false,
-                    details: false,
+                    details_source: None,
                 },
             ));
         }
@@ -334,7 +358,7 @@ fn connection_section(record: &TrafficRecord, locale: Locale) -> Section {
                 display: truncate_middle(id, 20),
                 mono: true,
                 hover: true,
-                details: false,
+                details_source: None,
             },
         ));
     }
@@ -489,6 +513,20 @@ fn alert(record: &TrafficRecord, locale: Locale) -> Option<OverviewAlert> {
     })
 }
 
+fn alert_action_label(tab: usize, locale: Locale, narrow: bool) -> (&'static str, &'static str) {
+    let full = if tab == 8 {
+        locale.text("View SSL details", "查看 SSL 详情")
+    } else {
+        locale.text("View timing details", "查看耗时详情")
+    };
+    let short = if tab == 8 {
+        locale.text("SSL", "SSL")
+    } else {
+        locale.text("Timing", "耗时")
+    };
+    (if narrow { short } else { full }, full)
+}
+
 pub(super) fn build_overview(record: &TrafficRecord, locale: Locale) -> Overview {
     let mut sections = vec![
         summary_section(record, locale),
@@ -512,6 +550,7 @@ fn render_value(
     section: &'static str,
     field: &Field,
     locale: Locale,
+    details_focus: Option<&FocusHandle>,
     cx: &mut Cx,
 ) -> AnyElement {
     let muted = cx.theme().muted_foreground;
@@ -556,10 +595,11 @@ fn render_value(
             display,
             mono: is_mono,
             hover,
-            details,
+            details_source,
         } => {
             let display_el = div()
                 .min_w_0()
+                .truncate()
                 .when(*is_mono, |d| d.font_family(mono.clone()))
                 .child(display.clone());
             let display_el = if *hover {
@@ -581,40 +621,66 @@ fn render_value(
             } else {
                 display_el.into_any_element()
             };
-            let copy_label = format!("{} · {text}", locale.text("Copy", "复制"));
-            let copy = Clipboard::new(SharedString::from(format!(
-                "{prefix}-copy-{section}-{}",
-                field.id
-            )))
-            .value(text.clone())
-            .tooltip(copy_label.clone())
-            .accessibility_label(copy_label)
-            .xsmall();
-            let mut row = h_flex()
+            let display_el = div()
+                .id(SharedString::from(format!(
+                    "{prefix}-preview-{section}-{}",
+                    field.id
+                )))
+                .flex_1()
                 .min_w_0()
-                .gap_1()
-                .items_center()
-                .child(display_el)
-                .child(copy);
-            if *details {
+                .child(display_el);
+            #[cfg(test)]
+            let display_el = display_el.test_support();
+            let copy_subject = match details_source {
+                Some(source) => copy_details_header(*source),
+                None => field.label.as_str(),
+            };
+            let copy_label = format!("{} · {copy_subject} · {text}", locale.text("Copy", "复制"));
+            let copy = div().flex_shrink_0().child(
+                Clipboard::new(SharedString::from(format!(
+                    "{prefix}-copy-{section}-{}",
+                    field.id
+                )))
+                .value(text.clone())
+                .tooltip(copy_label.clone())
+                .accessibility_label(copy_label)
+                .xsmall(),
+            );
+            let mut actions = h_flex().flex_shrink_0().gap_1().items_center().child(copy);
+            if let Some(source) = details_source {
+                let title = copy_details_title(*source, locale);
                 let full = text.clone();
-                let title = locale.text("TLS error", "TLS 错误");
-                row = row.child(
+                let trigger_focus = details_focus.cloned();
+                actions = actions.child(
                     Button::new(SharedString::from(format!(
                         "{prefix}-details-{section}-{}",
                         field.id
                     )))
                     .ghost()
                     .xsmall()
-                    .label(locale.text("Details", "详情"))
+                    .flex_shrink_0()
+                    .when_some(details_focus, |button, focus| button.track_focus(focus))
+                    .icon(ui::icon(ui::Glyph::ScanSearch).size_3())
                     .tooltip(title)
-                    .accessibility_label(format!("{title} · {}", field.label))
-                    .on_click(
-                        cx.listener(move |s, _, w, cx| s.inspect_text(title, full.clone(), w, cx)),
-                    ),
+                    .accessibility_label(format!(
+                        "{} · {title} · {copy_subject}",
+                        locale.text("Details", "详情")
+                    ))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if let Some(focus) = &trigger_focus {
+                            w.focus(focus, cx);
+                        }
+                        s.inspect_text(title, full.clone(), w, cx);
+                    })),
                 );
             }
-            row.into_any_element()
+            h_flex()
+                .min_w_0()
+                .gap_1()
+                .items_center()
+                .child(display_el)
+                .child(actions)
+                .into_any_element()
         }
         Value::Jump { text, tab } => {
             let hint = match *tab {
@@ -670,7 +736,7 @@ fn render_value(
             .label(display.clone())
             .tooltip(hint.clone())
             .accessibility_label(hint)
-            .on_click(cx.listener(move |s, _, w, cx| s.open_detail(target.clone(), false, w, cx)))
+            .on_click(cx.listener(move |s, _, w, cx| s.open_replay_original(target.clone(), w, cx)))
             .into_any_element()
         }
         Value::Missing => div().text_color(muted).child("—").into_any_element(),
@@ -713,6 +779,7 @@ fn render_section(
     prefix: &'static str,
     narrow: bool,
     locale: Locale,
+    details_focus: Option<&FocusHandle>,
     cx: &mut Cx,
 ) -> AnyElement {
     let columns = if narrow { 1 } else { 2 };
@@ -725,7 +792,7 @@ fn render_section(
         let span = if field.full { columns } else { 1 };
         list = list.item(
             SharedString::from(field.label.clone()),
-            render_value(prefix, section.id, field, locale, cx),
+            render_value(prefix, section.id, field, locale, details_focus, cx),
             span,
         );
     }
@@ -753,6 +820,7 @@ pub(super) fn render_sections(
     prefix: &'static str,
     narrow: bool,
     locale: Locale,
+    details_focus: Option<&FocusHandle>,
     cx: &mut Cx,
 ) -> AnyElement {
     v_flex()
@@ -761,7 +829,7 @@ pub(super) fn render_sections(
         .children(
             sections
                 .iter()
-                .map(|section| render_section(section, prefix, narrow, locale, cx)),
+                .map(|section| render_section(section, prefix, narrow, locale, details_focus, cx)),
         )
         .into_any_element()
 }
@@ -794,11 +862,7 @@ impl Workspace {
             }
             .title(alert.title.clone());
             let jump_tab = alert.tab;
-            let view_details = if jump_tab == 8 {
-                locale.text("View SSL details", "查看 SSL 详情")
-            } else {
-                locale.text("View timing details", "查看耗时详情")
-            };
+            let (view_details, full_view_details) = alert_action_label(jump_tab, locale, narrow);
             let block = v_flex()
                 .id("overview-alert-block")
                 .min_w_0()
@@ -817,7 +881,8 @@ impl Workspace {
                             .size_3(),
                         )
                         .label(view_details)
-                        .tooltip(view_details)
+                        .tooltip(full_view_details)
+                        .accessibility_label(full_view_details)
                         .on_click(
                             cx.listener(move |s, _, w, cx| s.select_detail_tab(jump_tab, w, cx)),
                         ),
@@ -831,6 +896,7 @@ impl Workspace {
             "overview",
             narrow,
             locale,
+            None,
             cx,
         ));
         let raw_label = locale.text("Raw metadata (JSON)", "原始元数据（JSON）");
@@ -911,11 +977,44 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{
-        AlertTone, Field, Overview, Section, Value, build_overview, inspection_label, source_label,
-        tunnel_label,
+        AlertTone, CopyDetailsSource, Field, Overview, Section, Value, alert_action_label,
+        build_overview, copy_details_title, inspection_label, source_label, tunnel_label,
     };
     use crate::Locale;
     use proxy::{InspectionMode, TrafficRecord, TrafficSource, TunnelType};
+
+    #[test]
+    fn detail_titles_follow_typed_header_provenance() {
+        assert_eq!(
+            copy_details_title(CopyDetailsSource::LocalClientTls, Locale::En),
+            "Local client TLS error"
+        );
+        assert_eq!(
+            copy_details_title(
+                CopyDetailsSource::UnverifiedResponseHeader {
+                    header: "X-Qianlier-Tls-Error",
+                },
+                Locale::ZhCn
+            ),
+            "未经本地验证的响应头原文"
+        );
+    }
+
+    #[test]
+    fn alert_actions_keep_a_short_visible_label_in_narrow_details() {
+        assert_eq!(
+            alert_action_label(8, Locale::En, true),
+            ("SSL", "View SSL details")
+        );
+        assert_eq!(
+            alert_action_label(3, Locale::ZhCn, true),
+            ("耗时", "查看耗时详情")
+        );
+        assert_eq!(
+            alert_action_label(8, Locale::En, false),
+            ("View SSL details", "View SSL details")
+        );
+    }
     use qianlier::model::status::{StatusKind, StatusTone};
 
     fn fixture(key: &str) -> TrafficRecord {
@@ -1357,13 +1456,13 @@ mod tests {
                 display,
                 mono,
                 hover,
-                details,
+                details_source,
             } => {
                 assert_eq!(text, full);
                 assert_ne!(display, full);
                 assert!(display.contains('…'));
                 assert!(display.chars().count() <= 20);
-                assert!(*mono && *hover && !*details);
+                assert!(*mono && *hover && details_source.is_none());
             }
             other => panic!("unexpected connection id {other:?}"),
         }

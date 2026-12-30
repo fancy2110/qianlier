@@ -785,7 +785,75 @@ fn failed_bucket_plus_passthrough_instance_and_common_failure_stage() {
             .and_then(|info| info.status)
             .and_then(|status| status.code),
         None,
-        "a bucket with non-identical evidence must not guess a shared code"
+        "classification status has no common code for differing evidence"
+    );
+    assert_eq!(
+        uncertain_bucket
+            .bucket
+            .as_ref()
+            .and_then(|info| info.response_code),
+        None,
+        "the group must not show a code when raw records disagree"
+    );
+
+    let mut missing = failed("missing", "missing.test", 443, 20);
+    missing.status_code = None;
+    let missing_bucket = project_tree(
+        vec![missing, failed("present", "missing.test", 443, 10)],
+        Tree::default(),
+        &Filters::default(),
+        "",
+    );
+    let missing_bucket = missing_bucket
+        .rows
+        .iter()
+        .find_map(|row| row.bucket.as_ref())
+        .unwrap();
+    assert_eq!(missing_bucket.status.map(|status| status.code), Some(None));
+    assert_eq!(
+        missing_bucket.response_code, None,
+        "partial raw codes stay hidden"
+    );
+
+    let mut absent_a = failed("absent-a", "absent.test", 443, 20);
+    absent_a.status_code = None;
+    let mut absent_b = failed("absent-b", "absent.test", 443, 10);
+    absent_b.status_code = None;
+    let absent = project_tree(
+        vec![absent_a, absent_b],
+        Tree::default(),
+        &Filters::default(),
+        "",
+    );
+    let absent = absent
+        .rows
+        .iter()
+        .find_map(|row| row.bucket.as_ref())
+        .unwrap();
+    assert_eq!(absent.status.map(|status| status.code), Some(None));
+    assert_eq!(
+        absent.response_code, None,
+        "classification fallback is not a response"
+    );
+
+    let same = project_tree(
+        vec![
+            failed("same-a", "same.test", 443, 20),
+            failed("same-b", "same.test", 443, 10),
+        ],
+        Tree::default(),
+        &Filters::default(),
+        "",
+    );
+    let same = same
+        .rows
+        .iter()
+        .find_map(|row| row.bucket.as_ref())
+        .unwrap();
+    assert_eq!(
+        same.response_code,
+        Some(525),
+        "matching real response codes remain visible"
     );
 }
 

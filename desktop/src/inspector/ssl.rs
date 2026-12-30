@@ -1,7 +1,7 @@
 //! Structured SSL tab facts. Replaces the raw metadata dump with TLS-specific
 //! fields and diagnostic response headers, showing explicit missing markers.
 use super::overview::{
-    self, Field, Section, Value, inspection_label, response_header, truncate_middle,
+    self, CopyDetailsSource, Field, Section, Value, inspection_label, truncate_middle,
 };
 use super::*;
 #[cfg(test)]
@@ -24,17 +24,22 @@ pub(super) struct SslView {
     pub(super) sections: Vec<Section>,
 }
 
-fn header_field(id: &str, label: &str, value: Option<String>, error: bool) -> Field {
+fn header_field(
+    id: &str,
+    label: &str,
+    value: Option<String>,
+    details_source: Option<CopyDetailsSource>,
+) -> Field {
     let value = match value {
         Some(text) => {
             let display = truncate_middle(&text, 120);
-            let hover = error || display != text;
+            let hover = details_source.is_some() || display != text;
             Value::Copy {
                 text,
                 display,
                 mono: true,
                 hover,
-                details: error,
+                details_source,
             }
         }
         None => Value::Missing,
@@ -46,6 +51,15 @@ fn header_field(id: &str, label: &str, value: Option<String>, error: bool) -> Fi
         full: false,
         edit_tab: None,
     }
+}
+
+fn raw_response_header(record: &TrafficRecord, name: &str) -> Option<String> {
+    let response = record.response.as_ref()?;
+    response
+        .headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, values)| values.join(", "))
 }
 
 fn tls_section(record: &TrafficRecord, locale: Locale) -> Section {
@@ -111,61 +125,141 @@ fn tls_section(record: &TrafficRecord, locale: Locale) -> Section {
 }
 
 fn diagnostics_section(record: &TrafficRecord, locale: Locale) -> Section {
-    let row = |id: &str, en: &str, zh: &str, header: &str, error: bool| {
+    use qianlier::model::status::ConnectionStage;
+
+    let stage = ConnectionStage::from_proxy(record);
+    let (stage_label, trusted_tls_failure, trusted_dial_failure) = match stage {
+        ConnectionStage::ConnectClientTlsFailed => {
+            (locale.text("Client TLS", "客户端 TLS"), true, false)
+        }
+        ConnectionStage::ConnectDialFailed => {
+            (locale.text("Upstream connect", "上游连接"), false, true)
+        }
+        _ => ("", false, false),
+    };
+    let raw_header_label =
+        |en: &str, zh: &str, header: &str| format!("{} · {header}", locale.text(en, zh),);
+    let raw = |id: &str,
+               en: &str,
+               zh: &str,
+               header: &'static str,
+               details_source: Option<CopyDetailsSource>| {
         header_field(
             id,
-            locale.text(en, zh),
-            response_header(record, header),
-            error,
+            &raw_header_label(en, zh, header),
+            raw_response_header(record, header),
+            details_source,
         )
+    };
+    let local = |id: &str,
+                 en: &str,
+                 zh: &str,
+                 header: &'static str,
+                 details_source: Option<CopyDetailsSource>,
+                 trusted: bool| {
+        if trusted {
+            header_field(
+                id,
+                locale.text(en, zh),
+                raw_response_header(record, header),
+                details_source,
+            )
+        } else {
+            raw(
+                id,
+                "Unverified response header",
+                "未经本地验证的响应头原文",
+                header,
+                details_source.map(|_| CopyDetailsSource::UnverifiedResponseHeader { header }),
+            )
+        }
+    };
+    let stage_value = if trusted_tls_failure || trusted_dial_failure {
+        Value::Text(stage_label.to_owned())
+    } else {
+        Value::Missing
+    };
+    let missing_or_raw = |id: &str,
+                          en: &str,
+                          zh: &str,
+                          header: &'static str,
+                          details_source: Option<CopyDetailsSource>,
+                          trusted: bool| {
+        let value = raw_response_header(record, header);
+        if trusted && value.is_none() {
+            Field {
+                id: id.to_owned(),
+                label: locale.text(en, zh).to_owned(),
+                value: Value::Text(locale.text("Not recorded", "未记录").to_owned()),
+                full: false,
+                edit_tab: None,
+            }
+        } else {
+            local(id, en, zh, header, details_source, trusted)
+        }
     };
     Section {
         id: "diagnostics",
         title: locale.text("TLS diagnostics", "TLS 诊断").to_owned(),
         fields: vec![
-            row("alpn", "ALPN", "ALPN", "X-Qianlier-Alpn", false),
-            row(
+            raw(
+                "alpn",
+                "Unverified response header",
+                "未经本地验证的响应头原文",
+                "X-Qianlier-Alpn",
+                None,
+            ),
+            raw(
                 "alpn_offered",
-                "ALPN offered",
-                "ALPN 候选",
+                "Unverified response header",
+                "未经本地验证的响应头原文",
                 "X-Qianlier-Alpn-Offered",
-                false,
+                None,
             ),
-            row(
+            raw(
                 "sni_match",
-                "SNI match",
-                "SNI 匹配",
+                "Unverified response header",
+                "未经本地验证的响应头原文",
                 "X-Qianlier-Sni-Match",
-                false,
+                None,
             ),
-            row(
-                "failure_stage",
-                "Failure stage",
-                "失败阶段",
-                "X-Qianlier-Failure-Stage",
-                false,
-            ),
-            row(
+            Field {
+                id: "failure_stage".into(),
+                label: locale.text("Failure stage", "失败阶段").to_owned(),
+                value: stage_value,
+                full: false,
+                edit_tab: None,
+            },
+            missing_or_raw(
                 "tls_reason",
-                "TLS reason",
-                "TLS 原因",
+                "Local client TLS reason",
+                "本地客户端 TLS 原因",
                 "X-Qianlier-Tls-Reason",
-                false,
+                None,
+                trusted_tls_failure,
             ),
-            row(
+            missing_or_raw(
                 "tls_error",
-                "TLS error",
-                "TLS 错误",
+                "Local client TLS error",
+                "本地客户端 TLS 错误",
                 "X-Qianlier-Tls-Error",
-                true,
+                Some(CopyDetailsSource::LocalClientTls),
+                trusted_tls_failure,
             ),
-            row("tunnel", "Tunnel", "隧道", "X-Qianlier-Tunnel", false),
-            row(
+            raw(
+                "tunnel",
+                "Unverified response header",
+                "未经本地验证的响应头原文",
+                "X-Qianlier-Tunnel",
+                None,
+            ),
+            missing_or_raw(
                 "tunnel_error",
-                "Tunnel error",
-                "隧道错误",
+                "Local upstream connect error",
+                "本地上游连接错误",
                 "X-Qianlier-Tunnel-Error",
-                false,
+                None,
+                trusted_dial_failure,
             ),
         ],
     }
@@ -207,7 +301,7 @@ fn other_diagnostics_section(record: &TrafficRecord, locale: Locale) -> Option<S
                     display,
                     mono: true,
                     hover,
-                    details: false,
+                    details_source: None,
                 },
                 full: false,
                 edit_tab: None,
@@ -235,7 +329,13 @@ pub(super) fn build_ssl(record: &TrafficRecord, locale: Locale) -> SslView {
 }
 
 impl Workspace {
-    pub(super) fn ssl_view(&self, width: Pixels, w: &Window, cx: &mut Cx) -> AnyElement {
+    pub(super) fn ssl_view(
+        &self,
+        width: Pixels,
+        w: &Window,
+        details_focus: Option<&FocusHandle>,
+        cx: &mut Cx,
+    ) -> AnyElement {
         let locale = self.locale();
         let narrow = width < w.rem_size() * 43.;
         let Some(record) = self
@@ -247,19 +347,15 @@ impl Workspace {
             return div().into_any_element();
         };
         let view = build_ssl(record, locale);
+        let content =
+            overview::render_sections(&view.sections, "ssl", narrow, locale, details_focus, cx);
         let scroller = div()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .overflow_y_scrollbar()
             .p_3()
-            .child(overview::render_sections(
-                &view.sections,
-                "ssl",
-                narrow,
-                locale,
-                cx,
-            ));
+            .child(content);
         let scroll = div()
             .id("ssl-scroll")
             .flex_1()
@@ -276,7 +372,7 @@ impl Workspace {
 mod tests {
     use super::{SslView, build_ssl};
     use crate::Locale;
-    use crate::inspector::overview::{Section, Value};
+    use crate::inspector::overview::{CopyDetailsSource, Section, Value};
     use proxy::TrafficRecord;
 
     fn fixture(key: &str) -> TrafficRecord {
@@ -375,6 +471,10 @@ mod tests {
     #[test]
     fn diagnostics_keep_values_copyable_and_error_details_expandable() {
         let mut record = fixture("connect-passthrough");
+        record.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+            failure: Some(proxy::timing::Failure::ClientTls),
+            ..Default::default()
+        }));
         record.metadata.inspection_mode = Some(proxy::InspectionMode::HttpsMitm);
         let long_error = format!("{}tail", "alert received ".repeat(12));
         let headers = &mut record.response.as_mut().expect("response").headers;
@@ -410,7 +510,7 @@ mod tests {
                 display: "h2".into(),
                 mono: true,
                 hover: false,
-                details: false,
+                details_source: None,
             }
         );
         assert_eq!(
@@ -420,7 +520,7 @@ mod tests {
                 display: "h2, http/1.1".into(),
                 mono: true,
                 hover: false,
-                details: false,
+                details_source: None,
             }
         );
         assert_eq!(
@@ -430,18 +530,12 @@ mod tests {
                 display: "true".into(),
                 mono: true,
                 hover: false,
-                details: false,
+                details_source: None,
             }
         );
         assert_eq!(
             field(diagnostics, "failure_stage").value,
-            Value::Copy {
-                text: "client-tls".into(),
-                display: "client-tls".into(),
-                mono: true,
-                hover: false,
-                details: false,
-            }
+            Value::Text("客户端 TLS".into())
         );
         assert_eq!(
             field(diagnostics, "tls_reason").value,
@@ -450,7 +544,7 @@ mod tests {
                 display: "UnknownCA".into(),
                 mono: true,
                 hover: false,
-                details: false,
+                details_source: None,
             }
         );
         match &field(diagnostics, "tls_error").value {
@@ -459,12 +553,12 @@ mod tests {
                 display,
                 mono,
                 hover,
-                details,
+                details_source,
             } => {
                 assert_eq!(text, &long_error);
                 assert_ne!(display, text);
                 assert!(display.contains('…'));
-                assert!(*mono && *hover && *details);
+                assert!(*mono && *hover && details_source.is_some());
             }
             other => panic!("unexpected tls error {other:?}"),
         }
@@ -475,7 +569,7 @@ mod tests {
                 display: "Tunnel relayed without decryption".into(),
                 mono: true,
                 hover: false,
-                details: false,
+                details_source: None,
             }
         );
         assert_eq!(
@@ -485,7 +579,7 @@ mod tests {
                 display: "ConnectionReset".into(),
                 mono: true,
                 hover: false,
-                details: false,
+                details_source: None,
             }
         );
 
@@ -503,7 +597,7 @@ mod tests {
                 display: "extra-value".into(),
                 mono: true,
                 hover: false,
-                details: false,
+                details_source: None,
             }
         );
 
@@ -527,18 +621,100 @@ mod tests {
         response.status_code = 525;
         response.headers.insert(
             "X-Qianlier-Tls-Error".into(),
-            vec!["origin supplied diagnostic-looking text".into()],
+            vec!["  origin supplied diagnostic-looking text  ".into()],
         );
+        response
+            .headers
+            .insert("X-Qianlier-Failure-Stage".into(), vec!["client-tls".into()]);
         let view = build_ssl(&record, Locale::En);
+        assert_eq!(
+            field(section(&view, "diagnostics"), "failure_stage").value,
+            Value::Missing,
+            "status 525 and a same-named header do not establish a local stage"
+        );
+        assert!(
+            field(section(&view, "diagnostics"), "tls_error")
+                .label
+                .starts_with("Unverified response header"),
+            "{}",
+            field(section(&view, "diagnostics"), "tls_error").label
+        );
         assert_eq!(
             field(section(&view, "diagnostics"), "tls_error").value,
             Value::Copy {
-                text: "origin supplied diagnostic-looking text".into(),
-                display: "origin supplied diagnostic-looking text".into(),
+                text: "  origin supplied diagnostic-looking text  ".into(),
+                display: "  origin supplied diagnostic-looking text  ".into(),
                 mono: true,
                 hover: true,
-                details: true,
+                details_source: Some(CopyDetailsSource::UnverifiedResponseHeader {
+                    header: "X-Qianlier-Tls-Error",
+                }),
             }
         );
+    }
+
+    #[test]
+    fn native_client_tls_and_dial_failures_show_stage_without_response_headers() {
+        for (failure, expected) in [
+            (proxy::timing::Failure::ClientTls, "Client TLS"),
+            (proxy::timing::Failure::Dial, "Upstream connect"),
+        ] {
+            let mut record = fixture("connect-passthrough");
+            record.response = None;
+            record.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+                failure: Some(failure),
+                ..Default::default()
+            }));
+            let view = build_ssl(&record, Locale::En);
+            let diagnostics = section(&view, "diagnostics");
+            assert_eq!(
+                field(diagnostics, "failure_stage").value,
+                Value::Text(expected.into())
+            );
+            match failure {
+                proxy::timing::Failure::ClientTls => {
+                    assert_eq!(
+                        field(diagnostics, "tls_reason").value,
+                        Value::Text("Not recorded".into())
+                    );
+                    assert_eq!(
+                        field(diagnostics, "tls_error").value,
+                        Value::Text("Not recorded".into())
+                    );
+                }
+                proxy::timing::Failure::Dial => assert_eq!(
+                    field(diagnostics, "tunnel_error").value,
+                    Value::Text("Not recorded".into())
+                ),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn imported_har_525_with_diagnostic_lookalikes_stays_unverified() {
+        let json = r#"{"log":{"version":"1.2","entries":[{"startedDateTime":"2026-12-30T00:00:00Z","time":1,"request":{"method":"GET","url":"https://origin.example/","httpVersion":"HTTP/1.1","headers":[]},"response":{"status":525,"statusText":"TLS failure","httpVersion":"HTTP/1.1","headers":[{"name":"X-Qianlier-Failure-Stage","value":"client-tls"},{"name":"X-Qianlier-Tls-Error","value":"imported raw error"}],"content":{"size":0,"mimeType":"text/plain"}},"timings":{"send":0,"wait":1,"receive":0,"blocked":0,"dns":-1,"connect":-1,"ssl":-1}}]}}"#;
+        let records = proxy::har::import_har(json).expect("valid in-memory HAR");
+        let record = records.first().expect("one HAR record");
+        let view = build_ssl(record, Locale::En);
+        let diagnostics = section(&view, "diagnostics");
+        assert_eq!(field(diagnostics, "failure_stage").value, Value::Missing);
+        assert!(
+            field(diagnostics, "tls_error")
+                .label
+                .starts_with("Unverified response header"),
+            "{}",
+            field(diagnostics, "tls_error").label
+        );
+        assert!(matches!(
+            &field(diagnostics, "tls_error").value,
+            Value::Copy {
+                text,
+                details_source: Some(CopyDetailsSource::UnverifiedResponseHeader {
+                    header: "X-Qianlier-Tls-Error",
+                }),
+                ..
+            } if text == "imported raw error"
+        ));
     }
 }

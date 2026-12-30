@@ -144,7 +144,7 @@ pub fn classify_status(evidence: StatusEvidence) -> StatusClass {
                 kind: StatusKind::ConnectClientTlsFailed,
                 glyph: StateGlyph::ShieldAlert,
                 tone: StatusTone::Danger,
-                code: Some(code.unwrap_or(525)),
+                code,
                 shape_hint: true,
             };
         }
@@ -696,6 +696,18 @@ mod tests {
     #[test]
     fn status_table_covers_native_connect_and_http_states() {
         let cases = [
+            (
+                StatusEvidence {
+                    stage: ConnectionStage::ConnectClientTlsFailed,
+                    status_code: None,
+                    transfer_failed: true,
+                    pending: false,
+                },
+                StatusKind::ConnectClientTlsFailed,
+                StateGlyph::ShieldAlert,
+                StatusTone::Danger,
+                None,
+            ),
             (
                 StatusEvidence {
                     stage: ConnectionStage::ConnectClientTlsFailed,
