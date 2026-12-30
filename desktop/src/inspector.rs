@@ -17,6 +17,20 @@ mod body_view;
 #[cfg(test)]
 mod tree_projection_tests;
 
+#[cfg(test)]
+struct ObservedSslNotification<'a> {
+    message: &'static str,
+    sent_payloads: &'a mut Vec<String>,
+}
+
+#[cfg(test)]
+impl From<ObservedSslNotification<'_>> for gpui_kit::component::notification::Notification {
+    fn from(observed: ObservedSslNotification<'_>) -> Self {
+        observed.sent_payloads.push(observed.message.to_owned());
+        Self::new().message(observed.message)
+    }
+}
+
 // The compatibility DTO includes full packets and WS payloads. Project one
 // record at a time, retaining only the server-issued ID and summary fields.
 #[derive(Clone, Default)]
@@ -1717,7 +1731,14 @@ impl Workspace {
                             cx.notify();
                         } else {
                             #[cfg(test)]
-                            s.ins.ssl_notification_payloads.push(message.into());
+                            w.push_notification(
+                                ObservedSslNotification {
+                                    message,
+                                    sent_payloads: &mut s.ins.ssl_notification_payloads,
+                                },
+                                cx,
+                            );
+                            #[cfg(not(test))]
                             w.push_notification(message, cx);
                         }
                         return;
@@ -1730,7 +1751,14 @@ impl Workspace {
                 let message = s.ssl_message(enabled, &result);
                 if s.route == Route::Settings {
                     #[cfg(test)]
-                    s.ins.ssl_notification_payloads.push(message.into());
+                    w.push_notification(
+                        ObservedSslNotification {
+                            message,
+                            sent_payloads: &mut s.ins.ssl_notification_payloads,
+                        },
+                        cx,
+                    );
+                    #[cfg(not(test))]
                     w.push_notification(message, cx);
                 } else if s.route == Route::Proxy {
                     let inline = s.ins.selection_epoch == epoch
@@ -1750,7 +1778,14 @@ impl Workspace {
                         s.ins.ssl_feedback = Some((enabled, result));
                     } else {
                         #[cfg(test)]
-                        s.ins.ssl_notification_payloads.push(message.into());
+                        w.push_notification(
+                            ObservedSslNotification {
+                                message,
+                                sent_payloads: &mut s.ins.ssl_notification_payloads,
+                            },
+                            cx,
+                        );
+                        #[cfg(not(test))]
                         w.push_notification(message, cx);
                     }
                 }
