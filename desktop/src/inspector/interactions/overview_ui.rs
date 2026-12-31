@@ -123,6 +123,184 @@ fn route_return_keeps_unsaved_note_and_tag_drafts(cx: &mut TestAppContext) {
     });
 }
 
+fn route_selection_joint_case(cx: &mut TestAppContext, width: f32, height: f32) {
+    let app = Harness::sized(cx, width, height);
+    let first = "route-joint-a";
+    let second = "route-joint-b";
+    for (id, path) in [(first, "/route-joint/a"), (second, "/route-joint/b")] {
+        let mut record = fixture_record("http-json-200", id);
+        let TrafficRecord::Proxy(inner) = &mut record else {
+            panic!("the HTTP fixture must be a proxy record");
+        };
+        inner.request.host = Some("route-joint.example.test".into());
+        inner.request.path = path.into();
+        inner.request.uri = format!("http://route-joint.example.test{path}");
+        inner.metadata.notes = Some(format!("saved-note-{id}"));
+        inner.metadata.tags = vec![format!("saved-tag-{id}")];
+        add_record(&app, record);
+    }
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+    app.dispatch(cx, DesktopCommand::ToggleTree);
+    app.wait(cx, |s| {
+        s.ins.tree && s.ins.rows.iter().any(|row| row.record_type == "Group")
+    });
+    let group = "group-route-joint.example.test";
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.find(group).visible(),
+            "group must be on screen before expansion"
+        );
+    })
+    .unwrap();
+    app.click(cx, group);
+    app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == first));
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.find(first).visible(),
+            "A must be visible before selection"
+        );
+    })
+    .unwrap();
+    app.click(cx, first);
+    app.wait(cx, |s| s.ins.selected == first && s.ins.record.is_some());
+
+    app.click(cx, "Tags");
+    app.wait(cx, |s| s.ins.tab == 6);
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let tags = w.find("edit-tags");
+        assert!(tags.visible());
+        w.click("edit-tags", cx);
+        w.press("secondary-a", cx);
+        w.input("draft-tag-a", cx);
+        assert_eq!(w.find("edit-tags").value(), Some("draft-tag-a"));
+    })
+    .unwrap();
+    app.click(cx, "Notes");
+    app.wait(cx, |s| s.ins.tab == 7);
+    let notes_input =
+        cx.update(|cx| gpui_kit::ElementId::from(("input", app.view.read(cx).notes.entity_id())));
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let notes = w.find(notes_input.clone());
+        assert!(notes.visible());
+        w.click(notes_input.clone(), cx);
+        w.press("secondary-a", cx);
+        w.input("draft-note-a", cx);
+        assert_eq!(w.find(notes_input.clone()).value(), Some("draft-note-a"));
+    })
+    .unwrap();
+    app.click(cx, "Timing");
+    app.wait(cx, |s| s.ins.tab == 3);
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let query = w.find("traffic-query");
+        assert!(query.visible());
+        w.click("traffic-query", cx);
+        w.input("route-joint", cx);
+        assert_eq!(w.find("traffic-query").value(), Some("route-joint"));
+    })
+    .unwrap();
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+    let (list_scroll, detail_scroll, dataset) = cx.update(|cx| {
+        let s = app.view.read(cx);
+        (
+            s.ins.scroll.clone(),
+            s.ins.navigation.scroll.clone(),
+            s.ins.dataset,
+        )
+    });
+    let saved_before = stage5_store_metadata(&app, first);
+
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| {
+        s.route == Route::Proxy
+            && s.ins.selected == first
+            && s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id)
+                == Some(first)
+            && s.ins.tab == 3
+            && s.ins.tree
+            && s.ins.rows.iter().any(|row| row.id == first)
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        w.render_frame(cx);
+        assert!(w.find("Proxy").visible());
+        assert_eq!(w.find("Proxy").focused(), Some(true));
+        assert!(
+            w.find(first).visible(),
+            "A remains visible after route return"
+        );
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.dataset, dataset);
+        assert_eq!(s.query.read(cx).value(), "route-joint");
+        assert_eq!(s.notes.read(cx).value(), "draft-note-a");
+        assert_eq!(s.tags.read(cx).value(), "draft-tag-a");
+        assert!(std::rc::Rc::ptr_eq(&list_scroll.0, &s.ins.scroll.0));
+        assert!(std::rc::Rc::ptr_eq(
+            &detail_scroll.0,
+            &s.ins.navigation.scroll.0
+        ));
+    });
+    assert_eq!(stage5_store_metadata(&app, first), saved_before);
+
+    app.click(cx, group);
+    app.wait(cx, |s| {
+        s.ins.selected == first
+            && s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id)
+                == Some(first)
+            && s.ins.rows.iter().all(|row| row.id != first)
+    });
+    app.click(cx, group);
+    app.wait(cx, |s| {
+        s.ins.selected == first && s.ins.rows.iter().any(|row| row.id == first)
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.find(first).visible(),
+            "A must be visible before re-selection"
+        );
+    })
+    .unwrap();
+    app.click(cx, second);
+    app.wait(cx, |s| {
+        s.ins.selected == second
+            && s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id)
+                == Some(second)
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.notes.read(cx).value(), "saved-note-route-joint-b");
+        assert_eq!(s.tags.read(cx).value(), "saved-tag-route-joint-b");
+    });
+}
+
+#[gpui_kit::test]
+fn grouped_drafts_settings_focus_and_selection_stay_coherent_at_both_sizes(
+    cx: &mut TestAppContext,
+) {
+    route_selection_joint_case(cx, 880., 540.);
+    route_selection_joint_case(cx, 1220., 790.);
+}
+
 #[gpui_kit::test]
 fn repeated_route_changes_keep_pending_context_and_drafts(cx: &mut TestAppContext) {
     let app = Harness::new(cx);
