@@ -528,17 +528,20 @@ mod annotation_identity_tests {
             return;
         }
 
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../target/store-reopen")
-            .join(format!("run-{}", std::process::id()));
-        std::fs::create_dir_all(&root).expect("create dedicated synthetic-data root");
+        let base =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/store-reopen");
+        std::fs::create_dir_all(&base).expect("create synthetic-data parent directory");
+        let root = tempfile::Builder::new()
+            .prefix(&format!("run-{}-", std::process::id()))
+            .tempdir_in(&base)
+            .expect("create unique synthetic-data root");
         println!(
             "phase=orchestrator pid={} root={}",
             std::process::id(),
-            root.display()
+            root.path().display()
         );
 
-        let writer = run_reopen_child("writer", &root);
+        let writer = run_reopen_child("writer", root.path());
         println!("phase=writer-child exit={:?}", writer.status.code());
         print!("{}", String::from_utf8_lossy(&writer.stdout));
         eprint!("{}", String::from_utf8_lossy(&writer.stderr));
@@ -548,7 +551,7 @@ mod annotation_identity_tests {
             writer.status
         );
 
-        let reader = run_reopen_child("reader", &root);
+        let reader = run_reopen_child("reader", root.path());
         println!("phase=reader-child exit={:?}", reader.status.code());
         print!("{}", String::from_utf8_lossy(&reader.stdout));
         eprint!("{}", String::from_utf8_lossy(&reader.stderr));
@@ -557,6 +560,8 @@ mod annotation_identity_tests {
             "reader child failed: {:?}",
             reader.status
         );
+        root.close()
+            .unwrap_or_else(|error| panic!("remove synthetic-data root: {error}"));
     }
 
     fn reopen_writer_process(root: &std::path::Path) {
