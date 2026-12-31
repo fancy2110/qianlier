@@ -6,6 +6,7 @@ All notable changes to Qianlier are documented here. Format follows
 ## [Unreleased]
 
 - Report clear-session snapshot and body-spill failures to the caller, preserve the current session and a private recovery snapshot for retry if snapshot restoration fails, and avoid invalidating proxy record identities or publishing a cleared event until storage cleanup succeeds.
+- Improve conditional 304 history lookup within the four-cold-candidate limit by skipping summaries whose existing source-app ID or name projection conflicts with the current request, while retaining the full matcher for every selected detail.
 
 - Restore the selected Proxy session, detail tab, and list and body scroll positions after visiting another route when the same traffic dataset is still active. Looking up a replay's original session now keeps the child selected and reports a recoverable error when the source has expired.
 
