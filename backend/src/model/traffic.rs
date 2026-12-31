@@ -1947,6 +1947,7 @@ mod tests {
             unreachable!()
         };
         spilled.id = spilled_id.to_owned();
+        spilled.timing.start_time = time::Timestamp::now().as_milliseconds() as u64;
         store
             .spill
             .as_ref()
