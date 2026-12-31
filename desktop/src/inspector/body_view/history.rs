@@ -4,7 +4,14 @@ use body::representation::{Headers, values};
 
 #[cfg(test)]
 thread_local! {
-    static COLD_DETAIL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COLD_DETAIL_TRACE: std::cell::RefCell<ColdDetailTrace> = std::cell::RefCell::new(ColdDetailTrace::default());
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ColdDetailTrace {
+    attempted_ids: Vec<String>,
+    returned_ids: Vec<String>,
 }
 
 fn single<'a>(headers: &'a Headers, name: &'a str) -> Option<&'a str> {
@@ -207,10 +214,12 @@ pub(in crate::inspector) async fn previous(
     }
     for id in cold {
         #[cfg(test)]
-        COLD_DETAIL_READS.with(|reads| reads.set(reads.get() + 1));
+        COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().attempted_ids.push(id.clone()));
         if let Some(record) = load_record(backend, &id).await
             && record.as_proxy().is_some_and(|r| matches(current, r))
         {
+            #[cfg(test)]
+            COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().returned_ids.push(id.clone()));
             return Some(id);
         }
     }
@@ -433,11 +442,7 @@ mod cold_history_tests {
         }
     }
 
-    async fn assert_scenario(
-        scenario: Scenario,
-        expected: Option<&str>,
-        expected_cold_reads: usize,
-    ) {
+    async fn assert_scenario(scenario: Scenario, expected: Option<&str>) {
         let case = seeded_case(scenario).await;
         let bodies_and_matches = {
             let store = case.backend.state.traffic_store.lock().await;
@@ -466,39 +471,49 @@ mod cold_history_tests {
             expected_matching_id.into_iter().collect::<Vec<_>>()
         );
 
-        COLD_DETAIL_READS.with(|reads| reads.set(0));
+        COLD_DETAIL_TRACE.with(|trace| *trace.borrow_mut() = ColdDetailTrace::default());
         let selected = previous(&case.backend, &case.current).await;
-        let cold_reads = COLD_DETAIL_READS.with(std::cell::Cell::get);
+        let trace = COLD_DETAIL_TRACE.with(|trace| trace.borrow().clone());
+        let expected_ids = match scenario {
+            Scenario::FirstCandidateMatches => vec!["cold-history-e"],
+            Scenario::FifthCandidateMatches => vec!["cold-history-a"],
+            Scenario::NoCandidateMatches => vec![],
+            Scenario::FifthStillOutsideFourAfterDetailRejections => {
+                vec![
+                    "cold-history-e",
+                    "cold-history-d",
+                    "cold-history-c",
+                    "cold-history-b",
+                ]
+            }
+        };
+        let expected_returned_ids = expected.map_or_else(Vec::new, |id| vec![id]);
         println!(
-            "scenario={scenario:?}; current_hot=true; raw_cold_order={:?}; spill_details=(id,body_bytes,full_match)={bodies_and_matches:?}; selector_cold_reads={cold_reads}; selected={selected:?}",
-            case.ordered_candidates
+            "scenario={scenario:?}; current_hot=true; raw_cold_order={:?}; spill_details=(id,body_bytes,full_match)={bodies_and_matches:?}; selector_attempted_ids={:?}; selector_returned_ids={:?}; selected={selected:?}",
+            case.ordered_candidates, trace.attempted_ids, trace.returned_ids
         );
-        assert_eq!(cold_reads, expected_cold_reads);
+        assert_eq!(trace.attempted_ids, expected_ids);
+        assert_eq!(trace.returned_ids, expected_returned_ids);
         assert_eq!(selected.as_deref(), expected);
     }
 
     #[tokio::test]
     async fn cold_history_selects_first_full_match() {
-        assert_scenario(Scenario::FirstCandidateMatches, Some("cold-history-e"), 1).await;
+        assert_scenario(Scenario::FirstCandidateMatches, Some("cold-history-e")).await;
     }
 
     #[tokio::test]
     async fn cold_history_selects_only_full_match_after_four_rejections() {
-        assert_scenario(Scenario::FifthCandidateMatches, Some("cold-history-a"), 1).await;
+        assert_scenario(Scenario::FifthCandidateMatches, Some("cold-history-a")).await;
     }
 
     #[tokio::test]
     async fn cold_history_rejects_when_all_full_matches_fail() {
-        assert_scenario(Scenario::NoCandidateMatches, None, 0).await;
+        assert_scenario(Scenario::NoCandidateMatches, None).await;
     }
 
     #[tokio::test]
     async fn cold_history_fifth_match_stays_outside_four_after_detail_rejections() {
-        assert_scenario(
-            Scenario::FifthStillOutsideFourAfterDetailRejections,
-            None,
-            4,
-        )
-        .await;
+        assert_scenario(Scenario::FifthStillOutsideFourAfterDetailRejections, None).await;
     }
 }
