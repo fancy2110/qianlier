@@ -463,6 +463,30 @@ mod annotation_identity_tests {
     use crate::model::traffic::{TrafficPublication, TrafficRecord as StoreRecord, TrafficStore};
     use std::collections::HashMap;
 
+    fn clear_test_state(
+        dir: &std::path::Path,
+        full_persistence: bool,
+        body_spill: bool,
+    ) -> AppState {
+        let (traffic_tx, _) = tokio::sync::broadcast::channel(8);
+        let service = crate::service::Service::new(
+            crate::settings::NetworkMode::Proxy,
+            traffic_tx.clone(),
+            tokio::sync::broadcast::channel(8).0,
+        );
+        AppState::new(
+            TrafficStore::new_in(dir, full_persistence, body_spill),
+            service,
+            crate::settings::DaoSettings {
+                full_persistence,
+                body_spill_enabled: body_spill,
+                ..Default::default()
+            },
+            traffic_tx,
+            crate::service::system_proxy::SystemProxyManager::for_clear_command_test(),
+        )
+    }
+
     fn record(id: &str, path: &str) -> StoreRecord {
         let request = proxy::RequestRecord {
             method: "GET".into(),
@@ -483,6 +507,111 @@ mod annotation_identity_tests {
         );
         record.id = id.to_owned();
         StoreRecord::Proxy(Box::new(record))
+    }
+
+    #[tokio::test]
+    async fn clear_restart_synthetic_full_persistence_control() {
+        let dir = tempfile::tempdir().expect("test-only store directory");
+        let state = clear_test_state(dir.path(), true, false);
+        let id = "clear-control-synthetic";
+        state
+            .traffic_store
+            .lock()
+            .await
+            .add_traffic_record(record(id, "/control"));
+        let before =
+            std::fs::read_to_string(dir.path().join(crate::model::traffic::SESSION_STORE_FILE))
+                .expect("valid synthetic snapshot before clear");
+        assert!(before.contains(id));
+
+        let command_result = clear_traffic(&state).await;
+        let memory_rows_after_command = state.traffic_store.lock().await.list_records();
+        drop(state);
+        let reopened = TrafficStore::new_in(dir.path(), true, false);
+
+        assert_eq!(command_result, Ok(()));
+        assert!(memory_rows_after_command.is_empty());
+        assert!(reopened.list_records().is_empty());
+        assert!(reopened.get_by_id(id).is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn clear_restart_synthetic_snapshot_write_failure_is_swallowed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("test-only store directory");
+        let state = clear_test_state(dir.path(), true, false);
+        let id = "clear-denied-snapshot-synthetic";
+        state
+            .traffic_store
+            .lock()
+            .await
+            .add_traffic_record(record(id, "/denied-snapshot"));
+        let snapshot_path = dir.path().join(crate::model::traffic::SESSION_STORE_FILE);
+        let original_snapshot = std::fs::read(&snapshot_path).expect("valid old snapshot");
+        assert!(String::from_utf8_lossy(&original_snapshot).contains(id));
+        let original_permissions = std::fs::metadata(dir.path())
+            .expect("synthetic directory metadata")
+            .permissions();
+        let mut denied_permissions = original_permissions.clone();
+        denied_permissions.set_mode(0o500);
+        std::fs::set_permissions(dir.path(), denied_permissions)
+            .expect("deny writes only in the synthetic directory");
+
+        let command_result = clear_traffic(&state).await;
+        let memory_rows_after_command = state.traffic_store.lock().await.list_records();
+        std::fs::set_permissions(dir.path(), original_permissions)
+            .expect("restore synthetic directory permissions");
+        drop(state);
+        let reopened = TrafficStore::new_in(dir.path(), true, false);
+        let reopened_detail = reopened.get_by_id(id);
+        let snapshot_after_command = std::fs::read(&snapshot_path).expect("old snapshot remains");
+
+        assert_eq!(command_result, Ok(()));
+        assert!(memory_rows_after_command.is_empty());
+        assert_eq!(snapshot_after_command, original_snapshot);
+        assert_eq!(reopened.list_records().len(), 1);
+        assert!(reopened_detail.is_some());
+    }
+
+    #[tokio::test]
+    async fn clear_restart_synthetic_spill_delete_failure_leaves_known_id_detail() {
+        let dir = tempfile::tempdir().expect("test-only store directory");
+        let state = clear_test_state(dir.path(), false, true);
+        let id = "clear-spill-old-synthetic";
+        {
+            let mut store = state.traffic_store.lock().await;
+            for index in 0..=5_000 {
+                let record_id = if index == 0 {
+                    id.to_owned()
+                } else {
+                    format!("clear-spill-fill-{index}")
+                };
+                store.add_traffic_record(record(&record_id, "/spill-fixture"));
+            }
+            assert!(store.get_by_id(id).is_some(), "known record spilled to SQL");
+        }
+        let db = rusqlite::Connection::open(dir.path().join("body_spill.db"))
+            .expect("open synthetic spill database");
+        db.execute_batch(
+            "CREATE TRIGGER reject_synthetic_clear BEFORE DELETE ON spilled_records
+             BEGIN SELECT RAISE(ABORT, 'synthetic clear fault'); END;",
+        )
+        .expect("install reversible test-only SQL fault");
+        drop(db);
+
+        let command_result = clear_traffic(&state).await;
+        let memory_rows_after_command = state.traffic_store.lock().await.list_records();
+        drop(state);
+        let reopened = TrafficStore::new_in(dir.path(), false, true);
+        let reopened_rows = reopened.list_records();
+        let reopened_detail = reopened.get_by_id(id);
+
+        assert_eq!(command_result, Ok(()));
+        assert!(memory_rows_after_command.is_empty());
+        assert!(reopened_rows.is_empty());
+        assert!(reopened_detail.is_some());
     }
 
     #[tokio::test]
