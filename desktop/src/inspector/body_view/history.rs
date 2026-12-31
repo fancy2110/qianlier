@@ -11,7 +11,8 @@ thread_local! {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ColdDetailTrace {
     attempted_ids: Vec<String>,
-    returned_ids: Vec<String>,
+    loaded_ids: Vec<String>,
+    matched_ids: Vec<String>,
 }
 
 fn single<'a>(headers: &'a Headers, name: &'a str) -> Option<&'a str> {
@@ -215,11 +216,17 @@ pub(in crate::inspector) async fn previous(
     for id in cold {
         #[cfg(test)]
         COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().attempted_ids.push(id.clone()));
-        if let Some(record) = load_record(backend, &id).await
-            && record.as_proxy().is_some_and(|r| matches(current, r))
-        {
+        let Some(record) = load_record(backend, &id).await else {
+            continue;
+        };
+        let Some(record) = record.as_proxy() else {
+            continue;
+        };
+        #[cfg(test)]
+        COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().loaded_ids.push(record.id.clone()));
+        if matches(current, record) {
             #[cfg(test)]
-            COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().returned_ids.push(id.clone()));
+            COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().matched_ids.push(record.id.clone()));
             return Some(id);
         }
     }
@@ -474,26 +481,41 @@ mod cold_history_tests {
         COLD_DETAIL_TRACE.with(|trace| *trace.borrow_mut() = ColdDetailTrace::default());
         let selected = previous(&case.backend, &case.current).await;
         let trace = COLD_DETAIL_TRACE.with(|trace| trace.borrow().clone());
-        let expected_ids = match scenario {
-            Scenario::FirstCandidateMatches => vec!["cold-history-e"],
-            Scenario::FifthCandidateMatches => vec!["cold-history-a"],
-            Scenario::NoCandidateMatches => vec![],
-            Scenario::FifthStillOutsideFourAfterDetailRejections => {
+        let (expected_attempted_ids, expected_loaded_ids, expected_matched_ids) = match scenario {
+            Scenario::FirstCandidateMatches => (
+                vec!["cold-history-e"],
+                vec!["cold-history-e"],
+                vec!["cold-history-e"],
+            ),
+            Scenario::FifthCandidateMatches => (
+                vec!["cold-history-a"],
+                vec!["cold-history-a"],
+                vec!["cold-history-a"],
+            ),
+            Scenario::NoCandidateMatches => (vec![], vec![], vec![]),
+            Scenario::FifthStillOutsideFourAfterDetailRejections => (
                 vec![
                     "cold-history-e",
                     "cold-history-d",
                     "cold-history-c",
                     "cold-history-b",
-                ]
-            }
+                ],
+                vec![
+                    "cold-history-e",
+                    "cold-history-d",
+                    "cold-history-c",
+                    "cold-history-b",
+                ],
+                vec![],
+            ),
         };
-        let expected_returned_ids = expected.map_or_else(Vec::new, |id| vec![id]);
         println!(
-            "scenario={scenario:?}; current_hot=true; raw_cold_order={:?}; spill_details=(id,body_bytes,full_match)={bodies_and_matches:?}; selector_attempted_ids={:?}; selector_returned_ids={:?}; selected={selected:?}",
-            case.ordered_candidates, trace.attempted_ids, trace.returned_ids
+            "scenario={scenario:?}; current_hot=true; raw_cold_order={:?}; spill_details=(id,body_bytes,full_match)={bodies_and_matches:?}; selector_attempted_ids={:?}; selector_loaded_ids={:?}; selector_matched_ids={:?}; selected={selected:?}",
+            case.ordered_candidates, trace.attempted_ids, trace.loaded_ids, trace.matched_ids
         );
-        assert_eq!(trace.attempted_ids, expected_ids);
-        assert_eq!(trace.returned_ids, expected_returned_ids);
+        assert_eq!(trace.attempted_ids, expected_attempted_ids);
+        assert_eq!(trace.loaded_ids, expected_loaded_ids);
+        assert_eq!(trace.matched_ids, expected_matched_ids);
         assert_eq!(selected.as_deref(), expected);
     }
 
