@@ -12,12 +12,41 @@ use tokio::{io::DuplexStream, sync::mpsc};
 
 static NEXT_TEST_DIRECTORY: AtomicUsize = AtomicUsize::new(1);
 
+fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        return metadata.file_attributes() & 0x400 != 0;
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+#[cfg(windows)]
+fn open_windows_directory(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x1 | 0x2) // FILE_SHARE_READ | FILE_SHARE_WRITE, excluding delete/rename
+        .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+        .open(path)?;
+    if file.metadata()?.file_attributes() & (0x400 | 0x10) != 0x10 {
+        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    }
+    Ok(file)
+}
+
 #[derive(Debug)]
 struct TestDirectoryInner {
     path: PathBuf,
     workspace: PathBuf,
     target_root: PathBuf,
     directory: std::fs::File,
+    #[cfg(windows)]
+    _target_directory: Arc<std::fs::File>,
     owned_files: Mutex<HashSet<String>>,
     #[cfg(unix)]
     identity: (u64, u64),
@@ -31,10 +60,14 @@ impl Drop for TestDirectoryInner {
             .map(std::mem::take)
             .unwrap_or_default();
         for name in owned_files {
-            if let Err(error) =
+            #[cfg(unix)]
+            let result =
                 rustix::fs::unlinkat(&self.directory, name.as_str(), rustix::fs::AtFlags::empty())
-            {
-                if error != rustix::io::Errno::NOENT {
+                    .map_err(std::io::Error::from);
+            #[cfg(windows)]
+            let result = std::fs::remove_file(self.path.join(name));
+            if let Err(error) = result {
+                if error.kind() != std::io::ErrorKind::NotFound {
                     tracing::warn!(target: "qianli_tunnel", kind = ?error, "test device fixture file cleanup failed");
                 }
             }
@@ -57,7 +90,7 @@ impl TestDeviceDataDir {
         })?;
         let target_parent = workspace.join("target");
         let target_metadata = std::fs::symlink_metadata(&target_parent)?;
-        if !target_metadata.is_dir() || target_metadata.file_type().is_symlink() {
+        if !target_metadata.is_dir() || is_reparse_point(&target_metadata) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "workspace target must be a real directory",
@@ -70,13 +103,15 @@ impl TestDeviceDataDir {
             Err(error) => return Err(error),
         }
         let metadata = std::fs::symlink_metadata(&target)?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        if !metadata.is_dir() || is_reparse_point(&metadata) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "test device fixture root must not be a symlink",
             ));
         }
         let target = target.canonicalize()?;
+        #[cfg(windows)]
+        let target_directory = Arc::new(open_windows_directory(&target)?);
         for attempt in 0..32 {
             let sequence = NEXT_TEST_DIRECTORY.fetch_add(1, Ordering::Relaxed);
             let path = target.join(format!("fixture-{}-{sequence}", std::process::id()));
@@ -88,12 +123,17 @@ impl TestDeviceDataDir {
                         let metadata = std::fs::symlink_metadata(&path)?;
                         (metadata.dev(), metadata.ino())
                     };
+                    #[cfg(unix)]
                     let directory = std::fs::File::open(&path)?;
+                    #[cfg(windows)]
+                    let directory = open_windows_directory(&path)?;
                     return Ok(Self(Arc::new(TestDirectoryInner {
                         path,
                         workspace: workspace.to_owned(),
                         target_root: target,
                         directory,
+                        #[cfg(windows)]
+                        _target_directory: target_directory.clone(),
                         owned_files: Mutex::new(HashSet::new()),
                         #[cfg(unix)]
                         identity,
@@ -139,11 +179,11 @@ impl TestDeviceDataDir {
             }
         };
         root_metadata.is_dir()
-            && !root_metadata.file_type().is_symlink()
+            && !is_reparse_point(&root_metadata)
             && target_metadata.is_dir()
-            && !target_metadata.file_type().is_symlink()
+            && !is_reparse_point(&target_metadata)
             && metadata.is_dir()
-            && !metadata.file_type().is_symlink()
+            && !is_reparse_point(&metadata)
             && identity_matches
     }
 
@@ -151,14 +191,32 @@ impl TestDeviceDataDir {
         if !self.is_safe_device_path(directory) {
             return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
         }
-        let fd = rustix::fs::openat(
-            &self.0.directory,
-            "devices.json",
-            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(std::io::Error::from)?;
-        Ok(std::fs::File::from(fd))
+        #[cfg(unix)]
+        let file = {
+            let fd = rustix::fs::openat(
+                &self.0.directory,
+                "devices.json",
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+            .map_err(std::io::Error::from)?;
+            std::fs::File::from(fd)
+        };
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+                .open(directory.join("devices.json"))?;
+            if file.metadata()?.file_attributes() & (0x400 | 0x10) != 0 {
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            }
+            file
+        };
+        Ok(file)
     }
 
     fn replace_registry(&self, directory: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -172,18 +230,30 @@ impl TestDeviceDataDir {
             std::process::id(),
             NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
         );
-        let fd = rustix::fs::openat(
-            &self.0.directory,
-            &temporary,
-            rustix::fs::OFlags::WRONLY
-                | rustix::fs::OFlags::CREATE
-                | rustix::fs::OFlags::EXCL
-                | rustix::fs::OFlags::NOFOLLOW
-                | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        )
-        .map_err(std::io::Error::from)?;
-        let mut file = std::fs::File::from(fd);
+        #[cfg(unix)]
+        let mut file = {
+            let fd = rustix::fs::openat(
+                &self.0.directory,
+                &temporary,
+                rustix::fs::OFlags::WRONLY
+                    | rustix::fs::OFlags::CREATE
+                    | rustix::fs::OFlags::EXCL
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            )
+            .map_err(std::io::Error::from)?;
+            std::fs::File::from(fd)
+        };
+        #[cfg(windows)]
+        let mut file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+                .open(directory.join(&temporary))?
+        };
         self.0
             .owned_files
             .lock()
@@ -192,6 +262,7 @@ impl TestDeviceDataDir {
         let result = (|| {
             file.write_all(contents)?;
             file.sync_all()?;
+            #[cfg(unix)]
             rustix::fs::renameat(
                 &self.0.directory,
                 &temporary,
@@ -199,6 +270,20 @@ impl TestDeviceDataDir {
                 "devices.json",
             )
             .map_err(std::io::Error::from)?;
+            #[cfg(windows)]
+            {
+                let destination = directory.join("devices.json");
+                if let Ok(metadata) = std::fs::symlink_metadata(&destination) {
+                    use std::os::windows::fs::MetadataExt;
+                    if metadata.file_attributes() & 0x400 != 0 {
+                        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                    }
+                }
+                if destination.exists() {
+                    std::fs::remove_file(&destination)?;
+                }
+                std::fs::rename(directory.join(&temporary), destination)?;
+            }
             let mut owned = self
                 .0
                 .owned_files
@@ -206,11 +291,16 @@ impl TestDeviceDataDir {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             owned.remove(&temporary);
             owned.insert("devices.json".to_owned());
-            self.0.directory.sync_all()
+            #[cfg(unix)]
+            self.0.directory.sync_all()?;
+            Ok(())
         })();
         if result.is_err() {
+            #[cfg(unix)]
             let _ =
                 rustix::fs::unlinkat(&self.0.directory, &temporary, rustix::fs::AtFlags::empty());
+            #[cfg(windows)]
+            let _ = std::fs::remove_file(directory.join(&temporary));
             self.0
                 .owned_files
                 .lock()

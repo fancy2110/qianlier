@@ -884,6 +884,37 @@ mod tests {
         assert_eq!(guard.counts(), [1, 1, 1]);
     }
 
+    #[cfg(all(feature = "test-support", windows))]
+    #[test]
+    fn windows_owned_device_directory_persists_and_rejects_foreign_paths() {
+        let directory =
+            crate::test_guard::TestDeviceDataDir::create().expect("owned fixture directory");
+        let guard = crate::test_guard::DeviceIoGuard::allowing_test_directory(directory.clone());
+        let first =
+            SessionManager::with_data_dir_guarded(directory.path().to_owned(), guard.clone());
+        first
+            .authorize_device(DeviceId("synthetic-reopen".into()), "fixture".into())
+            .expect("owned fixture directory permits persistence");
+        drop(first);
+        let reopened =
+            SessionManager::with_data_dir_guarded(directory.path().to_owned(), guard.clone());
+        assert!(reopened.is_device_authorized(&DeviceId("synthetic-reopen".into())));
+
+        let foreign = tempfile::tempdir().expect("foreign synthetic directory");
+        let foreign_path = foreign.path().join(DEVICES_FILE);
+        std::fs::write(&foreign_path, "sentinel").expect("foreign sentinel");
+        let rejected =
+            SessionManager::with_data_dir_guarded(foreign.path().to_owned(), guard.clone());
+        assert!(!rejected.is_device_authorized(&DeviceId("synthetic-reopen".into())));
+        assert!(
+            rejected
+                .authorize_device(DeviceId("foreign-write".into()), "fixture".into())
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&foreign_path).unwrap(), "sentinel");
+        assert_eq!(guard.counts(), [1, 1, 0]);
+    }
+
     #[cfg(all(feature = "test-support", unix))]
     #[test]
     fn replaced_owned_device_directory_rejects_io_and_preserves_replacement_on_drop() {
