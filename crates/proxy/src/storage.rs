@@ -1296,13 +1296,22 @@ mod tests {
             .clear_dataset(|| async { Ok::<(), ()>(()) })
             .await
             .expect("retry dataset clear");
-        assert!(
-            !storage
-                .update_notes_for_instance(&id, instance, Some("stale after success"))
-                .await
-                .expect("stale owner is ignored after successful clear")
-        );
+        let stale_owner_result = storage
+            .update_notes_for_instance(&id, instance, Some("stale after success"))
+            .await;
+        assert!(matches!(
+            stale_owner_result,
+            Err(ProxyError::StorageError(ref message))
+                if message == "record instance is no longer active"
+        ));
         assert_eq!(storage.count().await.expect("historical SQL remains"), 1);
+        let historical = storage
+            .get(&id)
+            .await
+            .expect("historical SQL row remains readable")
+            .expect("historical SQL row remains present");
+        assert_eq!(historical.request.uri, record.request.uri);
+        assert_eq!(historical.metadata.notes, record.metadata.notes);
     }
 
     #[tokio::test]

@@ -584,7 +584,8 @@ mod annotation_identity_tests {
         drop(reopened_after_failure);
 
         let clear_error = command_result.expect_err("snapshot failure reaches the command caller");
-        assert!(clear_error.contains("current sessions remain available"));
+        assert!(clear_error.contains("prepare clear recovery snapshot; clear has not started"));
+        assert!(clear_error.contains("create session recovery copy"));
         assert_eq!(memory_rows_after_command.len(), 1);
         {
             let store = state.traffic_store.lock().await;
@@ -602,6 +603,65 @@ mod annotation_identity_tests {
             assert!(store.generation() != generation_before);
             assert_eq!(store.proxy_instance(id), None);
         }
+        drop(state);
+        let reopened_after_retry = TrafficStore::new_in(dir.path(), true, false);
+        assert!(reopened_after_retry.list_records().is_empty());
+        assert!(reopened_after_retry.get_by_id(id).is_none());
+    }
+
+    #[tokio::test]
+    async fn clear_restart_snapshot_replacement_failure_after_recovery_prebuild_preserves_state_and_retries()
+     {
+        let dir = tempfile::tempdir().expect("test-only store directory");
+        let state = clear_test_state(dir.path(), true, false);
+        let id = "clear-replacement-denied-synthetic";
+        let instance = proxy::TrafficStorage::new_record_instance().expect("synthetic identity");
+        let (generation_before, epoch_before) = {
+            let mut store = state.traffic_store.lock().await;
+            let epoch = store.publication_epoch();
+            store.add_publication(TrafficPublication::tracked(
+                record(id, "/replacement-denied"),
+                Some(instance),
+                &epoch,
+            ));
+            (store.generation(), epoch.capture())
+        };
+        let snapshot_path = dir.path().join(crate::model::traffic::SESSION_STORE_FILE);
+        let preserved_snapshot = dir.path().join("session_store.preserved.json");
+        let original_snapshot = std::fs::read(&snapshot_path).expect("valid old snapshot");
+        assert!(String::from_utf8_lossy(&original_snapshot).contains(id));
+
+        // A directory at the target blocks atomic replacement after the
+        // recovery temp file was successfully created in the parent directory.
+        std::fs::rename(&snapshot_path, &preserved_snapshot)
+            .expect("move aside old snapshot in isolated fixture");
+        std::fs::create_dir(&snapshot_path).expect("occupy only the snapshot target");
+        let command_result = clear_traffic(&state).await;
+        let memory_rows_after_command = state.traffic_store.lock().await.list_records();
+        std::fs::remove_dir(&snapshot_path).expect("remove snapshot target obstruction");
+        std::fs::rename(&preserved_snapshot, &snapshot_path)
+            .expect("restore old snapshot for reopen and retry");
+
+        let clear_error = command_result.expect_err("snapshot replacement failure reaches caller");
+        assert!(clear_error.contains("clear session snapshot; current sessions remain available"));
+        assert!(clear_error.contains("replace session"));
+        assert_eq!(memory_rows_after_command.len(), 1);
+        assert_eq!(
+            std::fs::read(&snapshot_path).expect("old snapshot restored"),
+            original_snapshot
+        );
+        let reopened_after_failure = TrafficStore::new_in(dir.path(), true, false);
+        assert_eq!(reopened_after_failure.list_records().len(), 1);
+        assert!(reopened_after_failure.get_by_id(id).is_some());
+        drop(reopened_after_failure);
+        {
+            let store = state.traffic_store.lock().await;
+            assert_eq!(store.proxy_instance(id), Some(instance));
+            assert_eq!(store.generation(), generation_before);
+            assert_eq!(store.publication_epoch().capture(), epoch_before);
+        }
+
+        assert_eq!(clear_traffic(&state).await, Ok(()));
         drop(state);
         let reopened_after_retry = TrafficStore::new_in(dir.path(), true, false);
         assert!(reopened_after_retry.list_records().is_empty());
@@ -642,11 +702,16 @@ mod annotation_identity_tests {
         )
         .expect("install reversible test-only SQL fault");
         drop(db);
+        let snapshot_before_clear =
+            std::fs::read(dir.path().join(crate::model::traffic::SESSION_STORE_FILE))
+                .expect("read persisted snapshot before spill clear");
 
         let command_result = clear_traffic(&state).await;
         let memory_rows_after_command = state.traffic_store.lock().await.list_records();
         let clear_error = command_result.expect_err("spill failure reaches the command caller");
-        assert!(clear_error.contains("session snapshot restored"));
+        assert!(clear_error.contains(
+            "the previous session snapshot was restored and current sessions remain available: synthetic clear fault"
+        ));
         assert_eq!(memory_rows_after_command.len(), 5_001);
         {
             let store = state.traffic_store.lock().await;
@@ -655,6 +720,10 @@ mod annotation_identity_tests {
             assert_eq!(store.generation(), generation_before);
             assert_eq!(store.publication_epoch().capture(), epoch_before);
         }
+        let restored_snapshot =
+            std::fs::read(dir.path().join(crate::model::traffic::SESSION_STORE_FILE))
+                .expect("read restored snapshot after spill delete failure");
+        assert_eq!(restored_snapshot, snapshot_before_clear);
         let reopened_after_failure = TrafficStore::new_in(dir.path(), true, true);
         assert_eq!(reopened_after_failure.list_records().len(), 5_000);
         assert!(reopened_after_failure.get_by_id(id).is_some());

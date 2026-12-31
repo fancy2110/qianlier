@@ -2072,11 +2072,11 @@ mod tests {
         let refresh_error = store
             .clear()
             .expect_err("recovery refresh failure stops clear before replacement");
+        let refresh_error_chain = format!("{refresh_error:#}");
         assert!(
-            refresh_error
-                .to_string()
-                .contains("recovery snapshot refresh failure")
+            refresh_error_chain.contains("refresh clear recovery snapshot; clear has not started")
         );
+        assert!(refresh_error_chain.contains("injected recovery snapshot refresh failure"));
         assert_eq!(
             std::fs::read(directory.path().join(STORE_FILE))
                 .expect("original active snapshot survives refresh failure"),
