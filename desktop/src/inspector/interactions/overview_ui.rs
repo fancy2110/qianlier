@@ -637,7 +637,12 @@ fn http_525_and_native_connect_dial_failure_are_distinct_in_detail_tabs(cx: &mut
 
     app.click(cx, "synthetic-http-525-detail");
     app.wait(cx, |s| {
-        s.ins.selected == "synthetic-http-525-detail" && s.ins.record.is_some()
+        s.ins.selected == "synthetic-http-525-detail"
+            && s.ins
+                .record
+                .as_ref()
+                .and_then(|record| record.as_proxy())
+                .is_some_and(|record| record.id == "synthetic-http-525-detail")
     });
     app.click(cx, "Request");
     app.wait(cx, |s| {
@@ -708,7 +713,12 @@ fn http_525_and_native_connect_dial_failure_are_distinct_in_detail_tabs(cx: &mut
 
     app.click(cx, "synthetic-connect-dial-failure");
     app.wait(cx, |s| {
-        s.ins.selected == "synthetic-connect-dial-failure" && s.ins.record.is_some()
+        s.ins.selected == "synthetic-connect-dial-failure"
+            && s.ins
+                .record
+                .as_ref()
+                .and_then(|record| record.as_proxy())
+                .is_some_and(|record| record.id == "synthetic-connect-dial-failure")
     });
     app.click(cx, "Request");
     app.wait(cx, |s| {
