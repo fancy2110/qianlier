@@ -89,7 +89,8 @@ fn delete_windows_file(file: &std::fs::File) -> std::io::Result<()> {
         windows_sys::Win32::Storage::FileSystem::SetFileInformationByHandle(
             file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
             windows_sys::Win32::Storage::FileSystem::FileDispositionInfo,
-            (&disposition as *const _).cast(),
+            (&disposition as *const windows_sys::Win32::Storage::FileSystem::FILE_DISPOSITION_INFO)
+                .cast(),
             std::mem::size_of_val(&disposition) as u32,
         )
     };
