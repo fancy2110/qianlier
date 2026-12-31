@@ -209,6 +209,16 @@ mod cold_history_tests {
         NoCandidateMatches,
     }
 
+    // Rust drops struct fields in declaration order: drop the backend (and
+    // its SQLite connection) before TempDir removes the database directory.
+    struct IsolatedCase {
+        backend: qianlier::Backend,
+        _directory: tempfile::TempDir,
+        current: proxy::TrafficRecord,
+        ordered_candidates: Vec<String>,
+        expected_id: String,
+    }
+
     fn history_pair() -> (proxy::TrafficRecord, proxy::TrafficRecord) {
         let mut old = proxy::mock::create_mock_traffic_records().remove(0);
         old.id = "cold-history-seed".into();
@@ -264,15 +274,7 @@ mod cold_history_tests {
         (old, current)
     }
 
-    async fn seeded_case(
-        scenario: Scenario,
-    ) -> (
-        qianlier::Backend,
-        tempfile::TempDir,
-        proxy::TrafficRecord,
-        Vec<String>,
-        String,
-    ) {
+    async fn seeded_case(scenario: Scenario) -> IsolatedCase {
         let directory = tempfile::Builder::new()
             .prefix("qianlier-cold-history-")
             .tempdir_in(std::env::temp_dir())
@@ -379,14 +381,20 @@ mod cold_history_tests {
             candidates
         };
 
-        (backend, directory, current, ordered_candidates, expected_id)
+        IsolatedCase {
+            backend,
+            _directory: directory,
+            current,
+            ordered_candidates,
+            expected_id,
+        }
     }
 
     async fn assert_scenario(scenario: Scenario, expected: Option<&str>) {
-        let (backend, _directory, current, candidates, expected_id) = seeded_case(scenario).await;
+        let case = seeded_case(scenario).await;
         let bodies_and_matches = {
-            let store = backend.state.traffic_store.lock().await;
-            candidates
+            let store = case.backend.state.traffic_store.lock().await;
+            case.ordered_candidates
                 .iter()
                 .map(|id| {
                     let restored = store.get_by_id(id).expect("cold detail remains readable");
@@ -396,11 +404,12 @@ mod cold_history_tests {
                         .as_ref()
                         .and_then(|response| response.body.as_ref())
                         .expect("cold detail has its captured response body");
-                    (id.clone(), body.size, matches(&current, record))
+                    (id.clone(), body.size, matches(&case.current, record))
                 })
                 .collect::<Vec<_>>()
         };
-        let expected_matching_id = (!expected_id.is_empty()).then_some(expected_id.as_str());
+        let expected_matching_id =
+            (!case.expected_id.is_empty()).then_some(case.expected_id.as_str());
         assert_eq!(
             bodies_and_matches
                 .iter()
@@ -410,9 +419,10 @@ mod cold_history_tests {
             expected_matching_id.into_iter().collect::<Vec<_>>()
         );
 
-        let selected = previous(&backend, &current).await;
+        let selected = previous(&case.backend, &case.current).await;
         println!(
-            "scenario={scenario:?}; current_hot=true; cold_order={candidates:?}; spill_details=(id,body_bytes,full_match)={bodies_and_matches:?}; selector_reads_upper_bound=4; selected={selected:?}"
+            "scenario={scenario:?}; current_hot=true; cold_order={:?}; spill_details=(id,body_bytes,full_match)={bodies_and_matches:?}; selector_reads_upper_bound=4; selected={selected:?}",
+            case.ordered_candidates
         );
         assert_eq!(selected.as_deref(), expected);
     }
