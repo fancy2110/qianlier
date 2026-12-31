@@ -314,10 +314,10 @@ fn route_selection_joint_case(cx: &mut TestAppContext, width: f32, height: f32) 
             w.render_frame(cx);
             let list = w.find("traffic-list");
             let rows = [first, second].map(|id| {
-                let observed = w
-                    .try_find(id)
-                    .map(|element| (element.visible(), format!("{:?}", element.bounds())));
-                (id, observed)
+                let element = w.try_find(id);
+                let found = element.is_some();
+                let visible = element.map(|element| element.visible());
+                (id, found, visible)
             });
             (list.visible(), format!("{:?}", list.bounds()), rows)
         })
@@ -363,9 +363,11 @@ fn route_selection_joint_case(cx: &mut TestAppContext, width: f32, height: f32) 
         visible_rows
             .2
             .iter()
-            .filter(|(_, row)| row.is_some())
+            .filter(|(_, _, visible)| *visible == Some(true))
             .count(),
-        2
+        2,
+        "both entity rows must be mounted and visible in the accepted refresh frame; per-row found and visible states: {:?}",
+        visible_rows.2
     );
     app.wait(cx, |s| s.ins.rows.len() == 2);
     app.dispatch(cx, DesktopCommand::ToggleTree);
