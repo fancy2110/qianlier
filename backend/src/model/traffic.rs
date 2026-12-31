@@ -595,6 +595,8 @@ pub struct TrafficStore {
     fixture_context: Option<crate::ui_test_guard::UiFixtureContext>,
     #[cfg(test)]
     fail_clear_restore_once: bool,
+    #[cfg(test)]
+    fail_clear_recovery_refresh_once: bool,
 }
 
 #[derive(Clone)]
@@ -692,6 +694,8 @@ impl TrafficStore {
             fixture_context: None,
             #[cfg(test)]
             fail_clear_restore_once: false,
+            #[cfg(test)]
+            fail_clear_recovery_refresh_once: false,
         };
         store.set_body_spill(body_spill);
         // Restore in file order, without rewriting the source session. The
@@ -834,6 +838,24 @@ impl TrafficStore {
     #[cfg(test)]
     fn fail_clear_snapshot_restore_once(&mut self) {
         self.fail_clear_restore_once = true;
+    }
+
+    #[cfg(test)]
+    fn fail_clear_recovery_refresh_once(&mut self) {
+        self.fail_clear_recovery_refresh_once = true;
+    }
+
+    fn refresh_clear_recovery_snapshot(&mut self, path: &std::path::Path) -> anyhow::Result<()> {
+        let recovery = self.write_recovery_snapshot()?;
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_clear_recovery_refresh_once) {
+            anyhow::bail!("injected recovery snapshot refresh failure");
+        }
+        recovery
+            .persist(path)
+            .map_err(|error| error.error)
+            .context("replace session recovery copy")?;
+        Ok(())
     }
 
     fn restore_clear_snapshot(&mut self) -> anyhow::Result<()> {
@@ -1586,8 +1608,17 @@ impl TrafficStore {
     }
 
     pub fn clear(&mut self) -> anyhow::Result<()> {
-        let recovery = if self.full_persistence && self.clear_recovery_snapshot.is_none() {
-            Some(self.write_recovery_snapshot()?)
+        let recovery = if self.full_persistence {
+            if let Some(path) = self.clear_recovery_snapshot.clone() {
+                self.refresh_clear_recovery_snapshot(&path)
+                    .context("refresh clear recovery snapshot; clear has not started")?;
+                None
+            } else {
+                Some(
+                    self.write_recovery_snapshot()
+                        .context("prepare clear recovery snapshot; clear has not started")?,
+                )
+            }
         } else {
             None
         };
@@ -2012,6 +2043,85 @@ mod tests {
                 .unwrap(),
             1
         );
+        drop(reopened);
+
+        let new_id = "clear-restore-new-session";
+        let new_record = proxy_record("PUT", "clear.example.test", "/new", 202, false)
+            .as_ref()
+            .clone();
+        let new_record = match new_record {
+            TrafficRecord::Proxy(mut record) => {
+                record.id = new_id.to_owned();
+                TrafficRecord::Proxy(record)
+            }
+            _ => unreachable!(),
+        };
+        let new_instance = proxy::TrafficStorage::new_record_instance().expect("new identity");
+        let epoch = store.publication_epoch();
+        store.add_publication(TrafficPublication::tracked(
+            new_record,
+            Some(new_instance),
+            &epoch,
+        ));
+        let prior_recovery = std::fs::read(&recovery).expect("read first recovery copy");
+        let active_snapshot = std::fs::read(directory.path().join(STORE_FILE))
+            .expect("read snapshot with newly persisted activity");
+        assert!(String::from_utf8_lossy(&active_snapshot).contains(new_id));
+
+        store.fail_clear_recovery_refresh_once();
+        let refresh_error = store
+            .clear()
+            .expect_err("recovery refresh failure stops clear before replacement");
+        assert!(
+            refresh_error
+                .to_string()
+                .contains("recovery snapshot refresh failure")
+        );
+        assert_eq!(
+            std::fs::read(directory.path().join(STORE_FILE))
+                .expect("original active snapshot survives refresh failure"),
+            active_snapshot
+        );
+        assert_eq!(
+            std::fs::read(&recovery).expect("original recovery copy survives refresh failure"),
+            prior_recovery
+        );
+        assert_eq!(store.proxy_instance(new_id), Some(new_instance));
+
+        store.fail_clear_snapshot_restore_once();
+        let second_error = store
+            .clear()
+            .expect_err("second spill and restore failures surface");
+        assert!(
+            second_error
+                .to_string()
+                .contains("injected spill clear failure")
+        );
+        assert!(
+            second_error
+                .to_string()
+                .contains("injected session snapshot restoration failure")
+        );
+        let refreshed_recovery = std::fs::read_to_string(&recovery)
+            .expect("read recovery copy refreshed before second clear");
+        assert!(refreshed_recovery.contains(id));
+        assert!(refreshed_recovery.contains(new_id));
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join(STORE_FILE))
+                .expect("read empty main snapshot after second double failure"),
+            "[]"
+        );
+        assert!(store.contains_proxy(id));
+        assert!(store.contains_proxy(new_id));
+        assert_eq!(store.proxy_instance(new_id), Some(new_instance));
+        let reopened_after_second_failure = TrafficStore::new_in(directory.path(), true, true);
+        assert!(reopened_after_second_failure.list_records().is_empty());
+        assert!(
+            reopened_after_second_failure
+                .get_by_id(spilled_id)
+                .is_some()
+        );
+        drop(reopened_after_second_failure);
 
         store
             .spill
@@ -2028,7 +2138,9 @@ mod tests {
         assert!(!recovery.exists());
         let reopened = TrafficStore::new_in(directory.path(), true, true);
         assert!(reopened.list_records().is_empty());
+        assert!(reopened.get_by_id(id).is_none());
         assert!(reopened.get_by_id(spilled_id).is_none());
+        assert!(reopened.get_by_id(new_id).is_none());
         assert_eq!(
             store
                 .spill

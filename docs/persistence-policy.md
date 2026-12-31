@@ -112,7 +112,11 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
   the command reports both failures, retains that copy and gives its exact
   `cp -p` recovery command; memory, identities and spill rows remain available
   for another clear attempt. The copy is removed after a later successful
-  clear. The UI does not publish a successful clear event on failure. This
+  clear. Before a later clear can replace the active snapshot, the store
+  refreshes the recovery copy from the current in-memory session through a
+  synced temporary file and atomic replacement; a refresh failure stops before
+  the active snapshot is changed and keeps the prior recovery copy. The UI
+  does not publish a successful clear event on failure. This
   protects the current in-process retry path and the old snapshot from this
   reported failure; it does not provide a cross-file crash transaction.
 - Startup restores only records with complete detail, preventing summary-only sessions from opening an empty inspector.
