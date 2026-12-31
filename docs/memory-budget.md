@@ -157,8 +157,13 @@ additional scratch space.
 
 Only a selected conditional 304 triggers a history search. It checks
 shared hot records and up to four recent cold summary candidates with
-the same URL and device. Cold detail reads are sequential. The inspector
-retains only the matched ID and reopens the detail on explicit activation.
+the same URL and device. Existing source-app ID/name projections eliminate
+only candidates that cannot match the current source app; missing projected
+values remain conservative when they do not prove a conflict. Cold detail
+reads are sequential and the full matcher remains authoritative. The
+inspector retains only the matched ID and reopens the detail on explicit
+activation. A mismatch visible only in full detail can still place the sole
+valid response beyond the four-candidate limit.
 
 ### HAR, replay and connection buffers
 

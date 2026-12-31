@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Improve conditional 304 history lookup within the four-cold-candidate limit by skipping summaries whose existing source-app ID or name projection conflicts with the current request, while retaining the full matcher for every selected detail.
+
 - Restore the selected Proxy session, detail tab, and list and body scroll positions after visiting another route when the same traffic dataset is still active. Looking up a replay's original session now keeps the child selected and reports a recoverable error when the source has expired.
 
 - Defer session snapshot persistence for tracked annotation saves until the engine SQLite transaction commits, so a failed commit cannot leave transient notes or tags in the restored session.

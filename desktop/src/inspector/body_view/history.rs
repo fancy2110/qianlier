@@ -2,6 +2,11 @@
 use super::*;
 use body::representation::{Headers, values};
 
+#[cfg(test)]
+thread_local! {
+    static COLD_DETAIL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn single<'a>(headers: &'a Headers, name: &'a str) -> Option<&'a str> {
     let mut fields = values(headers, name);
     let first = fields.next()?;
@@ -163,6 +168,16 @@ pub(in crate::inspector) async fn previous(
     }
     let (hot, cold) = {
         let store = backend.state.traffic_store.lock().await;
+        let current_app_id = current.metadata.source_app.as_ref().map(|app| {
+            app.bundle_id
+                .clone()
+                .unwrap_or_else(|| format!("pid:{}", app.pid.unwrap_or(0)))
+        });
+        let current_app_label = current
+            .metadata
+            .source_app
+            .as_ref()
+            .and_then(|app| app.name.clone());
         let cold = store
             .cold_summaries()
             .iter()
@@ -172,6 +187,11 @@ pub(in crate::inspector) async fn previous(
                     && v.url.as_ref() == Some(&current.request.uri)
                     && v.start_time < current.timing.start_time
                     && v.device_id == current.metadata.device_id
+                    // These are existing list projections. A difference proves
+                    // source_app inequality; equality remains only a coarse
+                    // filter because path and other fields may still differ.
+                    && v.app_id == current_app_id
+                    && v.app_label == current_app_label
             })
             .take(4)
             .map(|v| v.id.clone())
@@ -186,6 +206,8 @@ pub(in crate::inspector) async fn previous(
         }
     }
     for id in cold {
+        #[cfg(test)]
+        COLD_DETAIL_READS.with(|reads| reads.set(reads.get() + 1));
         if let Some(record) = load_record(backend, &id).await
             && record.as_proxy().is_some_and(|r| matches(current, r))
         {
@@ -202,11 +224,12 @@ mod cold_history_tests {
     const CANDIDATE_COUNT: usize = 5;
     const HOT_LIMIT: usize = 5_000;
 
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Scenario {
         FirstCandidateMatches,
         FifthCandidateMatches,
         NoCandidateMatches,
+        FifthStillOutsideFourAfterDetailRejections,
     }
 
     // Rust drops struct fields in declaration order: drop the backend (and
@@ -234,10 +257,7 @@ mod cold_history_tests {
         old.metadata.source = proxy::TrafficSource::Proxy;
         old.metadata.connection_id = Some("cold-history-connection".into());
         old.metadata.device_id = None;
-        old.metadata.source_app = Some(proxy::SourceApp {
-            name: Some("cold-history-app".into()),
-            ..proxy::SourceApp::default()
-        });
+        old.metadata.source_app = None;
         old.metadata.replay_of = None;
         old.timing.start_time = 1_800_000_000_000;
         old.timing.end_time = Some(old.timing.start_time + 50);
@@ -283,11 +303,18 @@ mod cold_history_tests {
         *backend.state.traffic_store.lock().await =
             TrafficStore::new_in(directory.path(), false, true);
 
-        let (seed, current) = history_pair();
+        let (seed, mut current) = history_pair();
+        if !matches!(scenario, Scenario::FirstCandidateMatches) {
+            current.metadata.source_app = Some(proxy::SourceApp {
+                name: Some("cold-history-app".into()),
+                ..proxy::SourceApp::default()
+            });
+        }
         let expected_id = match scenario {
             Scenario::FirstCandidateMatches => "cold-history-e",
             Scenario::FifthCandidateMatches => "cold-history-a",
             Scenario::NoCandidateMatches => "",
+            Scenario::FifthStillOutsideFourAfterDetailRejections => "cold-history-a",
         }
         .to_owned();
 
@@ -303,8 +330,24 @@ mod cold_history_tests {
                     Scenario::FirstCandidateMatches => index == CANDIDATE_COUNT - 1,
                     Scenario::FifthCandidateMatches => index == 0,
                     Scenario::NoCandidateMatches => false,
+                    Scenario::FifthStillOutsideFourAfterDetailRejections => index == 0,
                 };
-                if !matches_scenario {
+                if matches_scenario {
+                    candidate.metadata.source_app = current.metadata.source_app.clone();
+                } else if scenario == Scenario::FirstCandidateMatches {
+                    candidate
+                        .request
+                        .headers
+                        .insert("x-tenant".into(), vec!["other".into()]);
+                } else if scenario == Scenario::FifthStillOutsideFourAfterDetailRejections {
+                    candidate.metadata.source_app = current.metadata.source_app.clone();
+                    if index != 0 {
+                        candidate
+                            .request
+                            .headers
+                            .insert("x-tenant".into(), vec!["other".into()]);
+                    }
+                } else if !matches_scenario {
                     candidate.metadata.source_app = Some(proxy::SourceApp {
                         name: Some("different-recorded-app".into()),
                         ..proxy::SourceApp::default()
@@ -390,7 +433,11 @@ mod cold_history_tests {
         }
     }
 
-    async fn assert_scenario(scenario: Scenario, expected: Option<&str>) {
+    async fn assert_scenario(
+        scenario: Scenario,
+        expected: Option<&str>,
+        expected_cold_reads: usize,
+    ) {
         let case = seeded_case(scenario).await;
         let bodies_and_matches = {
             let store = case.backend.state.traffic_store.lock().await;
@@ -419,26 +466,39 @@ mod cold_history_tests {
             expected_matching_id.into_iter().collect::<Vec<_>>()
         );
 
+        COLD_DETAIL_READS.with(|reads| reads.set(0));
         let selected = previous(&case.backend, &case.current).await;
+        let cold_reads = COLD_DETAIL_READS.with(std::cell::Cell::get);
         println!(
-            "scenario={scenario:?}; current_hot=true; cold_order={:?}; spill_details=(id,body_bytes,full_match)={bodies_and_matches:?}; selector_reads_upper_bound=4; selected={selected:?}",
+            "scenario={scenario:?}; current_hot=true; raw_cold_order={:?}; spill_details=(id,body_bytes,full_match)={bodies_and_matches:?}; selector_cold_reads={cold_reads}; selected={selected:?}",
             case.ordered_candidates
         );
+        assert_eq!(cold_reads, expected_cold_reads);
         assert_eq!(selected.as_deref(), expected);
     }
 
     #[tokio::test]
     async fn cold_history_selects_first_full_match() {
-        assert_scenario(Scenario::FirstCandidateMatches, Some("cold-history-e")).await;
+        assert_scenario(Scenario::FirstCandidateMatches, Some("cold-history-e"), 1).await;
     }
 
     #[tokio::test]
     async fn cold_history_selects_only_full_match_after_four_rejections() {
-        assert_scenario(Scenario::FifthCandidateMatches, Some("cold-history-a")).await;
+        assert_scenario(Scenario::FifthCandidateMatches, Some("cold-history-a"), 1).await;
     }
 
     #[tokio::test]
     async fn cold_history_rejects_when_all_full_matches_fail() {
-        assert_scenario(Scenario::NoCandidateMatches, None).await;
+        assert_scenario(Scenario::NoCandidateMatches, None, 0).await;
+    }
+
+    #[tokio::test]
+    async fn cold_history_fifth_match_stays_outside_four_after_detail_rejections() {
+        assert_scenario(
+            Scenario::FifthStillOutsideFourAfterDetailRejections,
+            None,
+            4,
+        )
+        .await;
     }
 }
