@@ -345,7 +345,7 @@ impl TestDeviceDataDir {
         };
         #[cfg(windows)]
         let file = {
-            use std::os::windows::fs::OpenOptionsExt;
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
             let file = std::fs::OpenOptions::new()
                 .read(true)
                 .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
