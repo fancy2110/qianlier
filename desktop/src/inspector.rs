@@ -779,6 +779,8 @@ fn project(
         hidden_favorites,
         source_revision: 0,
         store_revision: 0,
+        #[cfg(test)]
+        stage_evidence: None,
     }
 }
 
