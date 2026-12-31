@@ -86,9 +86,14 @@ impl Workspace {
             Route::Vpn => vpn::State::enter(self, w, cx),
         }
     }
-    pub(super) fn content(&mut self, w: &mut Window, cx: &mut Cx) -> AnyElement {
+    pub(super) fn content(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Cx,
+        details_focus: &gpui_kit::FocusHandle,
+    ) -> AnyElement {
         match self.route {
-            Route::Proxy => self.workbench(w, cx),
+            Route::Proxy => self.workbench_with_details_focus(w, cx, Some(details_focus)),
             Route::Capture => self.pages.capture.render(self, w, cx),
             Route::Breakpoints | Route::Rewrite | Route::Scripts => {
                 self.pages.rules.render(self, w, cx)

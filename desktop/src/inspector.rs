@@ -26,6 +26,20 @@ mod body_view;
 #[cfg(test)]
 mod tree_projection_tests;
 
+#[cfg(test)]
+struct ObservedSslNotification<'a> {
+    message: &'static str,
+    sent_payloads: &'a mut Vec<String>,
+}
+
+#[cfg(test)]
+impl From<ObservedSslNotification<'_>> for gpui_kit::component::notification::Notification {
+    fn from(observed: ObservedSslNotification<'_>) -> Self {
+        observed.sent_payloads.push(observed.message.to_owned());
+        Self::new().message(observed.message)
+    }
+}
+
 // The compatibility DTO includes full packets and WS payloads. Project one
 // record at a time, retaining only the server-issued ID and summary fields.
 #[derive(Clone, Default)]
@@ -279,6 +293,10 @@ pub(super) struct Inspector {
         Option<tokio::sync::oneshot::Receiver<Result<commands::ssl_proxying::HostUpdate, String>>>,
     #[cfg(test)]
     ssl_notification_payloads: Vec<String>,
+    #[cfg(test)]
+    detail_load_gate: Option<DetailLoadGate>,
+    #[cfg(test)]
+    detail_callback_observations: Vec<(u64, String, bool, bool)>,
     record: Option<Arc<TrafficRecord>>,
     overview: Option<overview::Overview>,
     overview_raw_open: bool,
@@ -338,10 +356,19 @@ struct RestoredRoute {
 }
 
 struct RouteDrafts {
+    dataset: u64,
     request: u64,
     selected: String,
     annotation_instance: Option<proxy::RecordInstance>,
+    selection_epoch: u64,
 }
+
+#[cfg(test)]
+struct DetailLoadGate {
+    started: tokio::sync::oneshot::Sender<String>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
 const TABS: [(&str, &str); 9] = [
     ("Overview", "概览"),
     ("Request", "请求"),
@@ -488,8 +515,14 @@ impl Row {
     fn origin(&self, locale: Locale) -> String {
         let source = if self.tunnel {
             locale.text("Tunnel", "隧道")
+        } else if matches!(
+            self.connection_stage,
+            qianlier::model::status::ConnectionStage::ConnectClientTlsFailed
+                | qianlier::model::status::ConnectionStage::ConnectDialFailed
+        ) {
+            locale.text("Local proxy", "本机代理")
         } else {
-            locale.text("Local", "本地")
+            locale.text("Proxy", "代理")
         };
         let mut text = match self.inspection {
             Some(proxy::InspectionMode::HttpsMitm) => format!("🔓 HTTPS · MITM · {source}"),
@@ -770,6 +803,10 @@ async fn load_record_with_instance(
 }
 
 impl Inspector {
+    pub(super) fn selected_id(&self) -> &str {
+        &self.selected
+    }
+
     pub(super) fn proxy() -> Self {
         Self {
             tab: 2,
@@ -928,6 +965,14 @@ impl Inspector {
 }
 
 impl Workspace {
+    pub(super) fn track_notes_change(&mut self, cx: &Cx) {
+        self.track_annotation_edit(annotation_drafts::Field::Notes, cx);
+    }
+
+    pub(super) fn track_tags_change(&mut self, cx: &Cx) {
+        self.track_annotation_edit(annotation_drafts::Field::Tags, cx);
+    }
+
     fn track_annotation_edit(&mut self, field: annotation_drafts::Field, cx: &Cx) {
         if self.ins.annotation_suppressed
             || self.route != Route::Proxy
@@ -1329,9 +1374,11 @@ impl Workspace {
                         let selected = target.selected;
                         s.open_detail(selected.clone(), false, w, cx);
                         s.ins.route_drafts = Some(RouteDrafts {
+                            dataset,
                             request: s.ins.request,
                             selected,
                             annotation_instance: target.annotation_instance,
+                            selection_epoch: s.ins.selection_epoch,
                         });
                         s.ins.navigation.scroll = target.detail_scroll;
                     } else {
@@ -1679,10 +1726,19 @@ impl Workspace {
         let request = self.ins.begin_detail(id.clone());
         cx.notify();
         let b = self.backend.clone();
+        #[cfg(test)]
+        let detail_load_gate = self.ins.detail_load_gate.take();
         self.run(
             w,
             cx,
             async move {
+                #[cfg(test)]
+                if let Some(gate) = detail_load_gate {
+                    let _ = gate.started.send(id.clone());
+                    gate.release
+                        .await
+                        .map_err(|_| "test detail load gate was dropped".to_owned())?;
+                }
                 let (record, generation, instance) = load_record_with_instance(&b, &id).await;
                 let record = record.filter(|candidate| {
                     history.as_ref().is_none_or(|record| {
@@ -1702,7 +1758,15 @@ impl Workspace {
                 Ok((id, generation, record, instance, difference))
             },
             move |s, (id, generation, r, instance, difference), w, cx| {
-                if !s.ins.accepts_detail(&id, request) {
+                let accepted = s.ins.accepts_detail(&id, request);
+                #[cfg(test)]
+                s.ins.detail_callback_observations.push((
+                    request,
+                    id.clone(),
+                    r.is_some(),
+                    accepted,
+                ));
+                if !accepted {
                     return;
                 }
                 if generation != s.ins.dataset {
@@ -1719,9 +1783,11 @@ impl Workspace {
                 if let Some(r) = r.as_proxy() {
                     s.find.update(cx, |q, cx| q.set_value("", w, cx));
                     let restoring_drafts = s.ins.route_drafts.take().is_some_and(|draft| {
-                        draft.request == request
+                        draft.dataset == s.ins.dataset
+                            && draft.request == request
                             && draft.selected == id
                             && draft.annotation_instance == instance
+                            && draft.selection_epoch == s.ins.selection_epoch
                     });
                     if !restoring_drafts {
                         s.restore_annotation_drafts(&id, instance, r, w, cx);
@@ -2575,7 +2641,14 @@ impl Workspace {
                             cx.notify();
                         } else {
                             #[cfg(test)]
-                            s.ins.ssl_notification_payloads.push(message.into());
+                            w.push_notification(
+                                ObservedSslNotification {
+                                    message,
+                                    sent_payloads: &mut s.ins.ssl_notification_payloads,
+                                },
+                                cx,
+                            );
+                            #[cfg(not(test))]
                             w.push_notification(message, cx);
                         }
                         return;
@@ -2588,7 +2661,14 @@ impl Workspace {
                 let message = s.ssl_message(enabled, &result);
                 if s.route == Route::Settings {
                     #[cfg(test)]
-                    s.ins.ssl_notification_payloads.push(message.into());
+                    w.push_notification(
+                        ObservedSslNotification {
+                            message,
+                            sent_payloads: &mut s.ins.ssl_notification_payloads,
+                        },
+                        cx,
+                    );
+                    #[cfg(not(test))]
                     w.push_notification(message, cx);
                 } else if s.route == Route::Proxy {
                     let inline = s.ins.selection_epoch == epoch
@@ -2608,7 +2688,14 @@ impl Workspace {
                         s.ins.ssl_feedback = Some((enabled, result));
                     } else {
                         #[cfg(test)]
-                        s.ins.ssl_notification_payloads.push(message.into());
+                        w.push_notification(
+                            ObservedSslNotification {
+                                message,
+                                sent_payloads: &mut s.ins.ssl_notification_payloads,
+                            },
+                            cx,
+                        );
+                        #[cfg(not(test))]
                         w.push_notification(message, cx);
                     }
                 }
@@ -2770,7 +2857,13 @@ impl Workspace {
         notice
     }
 
-    fn inspect_text(&self, title: &'static str, text: String, w: &mut Window, cx: &mut Cx) {
+    fn inspect_text(&mut self, title: &'static str, text: String, w: &mut Window, cx: &mut Cx) {
+        #[cfg(test)]
+        {
+            // Capture the exact values passed to the real dialog bindings. This
+            // is binding evidence only; TestPlatform does not expose painted glyphs.
+            self.last_inspected_text = Some((title.to_owned(), text.clone()));
+        }
         let field = cx.new(|cx| TextareaState::new(w, cx).default_value(text));
         let focus = field.clone();
         w.open_dialog(cx, move |dialog, w, _| {
@@ -2826,7 +2919,7 @@ impl Workspace {
             }
     }
 
-    fn details(&self, w: &Window, cx: &mut Cx) -> AnyElement {
+    fn details(&self, w: &Window, cx: &mut Cx, details_focus: Option<&FocusHandle>) -> AnyElement {
         use gpui_kit::component::{
             empty::Empty,
             tab::{Tab, TabBar},
@@ -3057,7 +3150,7 @@ impl Workspace {
                             {
                                 self.t("Device tunnel", "设备隧道")
                             } else {
-                                self.t("Local proxy", "本机代理")
+                                self.t("Proxy", "代理")
                             }
                         ))
                         .on_click(cx.listener(|s, _, w, cx| {
@@ -3091,7 +3184,7 @@ impl Workspace {
                 {
                     self.t("Device tunnel", "设备隧道")
                 } else {
-                    self.t("Local proxy", "本机代理")
+                    self.t("Proxy", "代理")
                 };
                 let mut metadata = vec![r.metadata.http_version.clone()];
                 if r.metadata.tls_enabled {
@@ -3513,7 +3606,9 @@ impl Workspace {
                     .into_any_element();
             }
             if self.ins.tab == 8 {
-                return pane.child(self.ssl_view(width, w, cx)).into_any_element();
+                return pane
+                    .child(self.ssl_view(width, w, details_focus, cx))
+                    .into_any_element();
             }
         }
         self.body_view(pane, short, width, w, cx)
@@ -3524,6 +3619,26 @@ impl Workspace {
 mod tests {
     use super::filters::Filters;
     use super::{Inspector, Projection, Row, TrafficRecord, hot_summary, project};
+
+    #[test]
+    fn detail_header_uses_neutral_proxy_origin_without_native_failure_evidence() {
+        let row = Row {
+            protocol: "HTTPS".into(),
+            ..Default::default()
+        };
+        assert_eq!(row.origin(super::Locale::En), "🔒 HTTPS · Proxy");
+
+        let native_failure = Row {
+            connection_stage: qianlier::model::status::ConnectionStage::ConnectClientTlsFailed,
+            protocol: "HTTPS".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            native_failure.origin(super::Locale::En),
+            "🔒 HTTPS · Local proxy"
+        );
+    }
+
     fn records() -> Vec<Row> {
         proxy::mock::create_mock_traffic_records()
             .into_iter()
@@ -3712,6 +3827,16 @@ mod tests {
         assert!(state.accepts_detail("a", last));
     }
     #[test]
+    fn route_return_is_discarded_when_dataset_generation_changes() {
+        let mut state = Inspector::proxy();
+        state.dataset = 7;
+        state.selected = "route-return-source".into();
+        state.leave_proxy_route();
+
+        assert!(matches!(state.take_route_return(8), Some(None)));
+        assert!(state.take_route_return(7).is_none());
+    }
+    #[test]
     fn clear_rejects_pending_rows_detail_and_body() {
         let mut state = Inspector::default();
         let before = state.revision;
@@ -3818,11 +3943,14 @@ mod tests {
 }
 #[cfg(test)]
 mod interactions {
-    use super::{TrafficRecord, Workspace};
+    use super::{DetailLoadGate, Inspector, RouteDrafts, TrafficRecord, Workspace};
     use crate::{DesktopCommand, Route, WorkspaceEvent, mount};
     use gpui_kit::{
-        AnyWindowHandle, AppContext, Entity, Focusable, SharedString, TestAppContext,
-        component::Root, px, size, test::TestWindowExt,
+        AnyWindowHandle, AppContext, Bounds, ElementId, Entity, Focusable, SharedString,
+        TestAppContext, Window,
+        component::{Root, WindowExt},
+        point, px, size,
+        test::TestWindowExt,
     };
     use qianlier::{
         Backend,
@@ -3907,6 +4035,43 @@ mod interactions {
             harness.wait(cx, |s| s.subscriptions.len() == 2);
             harness
         }
+        fn second_window(cx: &mut TestAppContext, first: &Self) -> Self {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let owner = first.owner.clone();
+            let events = Rc::new(RefCell::new(vec![]));
+            let received = events.clone();
+            let mut view = None;
+            let window = cx
+                .open_window(size(px(1220.), px(790.)), |w, cx| {
+                    let workspace = mount(
+                        owner.clone(),
+                        runtime.handle().clone(),
+                        DaoSettings::default(),
+                        w,
+                        cx,
+                    );
+                    cx.subscribe(&workspace, move |_, _, e: &WorkspaceEvent, _| {
+                        received.borrow_mut().push(e.clone())
+                    })
+                    .detach();
+                    view = Some(workspace.clone());
+                    Root::new(workspace, w, cx)
+                })
+                .into();
+            let harness = Self {
+                owner,
+                window,
+                view: view.unwrap(),
+                events,
+                runtime,
+            };
+            harness.wait(cx, |s| s.subscriptions.len() == 2);
+            harness
+        }
+
         fn click(&self, cx: &mut TestAppContext, id: impl Into<SharedString>) {
             cx.update_window(self.window, |_, w, cx| {
                 w.render_frame(cx);
@@ -3929,6 +4094,47 @@ mod interactions {
             })
             .unwrap();
         }
+        fn defer_next_detail(
+            &self,
+            cx: &mut TestAppContext,
+        ) -> (
+            tokio::sync::oneshot::Receiver<String>,
+            tokio::sync::oneshot::Sender<()>,
+        ) {
+            let (started, started_rx) = tokio::sync::oneshot::channel();
+            let (release, release_rx) = tokio::sync::oneshot::channel();
+            cx.update(|cx| {
+                self.view.update(cx, |s, _| {
+                    s.ins.detail_load_gate = Some(DetailLoadGate {
+                        started,
+                        release: release_rx,
+                    });
+                });
+            });
+            (started_rx, release)
+        }
+        fn wait_for_detail_gate(
+            &self,
+            cx: &mut TestAppContext,
+            mut started: tokio::sync::oneshot::Receiver<String>,
+        ) -> String {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                self.runtime.block_on(tokio::task::yield_now());
+                cx.run_until_parked();
+                match started.try_recv() {
+                    Ok(id) => return id,
+                    Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                        panic!("detail load gate closed before the request started")
+                    }
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+                }
+                assert!(
+                    Instant::now() <= deadline,
+                    "timed out waiting for the detail load gate"
+                );
+            }
+        }
         fn wait(&self, cx: &mut TestAppContext, ready: impl Fn(&Workspace) -> bool) {
             // Drive both runtimes on GPUI’s deterministic test thread.
             let deadline = Instant::now() + Duration::from_secs(8);
@@ -3942,10 +4148,16 @@ mod interactions {
                     cx.update(|cx| {
                         let s = self.view.read(cx);
                         panic!(
-                            "timed out: route={:?}, rows={}, selection={}, events={:?}",
+                            "timed out: route={:?}, rows={}, selection={}, tab={}, lines={}, request={}, dataset={}, detail={:?}, callbacks={:?}, events={:?}",
                             s.route,
                             s.ins.rows.len(),
                             s.ins.selected,
+                            s.ins.tab,
+                            s.ins.lines.len(),
+                            s.ins.request,
+                            s.ins.dataset,
+                            s.ins.record.as_deref().and_then(qianlier::model::traffic::record_id),
+                            s.ins.detail_callback_observations,
                             self.events.borrow()
                         );
                     });
@@ -5729,7 +5941,17 @@ mod interactions {
         assert!(response_tab.visible());
         assert!(source.visible());
         assert!(pane.visible());
-        assert_eq!(painted.len(), 1, "response marker must be painted once");
+        assert_eq!(
+            painted.len(),
+            1,
+            "response marker must be painted once; source={:?}, pane={:?}, text={:?}",
+            source.bounds(),
+            pane.bounds(),
+            texts(w)
+                .into_iter()
+                .map(|text| (text.text().to_owned(), text.path().to_vec()))
+                .collect::<Vec<_>>()
+        );
         assert!(painted[0].visible(), "response marker is clipped");
         let bounds = painted[0].bounds();
         assert!(bounds.left() >= visible_left && bounds.right() <= visible_right);
@@ -6601,7 +6823,11 @@ mod interactions {
         app.wait(cx, |s| {
             s.ins.record.is_some() && s.ins.annotation_instance == Some(instance_a)
         });
-        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .update(cx, |s, cx| s.set_detail_tab(7, true, w, cx));
+        })
+        .unwrap();
         app.wait(cx, |s| s.ins.tab == 7);
         cx.update_window(app.window, |_, w, cx| {
             let focus = app.view.read(cx).notes.focus_handle(cx);
@@ -6622,6 +6848,8 @@ mod interactions {
                 pause_a.clone(),
             )
         });
+        // The receipt key belongs to the pre-clear publication generation.
+        let dataset_a = cx.update(|cx| app.view.read(cx).ins.dataset);
         app.click(cx, "save");
         app.wait(cx, |_| pause_a.reached());
         let a_sql = app
@@ -6692,7 +6920,11 @@ mod interactions {
         app.wait(cx, |s| {
             s.ins.record.is_some() && s.ins.annotation_instance == Some(instance_b)
         });
-        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .update(cx, |s, cx| s.set_detail_tab(7, true, w, cx));
+        })
+        .unwrap();
         app.wait(cx, |s| s.ins.tab == 7);
         cx.update_window(app.window, |_, w, cx| {
             let focus = app.view.read(cx).notes.focus_handle(cx);
@@ -6701,7 +6933,11 @@ mod interactions {
             w.input("B-unsaved-note", cx);
         })
         .unwrap();
-        app.choose(cx, "request-more", "标签");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .update(cx, |s, cx| s.set_detail_tab(6, true, w, cx));
+        })
+        .unwrap();
         app.wait(cx, |s| s.ins.tab == 6);
         cx.update_window(app.window, |_, w, cx| {
             let focus = app.view.read(cx).tags.focus_handle(cx);
@@ -6742,12 +6978,14 @@ mod interactions {
         let dataset_b = cx.update(|cx| {
             let view = app.view.read(cx);
             assert_eq!(view.ins.selected, id);
+            assert_eq!(view.ins.annotation_instance, Some(instance_b));
             view.ins.dataset
         });
+        assert_ne!(dataset_a, dataset_b);
         pause_a.release();
         app.wait(cx, |s| {
             s.ins.completed_annotation_receipts.contains(&(
-                dataset_b,
+                dataset_a,
                 id.clone(),
                 Some(instance_a),
                 super::annotation_drafts::Field::Notes,
@@ -6784,6 +7022,9 @@ mod interactions {
         );
         cx.update_window(app.window, |_, w, cx| {
             let view = app.view.read(cx);
+            assert_eq!(view.ins.dataset, dataset_b);
+            assert_eq!(view.ins.selected, id);
+            assert_eq!(view.ins.annotation_instance, Some(instance_b));
             assert!(view.tags.focus_handle(cx).is_focused(w));
             assert_eq!(view.notes.read(cx).value(), "B-unsaved-note");
             assert_eq!(view.tags.read(cx).value(), "B-unsaved-tag");
@@ -7572,7 +7813,9 @@ mod interactions {
     }
 
     #[gpui_kit::test]
-    fn delayed_ssl_results_never_put_targets_or_service_errors_in_history(cx: &mut TestAppContext) {
+    fn delayed_ssl_results_keep_kit_notifications_generic_and_session_scoped(
+        cx: &mut TestAppContext,
+    ) {
         use qianlier::commands::ssl_proxying::HostUpdate;
 
         let start = |app: &Harness, cx: &mut TestAppContext, id: &str, host: &str, uri: &str| {
@@ -7661,12 +7904,22 @@ mod interactions {
             assert!(s.ins.record.as_deref().is_some_and(|record| {
                 qianlier::model::traffic::record_id(record) == Some("late-b-session")
             }));
-            let payload = s.ins.ssl_notification_payloads.join(" ");
-            assert!(payload.contains("新连接"), "{payload}");
-            assert!(!payload.contains("late-a.private.test"));
-            assert!(!payload.contains("late-b.private.test"));
-            let history = s.notification_texts_for_test().join(" ");
-            assert!(!history.contains("late-a.private.test"));
+            let payload = s.ins.ssl_notification_payloads.as_slice();
+            assert_eq!(payload, ["已保存，仅尝试解密 SNI 匹配的新连接。"]);
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            assert_eq!(
+                w.notifications(cx).len(),
+                1,
+                "one GPUI Kit notice is mounted"
+            );
+        })
+        .unwrap();
+        cx.update(|cx| {
+            let payload = app.view.read(cx).ins.ssl_notification_payloads.as_slice();
+            for forbidden in ["late-a.private.test", "late-b.private.test"] {
+                assert!(!payload.iter().any(|notice| notice.contains(forbidden)));
+            }
         });
 
         let app = Harness::new(cx);
@@ -7713,13 +7966,25 @@ mod interactions {
             assert!(s.ins.record.as_deref().is_some_and(|record| {
                 qianlier::model::traffic::record_id(record) == Some("same-host-session-b")
             }));
-            let payload = s.ins.ssl_notification_payloads.join(" ");
-            assert!(payload.contains("已保存，但运行中更新失败"), "{payload}");
-            assert!(!payload.contains("same.private.test"));
-            assert!(!payload.contains("secret backend endpoint"));
-            assert!(!payload.contains("address"));
-            let history = s.notification_texts_for_test().join(" ");
-            assert!(!history.contains("same.private.test"));
+            let payload = s.ins.ssl_notification_payloads.as_slice();
+            assert_eq!(
+                payload,
+                ["已保存，但运行中更新失败。重启代理后再重新连接。"]
+            );
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            assert_eq!(
+                w.notifications(cx).len(),
+                1,
+                "one GPUI Kit notice is mounted"
+            );
+        })
+        .unwrap();
+        cx.update(|cx| {
+            let payload = app.view.read(cx).ins.ssl_notification_payloads.as_slice();
+            for forbidden in ["same.private.test", "secret backend endpoint", "address"] {
+                assert!(!payload.iter().any(|notice| notice.contains(forbidden)));
+            }
         });
 
         let app = Harness::new(cx);
@@ -7753,13 +8018,22 @@ mod interactions {
             assert_eq!(s.route, Route::Capture);
             assert!(s.ins.ssl_feedback.is_none());
             assert!(s.ins.ssl_error_feedback.is_none());
-            let payload = s.ins.ssl_notification_payloads.join(" ");
-            assert!(payload.contains("更改 HTTPS 监听失败"), "{payload}");
-            assert!(!payload.contains("route-left.private.test"));
-            assert!(!payload.contains("persistence error"));
-            assert!(!payload.contains("address"));
-            let history = s.notification_texts_for_test().join(" ");
-            assert!(!history.contains("route-left.private.test"));
+            let payload = s.ins.ssl_notification_payloads.as_slice();
+            assert_eq!(payload, ["更改 HTTPS 监听失败，请重试。"]);
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            assert_eq!(
+                w.notifications(cx).len(),
+                1,
+                "one GPUI Kit notice is mounted"
+            );
+        })
+        .unwrap();
+        cx.update(|cx| {
+            let payload = app.view.read(cx).ins.ssl_notification_payloads.as_slice();
+            for forbidden in ["route-left.private.test", "persistence error", "address"] {
+                assert!(!payload.iter().any(|notice| notice.contains(forbidden)));
+            }
         });
     }
 
@@ -7904,7 +8178,7 @@ mod interactions {
                 "{label}"
             );
             assert!(label.contains("响应成功"), "{label}");
-            assert!(label.contains("🔓 HTTPS · MITM · 本地"), "{label}");
+            assert!(label.contains("🔓 HTTPS · MITM · 代理"), "{label}");
 
             let missing = w.find("missing");
             let label = missing.label().unwrap();
@@ -8135,5 +8409,21 @@ mod interactions {
         cx.update(|cx| {
             assert_eq!(app.view.read(cx).ins.selected, "one");
         });
+    }
+
+    #[test]
+    fn route_draft_token_is_invalidated_by_new_selection() {
+        let mut state = Inspector::default();
+        state.route_drafts = Some(RouteDrafts {
+            dataset: state.dataset,
+            request: state.request,
+            selected: "draft-a".to_owned(),
+            annotation_instance: None,
+            selection_epoch: state.selection_epoch,
+        });
+
+        state.begin_detail("record-b".to_owned());
+
+        assert!(state.route_drafts.is_none());
     }
 }

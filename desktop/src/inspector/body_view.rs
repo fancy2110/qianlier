@@ -1131,6 +1131,8 @@ impl Workspace {
                                 0,
                                 cx,
                             );
+                            #[cfg(test)]
+                            let text = text.test_text(line.clone());
                             h_flex()
                                 .h(unit(21.))
                                 .line_height(unit(21.))

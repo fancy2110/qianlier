@@ -458,7 +458,7 @@ fn group_a11y(row: &Row, locale: Locale, closed: bool) -> String {
     let mut label = format!("{kind} · {} · {count} · {state}", row.title);
     if let Some(status) = row.bucket.as_ref().and_then(|bucket| bucket.status) {
         label.push_str(" · ");
-        if let Some(code) = status.code {
+        if let Some(code) = group_status_code(row) {
             label.push_str(&code.to_string());
             label.push_str(" · ");
         }
@@ -483,15 +483,17 @@ fn group_display_title(row: &Row, parent_visible: bool) -> String {
 }
 
 fn group_status_code(row: &Row) -> Option<u16> {
-    row.bucket
-        .as_ref()
-        .and_then(|bucket| bucket.status)
-        .and_then(|status| status.code)
+    row.bucket.as_ref().and_then(|bucket| bucket.response_code)
 }
 
 fn tunnel_failure_label(row: &Row, locale: Locale) -> Option<&'static str> {
-    (row.bucket.as_ref()?.state == StatusKind::ConnectDialFailed)
-        .then(|| locale.text("Dial failed", "上游拨号失败"))
+    match row.bucket.as_ref()?.state {
+        StatusKind::ConnectClientTlsFailed => {
+            Some(locale.text("Local TLS failed", "本地 TLS 失败"))
+        }
+        StatusKind::ConnectDialFailed => Some(locale.text("Dial failed", "上游拨号失败")),
+        _ => None,
+    }
 }
 
 // A leaf may shorten its path only when every visible ancestor group row is
@@ -1039,14 +1041,17 @@ impl Workspace {
                     )
                     .child(title)
                     .when_some(common_code, |v, code| {
-                        v.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(unit(11.))
-                                .text_color(muted)
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .child(code.to_string()),
-                        )
+                        let code = div()
+                            .flex_shrink_0()
+                            .text_size(unit(11.))
+                            .text_color(muted)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(code.to_string());
+                        #[cfg(test)]
+                        let code = code
+                            .id(format!("tunnel-status-code-{}", r.id))
+                            .test_support();
+                        v.child(code)
                     })
                     .when_some(failure_label, |v, label| {
                         let label = div()
@@ -1060,14 +1065,19 @@ impl Workspace {
                             .test_support();
                         v.child(label)
                     })
-                    .child(
-                        div()
+                    .child({
+                        let count = div()
                             .flex_shrink_0()
                             .text_size(unit(11.))
                             .text_color(muted)
                             .font_family(cx.theme().mono_font_family.clone())
-                            .child(format!("×{}", r.count)),
-                    )
+                            .child(format!("×{}", r.count));
+                        #[cfg(test)]
+                        let count = count
+                            .id(format!("tunnel-session-count-{}", r.id))
+                            .test_support();
+                        count
+                    })
                     .when(r.added > 0, |v| {
                         v.child(
                             div()
@@ -1722,7 +1732,7 @@ impl Workspace {
                 .child(self.sessions(narrow, cx))
             });
         if details {
-            return self.details(w, cx);
+            return self.details(w, cx, None);
         }
         let metrics = routes::capture::metrics(self, compact, cx);
         if compact {
@@ -1757,7 +1767,7 @@ impl Workspace {
                         .child(
                             resizable_panel()
                                 .size_range(rem * 7.0..Pixels::MAX)
-                                .child(self.details(w, cx)),
+                                .child(self.details(w, cx, None)),
                         ),
                 ),
             )
@@ -1853,6 +1863,15 @@ impl Workspace {
     }
 
     pub(crate) fn workbench(&self, w: &mut Window, cx: &mut Cx) -> AnyElement {
+        self.workbench_with_details_focus(w, cx, None)
+    }
+
+    pub(crate) fn workbench_with_details_focus(
+        &self,
+        w: &mut Window,
+        cx: &mut Cx,
+        details_focus: Option<&FocusHandle>,
+    ) -> AnyElement {
         if self.route == Route::Capture {
             return self.packets(w, cx);
         }
@@ -2089,12 +2108,12 @@ impl Workspace {
         });
         if compact {
             if details {
-                self.details(w, cx)
+                self.details(w, cx, details_focus)
             } else {
                 left.into_any_element()
             }
         } else {
-            let detail = self.details(w, cx);
+            let detail = self.details(w, cx, details_focus);
             // A Kit fixed panel remembers its first measurement. Reapply the
             // preferred width when the window or rem changes, but keep a drag
             // preference even if a smaller viewport temporarily clamps it.
@@ -2529,6 +2548,7 @@ mod layout_tests {
             bucket: Some(TunnelBucketInfo {
                 state: StatusKind::ConnectClientTlsFailed,
                 status: Some(status),
+                response_code: Some(525),
                 earliest_start: 1,
                 latest_start: 41,
                 unknown_source: true,
@@ -2542,6 +2562,13 @@ mod layout_tests {
             "shared-error.test:443",
             "the full host returns when its parent has scrolled away"
         );
+        row.title = "very.long.service-region.example.test:9443".into();
+        assert_eq!(
+            group_display_title(&row, false),
+            "very.long.service-region.example.test:9443",
+            "a long host and non-default port return when the parent has scrolled away"
+        );
+        row.title = "shared-error.test:443".into();
         assert_eq!(group_status_code(&row), Some(525));
         let label = group_a11y(&row, Locale::En, true);
         assert!(label.starts_with("CONNECT tunnel group"));
@@ -2549,11 +2576,21 @@ mod layout_tests {
         assert!(label.contains("525"));
         assert!(label.contains("2 new"));
         assert!(!label.contains("client-tls"));
+        assert_eq!(
+            tunnel_failure_label(&row, Locale::En),
+            Some("Local TLS failed")
+        );
+        assert_eq!(
+            tunnel_failure_label(&row, Locale::ZhCn),
+            Some("本地 TLS 失败")
+        );
 
-        row.bucket.as_mut().expect("test bucket").status = Some(StatusClass {
+        let bucket = row.bucket.as_mut().expect("test bucket");
+        bucket.status = Some(StatusClass {
             code: None,
             ..status
         });
+        bucket.response_code = None;
         assert_eq!(group_status_code(&row), None);
         assert!(!group_a11y(&row, Locale::En, true).contains("525"));
     }
@@ -2564,6 +2601,7 @@ mod layout_tests {
         row.bucket = Some(TunnelBucketInfo {
             state: StatusKind::ConnectDialFailed,
             status: None,
+            response_code: None,
             earliest_start: 1,
             latest_start: 2,
             unknown_source: true,
@@ -2575,6 +2613,13 @@ mod layout_tests {
         );
 
         row.bucket.as_mut().expect("dial bucket").state = StatusKind::ConnectClientTlsFailed;
+        assert_eq!(
+            tunnel_failure_label(&row, Locale::En),
+            Some("Local TLS failed")
+        );
+        row.bucket.as_mut().expect("dial bucket").state = StatusKind::ConnectFailed;
+        assert_eq!(tunnel_failure_label(&row, Locale::ZhCn), None);
+        row.bucket.as_mut().expect("dial bucket").state = StatusKind::ConnectAccepted;
         assert_eq!(tunnel_failure_label(&row, Locale::En), None);
         row.bucket = None;
         assert_eq!(tunnel_failure_label(&row, Locale::ZhCn), None);

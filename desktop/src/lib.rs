@@ -90,6 +90,8 @@ pub struct Workspace {
     system_refresh_entry_hits: usize,
     #[cfg(test)]
     previous_response_test_gate: Option<std::sync::Arc<PreviousResponseTestGate>>,
+    #[cfg(test)]
+    last_inspected_text: Option<(String, String)>,
 }
 
 #[cfg(test)]
@@ -170,7 +172,23 @@ impl Workspace {
             system_refresh_entry_hits: 0,
             #[cfg(test)]
             previous_response_test_gate: None,
+            #[cfg(test)]
+            last_inspected_text: None,
         };
+        cx.subscribe_in(&s.notes, window, |s, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                s.track_notes_change(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe_in(&s.tags, window, |s, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                s.track_tags_change(cx);
+                cx.notify();
+            }
+        })
+        .detach();
         cx.subscribe_in(&s.find, window, Self::find_event).detach();
         // A host edit can precede the first visit to Settings or Rules.
         cx.subscribe_self(|s, event: &WorkspaceEvent, cx| {
@@ -256,11 +274,19 @@ impl Render for Workspace {
         let bar = self.title(window, cx);
         // Each route owns scrolling within the actual remaining viewport.
         let decisions = self.decisions(window, cx);
+        let details_focus = window
+            .use_keyed_state(
+                format!("ssl-tls-error-details-{}", self.ins.selected_id()),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
         let content = (!self.hit_fills_view(window)).then(|| {
             if let Some(editor) = self.active_replay() {
                 editor.into_any_element()
             } else {
-                self.content(window, cx)
+                self.content(window, cx, &details_focus)
             }
         });
         let footer = self.footer(window, cx);
@@ -427,11 +453,11 @@ impl Workspace {
                 w.focus(&self.menu_focus.active_route, cx);
             }
             self.dismiss_pickers();
-            if self.route == Route::Proxy {
+            if self.route == Route::Proxy && ix != Route::Capture {
                 self.ins.leave_proxy_route();
             } else {
                 self.ins.reset();
-                if self.route == Route::Capture && ix != Route::Proxy {
+                if ix == Route::Capture {
                     self.ins.discard_route_return();
                 }
             }

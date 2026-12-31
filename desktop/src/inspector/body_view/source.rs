@@ -250,19 +250,22 @@ impl Layout {
         for p in &self.pieces[range] {
             let left = if wrapped { Pixels::ZERO } else { p.x };
             let text = SharedString::from(self.lines[line][p.bytes.clone()].to_owned());
+            let rendered = styled_line(
+                page,
+                self.lines.len(),
+                current,
+                line,
+                text.clone(),
+                p.bytes.start,
+                cx,
+            );
+            #[cfg(test)]
+            let rendered = rendered.test_text(text);
             row = row.child(
                 div()
                     .absolute()
                     .left(inset + self.gutter + left)
-                    .child(styled_line(
-                        page,
-                        self.lines.len(),
-                        current,
-                        line,
-                        text,
-                        p.bytes.start,
-                        cx,
-                    )),
+                    .child(rendered),
             );
         }
         let number = page.match_lines.get(line).map(|v| v.0).unwrap_or(line + 1);

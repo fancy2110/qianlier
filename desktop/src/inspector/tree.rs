@@ -116,6 +116,9 @@ pub(super) struct TunnelBucketInfo {
     pub state: StatusKind,
     /// Shared classification common to every member of the bucket.
     pub status: Option<StatusClass>,
+    /// A response code only when every raw member record has the same code.
+    /// Kept separate because TLS classification may synthesize 525 for display.
+    pub response_code: Option<u16>,
     pub earliest_start: u64,
     pub latest_start: u64,
     pub unknown_source: bool,
@@ -505,6 +508,10 @@ impl Tree {
             .unwrap_or_default();
         let classes: Vec<StatusClass> = members.iter().filter_map(Row::tunnel_status).collect();
         let status = super::status::bucket_status(&classes);
+        let response_code = members
+            .first()
+            .and_then(|first| first.status_code)
+            .filter(|code| members.iter().all(|row| row.status_code == Some(*code)));
         let unknown_source =
             key.app.is_none() || (key.source == TunnelSource::Tunnel && key.device.is_none());
         out.push(Row {
@@ -519,6 +526,7 @@ impl Tree {
             bucket: Some(TunnelBucketInfo {
                 state: key.state,
                 status,
+                response_code,
                 earliest_start,
                 latest_start,
                 unknown_source,
