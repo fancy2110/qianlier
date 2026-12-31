@@ -495,6 +495,13 @@ mod annotation_identity_tests {
         )
     }
 
+    const REOPEN_TEST_NAME: &str = "commands::traffic::annotation_identity_tests::file_backed_annotations_survive_process_reopen";
+    const REOPEN_ROOT_ENV: &str = "QIANLIER_STORE_REOPEN_ROOT";
+    const REOPEN_STAGE_ENV: &str = "QIANLIER_STORE_REOPEN_STAGE";
+    const REOPEN_RECORD_ID: &str = "cross-process-shared-synthetic-id";
+    const REOPEN_WRITER_COMPLETE: &str = "QIANLIER_REOPEN_WRITER_COMPLETE";
+    const REOPEN_READER_COMPLETE: &str = "QIANLIER_REOPEN_READER_COMPLETE";
+
     fn record(id: &str, path: &str) -> StoreRecord {
         let request = proxy::RequestRecord {
             method: "GET".into(),
@@ -515,6 +522,345 @@ mod annotation_identity_tests {
         );
         record.id = id.to_owned();
         StoreRecord::Proxy(Box::new(record))
+    }
+
+    fn storage_at(path: &std::path::Path) -> proxy::TrafficStorage {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(proxy::TrafficStorage::new(proxy::StorageConfig {
+                enabled: true,
+                storage_path: path.to_owned(),
+                retention_days: 7,
+                max_records: 16,
+            }))
+            .expect("open isolated file-backed SQLite storage")
+    }
+
+    fn run_reopen_child(stage: &str, root: &std::path::Path) -> std::process::Output {
+        std::process::Command::new(std::env::current_exe().expect("test executable path"))
+            .args(["--exact", REOPEN_TEST_NAME, "--nocapture"])
+            .env(REOPEN_STAGE_ENV, stage)
+            .env(REOPEN_ROOT_ENV, root)
+            .output()
+            .expect("launch isolated test child")
+    }
+
+    fn assert_reopen_phase_marker(output: &std::process::Output, expected: &str) {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let markers = [REOPEN_WRITER_COMPLETE, REOPEN_READER_COMPLETE];
+        assert!(
+            stdout.lines().all(|line| !markers.contains(&line)),
+            "phase completion marker must be a standalone stderr line"
+        );
+        for marker in markers {
+            let count = stderr.lines().filter(|line| *line == marker).count();
+            assert_eq!(
+                count,
+                if marker == expected { 1 } else { 0 },
+                "expected exactly one {expected} completion marker and no wrong-phase marker; stderr: {stderr}"
+            );
+        }
+    }
+
+    #[test]
+    fn file_backed_annotations_survive_process_reopen() {
+        let stage = std::env::var(REOPEN_STAGE_ENV).ok();
+        if let Some(stage) = stage {
+            let root = std::path::PathBuf::from(
+                std::env::var_os(REOPEN_ROOT_ENV).expect("child root path"),
+            );
+            match stage.as_str() {
+                "writer" => reopen_writer_process(&root),
+                "reader" => reopen_reader_process(&root),
+                other => panic!("unexpected child stage {other}"),
+            }
+            return;
+        }
+
+        let base =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/store-reopen");
+        std::fs::create_dir_all(&base).expect("create synthetic-data parent directory");
+        let root = tempfile::Builder::new()
+            .prefix(&format!("run-{}-", std::process::id()))
+            .tempdir_in(&base)
+            .expect("create unique synthetic-data root");
+        println!(
+            "phase=orchestrator pid={} root={}",
+            std::process::id(),
+            root.path().display()
+        );
+
+        let writer = run_reopen_child("writer", root.path());
+        println!("phase=writer-child exit={:?}", writer.status.code());
+        print!("{}", String::from_utf8_lossy(&writer.stdout));
+        eprint!("{}", String::from_utf8_lossy(&writer.stderr));
+        assert!(
+            writer.status.success(),
+            "writer child failed: {:?}",
+            writer.status
+        );
+        assert_reopen_phase_marker(&writer, REOPEN_WRITER_COMPLETE);
+
+        let reader = run_reopen_child("reader", root.path());
+        println!("phase=reader-child exit={:?}", reader.status.code());
+        print!("{}", String::from_utf8_lossy(&reader.stdout));
+        eprint!("{}", String::from_utf8_lossy(&reader.stderr));
+        assert!(
+            reader.status.success(),
+            "reader child failed: {:?}",
+            reader.status
+        );
+        assert_reopen_phase_marker(&reader, REOPEN_READER_COMPLETE);
+        root.close()
+            .unwrap_or_else(|error| panic!("remove synthetic-data root: {error}"));
+    }
+
+    fn reopen_writer_process(root: &std::path::Path) {
+        use crate::model::traffic::TrafficRecord;
+
+        println!("phase=writer pid={}", std::process::id());
+        let a_dir = root.join("store-A");
+        let b_dir = root.join("store-B");
+        std::fs::create_dir_all(&a_dir).expect("create A data directory");
+        std::fs::create_dir_all(&b_dir).expect("create B data directory");
+        let storage_a = storage_at(&a_dir);
+        let storage_b = storage_at(&b_dir);
+        let instance_a = proxy::TrafficStorage::new_record_instance().expect("A identity");
+        let instance_b = proxy::TrafficStorage::new_record_instance().expect("B identity");
+
+        let mut proxy_a = match record(REOPEN_RECORD_ID, "/alpha-origin-A") {
+            TrafficRecord::Proxy(record) => *record,
+            _ => unreachable!("record helper returns Proxy"),
+        };
+        proxy_a.request.host = Some("alpha-A.example.test".into());
+        proxy_a.metadata.notes = Some("A initial durable note".into());
+        proxy_a.metadata.tags = vec!["A initial durable tag".into()];
+        let mut proxy_b = match record(REOPEN_RECORD_ID, "/bravo-origin-B") {
+            TrafficRecord::Proxy(record) => *record,
+            _ => unreachable!("record helper returns Proxy"),
+        };
+        proxy_b.request.host = Some("bravo-B.example.test".into());
+        proxy_b.metadata.notes = Some("B initial durable note".into());
+        proxy_b.metadata.tags = vec!["B initial durable tag".into()];
+
+        for (storage, record, instance) in [
+            (&storage_a, &proxy_a, instance_a),
+            (&storage_b, &proxy_b, instance_b),
+        ] {
+            assert!(
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("save runtime")
+                    .block_on(async {
+                        storage
+                            .reserve_record_instance(REOPEN_RECORD_ID, instance)
+                            .await
+                    })
+                    .expect("reserve record identity")
+            );
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("save runtime")
+                .block_on(storage.save_with_instance(record, instance))
+                .expect("write initial record to SQLite");
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("annotation runtime")
+            .block_on(async {
+                storage_a
+                    .update_notes_for_instance(
+                        REOPEN_RECORD_ID,
+                        instance_a,
+                        Some("A initial durable note"),
+                    )
+                    .await?;
+                storage_a
+                    .update_tags_for_instance(
+                        REOPEN_RECORD_ID,
+                        instance_a,
+                        &["A initial durable tag".to_owned()],
+                    )
+                    .await?;
+                storage_b
+                    .update_notes_for_instance(
+                        REOPEN_RECORD_ID,
+                        instance_b,
+                        Some("B initial durable note"),
+                    )
+                    .await?;
+                storage_b
+                    .update_tags_for_instance(
+                        REOPEN_RECORD_ID,
+                        instance_b,
+                        &["B initial durable tag".to_owned()],
+                    )
+                    .await?;
+                Ok::<(), proxy::ProxyError>(())
+            })
+            .expect("seed different authoritative values in A and B");
+
+        let mut session_a = TrafficStore::new_in(&a_dir, true, false);
+        session_a.add_publication(TrafficPublication::tracked(
+            TrafficRecord::Proxy(Box::new(proxy_a)),
+            Some(instance_a),
+            &session_a.publication_epoch(),
+        ));
+        let mut current_store = TrafficStore::new_in(&b_dir, true, false);
+        current_store.add_publication(TrafficPublication::tracked(
+            TrafficRecord::Proxy(Box::new(proxy_b)),
+            Some(instance_b),
+            &current_store.publication_epoch(),
+        ));
+        let generation = current_store.generation();
+        let current_store = tokio::sync::Mutex::new(current_store);
+
+        let stale_result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("stale-save runtime")
+            .block_on(save_annotations_for_identity(
+                &current_store,
+                Some(&storage_a),
+                generation,
+                REOPEN_RECORD_ID,
+                Some(vec!["A late overwrite tag".into()]),
+                Some("A late overwrite note".into()),
+                Some(instance_a),
+            ));
+        assert!(
+            stale_result.is_err(),
+            "late A save must be rejected by current Store identity"
+        );
+        println!("assertion=late-A-write-rejected result=error");
+
+        let b_result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("B-save runtime")
+            .block_on(save_annotations_for_identity(
+                &current_store,
+                Some(&storage_b),
+                generation,
+                REOPEN_RECORD_ID,
+                Some(vec!["B committed tag".into()]),
+                Some("B committed note".into()),
+                Some(instance_b),
+            ));
+        assert!(b_result.is_ok(), "explicit B save must commit");
+        println!("assertion=B-explicit-save-committed result=ok");
+
+        let a_sql = storage_at(&a_dir);
+        let b_sql = storage_at(&b_dir);
+        let (a_saved, b_saved) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("post-save verification runtime")
+            .block_on(async {
+                (
+                    a_sql.get(REOPEN_RECORD_ID).await,
+                    b_sql.get(REOPEN_RECORD_ID).await,
+                )
+            });
+        let a_saved = a_saved.expect("A record persists");
+        let b_saved = b_saved.expect("B record persists");
+        assert_eq!(
+            a_saved.metadata.notes.as_deref(),
+            Some("A initial durable note")
+        );
+        assert_eq!(a_saved.metadata.tags, vec!["A initial durable tag"]);
+        assert_eq!(b_saved.metadata.notes.as_deref(), Some("B committed note"));
+        assert_eq!(b_saved.metadata.tags, vec!["B committed tag"]);
+        assert_eq!(a_saved.request.path, "/alpha-origin-A");
+        assert_eq!(b_saved.request.path, "/bravo-origin-B");
+        println!("assertion=writer-SQL-A-and-B-values-verified result=ok");
+        println!(
+            "assertion=B-session-snapshot-written path={}",
+            b_dir.join("session_store.json").display()
+        );
+        drop(current_store);
+        drop(storage_a);
+        drop(storage_b);
+        drop(a_sql);
+        drop(b_sql);
+        println!("phase=writer-natural-return pid={}", std::process::id());
+        eprintln!("{REOPEN_WRITER_COMPLETE}");
+    }
+
+    fn reopen_reader_process(root: &std::path::Path) {
+        use crate::model::traffic::TrafficRecord;
+
+        println!("phase=reader pid={}", std::process::id());
+        let a_dir = root.join("store-A");
+        let b_dir = root.join("store-B");
+        for db in [
+            a_dir.join(proxy::STORAGE_DB_NAME),
+            b_dir.join(proxy::STORAGE_DB_NAME),
+        ] {
+            let metadata = std::fs::metadata(&db).expect("SQLite file exists after writer exit");
+            println!(
+                "assertion=sqlite-file-present path={} bytes={}",
+                db.display(),
+                metadata.len()
+            );
+            assert!(metadata.len() > 0);
+        }
+
+        let storage_a = storage_at(&a_dir);
+        let storage_b = storage_at(&b_dir);
+        let (a, b) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("fresh-reader runtime")
+            .block_on(async {
+                (
+                    storage_a.get(REOPEN_RECORD_ID).await,
+                    storage_b.get(REOPEN_RECORD_ID).await,
+                )
+            });
+        let a = a.expect("fresh process reads A authoritative row");
+        let b = b.expect("fresh process reads B authoritative row");
+        assert_eq!(a.request.path, "/alpha-origin-A");
+        assert_eq!(a.request.host.as_deref(), Some("alpha-A.example.test"));
+        assert_eq!(a.metadata.notes.as_deref(), Some("A initial durable note"));
+        assert_eq!(a.metadata.tags, vec!["A initial durable tag"]);
+        assert_eq!(b.request.path, "/bravo-origin-B");
+        assert_eq!(b.request.host.as_deref(), Some("bravo-B.example.test"));
+        assert_eq!(b.metadata.notes.as_deref(), Some("B committed note"));
+        assert_eq!(b.metadata.tags, vec!["B committed tag"]);
+        println!("assertion=fresh-process-production-SQL-reader-A-and-B result=ok");
+
+        let session_a = TrafficStore::new_in(&a_dir, true, false);
+        let session_b = TrafficStore::new_in(&b_dir, true, false);
+        let a_session = session_a
+            .get_by_id(REOPEN_RECORD_ID)
+            .expect("A optional session snapshot record");
+        let b_session = session_b
+            .get_by_id(REOPEN_RECORD_ID)
+            .expect("B optional session snapshot record");
+        assert!(
+            matches!(&a_session, TrafficRecord::Proxy(record) if record.request.path == "/alpha-origin-A")
+        );
+        assert!(
+            matches!(&b_session, TrafficRecord::Proxy(record) if record.request.path == "/bravo-origin-B" && record.metadata.notes.as_deref() == Some("B committed note") && record.metadata.tags == vec!["B committed tag"])
+        );
+        println!(
+            "assertion=optional-session-snapshots-read-separately A={} B={} result=ok",
+            session_a.len(),
+            session_b.len()
+        );
+        println!("assertion=active-list-recovery-is-session-snapshot-only result=recorded");
+        println!(
+            "phase=reader-assertions-complete pid={}",
+            std::process::id()
+        );
+        eprintln!("{REOPEN_READER_COMPLETE}");
     }
 
     #[tokio::test]
