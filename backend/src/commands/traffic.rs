@@ -1498,3 +1498,127 @@ mod annotation_identity_tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "test-support"))]
+mod clear_order_worker_tests {
+    use super::*;
+    use crate::model::traffic::TrafficStore;
+    use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
+
+    fn proxy_record(id: &str, path: &str) -> proxy::TrafficRecord {
+        let request = proxy::RequestRecord {
+            method: "GET".into(),
+            uri: format!("https://clear-order.test{path}"),
+            scheme: Some("https".into()),
+            host: Some("clear-order.test".into()),
+            path: path.into(),
+            query: None,
+            headers: HashMap::new(),
+            body: None,
+            content_type: None,
+            content_length: None,
+        };
+        let mut record = proxy::TrafficRecord::new(
+            request,
+            "127.0.0.1:12001".parse().expect("client address"),
+            "127.0.0.1:443".parse().expect("server address"),
+        );
+        record.id = id.to_owned();
+        record
+    }
+
+    #[tokio::test]
+    async fn real_storage_worker_finishes_before_none_clear_and_accepts_new_generation() {
+        let owner = crate::Backend::for_ui_tests();
+        let storage = std::sync::Arc::new(proxy::TrafficStorage::memory_for_tests(8).await);
+        let epoch = owner
+            .state
+            .traffic_store
+            .lock()
+            .await
+            .publication_epoch()
+            .shared_counter();
+        assert!(owner.state.service.lock().await.proxy_storage().is_none());
+
+        let old = proxy_record("clear-order-old", "/old");
+        let old_id = old.id.clone();
+        let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mut stored_rx, worker) =
+            proxy::spawn_storage_receiver_for_tests(input_rx, storage.clone(), epoch.clone());
+        let old_generation = epoch.load(Ordering::Acquire);
+        proxy::TrafficRecordSender::new(input_tx.clone(), epoch.clone())
+            .capture()
+            .send(old)
+            .expect("send synthetic record through stamped worker input queue");
+        let old_stored = tokio::time::timeout(std::time::Duration::from_secs(5), stored_rx.recv())
+            .await
+            .expect("old worker output timeout")
+            .expect("old worker output");
+        assert_eq!(old_stored.record.id, old_id);
+        assert_eq!(old_stored.dataset_generation, old_generation);
+        assert!(old_stored.instance.is_some());
+        let old_write = storage
+            .get(&old_id)
+            .await
+            .expect("read completed old SQL write");
+        assert!(
+            old_write.is_some(),
+            "worker output follows completed SQL write"
+        );
+        drop(input_tx);
+        tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+            .await
+            .expect("old worker exit timeout")
+            .expect("old worker exited normally");
+
+        clear_traffic(&owner.state)
+            .await
+            .expect("actual None-storage clear command");
+        let new_generation = epoch.load(Ordering::Acquire);
+        assert_ne!(new_generation, old_generation);
+        assert!(
+            storage
+                .get(&old_id)
+                .await
+                .expect("read preserved SQL history")
+                .is_some(),
+            "None clear keeps already completed SQL history"
+        );
+        {
+            let store = owner.state.traffic_store.lock().await;
+            assert!(store.hot_records().is_empty());
+            assert!(!store.contains_proxy(&old_id));
+        }
+
+        let new = proxy_record("clear-order-new", "/new");
+        let new_id = new.id.clone();
+        let (new_tx, new_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mut new_stored_rx, new_worker) =
+            proxy::spawn_storage_receiver_for_tests(new_rx, storage.clone(), epoch.clone());
+        proxy::TrafficRecordSender::new(new_tx.clone(), epoch.clone())
+            .capture()
+            .send(new)
+            .expect("send new record through stamped worker input queue");
+        let new_stored =
+            tokio::time::timeout(std::time::Duration::from_secs(5), new_stored_rx.recv())
+                .await
+                .expect("new worker output timeout")
+                .expect("new worker output");
+        assert_eq!(new_stored.record.id, new_id);
+        assert_eq!(new_stored.dataset_generation, new_generation);
+        assert!(new_stored.instance.is_some());
+        assert!(
+            storage
+                .get(&new_id)
+                .await
+                .expect("read new SQL row")
+                .is_some()
+        );
+        drop(new_tx);
+        tokio::time::timeout(std::time::Duration::from_secs(5), new_worker)
+            .await
+            .expect("new worker exit timeout")
+            .expect("new worker exited normally");
+    }
+}
