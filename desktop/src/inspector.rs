@@ -310,6 +310,13 @@ pub(super) struct Inspector {
         annotation_drafts::ReceiptPause,
     >,
     #[cfg(test)]
+    completed_annotation_receipts: std::collections::HashSet<(
+        u64,
+        String,
+        Option<proxy::RecordInstance>,
+        annotation_drafts::Field,
+    )>,
+    #[cfg(test)]
     fail_clear_before_command_once: bool,
 }
 
@@ -3444,6 +3451,12 @@ impl Workspace {
                                 }) {
                                     eprintln!("Window closed while saving session annotation: {error}");
                                 }
+                                #[cfg(test)]
+                                if let Err(error) = this.update_in(cx, |s, _, _| {
+                                    s.ins.completed_annotation_receipts.insert((dataset, id.clone(), instance, field));
+                                }) {
+                                    eprintln!("Window closed while recording test receipt completion: {error}");
+                                }
                             }).detach();
                                 },
                             )))
@@ -6534,6 +6547,284 @@ mod interactions {
                     .map(|p| (p.metadata.notes.clone(), p.metadata.tags.clone()))
             });
         assert_eq!(stored_after_return, Some((None, Vec::new())));
+    }
+
+    #[gpui_kit::test]
+    fn clear_then_same_id_b_unsaved_notes_and_tags_survive_a_late_receipt(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let id = "clear-late-same-id".to_owned();
+        let storage = std::sync::Arc::new(
+            app.runtime
+                .block_on(proxy::TrafficStorage::memory_for_tests(8)),
+        );
+        let instance_a = proxy::TrafficStorage::new_record_instance().expect("A identity");
+        let instance_b = proxy::TrafficStorage::new_record_instance().expect("B identity");
+        let mut record_a = proxy::mock::create_mock_traffic_records().remove(0);
+        record_a.id = id.clone();
+        record_a.metadata.notes = Some("A-before".into());
+        record_a.metadata.tags = vec!["A-tag".into()];
+        app.runtime.block_on(async {
+            assert!(
+                storage
+                    .reserve_record_instance(&id, instance_a)
+                    .await
+                    .expect("reserve A")
+            );
+            storage
+                .save_with_instance(&record_a, instance_a)
+                .await
+                .expect("seed A");
+        });
+        app.owner
+            .state
+            .service
+            .blocking_lock()
+            .set_proxy_storage_for_tests(Some(storage.clone()));
+        let epoch = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .publication_epoch();
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_publication(qianlier::model::traffic::TrafficPublication::tracked(
+                TrafficRecord::Proxy(Box::new(record_a)),
+                Some(instance_a),
+                &epoch,
+            ));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| {
+            s.ins.record.is_some() && s.ins.annotation_instance == Some(instance_a)
+        });
+        app.choose(cx, "request-more", "备注");
+        app.wait(cx, |s| s.ins.tab == 7);
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).notes.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("A-after", cx);
+        })
+        .unwrap();
+        let pause_a = super::annotation_drafts::ReceiptPause::default();
+        app.view.update(cx, |s, _| {
+            s.ins.annotation_receipt_pauses.insert(
+                (
+                    s.ins.dataset,
+                    id.clone(),
+                    Some(instance_a),
+                    super::annotation_drafts::Field::Notes,
+                ),
+                pause_a.clone(),
+            )
+        });
+        app.click(cx, "save");
+        app.wait(cx, |_| pause_a.reached());
+        let a_sql = app
+            .runtime
+            .block_on(storage.get(&id))
+            .expect("A SQL read")
+            .expect("A SQL row");
+        assert_eq!(a_sql.metadata.notes.as_deref(), Some("A-after"));
+
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| {
+            !s.ins.clearing && s.ins.selected.is_empty() && s.ins.rows.is_empty()
+        });
+        assert!(
+            app.owner
+                .state
+                .traffic_store
+                .blocking_lock()
+                .get_by_id(&id)
+                .is_none()
+        );
+        let historical_after_clear = app
+            .runtime
+            .block_on(storage.get(&id))
+            .expect("SQL after clear")
+            .expect("A SQL row is retained after visible dataset clear");
+        assert_eq!(
+            historical_after_clear.metadata.notes.as_deref(),
+            Some("A-after")
+        );
+        assert_eq!(historical_after_clear.metadata.tags, ["A-tag"]);
+
+        let mut record_b = proxy::mock::create_mock_traffic_records().remove(0);
+        record_b.id = id.clone();
+        record_b.metadata.notes = Some("B-before".into());
+        record_b.metadata.tags = vec!["B-tag".into()];
+        app.runtime.block_on(async {
+            assert!(
+                storage
+                    .reserve_record_instance(&id, instance_b)
+                    .await
+                    .expect("reserve B")
+            );
+            storage
+                .save_with_instance(&record_b, instance_b)
+                .await
+                .expect("seed B");
+        });
+        let epoch_b = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .publication_epoch();
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_publication(qianlier::model::traffic::TrafficPublication::tracked(
+                TrafficRecord::Proxy(Box::new(record_b)),
+                Some(instance_b),
+                &epoch_b,
+            ));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| {
+            s.ins.record.is_some() && s.ins.annotation_instance == Some(instance_b)
+        });
+        app.choose(cx, "request-more", "备注");
+        app.wait(cx, |s| s.ins.tab == 7);
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).notes.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("B-unsaved-note", cx);
+        })
+        .unwrap();
+        app.choose(cx, "request-more", "标签");
+        app.wait(cx, |s| s.ins.tab == 6);
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).tags.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("B-unsaved-tag", cx);
+        })
+        .unwrap();
+        let sql_before_receipt = app
+            .runtime
+            .block_on(storage.get(&id))
+            .expect("B SQL read")
+            .expect("B SQL row");
+        assert_eq!(
+            sql_before_receipt.metadata.notes.as_deref(),
+            Some("B-before")
+        );
+        assert_eq!(sql_before_receipt.metadata.tags, ["B-tag"]);
+        let store_before_receipt = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id)
+            .expect("B Store row before A receipt");
+        assert_eq!(
+            store_before_receipt
+                .as_proxy()
+                .and_then(|r| r.metadata.notes.as_deref()),
+            Some("B-before")
+        );
+        assert_eq!(
+            store_before_receipt
+                .as_proxy()
+                .map(|r| r.metadata.tags.clone()),
+            Some(vec!["B-tag".to_owned()])
+        );
+        let dataset_b = cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert_eq!(view.ins.selected, id);
+            view.ins.dataset
+        });
+        pause_a.release();
+        app.wait(cx, |s| {
+            s.ins.completed_annotation_receipts.contains(&(
+                dataset_b,
+                id.clone(),
+                Some(instance_a),
+                super::annotation_drafts::Field::Notes,
+            ))
+        });
+        let sql_after_receipt = app
+            .runtime
+            .block_on(storage.get(&id))
+            .expect("B SQL after A receipt")
+            .expect("B SQL row remains");
+        assert_eq!(
+            sql_after_receipt.metadata.notes.as_deref(),
+            Some("B-before")
+        );
+        assert_eq!(sql_after_receipt.metadata.tags, ["B-tag"]);
+        let store_after_receipt = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id)
+            .expect("B Store row");
+        assert_eq!(
+            store_after_receipt
+                .as_proxy()
+                .and_then(|r| r.metadata.notes.as_deref()),
+            Some("B-before")
+        );
+        assert_eq!(
+            store_after_receipt
+                .as_proxy()
+                .map(|r| r.metadata.tags.clone()),
+            Some(vec!["B-tag".to_owned()])
+        );
+        cx.update_window(app.window, |_, w, cx| {
+            let view = app.view.read(cx);
+            assert!(view.tags.focus_handle(cx).is_focused(w));
+            assert_eq!(view.notes.read(cx).value(), "B-unsaved-note");
+            assert_eq!(view.tags.read(cx).value(), "B-unsaved-tag");
+            assert!(
+                view.ins
+                    .annotation_drafts
+                    .get(
+                        dataset_b,
+                        &id,
+                        Some(instance_b),
+                        super::annotation_drafts::Field::Notes
+                    )
+                    .is_some()
+            );
+            assert!(
+                view.ins
+                    .annotation_drafts
+                    .get(
+                        dataset_b,
+                        &id,
+                        Some(instance_b),
+                        super::annotation_drafts::Field::Tags
+                    )
+                    .is_some()
+            );
+            assert_eq!(
+                view.ins.annotation_feedback
+                    [super::annotation_drafts::AnnotationDrafts::field_index(
+                        super::annotation_drafts::Field::Notes
+                    )],
+                None
+            );
+            assert_eq!(
+                view.ins.annotation_feedback
+                    [super::annotation_drafts::AnnotationDrafts::field_index(
+                        super::annotation_drafts::Field::Tags
+                    )],
+                None
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
