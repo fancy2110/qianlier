@@ -4221,6 +4221,7 @@ mod interactions {
         app.click(cx, "clear");
         app.click(cx, "confirm-clear");
         app.wait(cx, |s| !s.ins.clearing);
+        assert!(!app.events.borrow().contains(&WorkspaceEvent::Cleared));
         let stored = app
             .owner
             .state
@@ -5069,7 +5070,7 @@ mod interactions {
         assert_eq!(write_check_count(&app, true), 0);
         {
             let mut store = store.blocking_lock();
-            store.clear();
+            store.clear().expect("clear test store");
             store.add_traffic_record(write_check_record("B", "b.invalid", "after-clear-B"));
         }
         release.send(()).unwrap();

@@ -806,26 +806,37 @@ impl TrafficStore {
     }
 
     fn write_snapshot(&self) -> anyhow::Result<()> {
-        std::fs::create_dir_all(&self.config_dir).context("create session directory")?;
-        // Private by default (0600 on Unix), on the same filesystem as the target.
-        let temporary = tempfile::NamedTempFile::new_in(&self.config_dir)
-            .context("create temporary session file")?;
         let records = self
             .hot
             .iter()
             .filter_map(|row| row.as_proxy())
             // Replay drafts, explicit credentials and echoed payloads stay in memory.
-            .filter(|record| !memory_only_replay(record))
-            .map(|record| PersistedRecord {
-                id: record.id.as_str(),
-                method: record.request.method.as_str(),
-                host: record.request.host.as_deref(),
-                path: record.request.path.as_str(),
-                status_code: record.response.as_ref().map(|res| res.status_code),
-                tls_enabled: record.metadata.tls_enabled,
-                start_time: record.timing.start_time,
-                detail: self.full_persistence.then_some(record),
-            });
+            .filter(|record| !memory_only_replay(record));
+        self.write_snapshot_records(records)
+    }
+
+    fn write_empty_snapshot(&self) -> anyhow::Result<()> {
+        self.write_snapshot_records(std::iter::empty())
+    }
+
+    fn write_snapshot_records<'a>(
+        &self,
+        records: impl Iterator<Item = &'a proxy::TrafficRecord>,
+    ) -> anyhow::Result<()> {
+        std::fs::create_dir_all(&self.config_dir).context("create session directory")?;
+        // Private by default (0600 on Unix), on the same filesystem as the target.
+        let temporary = tempfile::NamedTempFile::new_in(&self.config_dir)
+            .context("create temporary session file")?;
+        let records = records.map(|record| PersistedRecord {
+            id: record.id.as_str(),
+            method: record.request.method.as_str(),
+            host: record.request.host.as_deref(),
+            path: record.request.path.as_str(),
+            status_code: record.response.as_ref().map(|res| res.status_code),
+            tls_enabled: record.metadata.tls_enabled,
+            start_time: record.timing.start_time,
+            detail: self.full_persistence.then_some(record),
+        });
 
         {
             let mut writer = BufWriter::with_capacity(SNAPSHOT_BUFFER_BYTES, temporary.as_file());
@@ -1521,7 +1532,32 @@ impl TrafficStore {
                 .any(|item| item.as_proxy().is_some_and(|record| record.id == id))
     }
 
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self) -> anyhow::Result<()> {
+        // Persist the intended empty state before touching the live session.
+        // If the snapshot cannot be replaced, memory and the spill cache remain
+        // available for a retry.
+        if self.full_persistence {
+            self.write_empty_snapshot()
+                .context("clear session snapshot; current sessions remain available")?;
+        }
+        if let Some(spill) = &self.spill {
+            if let Err(spill_error) = spill.clear() {
+                if self.full_persistence {
+                    self.write_snapshot().map_err(|restore_error| {
+                        anyhow::anyhow!(
+                            "clear temporary body cache failed: {spill_error}; restoring the session snapshot also failed: {restore_error:#}; current in-memory sessions remain available, but persisted state is partially cleared"
+                        )
+                    })?;
+                    return Err(anyhow::anyhow!(
+                        "clear temporary body cache failed; the previous session snapshot was restored and current sessions remain available: {spill_error}"
+                    ));
+                }
+                return Err(anyhow::anyhow!(
+                    "clear temporary body cache failed; current sessions remain available: {spill_error}"
+                ));
+            }
+        }
+
         self.publication_epoch.advance();
         self.generation = self.generation.wrapping_add(1);
         self.change_revision = self.change_revision.wrapping_add(1);
@@ -1531,15 +1567,8 @@ impl TrafficStore {
         self.hot_bytes = 0;
         self.cold.clear();
         self.cold_ids.clear();
-        if let Some(spill) = &self.spill {
-            if let Err(error) = spill.clear() {
-                warn!("Failed to clear body spill store: {error}");
-            }
-        }
         self.bump_all_candidate_revisions();
-        if self.full_persistence {
-            self.persist();
-        }
+        Ok(())
     }
 
     pub fn load_mock_data(&mut self) {
@@ -1886,7 +1915,7 @@ mod tests {
         let old_generation = store.generation();
 
         // A's save is delayed while clear/re-import installs B with the same ID.
-        store.clear();
+        store.clear().expect("clear before reimport");
         let mut second = first.as_ref().clone();
         if let TrafficRecord::Proxy(record) = &mut second {
             record.request.path = "/second".to_owned();
@@ -2008,8 +2037,8 @@ mod tests {
         ))
         .expect("enqueue old untracked A");
 
-        store.clear();
-        store.clear();
+        store.clear().expect("first clear");
+        store.clear().expect("second clear");
         while let Ok(publication) = rx.try_recv() {
             store.add_publication(publication);
         }
@@ -2081,7 +2110,7 @@ mod tests {
         old_a.id = id.into();
         flow_sender.send(old_a).expect("queue proxy A");
 
-        proxy_store.clear();
+        proxy_store.clear().expect("clear proxy store");
         let old_a = proxy_rx.try_recv().expect("release proxy A after clear");
         proxy_store.add_publication(TrafficPublication::with_generation(
             TrafficRecord::Proxy(Box::new(old_a.record)),
@@ -2134,8 +2163,8 @@ mod tests {
             .clone();
         tunnel_a.id = id.into();
         tunnel_sender.send(tunnel_a).expect("queue tunnel A");
-        tunnel_store.clear();
-        tunnel_store.clear();
+        tunnel_store.clear().expect("first tunnel clear");
+        tunnel_store.clear().expect("second tunnel clear");
         let tunnel_a = tunnel_rx.try_recv().expect("release tunnel A after clears");
         tunnel_store.add_publication(TrafficPublication::with_generation(
             TrafficRecord::Proxy(Box::new(tunnel_a.record)),
@@ -2185,7 +2214,7 @@ mod tests {
                 .send(old_a)
                 .expect("enqueue A before clear");
 
-            store.lock().await.clear();
+            store.lock().await.clear().expect("clear test store");
             let mut new_b = proxy_record("GET", "mutex.test", "/B", 221, true)
                 .as_proxy()
                 .expect("proxy B")
@@ -2274,10 +2303,9 @@ mod tests {
             let prior_instance = prior.instance.expect("prior same-ID owner");
 
             storage
-                .clear_dataset(|| async {
-                    store.lock().await.clear();
-                })
-                .await;
+                .clear_dataset(|| async { store.lock().await.clear() })
+                .await
+                .expect("clear test traffic store");
             let new_generation = store.lock().await.publication_epoch().capture();
             assert_ne!(old_generation, new_generation);
 
@@ -2442,10 +2470,9 @@ mod tests {
             let p_store_generation = store.lock().await.generation();
 
             storage
-                .clear_dataset(|| async {
-                    store.lock().await.clear();
-                })
-                .await;
+                .clear_dataset(|| async { store.lock().await.clear() })
+                .await
+                .expect("clear test traffic store");
             assert!(store.lock().await.get_by_id(&p_id).is_none());
             flow_c
                 .send(c)
@@ -2684,7 +2711,7 @@ mod tests {
         let mut store = TrafficStore::new(false, false);
         store.add_traffic_record(owned_proxy_record("r0", 1024));
         assert!(store.retained_bytes() > 0);
-        store.clear();
+        store.clear().expect("clear store");
         assert_eq!(store.len(), 0);
         assert_eq!(store.retained_bytes(), 0);
     }

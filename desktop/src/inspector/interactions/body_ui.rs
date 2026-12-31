@@ -505,7 +505,7 @@ fn stale_previous_callback_cannot_overwrite_same_id_new_dataset(cx: &mut TestApp
     app.wait(cx, |_| gate.started.load(Ordering::SeqCst));
 
     let replacement_marker = "replacement-dataset-marker";
-    store.blocking_lock().clear();
+    store.blocking_lock().clear().expect("clear test store");
     let mut replacement = proxy::mock::create_mock_traffic_records().remove(0);
     replacement.id = old_id.clone();
     replacement.request.uri = "http://replacement.test/new-dataset".into();
@@ -698,7 +698,7 @@ fn store_replacement_after_second_read_is_rejected(cx: &mut TestAppContext) {
     );
 
     // Each temporary guard ends at its statement; no store guard spans a UI wait.
-    store.blocking_lock().clear();
+    store.blocking_lock().clear().expect("clear test store");
     let mut replacement = proxy::mock::create_mock_traffic_records().remove(0);
     replacement.id = old_id.clone();
     replacement.request.uri = "http://replacement-after-read.test/object".into();
@@ -2071,7 +2071,7 @@ fn adopted_previous_response_is_replaced_by_later_generation_refresh(cx: &mut Te
     assert_eq!(backlink_before_clear.as_deref(), Some(current_id.as_str()));
     assert!(old_body_visible);
 
-    store.blocking_lock().clear();
+    store.blocking_lock().clear().expect("clear test store");
     let mut replacement = proxy::mock::create_mock_traffic_records().remove(0);
     replacement.id = old_id.clone();
     replacement.request.uri = "http://replacement-after-adoption.test/object".into();
@@ -2159,7 +2159,7 @@ fn stale_previous_callback_is_rejected_before_dataset_refresh_applies(cx: &mut T
     });
 
     let replacement_marker = "post-clear-new-generation-body";
-    store.blocking_lock().clear();
+    store.blocking_lock().clear().expect("clear test store");
     let mut replacement = proxy::mock::create_mock_traffic_records().remove(0);
     replacement.id = old_id.clone();
     replacement.request.uri = "http://replacement-generation.test/object".into();

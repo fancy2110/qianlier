@@ -119,9 +119,12 @@ impl BodySpillStore {
     }
 
     pub fn clear(&self) -> std::io::Result<()> {
-        let conn = self.connection.lock().expect("spill connection poisoned");
-        conn.execute("DELETE FROM spilled_records", [])
+        let mut conn = self.connection.lock().expect("spill connection poisoned");
+        let transaction = conn.transaction().map_err(sqlite_io_error)?;
+        transaction
+            .execute("DELETE FROM spilled_records", [])
             .map_err(sqlite_io_error)?;
+        transaction.commit().map_err(sqlite_io_error)?;
         Ok(())
     }
 

@@ -556,8 +556,10 @@ mod tests {
         old_storage
             .clear_dataset(|| async {
                 dataset_epoch.store(42, std::sync::atomic::Ordering::Release);
+                Ok::<(), ()>(())
             })
-            .await;
+            .await
+            .expect("clear dataset gate");
         let mut new_runtime = HashMap::new();
         let mut record_b = record_a;
         record_b.request.path = "/replacement".to_owned();
@@ -730,8 +732,10 @@ mod tests {
             storage
                 .clear_dataset(|| async {
                     dataset_epoch.store(701, std::sync::atomic::Ordering::Release);
+                    Ok::<(), ()>(())
                 })
-                .await;
+                .await
+                .expect("clear dataset gate");
             let b = b.await;
             let b_instance = b.instance.expect("new generation B identity");
 
@@ -821,8 +825,10 @@ mod tests {
                 clear_storage
                     .clear_dataset(|| async {
                         clear_epoch.store(811, std::sync::atomic::Ordering::Release);
+                        Ok::<(), ()>(())
                     })
-                    .await;
+                    .await
+                    .expect("clear dataset gate");
                 let _ = clear_tx.send(());
             });
             tokio::task::yield_now().await;

@@ -1008,7 +1008,7 @@ fn same_id_new_dataset_rejects_late_detail_and_preserves_new_drafts(cx: &mut Tes
     }
     {
         let mut store = app.owner.state.traffic_store.blocking_lock();
-        store.clear();
+        store.clear().expect("clear test store");
         store.add_traffic_record(replacement);
     }
     app.dispatch(cx, DesktopCommand::Refresh);
@@ -1109,7 +1109,7 @@ fn expired_route_return_detail_cannot_clear_new_selection_or_consume_drafts(
     }
     {
         let mut store = app.owner.state.traffic_store.blocking_lock();
-        store.clear();
+        store.clear().expect("clear test store");
         store.add_traffic_record(replacement);
     }
     app.dispatch(cx, DesktopCommand::Refresh);
