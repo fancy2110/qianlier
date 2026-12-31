@@ -81,16 +81,18 @@ impl TrafficStorage {
         self.identity_gate.dataset_gate.clone().lock_owned().await
     }
 
-    /// Invalidate active record owners and perform the in-memory dataset clear
-    /// under one gate. The callback must not perform database I/O.
-    pub async fn clear_dataset<F, Fut, T>(&self, clear_store: F) -> T
+    /// Perform the fallible store clear before invalidating active record
+    /// owners, under the same dataset gate. A failed clear keeps old owners
+    /// valid so the operation can be retried against the intact dataset.
+    pub async fn clear_dataset<F, Fut, E>(&self, clear_store: F) -> Result<(), E>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = T>,
+        Fut: std::future::Future<Output = Result<(), E>>,
     {
         let _dataset = self.lock_dataset().await;
+        clear_store().await?;
         self.invalidate_all_instances_locked().await;
-        clear_store().await
+        Ok(())
     }
 
     #[doc(hidden)]
@@ -1259,6 +1261,57 @@ mod tests {
         assert_eq!(retrieved.id, id);
         assert_eq!(retrieved.request.method, "GET");
         assert_eq!(retrieved.request.host, Some("example.com".to_string()));
+    }
+
+    #[tokio::test]
+    async fn failed_dataset_clear_preserves_record_owner_and_sql_history() {
+        let storage = create_memory_storage(8).await;
+        let record = create_test_record();
+        let id = record.id.clone();
+        let instance = TrafficStorage::new_record_instance().expect("record identity");
+        assert!(
+            storage
+                .reserve_record_instance(&id, instance)
+                .await
+                .expect("reserve record identity")
+        );
+        storage
+            .save_with_instance(&record, instance)
+            .await
+            .expect("save historical SQL row");
+
+        let failed = storage
+            .clear_dataset(|| async { Err::<(), _>("synthetic clear failure") })
+            .await;
+        assert_eq!(failed, Err("synthetic clear failure"));
+        assert!(
+            storage
+                .update_notes_for_instance(&id, instance, Some("retained after failure"))
+                .await
+                .expect("active record identity survives failed clear")
+        );
+        assert_eq!(storage.count().await.expect("count preserved SQL"), 1);
+
+        storage
+            .clear_dataset(|| async { Ok::<(), ()>(()) })
+            .await
+            .expect("retry dataset clear");
+        let stale_owner_result = storage
+            .update_notes_for_instance(&id, instance, Some("stale after success"))
+            .await;
+        assert!(matches!(
+            stale_owner_result,
+            Err(ProxyError::StorageError(ref message))
+                if message == "record instance is no longer active"
+        ));
+        assert_eq!(storage.count().await.expect("historical SQL remains"), 1);
+        let historical = storage
+            .get(&id)
+            .await
+            .expect("historical SQL row remains readable")
+            .expect("historical SQL row remains present");
+        assert_eq!(historical.request.uri, record.request.uri);
+        assert_eq!(historical.metadata.notes, record.metadata.notes);
     }
 
     #[tokio::test]

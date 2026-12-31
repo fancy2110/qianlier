@@ -694,7 +694,12 @@ fn linked_query_header_rows_undo_and_drafts_follow_stable_source(cx: &mut TestAp
     app.click(cx, "replay-older");
     app.wait(cx, |s| !s.ins.sending);
     app.click(cx, "replay-cancel");
-    app.owner.state.traffic_store.blocking_lock().clear();
+    app.owner
+        .state
+        .traffic_store
+        .blocking_lock()
+        .clear()
+        .expect("clear test store");
     app.dispatch(cx, DesktopCommand::Refresh);
     app.wait(cx, |s| s.ins.drafts.is_empty() && s.ins.selected.is_empty());
     server.abort();

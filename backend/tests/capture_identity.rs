@@ -44,7 +44,7 @@ fn identical_arrivals_have_distinct_stable_ids_even_after_clear() -> Result<()> 
     }
 
     let previous = capture(&store, &rows[0].id)?;
-    store.clear();
+    store.clear()?;
     store.add_traffic_record(TrafficRecord::Capture(previous));
     assert_eq!(store.len(), 1);
     assert!(!ids.contains(store.list_records()[0].id.as_str()));

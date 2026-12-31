@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Report clear-session snapshot and body-spill failures to the caller, preserve the current session and a private recovery snapshot for retry if snapshot restoration fails, and avoid invalidating proxy record identities or publishing a cleared event until storage cleanup succeeds.
+
 - Restore the selected Proxy session, detail tab, and list and body scroll positions after visiting another route when the same traffic dataset is still active. Looking up a replay's original session now keeps the child selected and reports a recoverable error when the source has expired.
 
 - Defer session snapshot persistence for tracked annotation saves until the engine SQLite transaction commits, so a failed commit cannot leave transient notes or tags in the restored session.
