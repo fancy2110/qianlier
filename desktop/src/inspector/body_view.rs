@@ -1180,6 +1180,7 @@ impl Workspace {
             let scroll = &self.ins.navigation.scroll;
             v_flex()
                 .id("body-source")
+                .test_support()
                 // A resizable pane can be narrower than its requested size,
                 // including while its divider is moving. Trust actual bounds.
                 .on_prepaint(cx.processor(|s, bounds: Bounds<Pixels>, w, cx| {

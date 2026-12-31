@@ -5693,6 +5693,36 @@ mod interactions {
         record
     }
 
+    fn assert_painted_response_body(w: &Window, marker: &str) {
+        use gpui_kit::base::test_support::texts;
+
+        let response_tab = w.find("Response");
+        let source = w.find("body-source");
+        let pane = w.find("response-detail-pane");
+        let source_id = ElementId::from("body-source");
+        let painted: Vec<_> = texts(w)
+            .into_iter()
+            .filter(|text| text.text().contains(marker) && text.path().contains(&source_id))
+            .collect();
+        let viewport = Bounds {
+            origin: point(px(0.), px(0.)),
+            size: w.viewport_size(),
+        };
+        let visible_left = pane.bounds().left().max(viewport.left());
+        let visible_top = pane.bounds().top().max(viewport.top());
+        let visible_right = pane.bounds().right().min(viewport.right());
+        let visible_bottom = pane.bounds().bottom().min(viewport.bottom());
+
+        assert!(response_tab.visible());
+        assert!(source.visible());
+        assert!(pane.visible());
+        assert_eq!(painted.len(), 1, "response marker must be painted once");
+        assert!(painted[0].visible(), "response marker is clipped");
+        let bounds = painted[0].bounds();
+        assert!(bounds.left() >= visible_left && bounds.right() <= visible_right);
+        assert!(bounds.top() >= visible_top && bounds.bottom() <= visible_bottom);
+    }
+
     #[gpui_kit::test]
     fn ws_tab_returns_to_http_response_and_manual_ws_selection_survives_refresh_at_both_widths(
         cx: &mut TestAppContext,
@@ -5728,8 +5758,7 @@ mod interactions {
         });
         cx.update_window(wide.window, |_, w, cx| {
             w.render_frame(cx);
-            assert!(w.find("Response").visible());
-            assert!(w.find("response-detail-scroll").visible());
+            assert_painted_response_body(w, "HTTP-200-ONLY-4C3A");
         })
         .unwrap();
         cx.update(|cx| {
@@ -5811,8 +5840,7 @@ mod interactions {
         });
         cx.update_window(narrow.window, |_, w, cx| {
             w.render_frame(cx);
-            assert!(w.find("Response").visible());
-            assert!(w.find("response-detail-scroll").visible());
+            assert_painted_response_body(w, "HTTP-200-ONLY-4C3A");
         })
         .unwrap();
         cx.update(|cx| {
