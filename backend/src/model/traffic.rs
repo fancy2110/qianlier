@@ -597,6 +597,8 @@ pub struct TrafficStore {
     fail_clear_restore_once: bool,
     #[cfg(test)]
     fail_clear_recovery_refresh_once: bool,
+    #[cfg(test)]
+    fail_clear_snapshot_replace_once: std::cell::Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -696,6 +698,8 @@ impl TrafficStore {
             fail_clear_restore_once: false,
             #[cfg(test)]
             fail_clear_recovery_refresh_once: false,
+            #[cfg(test)]
+            fail_clear_snapshot_replace_once: std::cell::Cell::new(false),
         };
         store.set_body_spill(body_spill);
         // Restore in file order, without rewriting the source session. The
@@ -819,8 +823,27 @@ impl TrafficStore {
         self.write_snapshot_records(self.snapshot_records())
     }
 
+    #[cfg(not(test))]
     fn write_empty_snapshot(&self) -> anyhow::Result<()> {
         self.write_snapshot_records(std::iter::empty())
+    }
+
+    #[cfg(test)]
+    fn write_empty_snapshot(&self) -> anyhow::Result<()> {
+        std::fs::create_dir_all(&self.config_dir).context("create session directory")?;
+        // Match the production sequence through serialization, then inject
+        // before the atomic replacement boundary for this store instance.
+        let temporary = tempfile::NamedTempFile::new_in(&self.config_dir)
+            .context("create temporary session file")?;
+        self.serialize_snapshot_records(temporary.as_file(), std::iter::empty())?;
+        if self.fail_clear_snapshot_replace_once.take() {
+            anyhow::bail!("injected failure immediately before clear snapshot replacement");
+        }
+        temporary
+            .persist(self.config_dir.join(STORE_FILE))
+            .map_err(|error| error.error)
+            .context("replace session")?;
+        Ok(())
     }
 
     fn write_recovery_snapshot(&self) -> anyhow::Result<tempfile::NamedTempFile> {
@@ -843,6 +866,11 @@ impl TrafficStore {
     #[cfg(test)]
     fn fail_clear_recovery_refresh_once(&mut self) {
         self.fail_clear_recovery_refresh_once = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_clear_snapshot_replace_once(&self) {
+        self.fail_clear_snapshot_replace_once.set(true);
     }
 
     fn refresh_clear_recovery_snapshot(&mut self, path: &std::path::Path) -> anyhow::Result<()> {

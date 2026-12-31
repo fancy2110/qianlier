@@ -638,14 +638,31 @@ mod annotation_identity_tests {
         std::fs::create_dir(&snapshot_path).expect("occupy only the snapshot target");
         let command_result = clear_traffic(&state).await;
         let memory_rows_after_command = state.traffic_store.lock().await.list_records();
-        std::fs::remove_dir(&snapshot_path).expect("remove snapshot target obstruction");
-        std::fs::rename(&preserved_snapshot, &snapshot_path)
-            .expect("restore old snapshot for reopen and retry");
-
         let clear_error = command_result.expect_err("snapshot replacement failure reaches caller");
         assert!(clear_error.contains("clear session snapshot; current sessions remain available"));
         assert!(clear_error.contains("replace session"));
+        assert!(
+            snapshot_path.is_dir(),
+            "the obstruction remains until manual fixture cleanup"
+        );
+        assert_eq!(
+            std::fs::read(&preserved_snapshot).expect("read untouched fixture snapshot"),
+            original_snapshot,
+        );
         assert_eq!(memory_rows_after_command.len(), 1);
+        {
+            let store = state.traffic_store.lock().await;
+            assert_eq!(store.proxy_instance(id), Some(instance));
+            assert_eq!(store.generation(), generation_before);
+            assert_eq!(store.publication_epoch().capture(), epoch_before);
+        }
+
+        // This is explicit fixture cleanup and manual restoration. It is
+        // separate from the later clear retry through the command entry point;
+        // no automatic restoration is exercised or claimed by this fixture.
+        std::fs::remove_dir(&snapshot_path).expect("remove snapshot target obstruction");
+        std::fs::rename(&preserved_snapshot, &snapshot_path)
+            .expect("restore old snapshot for reopen and retry");
         assert_eq!(
             std::fs::read(&snapshot_path).expect("old snapshot restored"),
             original_snapshot
@@ -661,6 +678,59 @@ mod annotation_identity_tests {
             assert_eq!(store.publication_epoch().capture(), epoch_before);
         }
 
+        assert_eq!(clear_traffic(&state).await, Ok(()));
+        drop(state);
+        let reopened_after_retry = TrafficStore::new_in(dir.path(), true, false);
+        assert!(reopened_after_retry.list_records().is_empty());
+        assert!(reopened_after_retry.get_by_id(id).is_none());
+    }
+
+    #[tokio::test]
+    async fn clear_restart_injected_snapshot_replacement_boundary_preserves_state_and_retries() {
+        let dir = tempfile::tempdir().expect("test-only store directory");
+        let state = clear_test_state(dir.path(), true, false);
+        let id = "clear-replacement-boundary-synthetic";
+        let instance = proxy::TrafficStorage::new_record_instance().expect("synthetic identity");
+        let (generation_before, epoch_before) = {
+            let mut store = state.traffic_store.lock().await;
+            let epoch = store.publication_epoch();
+            store.add_publication(TrafficPublication::tracked(
+                record(id, "/replacement-boundary"),
+                Some(instance),
+                &epoch,
+            ));
+            store.fail_clear_snapshot_replace_once();
+            (store.generation(), epoch.capture())
+        };
+        let snapshot_path = dir.path().join(crate::model::traffic::SESSION_STORE_FILE);
+        let original_snapshot = std::fs::read(&snapshot_path).expect("valid old snapshot");
+        assert!(String::from_utf8_lossy(&original_snapshot).contains(id));
+
+        let command_result = clear_traffic(&state).await;
+        let clear_error = command_result.expect_err("injected boundary failure reaches caller");
+        assert!(clear_error.contains("clear session snapshot; current sessions remain available"));
+        assert!(clear_error.contains("replace session"));
+        assert!(
+            clear_error.contains("injected failure immediately before clear snapshot replacement")
+        );
+        assert_eq!(
+            std::fs::read(&snapshot_path).expect("old snapshot remains at the active path"),
+            original_snapshot,
+        );
+        {
+            let store = state.traffic_store.lock().await;
+            assert_eq!(store.list_records().len(), 1);
+            assert_eq!(store.proxy_instance(id), Some(instance));
+            assert_eq!(store.generation(), generation_before);
+            assert_eq!(store.publication_epoch().capture(), epoch_before);
+        }
+        let reopened_before_retry = TrafficStore::new_in(dir.path(), true, false);
+        assert_eq!(reopened_before_retry.list_records().len(), 1);
+        assert!(reopened_before_retry.get_by_id(id).is_some());
+        drop(reopened_before_retry);
+
+        // The instance-scoped injected fault has now been consumed; this is
+        // an explicit retry through the same command entry point.
         assert_eq!(clear_traffic(&state).await, Ok(()));
         drop(state);
         let reopened_after_retry = TrafficStore::new_in(dir.path(), true, false);
