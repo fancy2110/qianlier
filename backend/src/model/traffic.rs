@@ -590,8 +590,11 @@ pub struct TrafficStore {
     capture_sequence: u64,
     config_dir: std::path::PathBuf,
     full_persistence: bool,
+    clear_recovery_snapshot: Option<std::path::PathBuf>,
     #[cfg(feature = "test-support")]
     fixture_context: Option<crate::ui_test_guard::UiFixtureContext>,
+    #[cfg(test)]
+    fail_clear_restore_once: bool,
 }
 
 #[derive(Clone)]
@@ -684,8 +687,11 @@ impl TrafficStore {
             capture_sequence: 0,
             config_dir: dir.to_owned(),
             full_persistence,
+            clear_recovery_snapshot: None,
             #[cfg(feature = "test-support")]
             fixture_context: None,
+            #[cfg(test)]
+            fail_clear_restore_once: false,
         };
         store.set_body_spill(body_spill);
         // Restore in file order, without rewriting the source session. The
@@ -806,17 +812,55 @@ impl TrafficStore {
     }
 
     fn write_snapshot(&self) -> anyhow::Result<()> {
-        let records = self
-            .hot
-            .iter()
-            .filter_map(|row| row.as_proxy())
-            // Replay drafts, explicit credentials and echoed payloads stay in memory.
-            .filter(|record| !memory_only_replay(record));
-        self.write_snapshot_records(records)
+        self.write_snapshot_records(self.snapshot_records())
     }
 
     fn write_empty_snapshot(&self) -> anyhow::Result<()> {
         self.write_snapshot_records(std::iter::empty())
+    }
+
+    fn write_recovery_snapshot(&self) -> anyhow::Result<tempfile::NamedTempFile> {
+        std::fs::create_dir_all(&self.config_dir).context("create session directory")?;
+        let mut recovery = tempfile::NamedTempFile::new_in(&self.config_dir)
+            .context("create session recovery copy")?;
+        self.serialize_snapshot_records(recovery.as_file_mut(), self.snapshot_records())?;
+        recovery
+            .as_file()
+            .sync_all()
+            .context("sync session recovery copy")?;
+        Ok(recovery)
+    }
+
+    #[cfg(test)]
+    fn fail_clear_snapshot_restore_once(&mut self) {
+        self.fail_clear_restore_once = true;
+    }
+
+    fn restore_clear_snapshot(&mut self) -> anyhow::Result<()> {
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_clear_restore_once) {
+            anyhow::bail!("injected session snapshot restoration failure");
+        }
+        self.write_snapshot()
+    }
+
+    fn recovery_copy_command(&self, recovery_path: &std::path::Path) -> String {
+        fn quote(path: &std::path::Path) -> String {
+            format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+        }
+        format!(
+            "cp -p -- {} {}",
+            quote(recovery_path),
+            quote(&self.config_dir.join(STORE_FILE)),
+        )
+    }
+
+    fn snapshot_records(&self) -> impl Iterator<Item = &proxy::TrafficRecord> {
+        self.hot
+            .iter()
+            .filter_map(|row| row.as_proxy())
+            // Replay drafts, explicit credentials and echoed payloads stay in memory.
+            .filter(|record| !memory_only_replay(record))
     }
 
     fn write_snapshot_records<'a>(
@@ -827,6 +871,19 @@ impl TrafficStore {
         // Private by default (0600 on Unix), on the same filesystem as the target.
         let temporary = tempfile::NamedTempFile::new_in(&self.config_dir)
             .context("create temporary session file")?;
+        self.serialize_snapshot_records(temporary.as_file(), records)?;
+        temporary
+            .persist(self.config_dir.join(STORE_FILE))
+            .map_err(|error| error.error)
+            .context("replace session")?;
+        Ok(())
+    }
+
+    fn serialize_snapshot_records<'a>(
+        &self,
+        file: &std::fs::File,
+        records: impl Iterator<Item = &'a proxy::TrafficRecord>,
+    ) -> anyhow::Result<()> {
         let records = records.map(|record| PersistedRecord {
             id: record.id.as_str(),
             method: record.request.method.as_str(),
@@ -839,7 +896,7 @@ impl TrafficStore {
         });
 
         {
-            let mut writer = BufWriter::with_capacity(SNAPSHOT_BUFFER_BYTES, temporary.as_file());
+            let mut writer = BufWriter::with_capacity(SNAPSHOT_BUFFER_BYTES, file);
             serde_json::Serializer::pretty(&mut writer)
                 .collect_seq(records)
                 // A serde error message can include session content.
@@ -849,10 +906,6 @@ impl TrafficStore {
                 })?;
             writer.flush().context("flush session")?;
         }
-        temporary
-            .persist(self.config_dir.join(STORE_FILE))
-            .map_err(|error| error.error)
-            .context("replace session")?;
         Ok(())
     }
 
@@ -1533,6 +1586,11 @@ impl TrafficStore {
     }
 
     pub fn clear(&mut self) -> anyhow::Result<()> {
+        let recovery = if self.full_persistence && self.clear_recovery_snapshot.is_none() {
+            Some(self.write_recovery_snapshot()?)
+        } else {
+            None
+        };
         // Persist the intended empty state before touching the live session.
         // If the snapshot cannot be replaced, memory and the spill cache remain
         // available for a retry.
@@ -1543,11 +1601,37 @@ impl TrafficStore {
         if let Some(spill) = &self.spill {
             if let Err(spill_error) = spill.clear() {
                 if self.full_persistence {
-                    self.write_snapshot().map_err(|restore_error| {
-                        anyhow::anyhow!(
-                            "clear temporary body cache failed: {spill_error}; restoring the session snapshot also failed: {restore_error:#}; current in-memory sessions remain available, but persisted state is partially cleared"
-                        )
-                    })?;
+                    let recovery_path = match (&self.clear_recovery_snapshot, recovery) {
+                        (Some(path), _) => path.clone(),
+                        (None, Some(recovery)) => {
+                            let (file, path) = recovery.keep().map_err(|error| {
+                                anyhow::anyhow!(
+                                    "clear temporary body cache failed: {spill_error}; preserving the recovery snapshot also failed: {error}; current in-memory sessions remain available"
+                                )
+                            })?;
+                            drop(file);
+                            self.clear_recovery_snapshot = Some(path.clone());
+                            path
+                        }
+                        (None, None) => {
+                            anyhow::bail!("clear temporary body cache failed: {spill_error}");
+                        }
+                    };
+                    if let Err(restore_error) = self.restore_clear_snapshot() {
+                        return Err(anyhow::anyhow!(
+                            "clear temporary body cache failed: {spill_error}; restoring the session snapshot also failed: {restore_error:#}; current in-memory sessions remain available, and the recovery snapshot is preserved at {}; before closing the app, run `{}` or retry Clear after the storage issue is resolved",
+                            recovery_path.display(),
+                            self.recovery_copy_command(&recovery_path),
+                        ));
+                    }
+                    if let Err(cleanup_error) = std::fs::remove_file(&recovery_path) {
+                        self.clear_recovery_snapshot = Some(recovery_path.clone());
+                        return Err(anyhow::anyhow!(
+                            "clear temporary body cache failed: {spill_error}; the previous session snapshot was restored, but its extra recovery copy could not be removed at {}: {cleanup_error}; current sessions remain available and Clear can be retried",
+                            recovery_path.display(),
+                        ));
+                    }
+                    self.clear_recovery_snapshot = None;
                     return Err(anyhow::anyhow!(
                         "clear temporary body cache failed; the previous session snapshot was restored and current sessions remain available: {spill_error}"
                     ));
@@ -1556,6 +1640,21 @@ impl TrafficStore {
                     "clear temporary body cache failed; current sessions remain available: {spill_error}"
                 ));
             }
+        }
+
+        let recovery_path = self
+            .clear_recovery_snapshot
+            .clone()
+            .or_else(|| recovery.as_ref().map(|recovery| recovery.path().to_owned()));
+        if let Some(recovery_path) = recovery_path {
+            if let Err(error) = std::fs::remove_file(&recovery_path) {
+                self.clear_recovery_snapshot = Some(recovery_path.clone());
+                anyhow::bail!(
+                    "session snapshot and temporary body cache are empty, but the recovery snapshot could not be removed at {}: {error}; current sessions remain available and Clear can be retried",
+                    recovery_path.display(),
+                );
+            }
+            self.clear_recovery_snapshot = None;
         }
 
         self.publication_epoch.advance();
@@ -1813,6 +1912,131 @@ mod tests {
 
         store.set_full_persistence(false);
         assert!(!store.full_persistence);
+    }
+
+    #[test]
+    fn clear_preserves_recovery_copy_when_snapshot_restore_fails() {
+        let fixture_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/clear-restart");
+        std::fs::create_dir_all(&fixture_root).expect("create owned clear fixture root");
+        let directory = tempfile::tempdir_in(&fixture_root).expect("create isolated clear fixture");
+        let id = "clear-restore-failure";
+        let spilled_id = "clear-restore-spilled-detail";
+        let mut store = TrafficStore::new_in(directory.path(), true, true);
+        let record = proxy_record("GET", "clear.example.test", "/", 200, false)
+            .as_ref()
+            .clone();
+        let record = match record {
+            TrafficRecord::Proxy(mut record) => {
+                record.id = id.to_owned();
+                TrafficRecord::Proxy(record)
+            }
+            _ => unreachable!(),
+        };
+        let instance = proxy::TrafficStorage::new_record_instance().expect("record identity");
+        let epoch = store.publication_epoch();
+        store.add_publication(TrafficPublication::tracked(
+            record.clone(),
+            Some(instance),
+            &epoch,
+        ));
+        let spilled = proxy_record("POST", "clear.example.test", "/spilled", 201, false)
+            .as_ref()
+            .clone();
+        let TrafficRecord::Proxy(mut spilled) = spilled else {
+            unreachable!()
+        };
+        spilled.id = spilled_id.to_owned();
+        store
+            .spill
+            .as_ref()
+            .expect("spill store enabled")
+            .put(&spilled)
+            .expect("seed persisted spill detail");
+        store
+            .cold
+            .push(TrafficListRecord::from_record(&TrafficRecord::Proxy(
+                spilled,
+            )));
+        store.cold_ids.insert(spilled_id.to_owned());
+        store
+            .spill
+            .as_ref()
+            .expect("spill store enabled")
+            .inject_clear_failure()
+            .expect("install isolated spill failure");
+        store.fail_clear_snapshot_restore_once();
+
+        let original_generation = store.generation();
+        let error = store
+            .clear()
+            .expect_err("spill and restore failures must surface");
+        assert!(error.to_string().contains("injected spill clear failure"));
+        assert!(
+            error
+                .to_string()
+                .contains("injected session snapshot restoration failure")
+        );
+        assert!(error.to_string().contains("cp -p --"));
+        let recovery = store
+            .clear_recovery_snapshot
+            .clone()
+            .expect("failed restore keeps a recovery copy");
+        assert!(
+            std::fs::read_to_string(&recovery)
+                .expect("read preserved recovery snapshot")
+                .contains(id)
+        );
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join(STORE_FILE))
+                .expect("read successfully cleared snapshot"),
+            "[]"
+        );
+        assert_eq!(store.generation(), original_generation);
+        assert!(store.contains_proxy(id));
+        assert_eq!(store.proxy_instance(id), Some(instance));
+        assert!(store.get_by_id(id).is_some());
+        assert!(store.get_by_id(spilled_id).is_some());
+
+        let reopened = TrafficStore::new_in(directory.path(), true, true);
+        assert!(reopened.list_records().is_empty());
+        assert!(reopened.get_by_id(id).is_none());
+        assert!(reopened.get_by_id(spilled_id).is_some());
+        assert_eq!(
+            store
+                .spill
+                .as_ref()
+                .expect("spill store enabled")
+                .count()
+                .unwrap(),
+            1
+        );
+
+        store
+            .spill
+            .as_ref()
+            .expect("spill store enabled")
+            .remove_clear_failure()
+            .expect("remove isolated spill failure");
+        store
+            .clear()
+            .expect("retry clear through the same entry point");
+        assert!(store.is_empty());
+        assert_eq!(store.proxy_instance(id), None);
+        assert!(store.clear_recovery_snapshot.is_none());
+        assert!(!recovery.exists());
+        let reopened = TrafficStore::new_in(directory.path(), true, true);
+        assert!(reopened.list_records().is_empty());
+        assert!(reopened.get_by_id(spilled_id).is_none());
+        assert_eq!(
+            store
+                .spill
+                .as_ref()
+                .expect("spill store enabled")
+                .count()
+                .unwrap(),
+            0
+        );
     }
 
     #[test]

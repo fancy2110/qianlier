@@ -138,6 +138,23 @@ impl BodySpillStore {
         .map_err(sqlite_io_error)
     }
 
+    #[cfg(test)]
+    pub fn inject_clear_failure(&self) -> std::io::Result<()> {
+        let conn = self.connection.lock().expect("spill connection poisoned");
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_spill_clear BEFORE DELETE ON spilled_records
+             BEGIN SELECT RAISE(ABORT, 'injected spill clear failure'); END;",
+        )
+        .map_err(sqlite_io_error)
+    }
+
+    #[cfg(test)]
+    pub fn remove_clear_failure(&self) -> std::io::Result<()> {
+        let conn = self.connection.lock().expect("spill connection poisoned");
+        conn.execute_batch("DROP TRIGGER IF EXISTS fail_spill_clear;")
+            .map_err(sqlite_io_error)
+    }
+
     /// Enforce both the retention window and the row cap, deleting the oldest
     /// rows first.
     pub fn prune(&self) {

@@ -107,9 +107,14 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
   If spill deletion fails, the store restores the previous session snapshot
   before returning an error; memory, spill rows, and active identities remain
   available. The JSON snapshot and SQLite cache cannot be committed atomically
-  together. If restoring the snapshot also fails, the command reports both
-  failures and keeps the current in-memory session available for another
-  attempt. The UI does not publish a successful clear event on failure.
+  together. Before replacing the snapshot with an empty one, the store writes a
+  private same-directory recovery copy. If restoring the snapshot also fails,
+  the command reports both failures, retains that copy and gives its exact
+  `cp -p` recovery command; memory, identities and spill rows remain available
+  for another clear attempt. The copy is removed after a later successful
+  clear. The UI does not publish a successful clear event on failure. This
+  protects the current in-process retry path and the old snapshot from this
+  reported failure; it does not provide a cross-file crash transaction.
 - Startup restores only records with complete detail, preventing summary-only sessions from opening an empty inspector.
 
 Capture and VPN records are not persisted by this store.
