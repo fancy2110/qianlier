@@ -228,7 +228,7 @@ pub(in crate::inspector) async fn previous(
 
 #[cfg(test)]
 mod cold_history_tests {
-    use super::{matches, previous};
+    use super::{COLD_DETAIL_TRACE, ColdDetailTrace, matches, previous};
     use qianlier::model::traffic::{TrafficRecord, TrafficStore};
     const CANDIDATE_COUNT: usize = 5;
     const HOT_LIMIT: usize = 5_000;
