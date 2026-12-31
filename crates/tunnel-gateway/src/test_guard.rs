@@ -12,6 +12,11 @@ use tokio::{io::DuplexStream, sync::mpsc};
 
 static NEXT_TEST_DIRECTORY: AtomicUsize = AtomicUsize::new(1);
 
+#[cfg(unix)]
+type OwnedFileIdentity = (u64, u64);
+#[cfg(windows)]
+type OwnedFileIdentity = (u32, u64);
+
 fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
     if metadata.file_type().is_symlink() {
         return true;
@@ -59,6 +64,41 @@ fn windows_file_identity(file: &std::fs::File) -> std::io::Result<(u32, u64)> {
     ))
 }
 
+#[cfg(windows)]
+fn open_windows_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .access_mode(0x8000_0000 | 0x0001_0000) // GENERIC_READ | DELETE
+        .share_mode(0x1 | 0x2)
+        .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+        .open(path)?;
+    if file.metadata()?.file_attributes() & (0x400 | 0x10) != 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn delete_windows_file(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    let disposition =
+        windows_sys::Win32::Storage::FileSystem::FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: `file` is a live handle opened with DELETE access and `disposition` is valid.
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::SetFileInformationByHandle(
+            file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
+            windows_sys::Win32::Storage::FileSystem::FileDispositionInfo,
+            (&disposition as *const _).cast(),
+            std::mem::size_of_val(&disposition) as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 struct TestDirectoryInner {
     path: PathBuf,
@@ -67,7 +107,7 @@ struct TestDirectoryInner {
     directory: std::fs::File,
     #[cfg(windows)]
     _target_directory: Arc<std::fs::File>,
-    owned_files: Mutex<HashSet<String>>,
+    owned_files: Mutex<HashMap<String, OwnedFileIdentity>>,
     #[cfg(unix)]
     identity: (u64, u64),
     #[cfg(windows)]
@@ -81,26 +121,28 @@ impl Drop for TestDirectoryInner {
             .get_mut()
             .map(std::mem::take)
             .unwrap_or_default();
-        for name in owned_files {
+        for (name, identity) in owned_files {
+            #[cfg(unix)]
+            let _ = identity;
             #[cfg(unix)]
             let result =
                 rustix::fs::unlinkat(&self.directory, name.as_str(), rustix::fs::AtFlags::empty())
                     .map_err(std::io::Error::from);
             #[cfg(windows)]
-            let result = {
+            let result = (|| {
                 let current_identity = open_windows_directory(&self.path)
                     .and_then(|file| windows_file_identity(&file));
                 if !matches!(current_identity, Ok(identity) if identity == self.identity) {
                     Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
                 } else {
                     let path = self.path.join(name);
-                    match std::fs::symlink_metadata(&path) {
-                        Ok(metadata) if !is_reparse_point(&metadata) => std::fs::remove_file(path),
-                        Ok(_) => Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
-                        Err(error) => Err(error),
+                    let file = open_windows_file(&path)?;
+                    if windows_file_identity(&file)? != identity {
+                        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
                     }
+                    delete_windows_file(&file)
                 }
-            };
+            })();
             if let Err(error) = result {
                 if error.kind() != std::io::ErrorKind::NotFound {
                     tracing::warn!(target: "qianli_tunnel", kind = ?error, "test device fixture file cleanup failed");
@@ -171,7 +213,7 @@ impl TestDeviceDataDir {
                         directory,
                         #[cfg(windows)]
                         _target_directory: target_directory.clone(),
-                        owned_files: Mutex::new(HashSet::new()),
+                        owned_files: Mutex::new(HashMap::new()),
                         #[cfg(unix)]
                         identity,
                         #[cfg(windows)]
@@ -294,15 +336,23 @@ impl TestDeviceDataDir {
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .share_mode(0x1 | 0x2)
+                .share_mode(0x1 | 0x2 | 0x4)
                 .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
                 .open(directory.join(&temporary))?
         };
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = file.metadata()?;
+            (metadata.dev(), metadata.ino())
+        };
+        #[cfg(windows)]
+        let identity = windows_file_identity(&file)?;
         self.0
             .owned_files
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(temporary.clone());
+            .insert(temporary.clone(), identity);
         let result = (|| {
             file.write_all(contents)?;
             file.sync_all()?;
@@ -316,6 +366,10 @@ impl TestDeviceDataDir {
             .map_err(std::io::Error::from)?;
             #[cfg(windows)]
             {
+                let current_temp = open_windows_file(&directory.join(&temporary))?;
+                if windows_file_identity(&current_temp)? != identity {
+                    return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                }
                 let destination = directory.join("devices.json");
                 if let Ok(metadata) = std::fs::symlink_metadata(&destination) {
                     use std::os::windows::fs::MetadataExt;
@@ -331,7 +385,7 @@ impl TestDeviceDataDir {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             owned.remove(&temporary);
-            owned.insert("devices.json".to_owned());
+            owned.insert("devices.json".to_owned(), identity);
             #[cfg(unix)]
             self.0.directory.sync_all()?;
             Ok(())
@@ -394,12 +448,21 @@ mod windows_tests {
 
         let sentinel = directory.path().join("external-sentinel");
         std::fs::write(&sentinel, b"preserve-me").expect("create external sentinel");
+        let registry = directory.path().join("devices.json");
+        let replaced_registry = directory.path().join("registry-owned-file");
+        std::fs::rename(&registry, &replaced_registry).expect("move owned registry aside");
+        std::fs::write(&registry, b"external-registry-sentinel")
+            .expect("place external registry sentinel");
         let moved = directory.path().with_extension("moved");
         assert!(std::fs::rename(directory.path(), &moved).is_err());
         drop(directory);
         assert_eq!(
             std::fs::read(sentinel).expect("sentinel remains"),
             b"preserve-me"
+        );
+        assert_eq!(
+            std::fs::read(registry).expect("replacement registry sentinel remains"),
+            b"external-registry-sentinel"
         );
     }
 }
