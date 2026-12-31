@@ -467,6 +467,8 @@ mod annotation_identity_tests {
     const REOPEN_ROOT_ENV: &str = "QIANLIER_STORE_REOPEN_ROOT";
     const REOPEN_STAGE_ENV: &str = "QIANLIER_STORE_REOPEN_STAGE";
     const REOPEN_RECORD_ID: &str = "cross-process-shared-synthetic-id";
+    const REOPEN_WRITER_COMPLETE: &str = "QIANLIER_REOPEN_WRITER_COMPLETE";
+    const REOPEN_READER_COMPLETE: &str = "QIANLIER_REOPEN_READER_COMPLETE";
 
     fn record(id: &str, path: &str) -> StoreRecord {
         let request = proxy::RequestRecord {
@@ -513,6 +515,24 @@ mod annotation_identity_tests {
             .expect("launch isolated test child")
     }
 
+    fn assert_reopen_phase_marker(output: &std::process::Output, expected: &str) {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let markers = [REOPEN_WRITER_COMPLETE, REOPEN_READER_COMPLETE];
+        assert!(
+            stdout.lines().all(|line| !markers.contains(&line)),
+            "phase completion marker must be a standalone stderr line"
+        );
+        for marker in markers {
+            let count = stderr.lines().filter(|line| *line == marker).count();
+            assert_eq!(
+                count,
+                if marker == expected { 1 } else { 0 },
+                "expected exactly one {expected} completion marker and no wrong-phase marker; stderr: {stderr}"
+            );
+        }
+    }
+
     #[test]
     fn file_backed_annotations_survive_process_reopen() {
         let stage = std::env::var(REOPEN_STAGE_ENV).ok();
@@ -550,6 +570,7 @@ mod annotation_identity_tests {
             "writer child failed: {:?}",
             writer.status
         );
+        assert_reopen_phase_marker(&writer, REOPEN_WRITER_COMPLETE);
 
         let reader = run_reopen_child("reader", root.path());
         println!("phase=reader-child exit={:?}", reader.status.code());
@@ -560,6 +581,7 @@ mod annotation_identity_tests {
             "reader child failed: {:?}",
             reader.status
         );
+        assert_reopen_phase_marker(&reader, REOPEN_READER_COMPLETE);
         root.close()
             .unwrap_or_else(|error| panic!("remove synthetic-data root: {error}"));
     }
@@ -736,6 +758,7 @@ mod annotation_identity_tests {
         drop(a_sql);
         drop(b_sql);
         println!("phase=writer-natural-return pid={}", std::process::id());
+        eprintln!("{REOPEN_WRITER_COMPLETE}");
     }
 
     fn reopen_reader_process(root: &std::path::Path) {
@@ -805,6 +828,7 @@ mod annotation_identity_tests {
             "phase=reader-assertions-complete pid={}",
             std::process::id()
         );
+        eprintln!("{REOPEN_READER_COMPLETE}");
     }
 
     #[tokio::test]
