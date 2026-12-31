@@ -17,6 +17,21 @@ type OwnedFileIdentity = (u64, u64);
 #[cfg(windows)]
 type OwnedFileIdentity = (u32, u64);
 
+#[cfg(unix)]
+fn unlink_owned_file(
+    directory: &std::fs::File,
+    name: &str,
+    expected: OwnedFileIdentity,
+) -> std::io::Result<()> {
+    let metadata = rustix::fs::statat(directory, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(std::io::Error::from)?;
+    if (metadata.st_dev as u64, metadata.st_ino as u64) != expected {
+        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    }
+    rustix::fs::unlinkat(directory, name, rustix::fs::AtFlags::empty())
+        .map_err(std::io::Error::from)
+}
+
 fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
     if metadata.file_type().is_symlink() {
         return true;
@@ -100,6 +115,49 @@ fn delete_windows_file(file: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+#[repr(C)]
+struct WindowsRenameInfo {
+    replace_if_exists: u8,
+    root_directory: windows_sys::Win32::Foundation::HANDLE,
+    file_name_length: u32,
+    file_name: [u16; 12],
+}
+
+#[cfg(windows)]
+fn rename_windows_file_into_directory(
+    file: &std::fs::File,
+    directory: &std::fs::File,
+    destination: &str,
+) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    let name: Vec<u16> = destination.encode_utf16().collect();
+    if name.len() > 12 {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    let mut info = WindowsRenameInfo {
+        replace_if_exists: 1,
+        root_directory: directory.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
+        file_name_length: (name.len() * std::mem::size_of::<u16>()) as u32,
+        file_name: [0; 12],
+    };
+    info.file_name[..name.len()].copy_from_slice(&name);
+    // SAFETY: `file` has DELETE access, `directory` is a live directory handle, and the
+    // variable-length FILE_RENAME_INFO buffer has a fixed UTF-16 payload within its bounds.
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::SetFileInformationByHandle(
+            file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
+            windows_sys::Win32::Storage::FileSystem::FileRenameInfo,
+            (&info as *const WindowsRenameInfo).cast(),
+            std::mem::size_of::<WindowsRenameInfo>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 struct TestDirectoryInner {
     path: PathBuf,
@@ -126,9 +184,7 @@ impl Drop for TestDirectoryInner {
             #[cfg(unix)]
             let _ = identity;
             #[cfg(unix)]
-            let result =
-                rustix::fs::unlinkat(&self.directory, name.as_str(), rustix::fs::AtFlags::empty())
-                    .map_err(std::io::Error::from);
+            let result = unlink_owned_file(&self.directory, name.as_str(), identity);
             #[cfg(windows)]
             let result = (|| {
                 let current_identity = open_windows_directory(&self.path)
@@ -337,7 +393,8 @@ impl TestDeviceDataDir {
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .share_mode(0x1 | 0x2 | 0x4)
+                .access_mode(0x4000_0000 | 0x0001_0000) // GENERIC_WRITE | DELETE
+                .share_mode(0x1 | 0x2)
                 .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
                 .open(directory.join(&temporary))?
         };
@@ -367,18 +424,7 @@ impl TestDeviceDataDir {
             .map_err(std::io::Error::from)?;
             #[cfg(windows)]
             {
-                let current_temp = open_windows_file(&directory.join(&temporary))?;
-                if windows_file_identity(&current_temp)? != identity {
-                    return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-                }
-                let destination = directory.join("devices.json");
-                if let Ok(metadata) = std::fs::symlink_metadata(&destination) {
-                    use std::os::windows::fs::MetadataExt;
-                    if metadata.file_attributes() & 0x400 != 0 {
-                        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-                    }
-                }
-                std::fs::rename(directory.join(&temporary), destination)?;
+                rename_windows_file_into_directory(&file, &self.0.directory, "devices.json")?;
             }
             let mut owned = self
                 .0
@@ -393,8 +439,7 @@ impl TestDeviceDataDir {
         })();
         if result.is_err() {
             #[cfg(unix)]
-            let _ =
-                rustix::fs::unlinkat(&self.0.directory, &temporary, rustix::fs::AtFlags::empty());
+            let _ = unlink_owned_file(&self.0.directory, &temporary, identity);
         }
         result
     }
@@ -465,6 +510,41 @@ mod windows_tests {
             std::fs::read(registry).expect("replacement registry sentinel remains"),
             b"external-registry-sentinel"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_drop_tests {
+    use super::TestDeviceDataDir;
+
+    #[test]
+    fn drop_preserves_same_name_replacement_and_failed_temp_cleanup_is_scoped() {
+        let directory = TestDeviceDataDir::create().expect("owned test directory");
+        directory
+            .replace_registry(directory.path(), b"owned-registry")
+            .expect("initial registry write");
+        let registry = directory.path().join("devices.json");
+        let saved = directory.path().join("moved-owned-registry");
+        std::fs::rename(&registry, &saved).expect("move owned registry aside");
+        std::fs::write(&registry, b"external-sentinel").expect("install same-name sentinel");
+        drop(directory);
+        assert_eq!(std::fs::read(&registry).unwrap(), b"external-sentinel");
+        std::fs::remove_file(saved).unwrap();
+
+        let failed = TestDeviceDataDir::create().expect("second owned test directory");
+        std::fs::create_dir(failed.path().join("devices.json")).unwrap();
+        assert!(
+            failed
+                .replace_registry(failed.path(), b"will-fail")
+                .is_err()
+        );
+        let leftovers = std::fs::read_dir(failed.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".devices-"))
+            .count();
+        assert_eq!(leftovers, 0);
     }
 }
 
