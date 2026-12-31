@@ -194,3 +194,241 @@ pub(in crate::inspector) async fn previous(
     }
     None
 }
+
+#[cfg(test)]
+mod cold_history_tests {
+    use super::{matches, previous};
+    use qianlier::model::traffic::{TrafficRecord, TrafficStore};
+    const CANDIDATE_COUNT: usize = 5;
+    const HOT_LIMIT: usize = 5_000;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Scenario {
+        FirstCandidateMatches,
+        FifthCandidateMatches,
+        NoCandidateMatches,
+    }
+
+    fn history_pair() -> (proxy::TrafficRecord, proxy::TrafficRecord) {
+        let mut old = proxy::mock::create_mock_traffic_records().remove(0);
+        old.id = "cold-history-seed".into();
+        old.request.method = "GET".into();
+        old.request.uri = "https://history.example.test/resource?revision=7".into();
+        old.request.scheme = Some("https".into());
+        old.request.host = Some("history.example.test".into());
+        old.request.path = "/resource".into();
+        old.request.query = Some("revision=7".into());
+        old.request.headers.clear();
+        old.request.body = None;
+        old.request.content_length = None;
+        old.metadata.source = proxy::TrafficSource::Proxy;
+        old.metadata.connection_id = Some("cold-history-connection".into());
+        old.metadata.device_id = None;
+        old.metadata.source_app = Some(proxy::SourceApp {
+            name: Some("cold-history-app".into()),
+            ..proxy::SourceApp::default()
+        });
+        old.metadata.replay_of = None;
+        old.timing.start_time = 1_800_000_000_000;
+        old.timing.end_time = Some(old.timing.start_time + 50);
+
+        let response_body = proxy::BodyRecord::new_text("cold-history-original-body".into(), false);
+        let response = old.response.as_mut().expect("mock response exists");
+        response.status_code = 200;
+        response.headers.clear();
+        response
+            .headers
+            .insert("etag".into(), vec!["\"cold-v7\"".into()]);
+        response.body = Some(response_body.clone());
+        response.body_omitted = false;
+        response.content_length = Some(response_body.size as u64);
+
+        let mut current = old.clone();
+        current.id = "cold-history-current-304".into();
+        current
+            .request
+            .headers
+            .insert("if-none-match".into(), vec!["\"cold-v7\"".into()]);
+        current.timing.start_time = old.timing.start_time + 20_000;
+        current.timing.end_time = Some(current.timing.start_time + 30);
+        let response = current.response.as_mut().expect("mock response exists");
+        response.status_code = 304;
+        response.headers.clear();
+        response
+            .headers
+            .insert("etag".into(), vec!["\"cold-v7\"".into()]);
+        response.body = None;
+        response.body_omitted = false;
+        response.content_length = None;
+
+        (old, current)
+    }
+
+    async fn seeded_case(
+        scenario: Scenario,
+    ) -> (
+        qianlier::Backend,
+        tempfile::TempDir,
+        proxy::TrafficRecord,
+        Vec<String>,
+        String,
+    ) {
+        let directory = tempfile::Builder::new()
+            .prefix("qianlier-cold-history-")
+            .tempdir_in(std::env::temp_dir())
+            .expect("create isolated cold-history directory");
+        let backend = qianlier::Backend::for_ui_tests();
+        *backend.state.traffic_store.lock().await =
+            TrafficStore::new_in(directory.path(), false, true);
+
+        let (seed, current) = history_pair();
+        let expected_id = match scenario {
+            Scenario::FirstCandidateMatches => "cold-history-e",
+            Scenario::FifthCandidateMatches => "cold-history-a",
+            Scenario::NoCandidateMatches => "",
+        }
+        .to_owned();
+
+        {
+            let mut store = backend.state.traffic_store.lock().await;
+            for index in 0..CANDIDATE_COUNT {
+                let mut candidate = seed.clone();
+                candidate.id = format!("cold-history-{}", (b'a' + index as u8) as char);
+                candidate.request.headers.clear();
+                candidate.timing.start_time += index as u64 * 1_000;
+                candidate.timing.end_time = Some(candidate.timing.start_time + 50);
+                let matches_scenario = match scenario {
+                    Scenario::FirstCandidateMatches => index == CANDIDATE_COUNT - 1,
+                    Scenario::FifthCandidateMatches => index == 0,
+                    Scenario::NoCandidateMatches => false,
+                };
+                if !matches_scenario {
+                    candidate.metadata.source_app = Some(proxy::SourceApp {
+                        name: Some("different-recorded-app".into()),
+                        ..proxy::SourceApp::default()
+                    });
+                }
+                store.add_traffic_record(TrafficRecord::Proxy(Box::new(candidate)));
+            }
+
+            // Count retention moves the five 200 candidates to the cold tier;
+            // these later 404s then remain newer but cannot pass the selector's
+            // status coarse filter.
+            for index in 0..(HOT_LIMIT + CANDIDATE_COUNT) {
+                let mut filler = seed.clone();
+                filler.id = format!("cold-history-filler-{index:05}");
+                filler.timing.start_time += 30_000 + index as u64;
+                filler.timing.end_time = Some(filler.timing.start_time + 20);
+                let response = filler.response.as_mut().expect("mock response exists");
+                response.status_code = 404;
+                response.body = None;
+                response.body_omitted = false;
+                response.content_length = None;
+                store.add_traffic_record(TrafficRecord::Proxy(Box::new(filler)));
+            }
+
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(current.clone())));
+        }
+
+        let ordered_candidates = {
+            let store = backend.state.traffic_store.lock().await;
+            assert_eq!(store.hot_len(), HOT_LIMIT);
+            assert!(store.hot_records().iter().any(|record| {
+                record
+                    .as_proxy()
+                    .is_some_and(|record| record.id == current.id)
+            }));
+            assert!(directory.path().join("body_spill.db").is_file());
+            let candidates = store
+                .cold_summaries()
+                .iter()
+                .filter(|summary| {
+                    summary.status_code == Some(200)
+                        && summary.method.as_deref() == Some("GET")
+                        && summary.url.as_ref() == Some(&current.request.uri)
+                        && summary.start_time < current.timing.start_time
+                        && summary.device_id == current.metadata.device_id
+                })
+                .map(|summary| summary.id.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(candidates.len(), CANDIDATE_COUNT);
+            assert_eq!(
+                candidates,
+                (b'a'..=b'e')
+                    .rev()
+                    .map(|id| format!("cold-history-{}", id as char))
+                    .collect::<Vec<_>>()
+            );
+
+            for id in &candidates {
+                let restored = store
+                    .get_by_id(id)
+                    .expect("cold detail is readable from spill");
+                let record = restored.as_proxy().expect("spill restored a proxy record");
+                let body = record
+                    .response
+                    .as_ref()
+                    .and_then(|response| response.body.as_ref())
+                    .expect("cold response body is present");
+                assert!(!body.truncated && body.size > 0);
+                assert_eq!(
+                    record.metadata.connection_id,
+                    current.metadata.connection_id
+                );
+            }
+            candidates
+        };
+
+        (backend, directory, current, ordered_candidates, expected_id)
+    }
+
+    async fn assert_scenario(scenario: Scenario, expected: Option<&str>) {
+        let (backend, _directory, current, candidates, expected_id) = seeded_case(scenario).await;
+        let bodies_and_matches = {
+            let store = backend.state.traffic_store.lock().await;
+            candidates
+                .iter()
+                .map(|id| {
+                    let restored = store.get_by_id(id).expect("cold detail remains readable");
+                    let record = restored.as_proxy().expect("cold detail is proxy traffic");
+                    let body = record
+                        .response
+                        .as_ref()
+                        .and_then(|response| response.body.as_ref())
+                        .expect("cold detail has its captured response body");
+                    (id.clone(), body.size, matches(&current, record))
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected_matching_id = (!expected_id.is_empty()).then_some(expected_id.as_str());
+        assert_eq!(
+            bodies_and_matches
+                .iter()
+                .filter(|(_, _, is_match)| *is_match)
+                .map(|(id, _, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            expected_matching_id.into_iter().collect::<Vec<_>>()
+        );
+
+        let selected = previous(&backend, &current).await;
+        println!(
+            "scenario={scenario:?}; current_hot=true; cold_order={candidates:?}; spill_details=(id,body_bytes,full_match)={bodies_and_matches:?}; selector_reads_upper_bound=4; selected={selected:?}"
+        );
+        assert_eq!(selected.as_deref(), expected);
+    }
+
+    #[tokio::test]
+    async fn cold_history_selects_first_full_match() {
+        assert_scenario(Scenario::FirstCandidateMatches, Some("cold-history-e")).await;
+    }
+
+    #[tokio::test]
+    async fn cold_history_selects_only_full_match_after_four_rejections() {
+        assert_scenario(Scenario::FifthCandidateMatches, Some("cold-history-a")).await;
+    }
+
+    #[tokio::test]
+    async fn cold_history_rejects_when_all_full_matches_fail() {
+        assert_scenario(Scenario::NoCandidateMatches, None).await;
+    }
+}
