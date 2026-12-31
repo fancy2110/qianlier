@@ -16,6 +16,19 @@ fn add_record(app: &Harness, record: TrafficRecord) {
         .add_traffic_record(record);
 }
 
+fn route_stage_log(stage: &str, details: impl std::fmt::Display) {
+    use std::io::Write;
+    let path = std::env::var_os("QIANLIER_ROUTE_STAGE_LOG")
+        .expect("route stage evidence path must stay under target/route-selection");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("open route stage evidence log");
+    writeln!(file, "stage={stage} {details}").expect("write route stage evidence log");
+    println!("ROUTE_STAGE stage={stage} {details}");
+}
+
 #[gpui_kit::test]
 fn returning_from_settings_restores_proxy_selection_and_tab(cx: &mut TestAppContext) {
     let app = Harness::new(cx);
@@ -125,8 +138,10 @@ fn route_return_keeps_unsaved_note_and_tag_drafts(cx: &mut TestAppContext) {
 
 fn route_selection_joint_case(cx: &mut TestAppContext, width: f32, height: f32) {
     let app = Harness::sized(cx, width, height);
+    route_stage_log("window", format!("size={}x{}", width as u32, height as u32));
     let first = "route-joint-a";
     let second = "route-joint-b";
+    let mut insertion_generation = None;
     for (id, path) in [(first, "/route-joint/a"), (second, "/route-joint/b")] {
         let mut record = fixture_record("http-json-200", id);
         let TrafficRecord::Proxy(inner) = &mut record else {
@@ -137,9 +152,221 @@ fn route_selection_joint_case(cx: &mut TestAppContext, width: f32, height: f32) 
         inner.request.uri = format!("http://route-joint.example.test{path}");
         inner.metadata.notes = Some(format!("saved-note-{id}"));
         inner.metadata.tags = vec![format!("saved-tag-{id}")];
+        let dataset_before = cx.update(|cx| app.view.read(cx).ins.dataset);
+        let (count_before, ids_before, generation_before, change_before) = cx.update(|_| {
+            let store = app.owner.state.traffic_store.blocking_lock();
+            (
+                store.len(),
+                store
+                    .hot_records()
+                    .iter()
+                    .filter_map(|stored| {
+                        qianlier::model::traffic::record_id(stored).map(str::to_owned)
+                    })
+                    .collect::<Vec<_>>(),
+                store.generation(),
+                store.change_revision(),
+            )
+        });
         add_record(&app, record);
+        let (count_after, ids_after, identities_after, generation_after, change_after) =
+            cx.update(|_| {
+                let store = app.owner.state.traffic_store.blocking_lock();
+                let identities = store
+                    .hot_records()
+                    .iter()
+                    .filter_map(|stored| {
+                        let stored_id = qianlier::model::traffic::record_id(stored)?.to_owned();
+                        Some((
+                            stored_id.clone(),
+                            Arc::as_ptr(stored) as usize,
+                            store
+                                .proxy_instance(&stored_id)
+                                .map(|instance| format!("{instance:?}")),
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                (
+                    store.len(),
+                    store
+                        .hot_records()
+                        .iter()
+                        .filter_map(|stored| {
+                            qianlier::model::traffic::record_id(stored).map(str::to_owned)
+                        })
+                        .collect::<Vec<_>>(),
+                    identities,
+                    store.generation(),
+                    store.change_revision(),
+                )
+            });
+        let present_after_call = ids_after.iter().any(|stored_id| stored_id == id);
+        route_stage_log(
+            "insert",
+            format!(
+                "id={id} path={path} present_after_call={present_after_call} count_before={count_before} count_after={count_after} ids_before={ids_before:?} ids_after={ids_after:?} identities_after={identities_after:?} dataset={dataset_before} generation_before={generation_before} generation_after={generation_after} change_before={change_before} change_after={change_after}"
+            ),
+        );
+        assert!(
+            present_after_call,
+            "synthetic record {id} must be present in Store after insertion"
+        );
+        if let Some(previous_generation) = insertion_generation {
+            assert_eq!(generation_after, previous_generation);
+        } else {
+            insertion_generation = Some(generation_after);
+        }
     }
+    let (
+        ids_before_refresh,
+        identities_before_refresh,
+        dataset_before_refresh,
+        generation_before_refresh,
+    ) = cx.update(|cx| {
+        let state = app.view.read(cx);
+        let store = app.owner.state.traffic_store.blocking_lock();
+        (
+            store
+                .hot_records()
+                .iter()
+                .filter_map(|record| qianlier::model::traffic::record_id(record).map(str::to_owned))
+                .collect::<Vec<_>>(),
+            store
+                .hot_records()
+                .iter()
+                .filter_map(|record| {
+                    let id = qianlier::model::traffic::record_id(record)?.to_owned();
+                    Some((
+                        id.clone(),
+                        Arc::as_ptr(record) as usize,
+                        store
+                            .proxy_instance(&id)
+                            .map(|instance| format!("{instance:?}")),
+                    ))
+                })
+                .collect::<Vec<_>>(),
+            state.ins.dataset,
+            store.generation(),
+        )
+    });
+    route_stage_log(
+        "store-before-refresh",
+        format!(
+            "ids={ids_before_refresh:?} identities={identities_before_refresh:?} dataset={dataset_before_refresh} store_generation={generation_before_refresh}"
+        ),
+    );
+    assert!(ids_before_refresh.iter().any(|id| id == first));
+    assert!(ids_before_refresh.iter().any(|id| id == second));
+    let first_pointer = identities_before_refresh
+        .iter()
+        .find(|row| row.0 == first)
+        .map(|row| row.1)
+        .expect("A Store Arc identity");
+    let second_pointer = identities_before_refresh
+        .iter()
+        .find(|row| row.0 == second)
+        .map(|row| row.1)
+        .expect("B Store Arc identity");
+    assert_ne!(
+        first_pointer, second_pointer,
+        "A and B must be distinct objects"
+    );
     app.dispatch(cx, DesktopCommand::Refresh);
+    let requested_revision = cx.update(|cx| app.view.read(cx).ins.revision);
+    let callbacks_before = cx.update(|cx| {
+        app.view
+            .read(cx)
+            .ins
+            .refresh_stage_evidence
+            .iter()
+            .map(|evidence| {
+                (
+                    evidence.request_revision,
+                    evidence.callback_order,
+                    evidence.callback_accepted,
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    route_stage_log(
+        "refresh-request",
+        format!("revision={requested_revision} prior_callbacks={callbacks_before:?}"),
+    );
+    app.wait(cx, |s| {
+        s.ins
+            .refresh_stage_evidence
+            .iter()
+            .any(|evidence| evidence.request_revision == requested_revision)
+    });
+    let refresh_evidence = cx.update(|cx| {
+        app.view
+            .read(cx)
+            .ins
+            .refresh_stage_evidence
+            .iter()
+            .find(|evidence| evidence.request_revision == requested_revision)
+            .cloned()
+            .expect("the dispatched refresh callback must leave stage evidence")
+    });
+    route_stage_log("refresh-result", format!("{refresh_evidence:?}"));
+    let visible_rows = cx
+        .update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let list = w.find("traffic-list");
+            let rows = [first, second].map(|id| {
+                let observed = w
+                    .try_find(id)
+                    .map(|element| (element.visible(), format!("{:?}", element.bounds())));
+                (id, observed)
+            });
+            (list.visible(), format!("{:?}", list.bounds()), rows)
+        })
+        .unwrap();
+    route_stage_log("visible-rows", format!("list_and_rows={visible_rows:?}"));
+    for id in [first, second] {
+        let inserted_pointer = identities_before_refresh
+            .iter()
+            .find(|row| row.0 == id)
+            .map(|row| row.1)
+            .expect("Store identity from immediately before Refresh");
+        assert!(
+            refresh_evidence.hot_records.iter().any(|row| row.0 == id),
+            "Store hot snapshot must include {id}"
+        );
+        assert!(
+            refresh_evidence
+                .hot_records
+                .iter()
+                .any(|row| row.0 == id && row.1 == inserted_pointer),
+            "Refresh must read the same Store object for {id}"
+        );
+        assert!(
+            refresh_evidence.raw_rows.iter().any(|row| row.0 == id),
+            "pre-filter refresh rows must include {id}"
+        );
+        assert!(
+            refresh_evidence
+                .projected_rows
+                .iter()
+                .any(|row| row.0 == id),
+            "projected rows must include {id}"
+        );
+    }
+    assert!(refresh_evidence.callback_accepted);
+    assert_eq!(
+        refresh_evidence.dataset_generation,
+        generation_before_refresh
+    );
+    assert_eq!(refresh_evidence.query, "");
+    assert!(!refresh_evidence.tree);
+    assert_eq!(
+        visible_rows
+            .2
+            .iter()
+            .filter(|(_, row)| row.is_some())
+            .count(),
+        2
+    );
     app.wait(cx, |s| s.ins.rows.len() == 2);
     app.dispatch(cx, DesktopCommand::ToggleTree);
     app.wait(cx, |s| {

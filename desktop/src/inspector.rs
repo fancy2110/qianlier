@@ -228,6 +228,28 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Debug)]
+struct RefreshStageEvidence {
+    request_revision: u64,
+    callback_order: usize,
+    callback_accepted: bool,
+    dataset_generation: u64,
+    source_revision: u64,
+    store_revision: u64,
+    capture: bool,
+    query: String,
+    tree: bool,
+    filters_active: bool,
+    favorites_only: bool,
+    oldest_first: bool,
+    favorites: Vec<String>,
+    hot_records: Vec<(String, usize, Option<String>)>,
+    raw_rows: Vec<(String, String)>,
+    matched: usize,
+    projected_rows: Vec<(String, String)>,
+}
+
 #[derive(Default)]
 pub(super) struct Inspector {
     annotation_drafts: annotation_drafts::AnnotationDrafts,
@@ -297,6 +319,8 @@ pub(super) struct Inspector {
     detail_load_gate: Option<DetailLoadGate>,
     #[cfg(test)]
     detail_callback_observations: Vec<(u64, String, bool, bool)>,
+    #[cfg(test)]
+    refresh_stage_evidence: Vec<RefreshStageEvidence>,
     record: Option<Arc<TrafficRecord>>,
     overview: Option<overview::Overview>,
     overview_raw_open: bool,
@@ -487,6 +511,8 @@ struct Projection {
     secure_packets: usize,
     download: u64,
     tunnel: bool,
+    #[cfg(test)]
+    stage_evidence: Option<RefreshStageEvidence>,
 }
 
 fn packet_number(id: &str) -> Option<&str> {
@@ -1219,12 +1245,21 @@ impl Workspace {
             return;
         }
         let query = self.query.read(cx).value().to_lowercase();
+        #[cfg(test)]
+        let query_snapshot = query.clone();
         self.ins.scope_ready = false;
         let b = self.backend.clone();
         let capture = self.route == Route::Capture;
         let tree = self.ins.tree;
         let mut groups = self.ins.groups.clone();
         let filters = self.ins.filters.clone();
+        #[cfg(test)]
+        let filter_snapshot = (
+            filters.active(),
+            filters.favorites_only,
+            filters.oldest_first,
+            filters.favorites.iter().cloned().collect::<Vec<_>>(),
+        );
         let preview = self.preview_request(cx);
         let analysis = self.ins.tools.analysis(capture);
         self.ins.revision += 1;
@@ -1242,9 +1277,27 @@ impl Workspace {
             w,
             cx,
             async move {
+                #[cfg(test)]
+                let mut hot_evidence = Vec::new();
                 let (hot, mut records, latest, dataset, source_revision, store_revision) = {
                     let store = b.state.traffic_store.lock().await;
                     let hot = store.hot_records().to_vec();
+                    #[cfg(test)]
+                    {
+                        hot_evidence = hot
+                            .iter()
+                            .filter_map(|record| {
+                                let id = qianlier::model::traffic::record_id(record)?.to_owned();
+                                Some((
+                                    id.clone(),
+                                    Arc::as_ptr(record) as usize,
+                                    store
+                                        .proxy_instance(&id)
+                                        .map(|instance| format!("{instance:?}")),
+                                ))
+                            })
+                            .collect();
+                    }
                     let cold: Vec<Row> = store.cold_summaries().iter().map(cold_summary).collect();
                     let latest = if !capture && pending {
                         hot.iter()
@@ -1288,6 +1341,11 @@ impl Workspace {
                 drop(hot);
                 rows.append(&mut records);
                 let records = rows;
+                #[cfg(test)]
+                let raw_rows = records
+                    .iter()
+                    .map(|row| (row.id.clone(), row.record_type.clone()))
+                    .collect::<Vec<_>>();
                 // Check membership before search, grouping or the 5,000-row cap.
                 let expired = (!selected.is_empty() && !records.iter().any(|r| r.id == selected))
                     .then_some(selected);
@@ -1321,6 +1379,32 @@ impl Workspace {
                     project(records, capture, query, tree, groups, &filters, analysis);
                 projection.source_revision = source_revision;
                 projection.store_revision = store_revision;
+                #[cfg(test)]
+                {
+                    projection.stage_evidence = Some(RefreshStageEvidence {
+                        request_revision: revision,
+                        callback_order: 0,
+                        callback_accepted: false,
+                        dataset_generation: dataset,
+                        source_revision,
+                        store_revision,
+                        capture,
+                        query: query_snapshot,
+                        tree,
+                        filters_active: filter_snapshot.0,
+                        favorites_only: filter_snapshot.1,
+                        oldest_first: filter_snapshot.2,
+                        favorites: filter_snapshot.3,
+                        hot_records: hot_evidence,
+                        raw_rows,
+                        matched: projection.matched,
+                        projected_rows: projection
+                            .rows
+                            .iter()
+                            .map(|row| (row.id.clone(), row.record_type.clone()))
+                            .collect(),
+                    });
+                }
                 Ok((
                     dataset,
                     source_revision,
@@ -1342,13 +1426,19 @@ impl Workspace {
                 removed,
                 total,
                 preview,
-                rows,
+                mut rows,
                 expired,
                 threads,
                 latest,
             ),
                   w,
                   cx| {
+                #[cfg(test)]
+                if let Some(mut evidence) = rows.stage_evidence.take() {
+                    evidence.callback_order = s.ins.refresh_stage_evidence.len() + 1;
+                    evidence.callback_accepted = revision == s.ins.revision;
+                    s.ins.refresh_stage_evidence.push(evidence);
+                }
                 if revision != s.ins.revision {
                     return;
                 }
