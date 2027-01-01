@@ -54,16 +54,31 @@ fn isolated() -> Option<PathBuf> {
     ] {
         child.env(key, dir.path());
     }
-    let result = child
+    // Route child diagnostics through libtest so they cannot split the parent's result line.
+    let output = child
         .current_dir(dir.path())
         .args([
             "--exact",
             "routes::rules::tests::acceptance::saved_rules_on_live_service",
             "--nocapture",
         ])
-        .status()
-        .unwrap();
-    assert!(result.success() && dir.path().join("complete").exists());
+        .output()
+        .expect("run isolated saved rules test");
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        println!("[child stdout] {line}");
+    }
+    for line in String::from_utf8_lossy(&output.stderr).lines() {
+        eprintln!("[child stderr] {line}");
+    }
+    assert!(
+        output.status.success(),
+        "isolated saved rules test exited with {}",
+        output.status
+    );
+    assert!(
+        dir.path().join("complete").is_file(),
+        "isolated saved rules test did not complete"
+    );
     None
 }
 
