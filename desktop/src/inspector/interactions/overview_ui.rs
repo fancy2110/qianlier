@@ -16,6 +16,19 @@ fn add_record(app: &Harness, record: TrafficRecord) {
         .add_traffic_record(record);
 }
 
+fn route_stage_log(stage: &str, details: impl std::fmt::Display) {
+    use std::io::Write;
+    if let Some(path) = std::env::var_os("QIANLIER_ROUTE_STAGE_LOG") {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .expect("open route stage evidence log");
+        writeln!(file, "stage={stage} {details}").expect("write route stage evidence log");
+    }
+    println!("ROUTE_STAGE stage={stage} {details}");
+}
+
 #[gpui_kit::test]
 fn returning_from_settings_restores_proxy_selection_and_tab(cx: &mut TestAppContext) {
     let app = Harness::new(cx);
@@ -121,6 +134,412 @@ fn route_return_keeps_unsaved_note_and_tag_drafts(cx: &mut TestAppContext) {
         assert!(s.notes.read(cx).value().is_empty());
         assert!(s.tags.read(cx).value().is_empty());
     });
+}
+
+fn route_selection_joint_case(cx: &mut TestAppContext, width: f32, height: f32) {
+    let app = Harness::sized(cx, width, height);
+    route_stage_log("window", format!("size={}x{}", width as u32, height as u32));
+    let first = "route-joint-a";
+    let second = "route-joint-b";
+    let mut insertion_generation = None;
+    for (id, path) in [(first, "/route-joint/a"), (second, "/route-joint/b")] {
+        let mut record = fixture_record("http-json-200", id);
+        let TrafficRecord::Proxy(inner) = &mut record else {
+            panic!("the HTTP fixture must be a proxy record");
+        };
+        inner.request.host = Some("route-joint.example.test".into());
+        inner.request.path = path.into();
+        inner.request.uri = format!("http://route-joint.example.test{path}");
+        inner.metadata.notes = Some(format!("saved-note-{id}"));
+        inner.metadata.tags = vec![format!("saved-tag-{id}")];
+        let dataset_before = cx.update(|cx| app.view.read(cx).ins.dataset);
+        let (count_before, ids_before, generation_before, change_before) = cx.update(|_| {
+            let store = app.owner.state.traffic_store.blocking_lock();
+            (
+                store.len(),
+                store
+                    .hot_records()
+                    .iter()
+                    .filter_map(|stored| {
+                        qianlier::model::traffic::record_id(stored).map(str::to_owned)
+                    })
+                    .collect::<Vec<_>>(),
+                store.generation(),
+                store.change_revision(),
+            )
+        });
+        add_record(&app, record);
+        let (count_after, ids_after, identities_after, generation_after, change_after) =
+            cx.update(|_| {
+                let store = app.owner.state.traffic_store.blocking_lock();
+                let identities = store
+                    .hot_records()
+                    .iter()
+                    .filter_map(|stored| {
+                        let stored_id = qianlier::model::traffic::record_id(stored)?.to_owned();
+                        Some((
+                            stored_id.clone(),
+                            Arc::as_ptr(stored) as usize,
+                            store
+                                .proxy_instance(&stored_id)
+                                .map(|instance| format!("{instance:?}")),
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                (
+                    store.len(),
+                    store
+                        .hot_records()
+                        .iter()
+                        .filter_map(|stored| {
+                            qianlier::model::traffic::record_id(stored).map(str::to_owned)
+                        })
+                        .collect::<Vec<_>>(),
+                    identities,
+                    store.generation(),
+                    store.change_revision(),
+                )
+            });
+        let present_after_call = ids_after.iter().any(|stored_id| stored_id == id);
+        route_stage_log(
+            "insert",
+            format!(
+                "id={id} path={path} present_after_call={present_after_call} count_before={count_before} count_after={count_after} ids_before={ids_before:?} ids_after={ids_after:?} identities_after={identities_after:?} dataset={dataset_before} generation_before={generation_before} generation_after={generation_after} change_before={change_before} change_after={change_after}"
+            ),
+        );
+        assert!(
+            present_after_call,
+            "synthetic record {id} must be present in Store after insertion"
+        );
+        if let Some(previous_generation) = insertion_generation {
+            assert_eq!(generation_after, previous_generation);
+        } else {
+            insertion_generation = Some(generation_after);
+        }
+    }
+    let (
+        ids_before_refresh,
+        identities_before_refresh,
+        dataset_before_refresh,
+        generation_before_refresh,
+    ) = cx.update(|cx| {
+        let state = app.view.read(cx);
+        let store = app.owner.state.traffic_store.blocking_lock();
+        (
+            store
+                .hot_records()
+                .iter()
+                .filter_map(|record| qianlier::model::traffic::record_id(record).map(str::to_owned))
+                .collect::<Vec<_>>(),
+            store
+                .hot_records()
+                .iter()
+                .filter_map(|record| {
+                    let id = qianlier::model::traffic::record_id(record)?.to_owned();
+                    Some((
+                        id.clone(),
+                        Arc::as_ptr(record) as usize,
+                        store
+                            .proxy_instance(&id)
+                            .map(|instance| format!("{instance:?}")),
+                    ))
+                })
+                .collect::<Vec<_>>(),
+            state.ins.dataset,
+            store.generation(),
+        )
+    });
+    route_stage_log(
+        "store-before-refresh",
+        format!(
+            "ids={ids_before_refresh:?} identities={identities_before_refresh:?} dataset={dataset_before_refresh} store_generation={generation_before_refresh}"
+        ),
+    );
+    assert!(ids_before_refresh.iter().any(|id| id == first));
+    assert!(ids_before_refresh.iter().any(|id| id == second));
+    let first_pointer = identities_before_refresh
+        .iter()
+        .find(|row| row.0 == first)
+        .map(|row| row.1)
+        .expect("A Store Arc identity");
+    let second_pointer = identities_before_refresh
+        .iter()
+        .find(|row| row.0 == second)
+        .map(|row| row.1)
+        .expect("B Store Arc identity");
+    assert_ne!(
+        first_pointer, second_pointer,
+        "A and B must be distinct objects"
+    );
+    app.dispatch(cx, DesktopCommand::Refresh);
+    let requested_revision = cx.update(|cx| app.view.read(cx).ins.revision);
+    let callbacks_before = cx.update(|cx| {
+        app.view
+            .read(cx)
+            .ins
+            .refresh_stage_evidence
+            .iter()
+            .map(|evidence| {
+                (
+                    evidence.request_revision,
+                    evidence.callback_order,
+                    evidence.callback_accepted,
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    route_stage_log(
+        "refresh-request",
+        format!("revision={requested_revision} prior_callbacks={callbacks_before:?}"),
+    );
+    app.wait(cx, |s| {
+        s.ins
+            .refresh_stage_evidence
+            .iter()
+            .any(|evidence| evidence.request_revision == requested_revision)
+    });
+    let refresh_evidence = cx.update(|cx| {
+        app.view
+            .read(cx)
+            .ins
+            .refresh_stage_evidence
+            .iter()
+            .find(|evidence| evidence.request_revision == requested_revision)
+            .cloned()
+            .expect("the dispatched refresh callback must leave stage evidence")
+    });
+    route_stage_log("refresh-result", format!("{refresh_evidence:?}"));
+    let visible_rows = cx
+        .update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let list = w.find("traffic-list");
+            let rows = [first, second].map(|id| {
+                let element = w.try_find(id);
+                let found = element.is_some();
+                let visible = element.map(|element| element.visible());
+                (id, found, visible)
+            });
+            (list.visible(), format!("{:?}", list.bounds()), rows)
+        })
+        .unwrap();
+    route_stage_log("visible-rows", format!("list_and_rows={visible_rows:?}"));
+    for id in [first, second] {
+        let inserted_pointer = identities_before_refresh
+            .iter()
+            .find(|row| row.0 == id)
+            .map(|row| row.1)
+            .expect("Store identity from immediately before Refresh");
+        assert!(
+            refresh_evidence.hot_records.iter().any(|row| row.0 == id),
+            "Store hot snapshot must include {id}"
+        );
+        assert!(
+            refresh_evidence
+                .hot_records
+                .iter()
+                .any(|row| row.0 == id && row.1 == inserted_pointer),
+            "Refresh must read the same Store object for {id}"
+        );
+        assert!(
+            refresh_evidence.raw_rows.iter().any(|row| row.0 == id),
+            "pre-filter refresh rows must include {id}"
+        );
+        assert!(
+            refresh_evidence
+                .projected_rows
+                .iter()
+                .any(|row| row.0 == id),
+            "projected rows must include {id}"
+        );
+    }
+    assert!(refresh_evidence.callback_accepted);
+    assert_eq!(
+        refresh_evidence.dataset_generation,
+        generation_before_refresh
+    );
+    assert_eq!(refresh_evidence.query, "");
+    assert!(!refresh_evidence.tree);
+    assert_eq!(
+        visible_rows
+            .2
+            .iter()
+            .filter(|(_, _, visible)| *visible == Some(true))
+            .count(),
+        2,
+        "both entity rows must be mounted and visible in the accepted refresh frame; per-row found and visible states: {:?}",
+        visible_rows.2
+    );
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+    app.dispatch(cx, DesktopCommand::ToggleTree);
+    app.wait(cx, |s| {
+        s.ins.tree && s.ins.rows.iter().any(|row| row.record_type == "Group")
+    });
+    let group = "group-route-joint.example.test";
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let header = w.find(group);
+        assert!(header.visible(), "group must be on screen before expansion");
+        if header.expanded() == Some(false) {
+            w.click(group, cx);
+        }
+    })
+    .unwrap();
+    app.wait(cx, |s| {
+        s.ins.scope_ready
+            && s.ins
+                .rows
+                .iter()
+                .any(|row| row.is_entity() && row.id == first)
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.find(first).visible(),
+            "A must be visible before selection"
+        );
+    })
+    .unwrap();
+    app.click(cx, first);
+    app.wait(cx, |s| s.ins.selected == first && s.ins.record.is_some());
+
+    app.choose(cx, "request-more", "标签");
+    app.wait(cx, |s| s.ins.tab == 6);
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let tags = w.find("edit-tags");
+        assert!(tags.visible());
+        w.click("edit-tags", cx);
+        w.press("secondary-a", cx);
+        w.input("draft-tag-a", cx);
+        assert_eq!(w.find("edit-tags").value(), Some("draft-tag-a"));
+    })
+    .unwrap();
+    app.choose(cx, "request-more", "备注");
+    app.wait(cx, |s| s.ins.tab == 7);
+    let notes_input =
+        cx.update(|cx| gpui_kit::ElementId::from(("input", app.view.read(cx).notes.entity_id())));
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let notes = w.find(notes_input.clone());
+        assert!(notes.visible());
+        w.click(notes_input.clone(), cx);
+        w.press("secondary-a", cx);
+        w.input("draft-note-a", cx);
+        assert_eq!(w.find(notes_input.clone()).value(), Some("draft-note-a"));
+    })
+    .unwrap();
+    app.click(cx, "Timing");
+    app.wait(cx, |s| s.ins.tab == 3);
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let query = w.find("traffic-query");
+        assert!(query.visible());
+        w.click("traffic-query", cx);
+        w.input("route-joint", cx);
+        assert_eq!(w.find("traffic-query").value(), Some("route-joint"));
+    })
+    .unwrap();
+    app.wait(cx, |s| {
+        s.ins.scope_ready
+            && s.ins.matched == 2
+            && [first, second]
+                .into_iter()
+                .all(|id| s.ins.rows.iter().any(|row| row.is_entity() && row.id == id))
+    });
+    let (list_scroll, detail_scroll, dataset) = cx.update(|cx| {
+        let s = app.view.read(cx);
+        (
+            s.ins.scroll.clone(),
+            s.ins.navigation.scroll.clone(),
+            s.ins.dataset,
+        )
+    });
+    let saved_before = stage5_store_metadata(&app, first);
+
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| {
+        s.route == Route::Proxy
+            && s.ins.selected == first
+            && s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id)
+                == Some(first)
+            && s.ins.tab == 3
+            && s.ins.tree
+            && s.ins.rows.iter().any(|row| row.id == first)
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        w.render_frame(cx);
+        assert!(w.find("Proxy").visible());
+        assert_eq!(w.find("Proxy").focused(), Some(true));
+        assert!(
+            w.find(first).visible(),
+            "A remains visible after route return"
+        );
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.dataset, dataset);
+        assert_eq!(s.query.read(cx).value(), "route-joint");
+        assert_eq!(s.notes.read(cx).value(), "draft-note-a");
+        assert_eq!(s.tags.read(cx).value(), "draft-tag-a");
+        assert!(std::rc::Rc::ptr_eq(&list_scroll.0, &s.ins.scroll.0));
+        assert!(std::rc::Rc::ptr_eq(
+            &detail_scroll.0,
+            &s.ins.navigation.scroll.0
+        ));
+    });
+    assert_eq!(stage5_store_metadata(&app, first), saved_before);
+
+    app.click(cx, group);
+    app.wait(cx, |s| {
+        s.ins.selected == first
+            && s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id)
+                == Some(first)
+            && s.ins.rows.iter().all(|row| row.id != first)
+    });
+    app.click(cx, group);
+    app.wait(cx, |s| {
+        s.ins.selected == first && s.ins.rows.iter().any(|row| row.id == first)
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.find(first).visible(),
+            "A must be visible before re-selection"
+        );
+    })
+    .unwrap();
+    app.click(cx, second);
+    app.wait(cx, |s| {
+        s.ins.selected == second
+            && s.ins
+                .record
+                .as_deref()
+                .and_then(qianlier::model::traffic::record_id)
+                == Some(second)
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.notes.read(cx).value(), "saved-note-route-joint-b");
+        assert_eq!(s.tags.read(cx).value(), "saved-tag-route-joint-b");
+    });
+}
+
+#[gpui_kit::test]
+fn grouped_drafts_settings_focus_and_selection_stay_coherent_at_both_sizes(
+    cx: &mut TestAppContext,
+) {
+    route_selection_joint_case(cx, 880., 540.);
+    route_selection_joint_case(cx, 1220., 790.);
 }
 
 #[gpui_kit::test]
@@ -271,9 +690,12 @@ fn missing_replay_original_keeps_child_selected(cx: &mut TestAppContext) {
     app.wait(cx, |s| s.ins.record.is_some());
     app.click(cx, "Overview");
     app.wait(cx, |s| s.ins.tab == 0 && s.ins.overview.is_some());
+    let before = cx.update(|cx| app.view.read(cx).notifications.event_count());
     app.click(cx, "overview-replay-tags-replay_of");
     app.wait(cx, |s| {
-        s.ins.selected == "replay-child" && s.ins.record.is_some()
+        s.ins.selected == "replay-child"
+            && s.ins.record.is_some()
+            && s.notifications.event_count() > before
     });
     cx.update(|cx| {
         let s = app.view.read(cx);
@@ -286,11 +708,13 @@ fn missing_replay_original_keeps_child_selected(cx: &mut TestAppContext) {
             Some("replay-child")
         );
         assert_eq!(s.ins.tab, 0);
+        assert_eq!(s.notifications.event_count(), before + 1);
         assert!(
             s.notifications.entry_len() > 0,
             "expired original must report a recoverable error"
         );
     });
+    super::body_ui::assert_ui_isolated(&app.owner);
 }
 
 #[gpui_kit::test]
@@ -1008,7 +1432,7 @@ fn same_id_new_dataset_rejects_late_detail_and_preserves_new_drafts(cx: &mut Tes
     }
     {
         let mut store = app.owner.state.traffic_store.blocking_lock();
-        store.clear();
+        store.clear().expect("clear test store");
         store.add_traffic_record(replacement);
     }
     app.dispatch(cx, DesktopCommand::Refresh);
@@ -1109,7 +1533,7 @@ fn expired_route_return_detail_cannot_clear_new_selection_or_consume_drafts(
     }
     {
         let mut store = app.owner.state.traffic_store.blocking_lock();
-        store.clear();
+        store.clear().expect("clear test store");
         store.add_traffic_record(replacement);
     }
     app.dispatch(cx, DesktopCommand::Refresh);
@@ -1157,6 +1581,237 @@ fn expired_route_return_detail_cannot_clear_new_selection_or_consume_drafts(
         assert_eq!(s.notes.read(cx).value(), "replacement draft");
         assert_eq!(s.tags.read(cx).value(), "replacement-draft-tag");
     });
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum OriginalRace {
+    Editing,
+    Reopened,
+    Closed,
+    Missing,
+    ChangedTab,
+    ChangedDataset,
+    EvictedAfterRead,
+    ReinsertedAfterMiss,
+}
+
+fn check_late_original(cx: &mut TestAppContext, case: OriginalRace) {
+    use OriginalRace::*;
+    use std::sync::atomic::Ordering;
+    let app = Harness::new(cx);
+    cx.update(|cx| app.view.update(cx, |s, _| s.ins.tree = false));
+    add_record(&app, fixture_record("http-json-200", "slow-original"));
+    let mut child = fixture_record("http-json-200", "editing-child");
+    let TrafficRecord::Proxy(inner) = &mut child else {
+        unreachable!()
+    };
+    inner.metadata.replay_of = Some("slow-original".into());
+    inner.metadata.source = proxy::TrafficSource::Proxy;
+    inner.metadata.client_addr = "replay".into();
+    inner.metadata.tags = vec!["replay".into(), "replay-source:slow-original".into()];
+    add_record(&app, child);
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+    app.click(cx, "editing-child");
+    app.wait(cx, |s| s.ins.record.is_some());
+    app.click(cx, "Overview");
+    app.wait(cx, |s| s.ins.tab == 0 && s.ins.overview.is_some());
+    let draft = if matches!(case, EvictedAfterRead | ReinsertedAfterMiss) {
+        app.click(cx, "replay");
+        let editor = cx.update(|cx| app.view.read(cx).ins.replay.clone().unwrap());
+        super::replay_ui::replace(
+            &app,
+            cx,
+            "replay-url",
+            "https://draft.example.test/original",
+        );
+        app.click(cx, "replay-tab-body");
+        super::replay_ui::replace(&app, cx, "replay-body", "keep original draft");
+        app.click(cx, "replay-cancel");
+        Some(editor)
+    } else {
+        None
+    };
+    let before = cx.update(|cx| app.view.read(cx).notifications.event_count());
+    let gate = Arc::new(crate::PreviousResponseTestGate::default());
+    app.view
+        .update(cx, |s, _| s.ins.original_gate = Some(gate.clone()));
+    app.click(cx, "overview-replay-tags-replay_of");
+    app.wait(cx, |_| gate.started.load(Ordering::SeqCst));
+    if matches!(case, Missing | ReinsertedAfterMiss) {
+        assert!(
+            app.owner
+                .state
+                .traffic_store
+                .blocking_lock()
+                .ui_test_remove_hot_proxy("slow-original")
+        );
+    }
+    let url = "https://preserve.example.test/edited";
+    let body = "my unsent child body";
+    let editor = if matches!(case, Editing | Reopened | Closed | Missing) {
+        app.click(cx, "replay");
+        let editor = cx.update(|cx| app.view.read(cx).ins.replay.clone().unwrap());
+        super::replay_ui::replace(&app, cx, "replay-url", url);
+        app.click(cx, "replay-tab-body");
+        super::replay_ui::replace(&app, cx, "replay-body", body);
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("replay-url").value(), Some(url));
+            assert_eq!(
+                editor.read(cx).body_for_test(w, cx),
+                (body.to_owned(), true)
+            );
+        })
+        .unwrap();
+        Some(editor)
+    } else {
+        None
+    };
+    gate.release.notify_one();
+    app.wait(cx, |_| gate.completion_read_started.load(Ordering::SeqCst));
+    match case {
+        Closed | Reopened => {
+            app.click(cx, "replay-cancel");
+            if case == Reopened {
+                app.click(cx, "replay");
+                app.click(cx, "replay-body");
+            }
+        }
+        EvictedAfterRead => {
+            assert!(
+                app.owner
+                    .state
+                    .traffic_store
+                    .blocking_lock()
+                    .ui_test_remove_hot_proxy("slow-original")
+            );
+        }
+        ReinsertedAfterMiss => {
+            add_record(&app, fixture_record("http-json-200", "slow-original"));
+        }
+        ChangedTab => {
+            app.click(cx, "Response");
+            app.click(cx, "Overview");
+        }
+        ChangedDataset => {
+            app.owner
+                .state
+                .traffic_store
+                .blocking_lock()
+                .clear()
+                .unwrap();
+        }
+        _ => {}
+    }
+    let selected = cx.update(|cx| app.view.read(cx).ins.record.clone().unwrap());
+    let focus_before = cx
+        .update_window(app.window, |_, w, cx| w.focused(cx))
+        .unwrap();
+    gate.completion_read_release.notify_one();
+    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, "editing-child");
+        assert!(Arc::ptr_eq(s.ins.record.as_ref().unwrap(), &selected));
+        assert_eq!(s.ins.tab, 0);
+        assert_eq!(
+            s.notifications.event_count(),
+            before + usize::from(case == EvictedAfterRead)
+        );
+        if let Some(draft) = &draft {
+            assert!(s.ins.drafts.get("editing-child") == Some(draft));
+            assert_eq!(
+                draft.read(cx).body_for_test(w, cx),
+                ("keep original draft".to_owned(), false)
+            );
+            assert!(w.focused(cx) == focus_before);
+        } else {
+            assert_eq!(s.notifications.event_count(), 0);
+        }
+        if let Some(editor) = &editor {
+            if case == Closed {
+                assert!(s.ins.replay.is_none());
+                assert!(s.ins.drafts.get("editing-child") == Some(editor));
+            } else {
+                assert!(s.ins.replay.as_ref() == Some(editor));
+                assert_eq!(w.find("replay-url").value(), Some(url));
+            }
+            assert_eq!(
+                editor.read(cx).body_for_test(w, cx),
+                (body.to_owned(), case != Closed)
+            );
+        }
+    })
+    .unwrap();
+    if case == Closed {
+        app.click(cx, "replay");
+        app.click(cx, "replay-body");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(app.view.read(cx).ins.replay.as_ref() == editor.as_ref());
+            assert_eq!(w.find("replay-url").value(), Some(url));
+            assert_eq!(
+                editor.as_ref().unwrap().read(cx).body_for_test(w, cx),
+                (body.to_owned(), true)
+            );
+        })
+        .unwrap();
+    }
+    if let Some(draft) = draft {
+        app.click(cx, "replay");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(app.view.read(cx).ins.replay.as_ref() == Some(&draft));
+            assert_eq!(
+                w.find("replay-url").value(),
+                Some("https://draft.example.test/original")
+            );
+        })
+        .unwrap();
+    }
+    super::body_ui::assert_ui_isolated(&app.owner);
+}
+
+#[gpui_kit::test]
+fn original_evicted_after_read_reports_once_and_keeps_child_draft(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::EvictedAfterRead);
+}
+
+#[gpui_kit::test]
+fn original_reinserted_after_miss_does_not_notify_or_navigate(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::ReinsertedAfterMiss);
+}
+
+#[gpui_kit::test]
+fn original_success_does_not_discard_child_editor(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::Editing);
+}
+
+#[gpui_kit::test]
+fn original_miss_does_not_notify_during_child_replay(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::Missing);
+}
+
+#[gpui_kit::test]
+fn original_success_cannot_replace_reopened_child_editor(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::Reopened);
+}
+
+#[gpui_kit::test]
+fn original_success_stays_invalid_after_closing_child_editor(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::Closed);
+}
+
+#[gpui_kit::test]
+fn original_success_stays_invalid_after_overview_tab_roundtrip(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::ChangedTab);
+}
+
+#[gpui_kit::test]
+fn original_success_stays_invalid_after_clear_before_refresh(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::ChangedDataset);
 }
 
 #[gpui_kit::test]

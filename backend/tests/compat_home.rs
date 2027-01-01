@@ -258,10 +258,10 @@ fn full_session_restores_only_details_and_round_trips_all_legacy_fields() -> Res
             json!([expected])
         );
         store.set_full_persistence(false);
-        store.clear();
+        store.clear()?;
         let mut reopened = TrafficStore::new(true, false);
         assert_eq!(reopened.len(), 1);
-        reopened.clear();
+        reopened.clear()?;
         assert!(TrafficStore::new(true, false).is_empty());
         Ok(())
     })

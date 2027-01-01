@@ -56,6 +56,51 @@ one. `ws-capture-incomplete` flags interrupted capture. Opaque tunnels
 provide no frames. Refreshing a selected handshake preserves annotations
 and the current draft.
 
+### Native traffic clear
+
+The native confirmation captures `TrafficStore::clear_scope()` under the
+store lock. Its scope includes all hot and cold rows across routes, generation,
+publication epoch, accepted change revision, enabled snapshot/spill and pending
+recovery state. `Backend::clear_traffic_if_unchanged` rechecks it under the
+same store guard as clear, inside the dataset gate when storage is active.
+`ScopeChanged` consumes the dialog without writing, revoking identities or
+advancing the watch. A new confirmation is required. Direct unconditional
+calls remain available to explicit non-dialog callers.
+
+`Backend::clear_traffic` and `commands::traffic::clear_traffic_result` return
+`ClearResult`. The inspector emits `WorkspaceEvent::ClearFinished` with the
+typed receipt. `Ok(ClearCommit)` carries the new generation. Only commits
+invalidate owners, advance the backend watch and cause the initiating
+inspector to release drafts and emit `Cleared`. A nonempty `RecoveryCopy`
+on a commit requires separate handling, never another automatic clear.
+
+`Err(ClearFailure)` carries the unchanged generation and a stage code.
+Preparation, refresh, snapshot replacement and spill without a snapshot
+need no rollback. `SpillSnapshotRestored` still means clear failed.
+`SpillRestoreFailed` requires manual recovery. `RecoveryCopy` distinguishes
+no outstanding copy, a retained copy and failed cleanup with an I/O error
+kind. Clear notices use fixed summaries. No path, traffic field, raw SQLite
+diagnostic or recovery command enters the workspace event.
+
+A retained copy can carry a process-local opaque recovery ticket. Only a
+user-initiated location request may borrow the local path. On Unix this
+requires the original dataset epoch, copy version and pinned regular file
+identity, unchanged status time and size, and a single link. Unverifiable
+locations fail closed. Each receipt describes only its own attempt. Scope
+rejections never confer a ticket. The same Store can still locate an earlier
+retained copy under its original ticket after a later clear. A new Store
+cannot inherit it. Muting a reminder preserves the incident and locate action
+in history. Clipboard diagnostics use fixed category, stage,
+application code and copy status plus time and dataset generation.
+Notification retries exclude pending copies, rollback failures, stale
+confirmations and commits. Both the retry action and final confirmation
+recheck the complete scope including any copy version.
+
+The unit/string command adapter retains its signature. Its exceptional
+committed warning explicitly says that the clear committed and must not be
+repeated. Use the typed call for all state transitions. Historical engine
+SQL rows and frozen WebView DTOs are unchanged.
+
 ### Native response sizes and revalidation
 
 The proxy records the original Content-Length even when it describes a
@@ -71,9 +116,45 @@ URL including query, request headers except cache validators, and matching
 Vary selectors. The request and both responses must agree on a single
 strong ETag or, without If-None-Match, a valid Last-Modified date.
 Missing context, replay, partial transfers, ambiguous validators and
-unverifiable bodies do not qualify. Selection rechecks the target before
-display. No automatic request, browser cache access or body substitution
-occurs. These rules use existing fields without changing the archived DTOs.
+unverifiable bodies do not qualify. Lookup checks at most four cold details.
+Only the response tab reports lookup scope. Initial attempts and click
+rechecks count hot candidates, cold reads, completed comparisons, missing
+rows and read failures separately. A verified match takes precedence over
+an earlier failed read. Incomplete checks allow an explicit in-place retry.
+The link and return path identify the actual records. Evidence names the
+validator type and matching fields without exposing header values. Absent
+application fields do not establish a verified source application.
+The selected 304 retains a Store revision and optional record instance.
+Disabling the body cache advances the Store change revision when it drops
+cold records. Pending reads of those records lose their revision guards.
+Hot records keep their revisions and the dataset generation stays the same.
+Initial lookup, explicit clicks and candidate re-reads are scoped to the
+response tab, detail request, selection, dataset and editor state. A new
+click or opening replay invalidates older operations even after replay closes.
+The overview action to open a replay’s original shares these operation
+guards, bound to the overview tab. Both a successful read and an expired
+original must still belong to the same child before changing the view or
+reporting an error. A missing or superseded original triggers one membership
+check under the Store lock after releasing record guards. Only an original
+that is still absent can produce an expiry warning. This check never opens
+a replacement. Opening replay also invalidates this navigation.
+Locale changes and annotation receipts behind a replay editor defer 304
+formatting until exit and coalesce into one refresh. Each annotation field
+settles its own draft revision independently. The returned record may update
+the detail and 304 origin only while its Store revision remains current.
+If a tracked save fails after advancing the 304 revision, one read checks
+the same dataset and instance for the stored state after rollback. This
+refresh does not assign either editor value or retry the save.
+A click may re-read
+the candidate once after a revision change. Another change requires a
+fresh user action. Stale matches and misses cannot navigate. The return action keeps the original 304's
+dataset, ID, optional instance and record revision. It checks these against
+one detail read and guards that revision through adoption. Even without an
+engine instance, a same-ID replacement invalidates the original revision.
+A failed return leaves the earlier 200 and its drafts in place. The return
+action remains available above an empty decoded body notice. No automatic
+request, browser cache access or body substitution occurs. These rules use
+existing fields without changing the archived DTOs.
 
 ### Native HAR files
 
@@ -312,7 +393,7 @@ not hand-written:
 | `replay_request` | `{ input: ReplayRequestInput }` | `TrafficRecord` | `commands/proxy.rs` | Replays source defaults or validated method/URL/header/body overrides and records `metadata.replay_of = <source id>` (plus the legacy `replay-source:<id>` tag). Header values accept either a string (`{name: value}`, the dialog form) or an array. Replaying a replay child re-anchors to the root request; the pseudo-method `WS` replays as `GET`. Sensitive headers are excluded unless explicitly enabled; Host, Content-Length, and Transfer-Encoding are always regenerated. |
 | `get_traffic_records` | none | `TrafficListRecord[]` | `commands/traffic.rs` | Reads lightweight persisted/in-memory traffic summaries. Full request/response headers and bodies are intentionally omitted from the list path. |
 | `get_traffic_detail` | `{ id: string }` | `TrafficRecord | null` | `commands/traffic.rs` | Proxy-id oriented; pages a cold (evicted) record back from `body_spill.db` when it is no longer resident in the hot tier. |
-| `clear_traffic` | none | `()` | `commands/traffic.rs` | Clears records and selection. |
+| `clear_traffic` | none | `()` | `commands/traffic.rs` | Clears records and selection only after required persistence writes and enabled spill-cache deletion succeed. Storage failures return an error and do not publish a cleared event; historical proxy-engine SQL rows remain retained by policy. |
 | `update_traffic_notes` | `{ id: string, notes: string }` | `()` | `commands/traffic.rs` | The native detail editor uses the typed generation-aware path, which also carries the captured process-local Proxy record identity. The unchecked ID-only persistence entry point was removed. Active engine SQLite updates require the captured identity; records without an engine mirror remain store-only, and a failed or stale engine write preserves the editor draft. The identity is internal and does not change the IPC shape. |
 | `filter_traffic` | `TrafficFilter` | `TrafficListRecord[]` | `commands/traffic.rs` | Applies the request filter to the current in-memory records and returns lightweight summaries. |
 | `export_traffic_har` | `{ ids?: string[] \| null }` | `String` (HAR 1.2 JSON) | `commands/traffic.rs` | Serializes proxy records (optionally restricted to `ids`) to HAR; Capture/VPN records are skipped. |

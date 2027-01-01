@@ -38,7 +38,12 @@ fn slow_request_lookup_edit_return_and_clear(cx: &mut TestAppContext) {
     cx.update(|cx| assert!(!app.view.read(cx).replaying()));
     app.click(cx, "network-stats");
     app.wait(cx, |s| s.ins.tools.report.is_some());
-    app.owner.state.traffic_store.blocking_lock().clear();
+    app.owner
+        .state
+        .traffic_store
+        .blocking_lock()
+        .clear()
+        .expect("clear test store");
     app.dispatch(cx, DesktopCommand::Refresh);
     app.wait(cx, |s| s.ins.total == 0 && s.ins.record.is_none());
 }

@@ -386,12 +386,30 @@ impl Workspace {
     pub(crate) fn inspector_dialog(&self, w: &Window, cx: &mut Cx) -> Option<AnyElement> {
         let shade = cx.theme().overlay;
         let backdrop = || div().size_full().bg(shade);
-        if self.ins.confirm_clear.is_some() {
+        if let Some(confirmation) = &self.ins.confirm_clear {
             let title = self.t("Clear all sessions and packets?", "清空所有会话和数据包？");
             let body = self.t(
-                "This includes hidden and starred sessions, notes and tags in shared storage. This cannot be undone. Capture continues and new records may appear.",
-                "筛选隐藏的记录、收藏会话、备注和标签也将从共享库清空。此操作无法撤销。采集将继续，新记录仍会出现。",
+                "This includes hidden and starred sessions, notes and tags in shared storage. This cannot be undone. Capture continues. Changes require a new confirmation.",
+                "筛选隐藏的记录、收藏会话、备注和标签也将从共享库清空。此操作无法撤销。采集将继续，记录变化后需重新确认。",
             );
+            let count = confirmation.scope.record_count();
+            let generation = confirmation.scope.generation();
+            let scope = self
+                .locale()
+                .text(
+                    &format!("{count} records · Generation {generation}"),
+                    &format!("{count} 条记录 · 第 {generation} 代"),
+                )
+                .to_owned();
+            let warning = if confirmation.scope.recovery_pending() {
+                self.t(
+                    " Previous private copies will be kept separately. Secure them from their original notifications before quitting.",
+                    " 旧私密副本将单独保留，请在退出前从原通知定位并保全。",
+                )
+            } else {
+                ""
+            };
+            let body = format!("{scope}\n{body}{warning}");
             let card = v_flex()
                 .gap_3()
                 .w(unit(420.))
@@ -412,7 +430,7 @@ impl Workspace {
                     div()
                         .text_size(unit(13.))
                         .line_height(unit(20.))
-                        .child(body),
+                        .child(body.clone()),
                 )
                 .child(
                     h_flex()

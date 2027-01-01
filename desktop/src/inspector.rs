@@ -228,6 +228,113 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone)]
+struct RefreshStageEvidence {
+    request_revision: u64,
+    callback_order: usize,
+    callback_accepted: bool,
+    dataset_generation: u64,
+    source_revision: u64,
+    store_revision: u64,
+    capture: bool,
+    query: String,
+    tree: bool,
+    filters_active: bool,
+    favorites_only: bool,
+    oldest_first: bool,
+    favorites: Vec<String>,
+    hot_records: Vec<(String, usize, Option<String>)>,
+    raw_rows: Vec<(String, String)>,
+    matched: usize,
+    projected_rows: Vec<(String, String)>,
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for RefreshStageEvidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RefreshStageEvidence")
+            .field("request_revision", &self.request_revision)
+            .field("callback_order", &self.callback_order)
+            .field("callback_accepted", &self.callback_accepted)
+            .field("dataset_generation", &self.dataset_generation)
+            .field("source_revision", &self.source_revision)
+            .field("store_revision", &self.store_revision)
+            .field("capture", &self.capture)
+            .field("query", &self.query)
+            .field("tree", &self.tree)
+            .field("filters_active", &self.filters_active)
+            .field("favorites_only", &self.favorites_only)
+            .field("oldest_first", &self.oldest_first)
+            .field("favorites", &self.favorites)
+            .field("hot_records", &self.hot_records)
+            .field("raw_rows", &self.raw_rows)
+            .field("matched", &self.matched)
+            .field("projected_rows", &self.projected_rows)
+            .finish()
+    }
+}
+
+/// A retained revision cell distinguishes same-ID replacements, including
+/// imported records without engine instances. It contains no payload.
+#[derive(Clone, Debug)]
+struct HistoryRecord {
+    id: String,
+    dataset: u64,
+    instance: Option<proxy::RecordInstance>,
+    cell: Arc<std::sync::Mutex<u64>>,
+    revision: u64,
+}
+
+impl HistoryRecord {
+    fn track(store: &qianlier::model::traffic::TrafficStore, id: &str) -> Option<Self> {
+        let (cell, revision) = store.track_candidate_revision(id)?;
+        Some(Self {
+            id: id.to_owned(),
+            dataset: store.generation(),
+            instance: store.proxy_instance(id),
+            cell,
+            revision,
+        })
+    }
+
+    fn current_in(&self, store: &qianlier::model::traffic::TrafficStore) -> bool {
+        Self::track(store, &self.id).is_some_and(|current| self.same_version(&current))
+    }
+
+    fn same_version(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.dataset == other.dataset
+            && self.instance == other.instance
+            && Arc::ptr_eq(&self.cell, &other.cell)
+            && self.revision == other.revision
+    }
+
+    fn guard(&self) -> Option<std::sync::MutexGuard<'_, u64>> {
+        let guard = self
+            .cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (*guard == self.revision).then_some(guard)
+    }
+}
+
+#[derive(Clone)]
+struct HistoryOperation {
+    tab: usize,
+    sequence: u64,
+    request: u64,
+    selection: u64,
+    dataset: u64,
+    instance: Option<proxy::RecordInstance>,
+    record: Arc<TrafficRecord>,
+}
+
+struct ClearConfirmation {
+    focus: FocusHandle,
+    scope: qianlier::model::traffic::ClearScope,
+}
+
 #[derive(Default)]
 pub(super) struct Inspector {
     annotation_drafts: annotation_drafts::AnnotationDrafts,
@@ -259,7 +366,7 @@ pub(super) struct Inspector {
     reconcile_favorite: bool,
     total: usize,
     pub(super) clearing: bool,
-    confirm_clear: Option<FocusHandle>,
+    confirm_clear: Option<ClearConfirmation>,
     selected_ix: Option<usize>,
     selected_row: Option<Row>,
     sending: bool,
@@ -297,6 +404,8 @@ pub(super) struct Inspector {
     detail_load_gate: Option<DetailLoadGate>,
     #[cfg(test)]
     detail_callback_observations: Vec<(u64, String, bool, bool)>,
+    #[cfg(test)]
+    refresh_stage_evidence: Vec<RefreshStageEvidence>,
     record: Option<Arc<TrafficRecord>>,
     overview: Option<overview::Overview>,
     overview_raw_open: bool,
@@ -309,7 +418,19 @@ pub(super) struct Inspector {
     navigation: body_view::Navigation,
     no_wrap: [bool; 2],
     body_modes: [usize; 2],
-    back_to_304: Option<String>,
+    history_sequence: u64,
+    deferred_304_format: bool,
+    history_changed: bool,
+    history_report: Option<body_view::history::Report>,
+    history_evidence: Option<body_view::history::Evidence>,
+    history_focus: Option<FocusHandle>,
+    history_retry: Option<u64>,
+    #[cfg(test)]
+    initial_history_gate: Option<Arc<PreviousResponseTestGate>>,
+    #[cfg(test)]
+    original_gate: Option<Arc<PreviousResponseTestGate>>,
+    current_304: Option<HistoryRecord>,
+    back_to_304: Option<HistoryRecord>,
     request: u64,
     lines: Vec<SharedString>,
     route_return: Option<RouteReturn>,
@@ -487,6 +608,8 @@ struct Projection {
     secure_packets: usize,
     download: u64,
     tunnel: bool,
+    #[cfg(test)]
+    stage_evidence: Option<RefreshStageEvidence>,
 }
 
 fn packet_number(id: &str) -> Option<&str> {
@@ -753,6 +876,8 @@ fn project(
         hidden_favorites,
         source_revision: 0,
         store_revision: 0,
+        #[cfg(test)]
+        stage_evidence: None,
     }
 }
 
@@ -780,15 +905,19 @@ async fn load_record(backend: &Backend, id: &str) -> Option<Arc<TrafficRecord>> 
         .or_else(|| store.get_by_id(id).map(Arc::new))
 }
 
-async fn load_record_with_instance(
-    backend: &Backend,
-    id: &str,
-) -> (
+type LoadedRecord = (
     Option<Arc<TrafficRecord>>,
     u64,
     Option<proxy::RecordInstance>,
-) {
+    Option<HistoryRecord>,
+);
+
+async fn load_record_with_instance(backend: &Backend, id: &str) -> LoadedRecord {
     let store = backend.state.traffic_store.lock().await;
+    load_stored_record(&store, id)
+}
+
+fn load_stored_record(store: &qianlier::model::traffic::TrafficStore, id: &str) -> LoadedRecord {
     let record = store
         .hot_records()
         .iter()
@@ -799,7 +928,56 @@ async fn load_record_with_instance(
         .as_deref()
         .and_then(TrafficRecord::as_proxy)
         .and_then(|record| store.proxy_instance(&record.id));
-    (record, store.generation(), instance)
+    let source = record
+        .as_deref()
+        .and_then(TrafficRecord::as_proxy)
+        .filter(|r| {
+            r.response
+                .as_ref()
+                .is_some_and(|response| response.status_code == 304)
+        })
+        .and_then(|r| HistoryRecord::track(store, &r.id));
+    (record, store.generation(), instance, source)
+}
+
+// A field receipt and the snapshot taken after its write have different
+// lifetimes. Another field can commit before this snapshot reaches the UI.
+struct AnnotationSnapshot {
+    record: Arc<TrafficRecord>,
+    version: HistoryRecord,
+}
+
+impl AnnotationSnapshot {
+    async fn read(
+        backend: &Backend,
+        dataset: u64,
+        id: &str,
+        instance: Option<proxy::RecordInstance>,
+        source: Option<&HistoryRecord>,
+        saved: bool,
+    ) -> Option<Self> {
+        // A deferred SQLite COMMIT can fail after changing and rolling back
+        // the Store. Only a stale, instance-bound 304 needs a read on failure.
+        if !saved && (instance.is_none() || source.is_none_or(|prior| prior.guard().is_some())) {
+            return None;
+        }
+        let store = backend.state.traffic_store.lock().await;
+        let version = HistoryRecord::track(&store, id)?;
+        if version.dataset != dataset
+            || version.instance != instance
+            || source.is_some_and(|prior| !Arc::ptr_eq(&prior.cell, &version.cell))
+        {
+            return None;
+        }
+        let record = load_stored_record(&store, id).0?;
+        let proxy = record.as_proxy()?;
+        if proxy.id != id
+            || (source.is_some() && proxy.response.as_ref().is_none_or(|r| r.status_code != 304))
+        {
+            return None;
+        }
+        Some(Self { record, version })
+    }
 }
 
 impl Inspector {
@@ -836,6 +1014,13 @@ impl Inspector {
         self.selected = id;
         self.mode = 0;
         self.body_modes = [0; 2];
+        self.current_304 = None;
+        self.deferred_304_format = false;
+        self.history_changed = false;
+        self.history_report = None;
+        self.history_evidence = None;
+        self.history_retry = None;
+        self.history_focus = None;
         self.back_to_304 = None;
         self.headers_open = false;
         self.show_find = false;
@@ -1024,6 +1209,42 @@ impl Workspace {
         }
     }
 
+    fn adopt_annotation_snapshot(
+        &mut self,
+        snapshot: AnnotationSnapshot,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let AnnotationSnapshot { record, version } = snapshot;
+        let Some(live) = self.ins.record.as_deref().and_then(TrafficRecord::as_proxy) else {
+            return;
+        };
+        let Some(incoming) = record.as_proxy() else {
+            return;
+        };
+        if live.id != version.id
+            || self
+                .ins
+                .current_304
+                .as_ref()
+                .is_some_and(|source| source.same_version(&version))
+            || (pending_relay(incoming) && qianlier::model::traffic::is_relay_update(live))
+        {
+            return;
+        }
+        // Apply a complete stored snapshot only while its revision is current.
+        // Never assign the editor contents, which may already be newer drafts.
+        let Some(guard) = version.guard() else { return };
+        self.ins.current_304 = incoming
+            .response
+            .as_ref()
+            .is_some_and(|response| response.status_code == 304)
+            .then(|| version.clone());
+        self.ins.record = Some(record);
+        drop(guard);
+        self.format(w, cx);
+    }
+
     pub(super) fn stash_annotation_drafts(&mut self, cx: &Cx) -> bool {
         let Some(record) = self.ins.record.as_deref().and_then(TrafficRecord::as_proxy) else {
             return true;
@@ -1161,54 +1382,124 @@ impl Workspace {
                 .is_ok_and(|store| store.is_empty())
     }
     pub(super) fn clear_sessions(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.clear_unavailable() || self.ins.confirm_clear.is_some() {
+        self.begin_clear(None, w, cx);
+    }
+
+    pub(crate) fn can_retry_clear(&self, scope: qianlier::model::traffic::ClearScope) -> bool {
+        !self.ins.clearing
+            && !self.inspector_modal()
+            && !self.system_confirming()
+            && !scope.recovery_pending()
+            && self
+                .backend
+                .state
+                .traffic_store
+                .try_lock()
+                .is_ok_and(|store| store.clear_scope() == scope)
+    }
+
+    pub(crate) fn begin_clear(
+        &mut self,
+        expected: Option<qianlier::model::traffic::ClearScope>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.ins.clearing
+            || self.inspector_modal()
+            || self.system_confirming()
+            || w.has_active_dialog(cx)
+        {
+            return;
+        }
+        let scope = self
+            .backend
+            .state
+            .traffic_store
+            .try_lock()
+            .map(|store| store.clear_scope());
+        let Ok(scope) = scope else {
+            self.alert(
+                self.t(
+                    "Sessions are busy. Reopen Clear to review them.",
+                    "会话库正忙，请稍后重新打开清空确认。",
+                ),
+                w,
+                cx,
+            );
+            return;
+        };
+        if expected.is_some_and(|old| old != scope || scope.recovery_pending()) {
+            self.alert(
+                self.t(
+                    "Clear request expired. Review sessions first.",
+                    "原清空请求已失效，请重新核对会话。",
+                ),
+                w,
+                cx,
+            );
+            return;
+        }
+        if scope.record_count() == 0 {
             return;
         }
         self.dismiss_pickers();
-        self.ins.confirm_clear = Some(
-            w.focused(cx)
+        self.ins.confirm_clear = Some(ClearConfirmation {
+            focus: w
+                .focused(cx)
                 .unwrap_or_else(|| self.menu_focus.clear.clone()),
-        );
+            scope,
+        });
         w.focus(&self.menu_focus.cancel, cx);
         cx.notify();
     }
     fn finish_clear(&mut self, accepted: bool, w: &mut Window, cx: &mut Cx) {
-        let Some(target) = self.ins.confirm_clear.take() else {
+        let Some(ClearConfirmation { focus, scope }) = self.ins.confirm_clear.take() else {
             return;
         };
-        w.focus(&target, cx);
+        w.focus(&focus, cx);
         cx.notify();
         if !accepted || self.ins.clearing {
             return;
         }
+        #[cfg(test)]
+        if std::mem::take(&mut self.ins.fail_clear_before_command_once) {
+            self.failure(
+                self.t("Couldn’t clear sessions", "无法清空会话"),
+                "injected clear failure before command".into(),
+                w,
+                cx,
+            );
+            return;
+        }
         self.ins.clearing = true;
         let b = self.backend.clone();
-        #[cfg(test)]
-        let fail_clear = std::mem::take(&mut self.ins.fail_clear_before_command_once);
-        #[cfg(not(test))]
-        let fail_clear = false;
         self.run(
             w,
             cx,
-            async move {
-                if fail_clear {
-                    Ok(Err("injected clear failure before command".to_owned()))
-                } else {
-                    Ok(b.clear_traffic().await)
-                }
-            },
-            |s, result, w, cx| {
+            async move { Ok(b.clear_traffic_if_unchanged(scope).await) },
+            move |s, result, w, cx| {
                 s.ins.clearing = false;
-                if let Err(error) = result {
-                    s.failure(s.t("Couldn’t clear sessions", "无法清空会话"), error, w, cx)
-                } else {
-                    s.ins.drafts.clear();
-                    s.ins.reset();
-                    s.ins.library.clear_selection();
-                    s.notes.update(cx, |n, cx| n.set_value("", w, cx));
-                    s.tags.update(cx, |n, cx| n.set_value("", w, cx));
-                    s.refresh(w, cx);
-                    cx.emit(WorkspaceEvent::Cleared)
+                cx.emit(WorkspaceEvent::ClearFinished(result.clone()));
+                s.record_clear_result(scope, &result, w, cx);
+                match result {
+                    Err(error) => {
+                        if error.kind() == qianlier::model::traffic::ClearFailureKind::ScopeChanged
+                        {
+                            s.refresh(w, cx);
+                        }
+                        cx.emit(WorkspaceEvent::Notice(error.summary().into()));
+                    }
+                    Ok(commit) => {
+                        s.ins.dataset = commit.generation();
+                        s.ins.annotation_drafts.retain_dataset(commit.generation());
+                        s.ins.drafts.clear();
+                        s.ins.reset();
+                        s.ins.library.clear_selection();
+                        s.notes.update(cx, |n, cx| n.set_value("", w, cx));
+                        s.tags.update(cx, |n, cx| n.set_value("", w, cx));
+                        s.refresh(w, cx);
+                        cx.emit(WorkspaceEvent::Cleared);
+                    }
                 }
             },
         );
@@ -1219,12 +1510,21 @@ impl Workspace {
             return;
         }
         let query = self.query.read(cx).value().to_lowercase();
+        #[cfg(test)]
+        let query_snapshot = query.clone();
         self.ins.scope_ready = false;
         let b = self.backend.clone();
         let capture = self.route == Route::Capture;
         let tree = self.ins.tree;
         let mut groups = self.ins.groups.clone();
         let filters = self.ins.filters.clone();
+        #[cfg(test)]
+        let filter_snapshot = (
+            filters.active(),
+            filters.favorites_only,
+            filters.oldest_first,
+            filters.favorites.iter().cloned().collect::<Vec<_>>(),
+        );
         let preview = self.preview_request(cx);
         let analysis = self.ins.tools.analysis(capture);
         self.ins.revision += 1;
@@ -1242,9 +1542,27 @@ impl Workspace {
             w,
             cx,
             async move {
+                #[cfg(test)]
+                let hot_evidence;
                 let (hot, mut records, latest, dataset, source_revision, store_revision) = {
                     let store = b.state.traffic_store.lock().await;
                     let hot = store.hot_records().to_vec();
+                    #[cfg(test)]
+                    {
+                        hot_evidence = hot
+                            .iter()
+                            .filter_map(|record| {
+                                let id = qianlier::model::traffic::record_id(record)?.to_owned();
+                                Some((
+                                    id.clone(),
+                                    Arc::as_ptr(record) as usize,
+                                    store
+                                        .proxy_instance(&id)
+                                        .map(|instance| format!("{instance:?}")),
+                                ))
+                            })
+                            .collect();
+                    }
                     let cold: Vec<Row> = store.cold_summaries().iter().map(cold_summary).collect();
                     let latest = if !capture && pending {
                         hot.iter()
@@ -1288,6 +1606,11 @@ impl Workspace {
                 drop(hot);
                 rows.append(&mut records);
                 let records = rows;
+                #[cfg(test)]
+                let raw_rows = records
+                    .iter()
+                    .map(|row| (row.id.clone(), row.record_type.clone()))
+                    .collect::<Vec<_>>();
                 // Check membership before search, grouping or the 5,000-row cap.
                 let expired = (!selected.is_empty() && !records.iter().any(|r| r.id == selected))
                     .then_some(selected);
@@ -1321,6 +1644,32 @@ impl Workspace {
                     project(records, capture, query, tree, groups, &filters, analysis);
                 projection.source_revision = source_revision;
                 projection.store_revision = store_revision;
+                #[cfg(test)]
+                {
+                    projection.stage_evidence = Some(RefreshStageEvidence {
+                        request_revision: revision,
+                        callback_order: 0,
+                        callback_accepted: false,
+                        dataset_generation: dataset,
+                        source_revision,
+                        store_revision,
+                        capture,
+                        query: query_snapshot,
+                        tree,
+                        filters_active: filter_snapshot.0,
+                        favorites_only: filter_snapshot.1,
+                        oldest_first: filter_snapshot.2,
+                        favorites: filter_snapshot.3,
+                        hot_records: hot_evidence,
+                        raw_rows,
+                        matched: projection.matched,
+                        projected_rows: projection
+                            .rows
+                            .iter()
+                            .map(|row| (row.id.clone(), row.record_type.clone()))
+                            .collect(),
+                    });
+                }
                 Ok((
                     dataset,
                     source_revision,
@@ -1349,6 +1698,14 @@ impl Workspace {
             ),
                   w,
                   cx| {
+                #[cfg(test)]
+                let mut rows = rows;
+                #[cfg(test)]
+                if let Some(mut evidence) = rows.stage_evidence.take() {
+                    evidence.callback_order = s.ins.refresh_stage_evidence.len() + 1;
+                    evidence.callback_accepted = revision == s.ins.revision;
+                    s.ins.refresh_stage_evidence.push(evidence);
+                }
                 if revision != s.ins.revision {
                     return;
                 }
@@ -1466,52 +1823,95 @@ impl Workspace {
         let Some(original) = child.metadata.replay_of.as_deref() else {
             return;
         };
-        if original != id || self.route != Route::Proxy {
+        if original != id || child.id == id || self.ins.tab != 0 {
             return;
         }
+        self.ins.history_sequence = self.ins.history_sequence.wrapping_add(1);
+        let Some(operation) = self.detail_operation(0) else {
+            return;
+        };
         let child_id = self.ins.selected.clone();
-        let epoch = self.ins.selection_epoch;
-        let dataset = self.ins.dataset;
-        let source_id = id.clone();
         let backend = self.backend.clone();
+        #[cfg(test)]
+        let completion = self.ins.original_gate.take();
+        #[cfg(test)]
+        let gate = completion.clone();
         self.run(
             w,
             cx,
             async move {
-                let store = backend.state.traffic_store.lock().await;
-                let generation = store.generation();
-                let record = store
-                    .hot_records()
-                    .iter()
-                    .find(|record| {
-                        qianlier::model::traffic::record_id(record) == Some(source_id.as_str())
-                    })
-                    .cloned()
-                    .or_else(|| store.get_by_id(&source_id).map(Arc::new));
-                let instance = record
-                    .as_deref()
-                    .and_then(TrafficRecord::as_proxy)
-                    .and_then(|record| store.proxy_instance(&record.id));
-                Ok((generation, record, instance))
+                #[cfg(test)]
+                if let Some(gate) = &gate {
+                    gate.started
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    gate.release.notified().await;
+                }
+                let (child, target, loaded) = {
+                    let store = backend.state.traffic_store.lock().await;
+                    (
+                        HistoryRecord::track(&store, &child_id),
+                        HistoryRecord::track(&store, &id),
+                        load_stored_record(&store, &id),
+                    )
+                };
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    gate.completion_read_started
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    gate.completion_read_release.notified().await;
+                }
+                Ok((id, child, target, loaded))
             },
-            move |s, (generation, record, instance), w, cx| {
-                if s.route != Route::Proxy
-                    || s.ins.dataset != dataset
-                    || generation != dataset
-                    || s.ins.selection_epoch != epoch
-                    || s.ins.selected != child_id
-                {
+            move |s, (id, child, target, (record, generation, instance, source)), w, cx| {
+                #[cfg(test)]
+                let _completion = completion.map(PreviousResponseCompletion);
+                if !s.accepts_history(&operation) || generation != operation.dataset {
                     return;
                 }
-                let Some(record) = record else {
-                    s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
+                let Some(child) = child.filter(|child| child.instance == operation.instance) else {
                     return;
                 };
-                if record.as_proxy().is_none() {
-                    s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
+                let Some(child_guard) = child.guard() else {
                     return;
-                }
-                s.open_loaded_detail(id, record, instance, w, cx);
+                };
+                let Some(_target_guard) = target.as_ref().and_then(HistoryRecord::guard) else {
+                    // A missing read can be followed by reinsertion, and a
+                    // successful read by eviction. Recheck membership once,
+                    // never re-read the payload or adopt the stale snapshot.
+                    drop(child_guard);
+                    let store = s.backend.state.traffic_store.clone();
+                    cx.spawn_in(w, async move |this, cx| {
+                        #[cfg(test)]
+                        let _expiry_completion = _completion;
+                        let store = store.lock().await;
+                        if store.generation() != operation.dataset
+                            || !child.current_in(&store)
+                            || store.contains_proxy(&id)
+                        {
+                            return;
+                        }
+                        if let Err(error) = this.update_in(cx, |s, w, cx| {
+                            if s.accepts_history(&operation) {
+                                s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
+                                cx.notify();
+                            }
+                        }) {
+                            eprintln!("Window closed while checking original session: {error}");
+                        }
+                    })
+                    .detach();
+                    return;
+                };
+                let Some(record) = record.filter(|r| r.as_proxy().is_some_and(|r| r.id == id))
+                else {
+                    s.alert(
+                        s.t("Couldn’t read original detail", "无法读取原请求详情"),
+                        w,
+                        cx,
+                    );
+                    return;
+                };
+                s.open_loaded_detail(id, record, instance, source, w, cx);
             },
         );
     }
@@ -1521,10 +1921,14 @@ impl Workspace {
         id: String,
         record: Arc<TrafficRecord>,
         instance: Option<proxy::RecordInstance>,
+        source: Option<HistoryRecord>,
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        if self.route != Route::Proxy {
+        if self.route != Route::Proxy
+            || self.ins.selected == id
+            || !self.stash_annotation_drafts(cx)
+        {
             return;
         }
         if let Some(ix) = self
@@ -1534,12 +1938,14 @@ impl Workspace {
             .position(|row| row.is_entity() && row.id == id)
         {
             self.ins.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-        }
-        if self.ins.selected == id || !self.stash_annotation_drafts(cx) {
-            return;
+        } else if self.ins.tree && source.is_some() {
+            self.ins.reveal_selection = true;
+            self.ins.groups.request_reveal(id.clone());
+            self.refresh(w, cx);
         }
         self.ins.begin_detail(id);
         self.ins.annotation_instance = instance;
+        self.ins.current_304 = source;
         if let Some(proxy) = record.as_proxy() {
             self.find.update(cx, |q, cx| q.set_value("", w, cx));
             self.restore_annotation_drafts(&proxy.id, instance, proxy, w, cx);
@@ -1555,6 +1961,153 @@ impl Workspace {
         cx.notify();
     }
 
+    fn history_operation(&self, status: u16) -> Option<HistoryOperation> {
+        let operation = self.detail_operation(2)?;
+        (operation.record.as_proxy()?.response.as_ref()?.status_code == status).then_some(operation)
+    }
+
+    fn detail_operation(&self, tab: usize) -> Option<HistoryOperation> {
+        let record = self.ins.record.clone()?;
+        let proxy = record.as_proxy()?;
+        if self.route != Route::Proxy
+            || self.ins.tab != tab
+            || self.in_network_tool()
+            || self.replaying()
+            || proxy.id != self.ins.selected
+        {
+            return None;
+        }
+        Some(HistoryOperation {
+            tab,
+            sequence: self.ins.history_sequence,
+            request: self.ins.request,
+            selection: self.ins.selection_epoch,
+            dataset: self.ins.dataset,
+            instance: self.ins.annotation_instance,
+            record,
+        })
+    }
+
+    fn accepts_history(&self, operation: &HistoryOperation) -> bool {
+        self.route == Route::Proxy
+            && self.ins.tab == operation.tab
+            && !self.in_network_tool()
+            && !self.replaying()
+            && self.ins.history_sequence == operation.sequence
+            && self.ins.selection_epoch == operation.selection
+            && self.ins.dataset == operation.dataset
+            && self.ins.annotation_instance == operation.instance
+            && self
+                .ins
+                .record
+                .as_ref()
+                .is_some_and(|r| Arc::ptr_eq(r, &operation.record))
+            && operation
+                .record
+                .as_proxy()
+                .is_some_and(|r| self.ins.accepts_detail(&r.id, operation.request))
+    }
+
+    fn install_history_lookup(
+        &mut self,
+        source: Option<&HistoryRecord>,
+        result: Option<body_view::history::Lookup>,
+    ) {
+        let Some(mut result) = result else {
+            self.ins.history_report = Some(body_view::history::Report {
+                inapplicable: true,
+                ..Default::default()
+            });
+            return;
+        };
+        // A miss cannot be made conclusive if membership changed while searching.
+        // Never take the store lock while holding per-record revision guards.
+        if result.hit.is_none()
+            && let Some(revision) = result.revision
+            && !self
+                .backend
+                .state
+                .traffic_store
+                .try_lock()
+                .is_ok_and(|store| store.change_revision() == revision)
+        {
+            result.report.changed = true;
+        }
+        let origin_guard = source.and_then(HistoryRecord::guard);
+        let candidate_guard = result.hit.as_ref().and_then(HistoryRecord::guard);
+        if origin_guard.is_none() {
+            result.report.origin_expired = true;
+        } else if result.hit.is_some() && candidate_guard.is_none() {
+            result.report.changed = true;
+        } else if let Some(hit) = &result.hit {
+            self.ins.formatted.previous = Some(hit.id.clone());
+            self.ins.history_evidence = self
+                .ins
+                .record
+                .as_deref()
+                .and_then(TrafficRecord::as_proxy)
+                .map(body_view::history::Evidence::verified);
+        }
+        self.ins.history_report = Some(result.report);
+    }
+
+    fn retry_history(&mut self, request: u64, sequence: u64, w: &Window, cx: &mut Cx) {
+        if self.ins.request != request
+            || self.ins.history_sequence != sequence
+            || self.ins.history_retry == Some(sequence)
+            || self.ins.formatted.previous.is_some()
+            || !self
+                .ins
+                .history_report
+                .is_some_and(|report| report.retryable())
+        {
+            return;
+        }
+        let Some(source) = self.ins.current_304.clone() else {
+            return;
+        };
+        self.ins.history_sequence = sequence.wrapping_add(1);
+        let Some(operation) = self.history_operation(304) else {
+            return;
+        };
+        self.ins.history_retry = Some(operation.sequence);
+        cx.notify();
+        let record = operation.record.clone();
+        let backend = self.backend.clone();
+        let origin = source.clone();
+        #[cfg(test)]
+        let completion = self.ins.initial_history_gate.take();
+        #[cfg(test)]
+        let gate = completion.clone();
+        self.run(
+            w,
+            cx,
+            async move {
+                let lookup = if let Some(current) = record.as_proxy() {
+                    Some(body_view::history::previous(&backend, current, &origin).await)
+                } else {
+                    None
+                };
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    gate.completion_read_started
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    gate.completion_read_release.notified().await;
+                }
+                Ok(lookup)
+            },
+            move |s, lookup, _, _| {
+                #[cfg(test)]
+                let _completion = completion.map(PreviousResponseCompletion);
+                if !s.accepts_history(&operation) {
+                    return;
+                }
+                s.ins.history_retry = None;
+                s.install_history_lookup(Some(&source), lookup);
+            },
+        );
+    }
+
     fn open_previous_response(
         &mut self,
         id: String,
@@ -1562,31 +2115,51 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        if self.ins.request != expected_request {
+        if self.ins.request != expected_request || self.ins.formatted.previous.as_ref() != Some(&id)
+        {
             return;
         }
-        let current_id = self.ins.selected.clone();
-        let Some(current) = self.ins.record.clone() else {
+        let Some(source) = self.ins.current_304.clone() else {
             return;
         };
-        if current.as_proxy().is_none_or(|record| {
-            record.id != current_id
-                || record
-                    .response
-                    .as_ref()
-                    .is_none_or(|response| response.status_code != 304)
-        }) {
+        if source.id != self.ins.selected
+            || source.dataset != self.ins.dataset
+            || source.instance != self.ins.annotation_instance
+            || source.id == id
+        {
             return;
         }
+        self.ins.history_sequence = self.ins.history_sequence.wrapping_add(1);
+        let Some(operation) = self.history_operation(304) else {
+            return;
+        };
         if !self.stash_annotation_drafts(cx) {
             return;
         }
-        let epoch = self.ins.selection_epoch;
-        let dataset = self.ins.dataset;
+        self.ins.history_changed = false;
+        if let Some(report) = &mut self.ins.history_report {
+            report.recheck = Default::default();
+        }
+        self.read_previous_response(id, source, operation, false, w, cx);
+    }
+
+    fn read_previous_response(
+        &mut self,
+        id: String,
+        source: HistoryRecord,
+        operation: HistoryOperation,
+        reread: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         let load_id = id.clone();
+        let current = operation.record.clone();
+        let origin = source.clone();
         let backend = self.backend.clone();
         #[cfg(test)]
-        let test_gate = self.previous_response_test_gate.clone();
+        let completion_gate = self.previous_response_test_gate.take();
+        #[cfg(test)]
+        let test_gate = completion_gate.clone();
         self.run(
             w,
             cx,
@@ -1597,24 +2170,38 @@ impl Workspace {
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                     gate.release.notified().await;
                 }
-                let (actual_dataset, record, candidate_revision, candidate_instance) = {
+                let mut counts = body_view::history::Counts::default();
+                let (actual_dataset, valid_source, record, candidate) = {
                     let store = backend.state.traffic_store.lock().await;
-                    let record = store
+                    let valid_source = origin.current_in(&store);
+                    let candidate = HistoryRecord::track(&store, &load_id);
+                    let record = if !valid_source {
+                        None
+                    } else if candidate.is_none() {
+                        counts.missing += 1;
+                        None
+                    } else if let Some(hot) = store
                         .hot_records()
                         .iter()
-                        .find(|record| {
-                            qianlier::model::traffic::record_id(record) == Some(load_id.as_str())
-                        })
-                        .cloned()
-                        .or_else(|| store.get_by_id(&load_id).map(Arc::new));
-                    let candidate_revision = store.track_candidate_revision(&load_id);
-                    let candidate_instance = store.proxy_instance(&load_id);
-                    (
-                        store.generation(),
-                        record,
-                        candidate_revision,
-                        candidate_instance,
-                    )
+                        .find(|record| record.as_proxy().is_some_and(|r| r.id == load_id))
+                    {
+                        counts.hot += 1;
+                        Some(hot.clone())
+                    } else {
+                        counts.cold += 1;
+                        match store.try_get_by_id(&load_id) {
+                            Ok(Some(record)) => Some(Arc::new(record)),
+                            Ok(None) => {
+                                counts.missing += 1;
+                                None
+                            }
+                            Err(_) => {
+                                counts.failed += 1;
+                                None
+                            }
+                        }
+                    };
+                    (store.generation(), valid_source, record, candidate)
                 };
                 #[cfg(test)]
                 if let Some(gate) = &test_gate {
@@ -1624,68 +2211,154 @@ impl Workspace {
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                     gate.completion_read_release.notified().await;
                 }
-                let record = (actual_dataset == dataset)
-                    .then_some(record)
-                    .flatten()
-                    .filter(|candidate| {
-                        current.as_proxy().zip(candidate.as_proxy()).is_some_and(
-                            |(now, previous)| body_view::history::matches(now, previous),
-                        )
-                    });
-                Ok((
-                    actual_dataset,
-                    record,
-                    candidate_revision,
-                    candidate_instance,
-                ))
+                let record = record.filter(|candidate| {
+                    if let Some((now, previous)) = current.as_proxy().zip(candidate.as_proxy())
+                        && previous.id == load_id
+                    {
+                        counts.checked += 1;
+                        body_view::history::matches(now, previous)
+                    } else {
+                        counts.failed += 1;
+                        false
+                    }
+                });
+                Ok((actual_dataset, valid_source, record, candidate, counts))
             },
-            move |s, (actual_dataset, record, candidate_revision, candidate_instance), w, cx| {
+            move |s, (actual_dataset, valid_source, record, candidate, counts), w, cx| {
                 #[cfg(test)]
-                let _completion = s.previous_response_test_gate.take().map(|gate| {
+                let _completion = completion_gate.map(|gate| {
                     gate.callback_ran
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                     PreviousResponseCompletion(gate)
                 });
-                if actual_dataset != dataset
-                    || s.ins.dataset != dataset
-                    || s.ins.selection_epoch != epoch
-                    || !s.ins.accepts_detail(&current_id, expected_request)
+                if !s.accepts_history(&operation)
+                    || actual_dataset != operation.dataset
+                    || !valid_source
                 {
                     return;
                 }
-                let (revision_cell, read_revision) = match candidate_revision {
-                    Some(revision) => revision,
-                    None => {
-                        s.ins.formatted.previous = None;
-                        cx.notify();
+                if let Some(report) = &mut s.ins.history_report {
+                    report.recheck.add(counts);
+                }
+                // Missing IDs have no revision cell. Recheck membership before
+                // removing an action, without waiting on storage on the UI thread.
+                let Some(candidate) = candidate else {
+                    let Ok(store) = s.backend.state.traffic_store.try_lock() else {
+                        s.ins.history_changed = true;
                         return;
+                    };
+                    if source.current_in(&store) && !store.contains_proxy(&id) {
+                        s.ins.formatted.previous = None;
+                    } else {
+                        s.ins.history_changed = true;
                     }
+                    return;
+                };
+                let Some(source_guard) = source.guard() else {
+                    return;
+                };
+                // Check revisions before applying a miss, too. A re-read belongs
+                // to this click and cannot supersede a later one.
+                let Some(candidate_guard) = candidate.guard() else {
+                    drop(source_guard);
+                    // One re-read for this click. A moving target requires a new user action.
+                    if reread {
+                        s.ins.history_changed = true;
+                    } else {
+                        s.read_previous_response(id, source, operation, true, w, cx);
+                    }
+                    return;
                 };
                 let Some(record) = record else {
                     s.ins.formatted.previous = None;
-                    cx.notify();
                     return;
                 };
-                let revision = revision_cell
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *revision != read_revision {
-                    drop(revision);
-                    s.open_previous_response(id, expected_request, w, cx);
-                    return;
-                }
+                let report = s.ins.history_report.take();
+                let evidence = operation
+                    .record
+                    .as_proxy()
+                    .map(body_view::history::Evidence::verified);
                 let request = s.ins.begin_detail(id.clone());
-                s.ins.annotation_instance = candidate_instance;
-                s.ins.back_to_304 = Some(current_id.clone());
+                s.ins.history_report = report;
+                s.ins.history_evidence = evidence;
+                s.ins.annotation_instance = candidate.instance;
+                s.ins.back_to_304 = Some(source.clone());
+                s.ins.record = Some(record.clone());
+                drop(candidate_guard);
+                drop(source_guard);
                 s.find.update(cx, |query, cx| query.set_value("", w, cx));
                 if let Some(previous) = record.as_proxy() {
-                    s.restore_annotation_drafts(&id, candidate_instance, previous, w, cx);
+                    s.restore_annotation_drafts(&id, candidate.instance, previous, w, cx);
                 }
-                s.ins.record = Some(record);
-                drop(revision);
-                if s.route == Route::Proxy && s.ins.accepts_detail(&id, request) {
+                if s.ins.accepts_detail(&id, request) {
                     s.format(w, cx);
                 }
+            },
+        );
+    }
+
+    fn return_to_304(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(origin) = self.ins.back_to_304.clone() else {
+            return;
+        };
+        self.ins.history_sequence = self.ins.history_sequence.wrapping_add(1);
+        let Some(operation) = self.history_operation(200) else {
+            return;
+        };
+        if origin.dataset != operation.dataset {
+            return;
+        }
+        let backend = self.backend.clone();
+        let id = origin.id.clone();
+        #[cfg(test)]
+        let detail_gate = self.ins.detail_load_gate.take();
+        #[cfg(test)]
+        let completion_gate = self.previous_response_test_gate.take();
+        #[cfg(test)]
+        let test_gate = completion_gate.clone();
+        self.run(
+            w,
+            cx,
+            async move {
+                #[cfg(test)]
+                if let Some(gate) = detail_gate {
+                    let _ = gate.started.send(id.clone());
+                    gate.release
+                        .await
+                        .map_err(|_| "test detail load gate was dropped".to_owned())?;
+                }
+                let loaded = load_record_with_instance(&backend, &id).await;
+                #[cfg(test)]
+                if let Some(gate) = test_gate {
+                    gate.completion_read_started
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    gate.completion_read_release.notified().await;
+                }
+                Ok(loaded)
+            },
+            move |s, (record, generation, instance, source), w, cx| {
+                #[cfg(test)]
+                let _completion = completion_gate.map(PreviousResponseCompletion);
+                if !s.accepts_history(&operation) || generation != operation.dataset {
+                    return;
+                }
+                // The single detail read issues a token only for a retained 304.
+                // Preserve the displayed 200 and its editors until we can adopt it.
+                let Some((record, source)) = record
+                    .zip(source)
+                    .filter(|(_, current)| origin.same_version(current))
+                else {
+                    s.alert(
+                        s.t("Couldn’t verify the original 304", "无法核实原 304 会话"),
+                        w,
+                        cx,
+                    );
+                    return;
+                };
+                let Some(_guard) = origin.guard() else {
+                    return;
+                };
+                s.open_loaded_detail(source.id.clone(), record, instance, Some(source), w, cx);
             },
         );
     }
@@ -1739,7 +2412,8 @@ impl Workspace {
                         .await
                         .map_err(|_| "test detail load gate was dropped".to_owned())?;
                 }
-                let (record, generation, instance) = load_record_with_instance(&b, &id).await;
+                let (record, generation, instance, current_304) =
+                    load_record_with_instance(&b, &id).await;
                 let record = record.filter(|candidate| {
                     history.as_ref().is_none_or(|record| {
                         record
@@ -1755,9 +2429,9 @@ impl Workspace {
                 } else {
                     None
                 };
-                Ok((id, generation, record, instance, difference))
+                Ok((id, generation, record, instance, current_304, difference))
             },
-            move |s, (id, generation, r, instance, difference), w, cx| {
+            move |s, (id, generation, r, instance, current_304, difference), w, cx| {
                 let accepted = s.ins.accepts_detail(&id, request);
                 #[cfg(test)]
                 s.ins.detail_callback_observations.push((
@@ -1780,6 +2454,7 @@ impl Workspace {
                     return;
                 };
                 s.ins.annotation_instance = instance;
+                s.ins.current_304 = current_304;
                 if let Some(r) = r.as_proxy() {
                     s.find.update(cx, |q, cx| q.set_value("", w, cx));
                     let restoring_drafts = s.ins.route_drafts.take().is_some_and(|draft| {
@@ -1849,6 +2524,25 @@ impl Workspace {
         let Some(record) = self.ins.record.clone() else {
             return;
         };
+        if self.replaying()
+            && self.ins.tab == 2
+            && record
+                .as_proxy()
+                .and_then(|r| r.response.as_ref())
+                .is_some_and(|r| r.status_code == 304)
+        {
+            // Locale changes and save receipts can arrive behind the editor.
+            // Keep the last verified action until the response is visible again.
+            self.ins.deferred_304_format = true;
+            return;
+        }
+        self.ins.deferred_304_format = false;
+        self.ins.history_changed = false;
+        self.ins.history_retry = None;
+        if self.ins.back_to_304.is_none() {
+            self.ins.history_report = None;
+            self.ins.history_evidence = None;
+        }
         let (tab, mode, path, page) = (
             self.ins.tab,
             self.ins.mode,
@@ -1904,20 +2598,46 @@ impl Workspace {
         let metrics = body_view::source::Metrics::new(self.detail_width(w), w, cx);
         let system = cx.text_system().clone();
         let backend = self.backend.clone();
+        let history = self.history_operation(304);
+        if history.is_some() {
+            self.ins
+                .history_focus
+                .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
+        let source_304 = self.ins.current_304.clone().filter(|source| {
+            history.is_some()
+                && source.dataset == self.ins.dataset
+                && source.id == self.ins.selected
+                && source.instance == self.ins.annotation_instance
+        });
+        let lookup = source_304.clone();
+        #[cfg(test)]
+        let initial_gate = lookup
+            .as_ref()
+            .and_then(|_| self.ins.initial_history_gate.take());
+        #[cfg(test)]
+        let lookup_gate = initial_gate.clone();
         self.run(
             w,
             cx,
             async move {
                 let mut view = body::Page::default();
+                let mut previous = None;
                 if let Some(r) = record.as_proxy() {
                     let req = &r.request;
                     match tab {
                         1 | 2 => {
                             view =
                                 body_view::preview(r, tab == 1, mode, &path, &query, page, locale);
-                            if tab == 2 && r.response.as_ref().is_some_and(|v| v.status_code == 304)
-                            {
-                                view.previous = body_view::history::previous(&backend, r).await;
+                            if let Some(origin) = &lookup {
+                                previous =
+                                    Some(body_view::history::previous(&backend, r, origin).await);
+                                #[cfg(test)]
+                                if let Some(gate) = lookup_gate {
+                                    gate.completion_read_started
+                                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                                    gate.completion_read_release.notified().await;
+                                }
                             }
                             let headers = if tab == 1 {
                                 Some(&req.headers)
@@ -1976,15 +2696,22 @@ impl Workspace {
                         view.match_lines.last().map(|v| v.0).unwrap_or(lines.len()),
                     )
                 });
-                Ok((view, lines, layout))
+                Ok((view, lines, layout, previous))
             },
-            move |s, (view, lines, layout), _, _| {
-                if s.ins.request != request {
+            move |s, (view, lines, layout, previous), _, _| {
+                #[cfg(test)]
+                let _completion = initial_gate.map(PreviousResponseCompletion);
+                if s.ins.request != request
+                    || history.as_ref().is_some_and(|op| !s.accepts_history(op))
+                {
                     return;
                 }
                 s.ins.navigation.loading = false;
                 s.ins.navigation.source = layout;
                 s.ins.install_body(request, view, lines, target);
+                if history.is_some() {
+                    s.install_history_lookup(source_304.as_ref(), previous);
+                }
             },
         );
     }
@@ -3208,6 +3935,9 @@ impl Workspace {
                             )
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.ins.replay_cancel = None;
+                                if !s.ins.navigation.loading {
+                                    s.ins.history_sequence = s.ins.history_sequence.wrapping_add(1);
+                                }
                                 s.ins.show_details = false;
                                 cx.notify();
                             })),
@@ -3458,6 +4188,7 @@ impl Workspace {
                             #[cfg(test)]
                             let receipt_pause = s.ins.annotation_receipt_pauses.remove(&(dataset, id.clone(), instance, field));
                             s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = None;
+                            let source = s.ins.current_304.clone();
                             let save_id = id.clone();
                             let handle = s.runtime.spawn(async move {
                                 let result = if tags {
@@ -3485,59 +4216,47 @@ impl Workspace {
                                     )
                                     .await
                                 };
-                                result?;
-                                b.notify_traffic_changed();
-                                let (record, generation, loaded_instance) = load_record_with_instance(&b, &save_id).await;
-                                Ok::<_, String>((save_id, record, generation, loaded_instance))
+                                let saved = result.is_ok();
+                                if saved {
+                                    b.notify_traffic_changed();
+                                }
+                                let snapshot = AnnotationSnapshot::read(&b, dataset, &save_id, instance, source.as_ref(), saved).await;
+                                (saved, snapshot)
                             });
                             cx.spawn_in(w, async move |this, cx| {
-                                let result = handle.await.map_err(|error| error.to_string()).and_then(|result| result);
+                                let (saved, snapshot) = match handle.await {
+                                    Ok(receipt) => receipt,
+                                    Err(_) => {
+                                        eprintln!("Annotation save task did not complete");
+                                        (false, None)
+                                    }
+                                };
                                 #[cfg(test)]
                                 if let Some(pause) = receipt_pause { pause.wait().await; }
                                 if let Err(error) = this.update_in(cx, |s, w, cx| {
+                                    use annotation_drafts::Finish;
                                     let still_current = s.ins.dataset == dataset && s.ins.selected == id && s.ins.selection_epoch == epoch && s.ins.annotation_instance == instance;
-                                    match result {
-                                        Ok((_, record, generation, loaded_instance)) => {
-                                            if still_current { s.track_annotation_edit(field, cx); }
-                                            if still_current {
-                                                match s.ins.annotation_drafts.saved(dataset, &id, instance, field, revision) {
-                                                    annotation_drafts::Finish::Clean => s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = Some(s.t("Saved", "已保存").into()),
-                                                    annotation_drafts::Finish::NewerDraft => s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = None,
-                                                    annotation_drafts::Finish::Stale | annotation_drafts::Finish::FailedCurrent | annotation_drafts::Finish::FailedOlder => {}
-                                                }
-                                            } else {
-                                                s.ins.annotation_drafts.saved(dataset, &id, instance, field, revision);
-                                                cx.notify();
-                                                return;
-                                            }
-                                            if generation != dataset || loaded_instance != instance { cx.notify(); return; }
-                                            // Keep a newer editor value visible; only update the stored record.
-                                            if record
-                                                .as_deref()
-                                                .and_then(TrafficRecord::as_proxy)
-                                                .is_some_and(pending_relay)
-                                                && s.ins
-                                                    .record
-                                                    .as_deref()
-                                                    .and_then(TrafficRecord::as_proxy)
-                                                    .is_some_and(qianlier::model::traffic::is_relay_update)
-                                            {
-                                                cx.notify();
-                                                return;
-                                            }
-                                            if let Some(record) = record {
-                                                s.ins.record = Some(record);
-                                            }
-                                            s.format(w, cx);
-                                        }
-                                        Err(error) => {
-                                            eprintln!("annotation-save-result=error:{error}");
-                                            if still_current { s.track_annotation_edit(field, cx); }
-                                            let finish = s.ins.annotation_drafts.failed(dataset, &id, instance, field, revision);
-                                            if still_current && matches!(finish, annotation_drafts::Finish::FailedCurrent | annotation_drafts::Finish::FailedOlder) { s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = Some(s.t(
+                                    if still_current { s.track_annotation_edit(field, cx); }
+                                    // Finish the individual field even when a later write
+                                    // has superseded the full record carried by this receipt.
+                                    let finish = if saved {
+                                        s.ins.annotation_drafts.saved(dataset, &id, instance, field, revision)
+                                    } else {
+                                        s.ins.annotation_drafts.failed(dataset, &id, instance, field, revision)
+                                    };
+                                    if still_current && finish != Finish::Stale {
+                                        let index = annotation_drafts::AnnotationDrafts::field_index(field);
+                                        match finish {
+                                            Finish::Clean => s.ins.annotation_feedback[index] = Some(s.t("Saved", "已保存").into()),
+                                            Finish::NewerDraft => s.ins.annotation_feedback[index] = None,
+                                            Finish::FailedCurrent | Finish::FailedOlder => s.ins.annotation_feedback[index] = Some(s.t(
                                                 "Couldn’t save this field. Your draft is still here; retry Save.",
                                                 "保存失败，草稿仍保留；可再次点击保存。",
-                                            ).into()); }
+                                            ).into()),
+                                            Finish::Stale => {}
+                                        }
+                                        if let Some(snapshot) = snapshot {
+                                            s.adopt_annotation_snapshot(snapshot, w, cx);
                                         }
                                     }
                                     cx.notify();
@@ -4221,6 +4940,7 @@ mod interactions {
         app.click(cx, "clear");
         app.click(cx, "confirm-clear");
         app.wait(cx, |s| !s.ins.clearing);
+        assert!(!app.events.borrow().contains(&WorkspaceEvent::Cleared));
         let stored = app
             .owner
             .state
@@ -4242,6 +4962,671 @@ mod interactions {
             assert_eq!(view.notes.read(cx).value(), "dirty note");
             assert_eq!(view.tags.read(cx).value(), "dirty tag");
         });
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn failed_snapshot_clear_through_ui_preserves_drafts_then_retries(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let fixture_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/clear-restart");
+        std::fs::create_dir_all(&fixture_root).expect("create owned UI test fixture root");
+        let fixture = tempfile::tempdir_in(&fixture_root).expect("create isolated UI storage");
+        let id = "clear-disk-failure-dirty-annotations".to_owned();
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = id.clone();
+        record.metadata.notes = Some("stored note".into());
+        record.metadata.tags = vec!["stored tag".into()];
+        let instance = proxy::TrafficStorage::new_record_instance().expect("record identity");
+        {
+            let mut store = app.owner.state.traffic_store.blocking_lock();
+            *store = qianlier::model::traffic::TrafficStore::new_in(fixture.path(), true, false);
+            let epoch = store.publication_epoch();
+            store.add_publication(qianlier::model::traffic::TrafficPublication::tracked(
+                TrafficRecord::Proxy(Box::new(record)),
+                Some(instance),
+                &epoch,
+            ));
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| s.ins.selected == id && s.ins.record.is_some());
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).notes.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("dirty note", cx);
+        })
+        .unwrap();
+        app.choose(cx, "request-more", "标签");
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).tags.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("dirty tag", cx);
+        })
+        .unwrap();
+        let dataset = cx.update(|cx| app.view.read(cx).ins.dataset);
+
+        let snapshot = fixture.path().join("session_store.json");
+        let saved_snapshot = fixture.path().join("preserved_session_store.json");
+        assert!(snapshot.is_file(), "seed publication writes real snapshot");
+        std::fs::rename(&snapshot, &saved_snapshot).expect("save isolated snapshot");
+        std::fs::create_dir(&snapshot).expect("make snapshot replacement fail by path type");
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| !s.ins.clearing);
+        assert!(!app.events.borrow().contains(&WorkspaceEvent::Cleared));
+        assert!(app.events.borrow().iter().any(|event| {
+            matches!(event, WorkspaceEvent::Notice(message) if message.contains("clear session snapshot"))
+        }));
+        cx.update_window(app.window, |_, w, cx| {
+            assert!(!w.notifications(cx).is_empty());
+        })
+        .unwrap();
+        {
+            let store = app.owner.state.traffic_store.blocking_lock();
+            assert_eq!(store.proxy_instance(&id), Some(instance));
+            assert!(store.contains_proxy(&id));
+            assert_eq!(store.generation(), 0);
+        }
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert_eq!(view.ins.selected, id);
+            assert_eq!(view.ins.dataset, dataset);
+            assert_eq!(view.notes.read(cx).value(), "dirty note");
+            assert_eq!(view.tags.read(cx).value(), "dirty tag");
+        });
+
+        std::fs::remove_dir(&snapshot).expect("remove synthetic replacement directory");
+        std::fs::rename(&saved_snapshot, &snapshot).expect("restore owned snapshot for retry");
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| !s.ins.clearing && s.ins.selected.is_empty());
+        assert_eq!(
+            app.events
+                .borrow()
+                .iter()
+                .filter(|event| matches!(event, WorkspaceEvent::Cleared))
+                .count(),
+            1
+        );
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert!(view.ins.selected.is_empty());
+            assert!(view.notes.read(cx).value().is_empty());
+            assert!(view.tags.read(cx).value().is_empty());
+        });
+        {
+            let store = app.owner.state.traffic_store.blocking_lock();
+            assert_eq!(store.proxy_instance(&id), None);
+            assert!(store.generation() > 0);
+        }
+        assert!(
+            qianlier::model::traffic::TrafficStore::new_in(fixture.path(), true, false)
+                .list_records()
+                .is_empty()
+        );
+    }
+
+    #[gpui_kit::test]
+    fn clear_requires_new_confirmation_for_hidden_packets_even_after_acceptance(
+        cx: &mut TestAppContext,
+    ) {
+        use qianlier::model::traffic::ClearFailureKind;
+        let app = Harness::new(cx);
+        let storage = Arc::new(
+            app.runtime
+                .block_on(proxy::TrafficStorage::memory_for_tests(8)),
+        );
+        app.owner
+            .state
+            .service
+            .blocking_lock()
+            .set_proxy_storage_for_tests(Some(storage.clone()));
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = "clear-scope".into();
+        let id = record.id.clone();
+        let store = &app.owner.state.traffic_store;
+        store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| s.ins.record.is_some());
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).notes.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("scope draft", cx);
+        })
+        .unwrap();
+        let revision = *app.owner.revision.borrow();
+        let epoch = store.blocking_lock().publication_epoch().capture();
+        for after_accept in [false, true] {
+            app.click(cx, "clear");
+            let gate = app.runtime.block_on(storage.lock_dataset());
+            if after_accept {
+                app.click(cx, "confirm-clear");
+                app.runtime.block_on(tokio::task::yield_now());
+                cx.update(|cx| assert!(app.view.read(cx).ins.clearing));
+            }
+            // A hidden Capture packet is part of the shared operation on Proxy.
+            store
+                .blocking_lock()
+                .add_traffic_record(packet(u8::from(after_accept)));
+            let changed = store.blocking_lock().clear_scope();
+            if !after_accept {
+                app.click(cx, "confirm-clear");
+            }
+            drop(gate);
+            app.wait(cx, |s| {
+                !s.ins.clearing && s.ins.store_revision == changed.change_revision()
+            });
+            assert_eq!(store.blocking_lock().clear_scope(), changed);
+            assert_eq!(store.blocking_lock().publication_epoch().capture(), epoch);
+            assert_eq!(*app.owner.revision.borrow(), revision);
+            assert!(!app.events.borrow().contains(&WorkspaceEvent::Cleared));
+            cx.update(|cx| {
+                let view = app.view.read(cx);
+                assert!(view.ins.confirm_clear.is_none());
+                assert_eq!(view.ins.selected, id);
+                assert_eq!(view.notes.read(cx).value(), "scope draft");
+            });
+        }
+        assert_eq!(
+            app.events
+                .borrow()
+                .iter()
+                .filter(|e| matches!(e,
+            WorkspaceEvent::ClearFinished(Err(f)) if f.kind() == ClearFailureKind::ScopeChanged))
+                .count(),
+            2
+        );
+        assert_eq!(store.blocking_lock().len(), 3);
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| !s.ins.clearing && s.ins.selected.is_empty());
+        assert!(store.blocking_lock().is_empty());
+        assert_eq!(*app.owner.revision.borrow(), revision + 1);
+    }
+
+    #[gpui_kit::test]
+    fn clear_notice_retry_requires_same_scope_then_fresh_confirmation(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Harness::new(cx);
+        let store = &app.owner.state.traffic_store;
+        let mut seed = proxy::mock::create_mock_traffic_records().remove(0);
+        seed.id = "private-traffic-marker".into();
+        {
+            let mut store = store.blocking_lock();
+            *store = qianlier::model::traffic::TrafficStore::new_in(dir.path(), true, false);
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(seed.clone())));
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        let snapshot = dir.path().join("session_store.json");
+        std::fs::remove_file(&snapshot).unwrap();
+        std::fs::create_dir(&snapshot).unwrap();
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| {
+            !s.ins.clearing && s.notifications.clear_entry_for_test().is_some()
+        });
+        let (id, resolved) = cx.update(|cx| {
+            app.view
+                .read(cx)
+                .notifications
+                .clear_entry_for_test()
+                .unwrap()
+        });
+        assert!(!resolved);
+        std::fs::remove_dir(snapshot).unwrap();
+        app.click(cx, "notifications");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(("clear-copy-diagnostic", id), cx);
+            w.render_frame(cx);
+            w.click(("clear-retry", id), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let diagnostic = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(diagnostic.contains("code=CL04"));
+        for forbidden in [
+            "private-traffic-marker",
+            "session_store",
+            "/",
+            "http",
+            "password",
+        ] {
+            assert!(!diagnostic.contains(forbidden));
+        }
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(app.view.read(cx).menu_focus.cancel.is_focused(w));
+        })
+        .unwrap();
+        assert_eq!(store.blocking_lock().len(), 1);
+        app.click(cx, "cancel-clear");
+        assert_eq!(store.blocking_lock().len(), 1);
+        seed.id = "new-arrival".into();
+        store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(seed)));
+        app.click(cx, "notifications");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(("clear-retry", id)).is_none());
+        })
+        .unwrap();
+        app.click(cx, "notifications-close");
+        assert_eq!(store.blocking_lock().len(), 2);
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| {
+            !s.ins.clearing && s.notifications.clear_entry_for_test() == Some((id, true))
+        });
+        assert!(store.blocking_lock().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn muted_manual_copy_can_be_located_after_fresh_clear_without_leaking_diagnostics(
+        cx: &mut TestAppContext,
+    ) {
+        use qianlier::model::traffic::{ClearFailureKind, TrafficStore};
+        let directory = tempfile::tempdir().unwrap();
+        let app = Harness::new(cx);
+        let mut active = proxy::mock::create_mock_traffic_records().remove(0);
+        active.id = "sensitive-original".into();
+        let mut cold = active.clone();
+        cold.id = "spilled-before-clear".into();
+        let store = &app.owner.state.traffic_store;
+        {
+            let mut store = store.blocking_lock();
+            *store = TrafficStore::new_in(directory.path(), true, true);
+            store.ui_test_seed_cold(&cold).unwrap();
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(active.clone())));
+            store.ui_test_double_failure(true).unwrap();
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 2);
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| {
+            !s.ins.clearing && s.notifications.clear_entry_for_test().is_some()
+        });
+        let ticket = app
+            .events
+            .borrow()
+            .iter()
+            .find_map(|event| match event {
+                WorkspaceEvent::ClearFinished(Err(failure))
+                    if failure.kind() == ClearFailureKind::SpillRestoreFailed =>
+                {
+                    failure.recovery_ticket()
+                }
+                _ => None,
+            })
+            .unwrap();
+        let path = store
+            .blocking_lock()
+            .recovery_location(ticket)
+            .unwrap()
+            .to_owned();
+        let data = std::fs::read(&path).unwrap();
+        assert!(String::from_utf8_lossy(&data).contains(&active.id));
+        let id = cx.update(|cx| {
+            app.view
+                .read(cx)
+                .notifications
+                .clear_entry_for_test()
+                .unwrap()
+                .0
+        });
+        app.click(cx, "notifications");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(("clear-retry", id)).is_none());
+            w.click(("clear-copy-diagnostic", id), cx);
+            w.render_frame(cx);
+            w.click(("clear-dismiss", id), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let diagnostic = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(diagnostic.contains("code=CL07"));
+        for forbidden in [
+            "sensitive-original",
+            "spilled-before-clear",
+            "/",
+            "http",
+            "injected",
+            "session_store",
+        ] {
+            assert!(!diagnostic.contains(forbidden));
+        }
+        app.click(cx, "notifications-close");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("clear-notice-details").is_none());
+            assert_eq!(
+                app.view.read(cx).notifications.clear_entry_for_test(),
+                Some((id, false))
+            );
+        })
+        .unwrap();
+        {
+            let mut store = store.blocking_lock();
+            store.ui_test_double_failure(false).unwrap();
+            active.id = "new-activity".into();
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(active)));
+        }
+        app.click(cx, "clear");
+        cx.update(|cx| {
+            let scope = app.view.read(cx).ins.confirm_clear.as_ref().unwrap().scope;
+            assert!(scope.recovery_pending());
+            assert_eq!(scope.record_count(), 3);
+        });
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| !s.ins.clearing && s.ins.dataset == 1);
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        assert_eq!(
+            store.blocking_lock().recovery_location(ticket),
+            Some(path.as_path())
+        );
+        assert!(!cx.has_pending_prompt());
+        app.click(cx, "notifications");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                app.view.read(cx).notifications.clear_entry_for_test(),
+                Some((id, false))
+            );
+            assert!(w.try_find(("clear-retry", id)).is_none());
+            w.click(("clear-locate", id), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        let (_, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(detail.lines().last(), path.to_str());
+        assert!(detail.contains("另行安全保全"));
+        cx.simulate_prompt_answer("关闭");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            diagnostic
+        );
+        assert_eq!(std::fs::read(path).unwrap(), data);
+        body_ui::assert_ui_isolated(&app.owner);
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn clear_history_bounds_repeated_copies_and_locates_each_original_after_mute(
+        cx: &mut TestAppContext,
+    ) {
+        use qianlier::model::traffic::{ClearFailureKind, TrafficStore};
+        let dir = tempfile::tempdir().unwrap();
+        let app = Harness::new(cx);
+        let mut store = TrafficStore::new_in(dir.path(), true, true);
+        let mut hot = proxy::mock::create_mock_traffic_records().remove(0);
+        let mut cold = hot.clone();
+        let mut copies = Vec::new();
+        let mut stages = None;
+        app.click(cx, "notifications");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view.update(cx, |s, cx| {
+                for index in 0..33 {
+                    hot.id = format!("private-{index}");
+                    cold.id = format!("cold-{index}");
+                    store.add_traffic_record(TrafficRecord::Proxy(Box::new(hot.clone())));
+                    store.ui_test_seed_cold(&cold).unwrap();
+                    store.ui_test_double_failure(true).unwrap();
+                    let scope = store.clear_scope();
+                    let failed = store.clear();
+                    store.ui_test_double_failure(false).unwrap();
+                    let error = failed.as_ref().unwrap_err();
+                    assert_eq!(error.kind(), ClearFailureKind::SpillRestoreFailed);
+                    let original = error.recovery_ticket().unwrap();
+                    s.record_clear_result(scope, &failed, w, cx);
+                    let manual = s.notifications.clear_entry_for_test().unwrap().0;
+                    assert!(s.notifications.entry_len() <= 32);
+
+                    if index == 32 {
+                        for n in 0..40 {
+                            let issue =
+                                crate::Issue::new(crate::Fault::Event, format!("event {n}"));
+                            if n % 2 == 0 {
+                                s.record_issue(issue, true, w, cx);
+                            } else {
+                                assert!(s.record_proxy_notice(
+                                    issue.proxy_notice(crate::ProxyNoticeKey::new(
+                                        &format!("host{n}.test"),
+                                        "127.0.0.1",
+                                        "UnknownCA"
+                                    )),
+                                    w,
+                                    cx
+                                ));
+                            }
+                            assert!(s.notifications.entry_len() <= 32);
+                        }
+                    }
+                    let scope = store.clear_scope();
+                    store.fail_clear_recovery_cleanup_once();
+                    let committed = store.clear();
+                    let ticket = committed.as_ref().unwrap().recovery_ticket().unwrap();
+                    let path = store.recovery_location(ticket).unwrap().to_owned();
+                    assert_ne!(ticket, original);
+                    assert!(copies.iter().all(|(old, _)| *old != ticket));
+                    copies.push((ticket, path));
+                    s.record_clear_result(scope, &committed, w, cx);
+                    let residual = s.notifications.clear_entry_for_test().unwrap().0;
+                    assert_ne!(manual, residual);
+                    assert_eq!(
+                        *stages.get_or_insert((manual, residual)),
+                        (manual, residual)
+                    );
+                    assert_eq!(
+                        s.notifications.entry_len(),
+                        if index == 32 { 32 } else { 2 }
+                    );
+                    for (id, key) in [(manual, original), (residual, ticket)] {
+                        assert_eq!(
+                            s.notifications.clear_copy_for_test(id),
+                            (index, index + 1, scope.generation(), key)
+                        );
+                    }
+                }
+            });
+        })
+        .unwrap();
+        *app.owner.state.traffic_store.blocking_lock() = store;
+        let (_, id) = stages.unwrap();
+        let click = |cx: &mut TestAppContext, action: &'static str| {
+            cx.update_window(app.window, |_, w, cx| {
+                w.render_frame(cx);
+                assert!(w.try_find(("clear-retry", id)).is_none());
+                w.click((action, id), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        click(cx, "clear-dismiss");
+        app.click(cx, "notifications-close");
+        for (action, index) in [("clear-newer", 0), ("clear-older", 32)] {
+            app.click(cx, "notifications");
+            click(cx, action);
+            cx.update_window(app.window, |_, w, cx| {
+                w.render_frame(cx);
+                assert_eq!(
+                    app.view.read(cx).notifications.clear_copy_for_test(id),
+                    (index, 33, index as u64, copies[index].0)
+                );
+                let label = format!("副本 {}/33 · 原数据代次 {index}", index + 1);
+                assert!(
+                    gpui_kit::base::test_support::texts(w)
+                        .iter()
+                        .any(|t| t.text() == label.as_str())
+                );
+            })
+            .unwrap();
+            click(cx, "clear-locate");
+            let (_, detail) = cx.pending_prompt().unwrap();
+            assert!(detail.contains("仅为残余副本"));
+            assert_eq!(detail.lines().last(), copies[index].1.to_str());
+            cx.simulate_prompt_answer("关闭");
+            cx.run_until_parked();
+        }
+        std::fs::remove_file(&copies[0].1).unwrap();
+        app.click(cx, "notifications");
+        click(cx, "clear-newer");
+        click(cx, "clear-copy-diagnostic");
+        let diagnostic = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(diagnostic.contains("generation=33 code=CL08"));
+        assert!(!diagnostic.contains('/') && !diagnostic.contains("private-"));
+        click(cx, "clear-locate");
+        let (_, detail) = cx.pending_prompt().unwrap();
+        assert!(detail.contains("已失效") && !detail.contains('/'));
+        cx.simulate_prompt_answer("关闭");
+        cx.run_until_parked();
+        body_ui::assert_ui_isolated(&app.owner);
+    }
+
+    #[gpui_kit::test]
+    fn residual_notice_survives_other_events_and_commits_without_retry(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Harness::new(cx);
+        let mut store = qianlier::model::traffic::TrafficStore::new_in(dir.path(), true, false);
+        let seed = proxy::mock::create_mock_traffic_records().remove(0);
+        store.add_traffic_record(TrafficRecord::Proxy(Box::new(seed.clone())));
+        store.fail_clear_recovery_cleanup_once();
+        let first_scope = store.clear_scope();
+        let residual = store.clear();
+        assert!(residual.as_ref().unwrap().recovery_ticket().is_some());
+        store.add_traffic_record(TrafficRecord::Proxy(Box::new(seed)));
+        let new_scope = store.clear_scope();
+        let later = store.clear();
+        assert!(later.is_ok());
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = w.focused(cx);
+            app.view.update(cx, |s, cx| {
+                s.record_clear_result(first_scope, &residual, w, cx);
+                let active = s.notifications.clear_entry_for_test().unwrap();
+                for index in 0..40 {
+                    s.record_issue(
+                        crate::Issue::new(crate::Fault::Event, format!("event {index}")),
+                        true,
+                        w,
+                        cx,
+                    );
+                }
+                s.record_clear_result(new_scope, &later, w, cx);
+                assert_eq!(s.notifications.entry_len(), 32);
+                assert_eq!(s.notifications.clear_entry_for_test(), Some(active));
+                assert!(!active.1);
+                s.fold_notifications(w, cx);
+            });
+            w.render_frame(cx);
+            assert!(w.focused(cx) == focus);
+            assert!(w.find("clear-notice-details").visible());
+        })
+        .unwrap();
+        app.click(cx, "clear-notice-details");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let (id, _) = app
+                .view
+                .read(cx)
+                .notifications
+                .clear_entry_for_test()
+                .unwrap();
+            assert!(w.try_find(("clear-retry", id)).is_none());
+            assert!(w.try_find(("clear-locate", id)).is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn committed_clear_warning_invalidates_owner_and_notifies_once(cx: &mut TestAppContext) {
+        use qianlier::model::traffic::{RecoveryCopy, TrafficPublication, TrafficStore};
+        let app = Harness::new(cx);
+        let dir = tempfile::tempdir().expect("isolated snapshot");
+        let storage = Arc::new(
+            app.runtime
+                .block_on(proxy::TrafficStorage::memory_for_tests(8)),
+        );
+        let instance = proxy::TrafficStorage::new_record_instance().expect("identity");
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = "clear-warning".into();
+        let id = record.id.clone();
+        app.runtime.block_on(async {
+            assert!(
+                storage
+                    .reserve_record_instance(&id, instance)
+                    .await
+                    .unwrap()
+            );
+            storage.save_with_instance(&record, instance).await.unwrap();
+        });
+        app.owner
+            .state
+            .service
+            .blocking_lock()
+            .set_proxy_storage_for_tests(Some(storage.clone()));
+        {
+            let mut store = app.owner.state.traffic_store.blocking_lock();
+            *store = TrafficStore::new_in(dir.path(), true, true);
+            let epoch = store.publication_epoch();
+            store.add_publication(TrafficPublication::tracked(
+                TrafficRecord::Proxy(Box::new(record)),
+                Some(instance),
+                &epoch,
+            ));
+            store.fail_clear_recovery_cleanup_once();
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| s.ins.record.is_some());
+        let revision = *app.owner.revision.borrow();
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| {
+            !s.ins.clearing && s.ins.dataset == 1 && s.ins.selected.is_empty()
+        });
+        assert_eq!(*app.owner.revision.borrow(), revision + 1);
+        assert_eq!(
+            app.events
+                .borrow()
+                .iter()
+                .filter(|e| matches!(e, WorkspaceEvent::Cleared))
+                .count(),
+            1
+        );
+        assert!(app.events.borrow().iter().any(|e| matches!(e,
+            WorkspaceEvent::ClearFinished(Ok(commit)) if matches!(commit.recovery_copy(), RecoveryCopy::CleanupFailed(_)))));
+        assert!(app.owner.state.traffic_store.blocking_lock().is_empty());
+        app.runtime.block_on(async {
+            assert!(storage.get(&id).await.unwrap().is_some());
+            assert!(
+                storage
+                    .update_notes_for_instance(&id, instance, Some("stale"))
+                    .await
+                    .is_err()
+            );
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            assert!(!w.notifications(cx).is_empty())
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -5069,7 +6454,7 @@ mod interactions {
         assert_eq!(write_check_count(&app, true), 0);
         {
             let mut store = store.blocking_lock();
-            store.clear();
+            store.clear().expect("clear test store");
             store.add_traffic_record(write_check_record("B", "b.invalid", "after-clear-B"));
         }
         release.send(()).unwrap();

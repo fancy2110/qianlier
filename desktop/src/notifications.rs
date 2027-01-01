@@ -13,6 +13,7 @@ use gpui_kit::component::{
 use std::cell::Cell;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Instant;
+mod clear;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Fault {
@@ -30,6 +31,7 @@ pub(super) enum Fault {
     Gateway,
     DeviceSave,
     Certificate,
+    Clear,
     Event,
 }
 
@@ -190,6 +192,7 @@ fn canonical_ip(ip: IpAddr) -> String {
 #[derive(PartialEq)]
 pub(super) struct Issue {
     fault: Fault,
+    clear: Option<clear::ClearNotice>,
     load: Option<u64>,
     replay: Option<(u64, u64)>,
     summary: [String; 2],
@@ -211,6 +214,7 @@ impl Issue {
     pub(super) fn localized(fault: Fault, en: impl Into<String>, zh: impl Into<String>) -> Self {
         Self {
             fault,
+            clear: None,
             load: None,
             replay: None,
             summary: [en.into(), zh.into()],
@@ -270,6 +274,7 @@ struct Entry {
     fold: Option<FocusHandle>,
     report_focus: Option<FocusHandle>,
     issue: Issue,
+    clear_history: clear::ClearHistory,
     local: bool,
     unread: bool,
     recovered: bool,
@@ -302,6 +307,7 @@ pub(super) struct Notifications {
     top: Cell<Option<Pixels>>,
     entries: Vec<Entry>,
     next_id: usize,
+    copied_clear: Option<usize>,
     pub(super) open: bool,
     pub(super) focus_on_open: Option<FocusHandle>,
     pub(super) history_scroll: ScrollHandle,
@@ -332,6 +338,10 @@ impl Workspace {
     }
 
     pub(super) fn resolve(&mut self, fault: Fault, w: &mut Window, cx: &mut Cx) {
+        if fault == Fault::Clear {
+            // Only a typed commit can settle a clear, scoped to its dataset.
+            return;
+        }
         if fault == Fault::Event {
             self.reset_proxy_notice_windows();
         }
@@ -536,13 +546,21 @@ impl Workspace {
         }
         let state = &mut self.notifications;
         let same = state.entries.iter().position(|e| {
+            if let Some(clear) = issue.clear {
+                return !e.recovered && e.issue.clear.is_some_and(|old| old.groups_with(clear));
+            }
             e.issue == issue || (issue.fault != Fault::Event && e.issue.fault == issue.fault)
         });
+        let mut clear_history = clear::ClearHistory::default();
         let (id, count, previous_focus, previous_report_focus) = if let Some(ix) = same {
             let old = state.entries.remove(ix);
+            if let (Some(previous), Some(next)) = (old.issue.clear, issue.clear) {
+                clear_history = old.clear_history;
+                clear_history.merge(previous, next);
+            }
             (
                 old.id,
-                if old.issue == issue && !old.recovered {
+                if (old.issue == issue || issue.clear.is_some()) && !old.recovered {
                     old.count.saturating_add(1)
                 } else {
                     1
@@ -551,7 +569,9 @@ impl Workspace {
                 old.report_focus,
             )
         } else {
-            // The small finite set of active faults stays pinned.
+            // At most 14 other faults + 8 clear stages with/without a copy
+            // stay pinned. Both insertion paths have room to evict an event
+            // or settled fault at 32, independent of the number of files.
             if state.entries.len() >= 32
                 && let Some(ix) = state
                     .entries
@@ -576,6 +596,7 @@ impl Workspace {
         state.entries.push(Entry {
             id,
             issue,
+            clear_history,
             local,
             unread: !state.open,
             count,
@@ -657,6 +678,7 @@ impl Workspace {
         state.entries.push(Entry {
             id,
             issue,
+            clear_history: Default::default(),
             local: false,
             unread: !state.open,
             count: 1,
@@ -781,11 +803,12 @@ impl Workspace {
                 .autohide(false)
                 .on_close(move |_, cx| {
                     if let Some(owner) = close.upgrade() {
-                        owner.update(cx, |s, _| {
+                        owner.update(cx, |s, cx| {
                             if let Some(entry) =
                                 s.notifications.entries.iter_mut().find(|e| e.id == id)
                             {
                                 entry.fold = None;
+                                cx.notify();
                             }
                         });
                     }
@@ -842,11 +865,9 @@ impl Workspace {
                 )
                 .to_owned()
         };
-        let active = state
-            .entries
-            .iter()
-            .rev()
-            .find(|e| !e.recovered && e.issue.fault != Fault::Event);
+        let active = state.entries.iter().rev().find(|e| {
+            !e.recovered && e.issue.fault != Fault::Event && !e.issue.clear.is_some_and(|c| c.muted)
+        });
         if let Some(entry) = active.or_else(|| state.entries.iter().rev().find(|e| e.unread)) {
             if active.is_some() {
                 label.push_str(self.t(" · Active", " · 未恢复"));
@@ -857,7 +878,7 @@ impl Workspace {
         let announcement = state
             .entries
             .last()
-            .filter(|e| e.unread)
+            .filter(|e| e.unread || (e.issue.clear.is_some_and(|c| !c.muted) && !e.recovered))
             .map(|e| e.issue.title(self.chinese, e.count))
             .unwrap_or_default();
         let trigger = ui::icon_button("notifications", ui::Glyph::Bell, label)
@@ -960,13 +981,23 @@ impl Workspace {
             (
                 ui::Glyph::Check,
                 cx.theme().success,
-                self.t("Resolved", "已恢复"),
+                if issue.clear.is_some() {
+                    self.t("Cleared later", "后续已清空")
+                } else {
+                    self.t("Resolved", "已恢复")
+                },
             )
         } else if issue.fault != Fault::Event {
             (
                 ui::Glyph::CircleAlert,
                 cx.theme().danger,
-                self.t("Active", "未恢复"),
+                if issue.clear.is_some_and(|c| c.muted) {
+                    self.t("Muted · pending", "已静音，待处理")
+                } else if issue.clear.is_some() {
+                    self.t("Pending", "待处理")
+                } else {
+                    self.t("Active", "未恢复")
+                },
             )
         } else {
             (ui::Glyph::CircleAlert, cx.theme().danger, "")
@@ -994,6 +1025,9 @@ impl Workspace {
                         row.child(div().text_color(tint).child(status))
                     }),
             )
+            .when_some(issue.clear, |v, clear| {
+                v.child(self.clear_details(entry, clear, cx))
+            })
             .when_some(issue.load.filter(|_| actions), |v, generation| {
                 let live = self.has_load_report(generation);
                 if let Some(return_focus) = entry.report_focus.as_ref() {

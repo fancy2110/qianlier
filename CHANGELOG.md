@@ -5,6 +5,36 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Discard pending history results for cold sessions removed when body caching is turned off. Keep surviving hot sessions and their drafts in place.
+
+- Keep notification history within 32 entries during repeated clear failures. Browse and verify each retained copy separately, even after muting the reminder.
+
+- Keep the latest saved notes, tags and 304 history link when saves finish out of order. A failed database commit preserves unsaved edits while refreshing the stored response revision.
+
+- Report an original session that expires while opening it from the overview. Keep the replay child and its draft selected, and suppress a stale warning if the original has returned.
+
+- Preserve each failed clear’s private copy separately across later clears. Muting a reminder keeps its original location check available in notification history.
+
+- Show how many 304 history candidates were checked, missing or unreadable and whether others remain unchecked. Retry an incomplete lookup in place and review the matched IDs and evidence before returning to the original response.
+
+- Defer 304 history refreshes while editing a replay. A changing earlier response gets one automatic recheck per click before another user action is needed.
+
+- Keep the current replay editor and draft when a delayed “Open original session” action finishes after leaving the overview or opening replay.
+
+- Keep clear failures and pending private copies visible across views. Review their impact, copy safe diagnostics or check the local copy location before quitting. Eligible retries require an unchanged scope and fresh confirmation.
+
+- Keep the earlier 200 and its drafts open if the original 304 can no longer be verified. The return button also stays visible when a compressed response decodes to an empty body.
+
+- Keep a replay draft and its focus when an earlier 304 history lookup finishes. Stale history clicks and failed rechecks cannot replace a newer action.
+
+- Require fresh confirmation when shared sessions or packets change before a clear can commit, including hidden arrivals and same-ID updates.
+
+- Keep cold session details accessible when clear rolls back. If a private recovery copy remains after clear commits, retire the cleared sessions and report the residual copy without repeating the clear.
+
+- Keep sessions, selection, drafts and record identities intact when clearing fails. If snapshot rollback also fails, avoid retrying the clear and secure the private copy for manual recovery before quitting.
+
+- Improve conditional 304 history lookup within the four-cold-candidate limit by skipping summaries whose existing source-app ID or name projection conflicts with the current request, while retaining the full matcher for every selected detail.
+
 - Restore the selected Proxy session, detail tab, and list and body scroll positions after visiting another route when the same traffic dataset is still active. Looking up a replay's original session now keeps the child selected and reports a recoverable error when the source has expired.
 
 - Defer session snapshot persistence for tracked annotation saves until the engine SQLite transaction commits, so a failed commit cannot leave transient notes or tags in the restored session.

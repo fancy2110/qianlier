@@ -27,9 +27,10 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
 - Records leaving the hot window keep a body-less summary in memory. The full
   record (including bodies) is written to `body_spill.db` in the config
   directory. Opening an old record pages that single row back.
-- Rows are pruned by a 50,000-row
-  cap and 7-day retention, cleared by “clear traffic” and by turning the option
-  off, and are **not restored** as sessions on next launch.
+- The cache is pruned using a 50,000-row cap and a 7-day retention period.
+  Rows are **not restored** as sessions on next launch. Clearing traffic with
+  the cache enabled requires a successful delete transaction. Turning the
+  option off drops the cold index even if deletion fails and rows remain on disk.
 - Capture and VPN records stay hot-only.
 - Desktop replay drafts, confirmations and generated results stay in memory.
   A replay child with a replay origin and the native replay client marker is
@@ -99,6 +100,30 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
   uses the last successfully replaced snapshot. An interruption before
   replacement cannot restore a prefix of the batch. Spill writes remain
   independent of the session snapshot.
+- With full persistence enabled, clear first syncs and keeps a private
+  same-directory recovery snapshot. Each explicit clear uses a new exclusive
+  file containing the then-current eligible hot records. Preparation or
+  refresh failure stops before replacing the active snapshot. A failed empty
+  snapshot replacement needs no rollback. Only the file owned by the current
+  attempt is eligible for cleanup. A retained file is never reused, refreshed
+  in place or removed by a subsequent clear. Separate tickets stay bound to
+  the original publication epoch for the lifetime of this Store, even after
+  a successful clear or a change to full persistence. Preserving a snapshot
+  does not preserve the cold tier removed by a later successful clear.
+- The enabled spill cache uses one SQLite delete transaction. If it fails
+  after writing the empty snapshot, the Store attempts snapshot restoration.
+  Even a successful rollback is a failed clear. A failed rollback leaves the
+  main snapshot potentially empty and retains the copy for manual recovery.
+  Startup never restores a recovery copy automatically. In all failure cases
+  hot records, cold summaries and bodies, identities and generation remain live.
+- A successful spill commit, or the last required snapshot write without
+  spill, makes the clear irreversible. The Store retires the hot and cold
+  tiers, advances generation and publication epoch and revokes note owners.
+  A subsequent recovery-copy deletion failure is a committed clear with a
+  warning. Do not repeat the clear to clean up that file. Disabling full
+  persistence leaves prior recovery material alone. The JSON and SQLite
+  changes have no joint crash transaction. Clear does not guarantee physical
+  erasure or delete user exports.
 - Startup restores only records with complete detail, preventing summary-only sessions from opening an empty inspector.
 
 Capture and VPN records are not persisted by this store.
@@ -135,7 +160,10 @@ environment use the legacy slot comparison.
 
 - Changing the setting updates both `DaoSettings` and the live `TrafficStore`.
 - Disabling persistence stops subsequent writes; it does not implicitly delete an existing file.
-- `clear_traffic` clears the persisted file when full persistence is active.
+- `clear_traffic` returns a storage error instead of reporting success when
+  clearing the full-persistence snapshot or temporary spill cache fails. It
+  does not delete historical proxy-engine SQL rows; those rows are retained by
+  policy and are not a source for the desktop session list or detail view.
 - Changes to the record schema require a compatibility or migration decision and a test.
 - Rewrite, Breakpoint, and Map rules are persisted inside `dao_settings.json` using stable rule IDs and the canonical DTO documented in `ipc-protocol.md`.
 - Legacy rules using `pattern` are migrated to `url_pattern`. Legacy rewrite rules containing only the old placeholder `action` string are retained but disabled because that value did not describe an executable rewrite. Review and replace the action before enabling them.

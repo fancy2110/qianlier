@@ -292,6 +292,14 @@ impl Editor {
                         || row.value.focus_handle(cx).is_focused(w)
                 }))
     }
+    #[cfg(test)]
+    pub(in crate::inspector) fn body_for_test(&self, w: &Window, cx: &App) -> (String, bool) {
+        (
+            self.body.read(cx).value().to_string(),
+            self.body.focus_handle(cx).is_focused(w),
+        )
+    }
+
     pub(super) fn activate(
         &mut self,
         source: Arc<TrafficRecord>,

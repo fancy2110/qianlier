@@ -807,7 +807,7 @@ mod tests {
         let source = TrafficRecord::Proxy(Box::new(r));
         let store = &b.state.traffic_store;
         let old = store.lock().await.generation();
-        store.lock().await.clear();
+        store.lock().await.clear().expect("clear test dataset");
         store.lock().await.add_traffic_record(source.clone());
         assert_eq!(
             replay_in_generation(&b.state, input.clone(), old)
@@ -822,7 +822,7 @@ mod tests {
             let mut buf = [0; 1024];
             assert!(socket.read(&mut buf).await.unwrap() > 0);
             let mut lock = store.lock().await;
-            lock.clear();
+            lock.clear().expect("clear test dataset");
             lock.add_traffic_record(source);
             drop(lock);
             socket
