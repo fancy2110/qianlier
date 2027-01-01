@@ -102,8 +102,13 @@ URL including query, request headers except cache validators, and matching
 Vary selectors. The request and both responses must agree on a single
 strong ETag or, without If-None-Match, a valid Last-Modified date.
 Missing context, replay, partial transfers, ambiguous validators and
-unverifiable bodies do not qualify. Selection rechecks the target before
-display. No automatic request, browser cache access or body substitution
+unverifiable bodies do not qualify. Lookup checks at most four cold details.
+The selected 304 retains a Store revision and optional record instance.
+Initial lookup, explicit clicks and candidate re-reads are scoped to the
+response tab, detail request, selection, dataset and editor state. A new
+click or opening replay invalidates older operations even after replay closes.
+A candidate revision change requires rechecking the current detail before
+using either a match or a miss. No automatic request, browser cache access or body substitution
 occurs. These rules use existing fields without changing the archived DTOs.
 
 ### Native HAR files

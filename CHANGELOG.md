@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Keep a replay draft and its focus when an earlier 304 history lookup finishes. Stale history clicks and failed rechecks cannot replace a newer action.
+
 - Require fresh confirmation when shared sessions or packets change before a clear can commit, including hidden arrivals and same-ID updates.
 
 - Keep cold session details accessible when clear rolls back. If a private recovery copy remains after clear commits, retire the cleared sessions and report the residual copy without repeating the clear.

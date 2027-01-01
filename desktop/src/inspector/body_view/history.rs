@@ -170,12 +170,16 @@ pub(in crate::inspector) fn matches(
 pub(in crate::inspector) async fn previous(
     backend: &Backend,
     current: &proxy::TrafficRecord,
-) -> Option<String> {
-    if !eligible(current) {
+    source: &HistoryRecord,
+) -> Option<HistoryRecord> {
+    if current.id != source.id || !eligible(current) {
         return None;
     }
     let (hot, cold) = {
         let store = backend.state.traffic_store.lock().await;
+        if !source.current_in(&store) {
+            return None;
+        }
         let current_app_id = current.metadata.source_app.as_ref().map(|app| {
             app.bundle_id
                 .clone()
@@ -210,24 +214,42 @@ pub(in crate::inspector) async fn previous(
         if let Some(r) = record.as_proxy()
             && matches(current, r)
         {
-            return Some(r.id.clone());
+            // Matching can decompress a body. Recheck the exact hot record
+            // after that work without holding the Store over the decoder.
+            let store = backend.state.traffic_store.lock().await;
+            if !store
+                .hot_records()
+                .iter()
+                .any(|item| Arc::ptr_eq(item, &record))
+            {
+                return None;
+            }
+            return HistoryRecord::track(&store, &r.id);
         }
     }
     for id in cold {
         #[cfg(test)]
         COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().attempted_ids.push(id.clone()));
-        let Some(record) = load_record(backend, &id).await else {
-            continue;
+        let (record, candidate) = {
+            let store = backend.state.traffic_store.lock().await;
+            if !source.current_in(&store) {
+                return None;
+            }
+            let Some(candidate) = HistoryRecord::track(&store, &id) else {
+                continue;
+            };
+            (store.get_by_id(&id), candidate)
         };
+        let Some(record) = record else { continue };
         let Some(record) = record.as_proxy() else {
             continue;
         };
         #[cfg(test)]
         COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().loaded_ids.push(record.id.clone()));
-        if matches(current, record) {
+        if record.id == id && matches(current, record) {
             #[cfg(test)]
             COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().matched_ids.push(record.id.clone()));
-            return Some(id);
+            return Some(candidate);
         }
     }
     None
@@ -479,7 +501,13 @@ mod cold_history_tests {
         );
 
         COLD_DETAIL_TRACE.with(|trace| *trace.borrow_mut() = ColdDetailTrace::default());
-        let selected = previous(&case.backend, &case.current).await;
+        let source = {
+            let store = case.backend.state.traffic_store.lock().await;
+            super::HistoryRecord::track(&store, &case.current.id).expect("retained 304")
+        };
+        let selected = previous(&case.backend, &case.current, &source)
+            .await
+            .map(|hit| hit.id);
         let trace = COLD_DETAIL_TRACE.with(|trace| trace.borrow().clone());
         let (expected_attempted_ids, expected_loaded_ids, expected_matched_ids) = match scenario {
             Scenario::FirstCandidateMatches => (

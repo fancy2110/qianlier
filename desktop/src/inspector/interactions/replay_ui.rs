@@ -38,7 +38,7 @@ async fn echo(listener: tokio::net::TcpListener, received: Arc<Mutex<Vec<String>
     }
 }
 
-fn replace(app: &Harness, cx: &mut TestAppContext, id: &'static str, text: &str) {
+pub(super) fn replace(app: &Harness, cx: &mut TestAppContext, id: &'static str, text: &str) {
     cx.update_window(app.window, |_, w, cx| {
         w.render_frame(cx);
         w.click(id, cx);

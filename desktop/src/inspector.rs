@@ -250,6 +250,58 @@ struct RefreshStageEvidence {
     projected_rows: Vec<(String, String)>,
 }
 
+/// A retained revision cell distinguishes same-ID replacements, including
+/// imported records without engine instances. It contains no payload.
+#[derive(Clone, Debug)]
+struct HistoryRecord {
+    id: String,
+    dataset: u64,
+    instance: Option<proxy::RecordInstance>,
+    cell: Arc<std::sync::Mutex<u64>>,
+    revision: u64,
+}
+
+impl HistoryRecord {
+    fn track(store: &qianlier::model::traffic::TrafficStore, id: &str) -> Option<Self> {
+        let (cell, revision) = store.track_candidate_revision(id)?;
+        Some(Self {
+            id: id.to_owned(),
+            dataset: store.generation(),
+            instance: store.proxy_instance(id),
+            cell,
+            revision,
+        })
+    }
+
+    fn current_in(&self, store: &qianlier::model::traffic::TrafficStore) -> bool {
+        store.generation() == self.dataset
+            && store.proxy_instance(&self.id) == self.instance
+            && store
+                .track_candidate_revision(&self.id)
+                .is_some_and(|(cell, revision)| {
+                    Arc::ptr_eq(&cell, &self.cell) && revision == self.revision
+                })
+    }
+
+    fn guard(&self) -> Option<std::sync::MutexGuard<'_, u64>> {
+        let guard = self
+            .cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (*guard == self.revision).then_some(guard)
+    }
+}
+
+#[derive(Clone)]
+struct HistoryOperation {
+    sequence: u64,
+    request: u64,
+    selection: u64,
+    dataset: u64,
+    instance: Option<proxy::RecordInstance>,
+    record: Arc<TrafficRecord>,
+}
+
 struct ClearConfirmation {
     focus: FocusHandle,
     scope: qianlier::model::traffic::ClearScope,
@@ -338,6 +390,10 @@ pub(super) struct Inspector {
     navigation: body_view::Navigation,
     no_wrap: [bool; 2],
     body_modes: [usize; 2],
+    history_sequence: u64,
+    #[cfg(test)]
+    initial_history_gate: Option<Arc<PreviousResponseTestGate>>,
+    current_304: Option<HistoryRecord>,
     back_to_304: Option<String>,
     request: u64,
     lines: Vec<SharedString>,
@@ -820,6 +876,7 @@ async fn load_record_with_instance(
     Option<Arc<TrafficRecord>>,
     u64,
     Option<proxy::RecordInstance>,
+    Option<HistoryRecord>,
 ) {
     let store = backend.state.traffic_store.lock().await;
     let record = store
@@ -832,7 +889,16 @@ async fn load_record_with_instance(
         .as_deref()
         .and_then(TrafficRecord::as_proxy)
         .and_then(|record| store.proxy_instance(&record.id));
-    (record, store.generation(), instance)
+    let source = record
+        .as_deref()
+        .and_then(TrafficRecord::as_proxy)
+        .filter(|r| {
+            r.response
+                .as_ref()
+                .is_some_and(|response| response.status_code == 304)
+        })
+        .and_then(|r| HistoryRecord::track(&store, &r.id));
+    (record, store.generation(), instance, source)
 }
 
 impl Inspector {
@@ -869,6 +935,7 @@ impl Inspector {
         self.selected = id;
         self.mode = 0;
         self.body_modes = [0; 2];
+        self.current_304 = None;
         self.back_to_304 = None;
         self.headers_open = false;
         self.show_find = false;
@@ -1625,24 +1692,8 @@ impl Workspace {
         self.run(
             w,
             cx,
-            async move {
-                let store = backend.state.traffic_store.lock().await;
-                let generation = store.generation();
-                let record = store
-                    .hot_records()
-                    .iter()
-                    .find(|record| {
-                        qianlier::model::traffic::record_id(record) == Some(source_id.as_str())
-                    })
-                    .cloned()
-                    .or_else(|| store.get_by_id(&source_id).map(Arc::new));
-                let instance = record
-                    .as_deref()
-                    .and_then(TrafficRecord::as_proxy)
-                    .and_then(|record| store.proxy_instance(&record.id));
-                Ok((generation, record, instance))
-            },
-            move |s, (generation, record, instance), w, cx| {
+            async move { Ok(load_record_with_instance(&backend, &source_id).await) },
+            move |s, (record, generation, instance, source), w, cx| {
                 if s.route != Route::Proxy
                     || s.ins.dataset != dataset
                     || generation != dataset
@@ -1659,7 +1710,7 @@ impl Workspace {
                     s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
                     return;
                 }
-                s.open_loaded_detail(id, record, instance, w, cx);
+                s.open_loaded_detail(id, record, instance, source, w, cx);
             },
         );
     }
@@ -1669,6 +1720,7 @@ impl Workspace {
         id: String,
         record: Arc<TrafficRecord>,
         instance: Option<proxy::RecordInstance>,
+        source: Option<HistoryRecord>,
         w: &mut Window,
         cx: &mut Cx,
     ) {
@@ -1688,6 +1740,7 @@ impl Workspace {
         }
         self.ins.begin_detail(id);
         self.ins.annotation_instance = instance;
+        self.ins.current_304 = source;
         if let Some(proxy) = record.as_proxy() {
             self.find.update(cx, |q, cx| q.set_value("", w, cx));
             self.restore_annotation_drafts(&proxy.id, instance, proxy, w, cx);
@@ -1703,6 +1756,48 @@ impl Workspace {
         cx.notify();
     }
 
+    fn history_operation(&self, status: u16) -> Option<HistoryOperation> {
+        let record = self.ins.record.clone()?;
+        let proxy = record.as_proxy()?;
+        if self.route != Route::Proxy
+            || self.ins.tab != 2
+            || self.in_network_tool()
+            || self.replaying()
+            || proxy.id != self.ins.selected
+            || proxy.response.as_ref()?.status_code != status
+        {
+            return None;
+        }
+        Some(HistoryOperation {
+            sequence: self.ins.history_sequence,
+            request: self.ins.request,
+            selection: self.ins.selection_epoch,
+            dataset: self.ins.dataset,
+            instance: self.ins.annotation_instance,
+            record,
+        })
+    }
+
+    fn accepts_history(&self, operation: &HistoryOperation) -> bool {
+        self.route == Route::Proxy
+            && self.ins.tab == 2
+            && !self.in_network_tool()
+            && !self.replaying()
+            && self.ins.history_sequence == operation.sequence
+            && self.ins.selection_epoch == operation.selection
+            && self.ins.dataset == operation.dataset
+            && self.ins.annotation_instance == operation.instance
+            && self
+                .ins
+                .record
+                .as_ref()
+                .is_some_and(|r| Arc::ptr_eq(r, &operation.record))
+            && operation
+                .record
+                .as_proxy()
+                .is_some_and(|r| self.ins.accepts_detail(&r.id, operation.request))
+    }
+
     fn open_previous_response(
         &mut self,
         id: String,
@@ -1710,31 +1805,46 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        if self.ins.request != expected_request {
+        if self.ins.request != expected_request || self.ins.formatted.previous.as_ref() != Some(&id)
+        {
             return;
         }
-        let current_id = self.ins.selected.clone();
-        let Some(current) = self.ins.record.clone() else {
+        let Some(source) = self.ins.current_304.clone() else {
             return;
         };
-        if current.as_proxy().is_none_or(|record| {
-            record.id != current_id
-                || record
-                    .response
-                    .as_ref()
-                    .is_none_or(|response| response.status_code != 304)
-        }) {
+        if source.id != self.ins.selected
+            || source.dataset != self.ins.dataset
+            || source.instance != self.ins.annotation_instance
+            || source.id == id
+        {
             return;
         }
+        self.ins.history_sequence = self.ins.history_sequence.wrapping_add(1);
+        let Some(operation) = self.history_operation(304) else {
+            return;
+        };
         if !self.stash_annotation_drafts(cx) {
             return;
         }
-        let epoch = self.ins.selection_epoch;
-        let dataset = self.ins.dataset;
+        self.read_previous_response(id, source, operation, w, cx);
+    }
+
+    fn read_previous_response(
+        &mut self,
+        id: String,
+        source: HistoryRecord,
+        operation: HistoryOperation,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         let load_id = id.clone();
+        let current = operation.record.clone();
+        let origin = source.clone();
         let backend = self.backend.clone();
         #[cfg(test)]
-        let test_gate = self.previous_response_test_gate.clone();
+        let completion_gate = self.previous_response_test_gate.take();
+        #[cfg(test)]
+        let test_gate = completion_gate.clone();
         self.run(
             w,
             cx,
@@ -1745,24 +1855,19 @@ impl Workspace {
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                     gate.release.notified().await;
                 }
-                let (actual_dataset, record, candidate_revision, candidate_instance) = {
+                let (actual_dataset, valid_source, record, candidate) = {
                     let store = backend.state.traffic_store.lock().await;
-                    let record = store
-                        .hot_records()
-                        .iter()
-                        .find(|record| {
-                            qianlier::model::traffic::record_id(record) == Some(load_id.as_str())
-                        })
-                        .cloned()
-                        .or_else(|| store.get_by_id(&load_id).map(Arc::new));
-                    let candidate_revision = store.track_candidate_revision(&load_id);
-                    let candidate_instance = store.proxy_instance(&load_id);
-                    (
-                        store.generation(),
-                        record,
-                        candidate_revision,
-                        candidate_instance,
-                    )
+                    let valid_source = origin.current_in(&store);
+                    let candidate = HistoryRecord::track(&store, &load_id);
+                    let record = candidate.as_ref().filter(|_| valid_source).and_then(|_| {
+                        store
+                            .hot_records()
+                            .iter()
+                            .find(|record| record.as_proxy().is_some_and(|r| r.id == load_id))
+                            .cloned()
+                            .or_else(|| store.get_by_id(&load_id).map(Arc::new))
+                    });
+                    (store.generation(), valid_source, record, candidate)
                 };
                 #[cfg(test)]
                 if let Some(gate) = &test_gate {
@@ -1772,66 +1877,65 @@ impl Workspace {
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                     gate.completion_read_release.notified().await;
                 }
-                let record = (actual_dataset == dataset)
-                    .then_some(record)
-                    .flatten()
-                    .filter(|candidate| {
-                        current.as_proxy().zip(candidate.as_proxy()).is_some_and(
-                            |(now, previous)| body_view::history::matches(now, previous),
-                        )
-                    });
-                Ok((
-                    actual_dataset,
-                    record,
-                    candidate_revision,
-                    candidate_instance,
-                ))
+                let record = record.filter(|candidate| {
+                    current
+                        .as_proxy()
+                        .zip(candidate.as_proxy())
+                        .is_some_and(|(now, previous)| {
+                            previous.id == load_id && body_view::history::matches(now, previous)
+                        })
+                });
+                Ok((actual_dataset, valid_source, record, candidate))
             },
-            move |s, (actual_dataset, record, candidate_revision, candidate_instance), w, cx| {
+            move |s, (actual_dataset, valid_source, record, candidate), w, cx| {
                 #[cfg(test)]
-                let _completion = s.previous_response_test_gate.take().map(|gate| {
+                let _completion = completion_gate.map(|gate| {
                     gate.callback_ran
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                     PreviousResponseCompletion(gate)
                 });
-                if actual_dataset != dataset
-                    || s.ins.dataset != dataset
-                    || s.ins.selection_epoch != epoch
-                    || !s.ins.accepts_detail(&current_id, expected_request)
+                if !s.accepts_history(&operation)
+                    || actual_dataset != operation.dataset
+                    || !valid_source
                 {
                     return;
                 }
-                let (revision_cell, read_revision) = match candidate_revision {
-                    Some(revision) => revision,
-                    None => {
-                        s.ins.formatted.previous = None;
-                        cx.notify();
+                // Missing IDs have no revision cell. Recheck membership before
+                // removing an action, without waiting on storage on the UI thread.
+                let Some(candidate) = candidate else {
+                    let Ok(store) = s.backend.state.traffic_store.try_lock() else {
                         return;
+                    };
+                    if source.current_in(&store) && !store.contains_proxy(&id) {
+                        s.ins.formatted.previous = None;
                     }
+                    return;
+                };
+                let Some(source_guard) = source.guard() else {
+                    return;
+                };
+                // Check revisions before applying a miss, too. A re-read belongs
+                // to this click and cannot supersede a later one.
+                let Some(candidate_guard) = candidate.guard() else {
+                    drop(source_guard);
+                    s.read_previous_response(id, source, operation, w, cx);
+                    return;
                 };
                 let Some(record) = record else {
                     s.ins.formatted.previous = None;
-                    cx.notify();
                     return;
                 };
-                let revision = revision_cell
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *revision != read_revision {
-                    drop(revision);
-                    s.open_previous_response(id, expected_request, w, cx);
-                    return;
-                }
                 let request = s.ins.begin_detail(id.clone());
-                s.ins.annotation_instance = candidate_instance;
-                s.ins.back_to_304 = Some(current_id.clone());
+                s.ins.annotation_instance = candidate.instance;
+                s.ins.back_to_304 = Some(source.id.clone());
+                s.ins.record = Some(record.clone());
+                drop(candidate_guard);
+                drop(source_guard);
                 s.find.update(cx, |query, cx| query.set_value("", w, cx));
                 if let Some(previous) = record.as_proxy() {
-                    s.restore_annotation_drafts(&id, candidate_instance, previous, w, cx);
+                    s.restore_annotation_drafts(&id, candidate.instance, previous, w, cx);
                 }
-                s.ins.record = Some(record);
-                drop(revision);
-                if s.route == Route::Proxy && s.ins.accepts_detail(&id, request) {
+                if s.ins.accepts_detail(&id, request) {
                     s.format(w, cx);
                 }
             },
@@ -1887,7 +1991,8 @@ impl Workspace {
                         .await
                         .map_err(|_| "test detail load gate was dropped".to_owned())?;
                 }
-                let (record, generation, instance) = load_record_with_instance(&b, &id).await;
+                let (record, generation, instance, current_304) =
+                    load_record_with_instance(&b, &id).await;
                 let record = record.filter(|candidate| {
                     history.as_ref().is_none_or(|record| {
                         record
@@ -1903,9 +2008,9 @@ impl Workspace {
                 } else {
                     None
                 };
-                Ok((id, generation, record, instance, difference))
+                Ok((id, generation, record, instance, current_304, difference))
             },
-            move |s, (id, generation, r, instance, difference), w, cx| {
+            move |s, (id, generation, r, instance, current_304, difference), w, cx| {
                 let accepted = s.ins.accepts_detail(&id, request);
                 #[cfg(test)]
                 s.ins.detail_callback_observations.push((
@@ -1928,6 +2033,7 @@ impl Workspace {
                     return;
                 };
                 s.ins.annotation_instance = instance;
+                s.ins.current_304 = current_304;
                 if let Some(r) = r.as_proxy() {
                     s.find.update(cx, |q, cx| q.set_value("", w, cx));
                     let restoring_drafts = s.ins.route_drafts.take().is_some_and(|draft| {
@@ -2052,20 +2158,40 @@ impl Workspace {
         let metrics = body_view::source::Metrics::new(self.detail_width(w), w, cx);
         let system = cx.text_system().clone();
         let backend = self.backend.clone();
+        let history = self.history_operation(304);
+        let source_304 = self.ins.current_304.clone().filter(|source| {
+            history.is_some()
+                && source.dataset == self.ins.dataset
+                && source.id == self.ins.selected
+                && source.instance == self.ins.annotation_instance
+        });
+        let lookup = source_304.clone();
+        #[cfg(test)]
+        let initial_gate = lookup
+            .as_ref()
+            .and_then(|_| self.ins.initial_history_gate.take());
+        #[cfg(test)]
+        let lookup_gate = initial_gate.clone();
         self.run(
             w,
             cx,
             async move {
                 let mut view = body::Page::default();
+                let mut previous = None;
                 if let Some(r) = record.as_proxy() {
                     let req = &r.request;
                     match tab {
                         1 | 2 => {
                             view =
                                 body_view::preview(r, tab == 1, mode, &path, &query, page, locale);
-                            if tab == 2 && r.response.as_ref().is_some_and(|v| v.status_code == 304)
-                            {
-                                view.previous = body_view::history::previous(&backend, r).await;
+                            if let Some(origin) = &lookup {
+                                previous = body_view::history::previous(&backend, r, origin).await;
+                                #[cfg(test)]
+                                if let Some(gate) = lookup_gate {
+                                    gate.completion_read_started
+                                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                                    gate.completion_read_release.notified().await;
+                                }
                             }
                             let headers = if tab == 1 {
                                 Some(&req.headers)
@@ -2124,11 +2250,20 @@ impl Workspace {
                         view.match_lines.last().map(|v| v.0).unwrap_or(lines.len()),
                     )
                 });
-                Ok((view, lines, layout))
+                Ok((view, lines, layout, previous))
             },
-            move |s, (view, lines, layout), _, _| {
-                if s.ins.request != request {
+            move |s, (mut view, lines, layout, previous), _, _| {
+                #[cfg(test)]
+                let _completion = initial_gate.map(PreviousResponseCompletion);
+                if s.ins.request != request
+                    || history.as_ref().is_some_and(|op| !s.accepts_history(op))
+                {
                     return;
+                }
+                let origin_guard = source_304.as_ref().and_then(HistoryRecord::guard);
+                let hit_guard = previous.as_ref().and_then(HistoryRecord::guard);
+                if origin_guard.is_some() && hit_guard.is_some() {
+                    view.previous = previous.as_ref().map(|hit| hit.id.clone());
                 }
                 s.ins.navigation.loading = false;
                 s.ins.navigation.source = layout;
@@ -3356,6 +3491,9 @@ impl Workspace {
                             )
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.ins.replay_cancel = None;
+                                if !s.ins.navigation.loading {
+                                    s.ins.history_sequence = s.ins.history_sequence.wrapping_add(1);
+                                }
                                 s.ins.show_details = false;
                                 cx.notify();
                             })),
@@ -3635,8 +3773,8 @@ impl Workspace {
                                 };
                                 result?;
                                 b.notify_traffic_changed();
-                                let (record, generation, loaded_instance) = load_record_with_instance(&b, &save_id).await;
-                                Ok::<_, String>((save_id, record, generation, loaded_instance))
+                                let (record, generation, loaded_instance, current_304) = load_record_with_instance(&b, &save_id).await;
+                                Ok::<_, String>((save_id, record, generation, loaded_instance, current_304))
                             });
                             cx.spawn_in(w, async move |this, cx| {
                                 let result = handle.await.map_err(|error| error.to_string()).and_then(|result| result);
@@ -3645,7 +3783,7 @@ impl Workspace {
                                 if let Err(error) = this.update_in(cx, |s, w, cx| {
                                     let still_current = s.ins.dataset == dataset && s.ins.selected == id && s.ins.selection_epoch == epoch && s.ins.annotation_instance == instance;
                                     match result {
-                                        Ok((_, record, generation, loaded_instance)) => {
+                                        Ok((_, record, generation, loaded_instance, current_304)) => {
                                             if still_current { s.track_annotation_edit(field, cx); }
                                             if still_current {
                                                 match s.ins.annotation_drafts.saved(dataset, &id, instance, field, revision) {
@@ -3674,6 +3812,7 @@ impl Workspace {
                                                 return;
                                             }
                                             if let Some(record) = record {
+                                                s.ins.current_304 = current_304;
                                                 s.ins.record = Some(record);
                                             }
                                             s.format(w, cx);

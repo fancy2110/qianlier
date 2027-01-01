@@ -183,6 +183,9 @@ impl Workspace {
                 cx,
             )
         });
+        // Even returning to this exact detail cannot revive a history click
+        // that predated the editor. Never let begin_detail bypass leave_replay.
+        self.ins.history_sequence = self.ins.history_sequence.wrapping_add(1);
         self.ins.replay = Some(editor);
         cx.notify();
     }
@@ -195,6 +198,10 @@ impl Workspace {
             editor.update(cx, |e, cx| e.deactivate(cx));
             self.ins.drafts.insert(self.ins.selected.clone(), editor);
             self.ins.replay_sequence = self.ins.replay_sequence.wrapping_add(1);
+            if self.ins.navigation.loading && self.ins.tab == 2 && self.ins.current_304.is_some() {
+                // A still-loading initial lookup was invalidated on editor entry.
+                self.format(w, cx);
+            }
         }
         let focus = self
             .ins

@@ -612,6 +612,212 @@ fn previous_response_barrier_case(
 }
 
 #[gpui_kit::test]
+fn initial_history_lookup_is_invalidated_on_replay_entry(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let app = Harness::new(cx);
+    let (old, current) = history_records();
+    let (old_id, current_id) = (old.id.clone(), current.id.clone());
+    for record in [old, current] {
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+    }
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+    let gate = Arc::new(crate::PreviousResponseTestGate::default());
+    app.view
+        .update(cx, |s, _| s.ins.initial_history_gate = Some(gate.clone()));
+    app.click(cx, current_id.clone());
+    app.wait(cx, |_| gate.completion_read_started.load(Ordering::SeqCst));
+    app.click(cx, "replay");
+    let editor = cx.update(|cx| app.view.read(cx).ins.replay.clone().expect("replay editor"));
+    gate.completion_read_release.notify_one();
+    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(s.ins.replay.as_ref() == Some(&editor));
+        assert!(s.ins.formatted.previous.is_none());
+        assert_eq!(s.ins.selected, current_id);
+    });
+    app.click(cx, "replay-cancel");
+    app.wait(cx, |s| s.ins.formatted.previous.as_ref() == Some(&old_id));
+    assert_ui_isolated(&app.owner);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ReplayWhileReading {
+    Active,
+    Closed,
+    Reopened,
+    MissingCandidate,
+    RevisedCandidate,
+}
+
+fn replay_while_reading_history(cx: &mut TestAppContext, case: ReplayWhileReading) {
+    use ReplayWhileReading::*;
+    use std::sync::atomic::Ordering;
+    let (app, old, current, mut gate, store) = previous_response_barrier_case(cx, "prior");
+    app.click(cx, "previous-response");
+    app.wait(cx, |_| gate.started.load(Ordering::SeqCst));
+    if case == MissingCandidate {
+        assert!(store.blocking_lock().ui_test_remove_hot_proxy(&old));
+    }
+    gate.release.notify_one();
+    app.wait(cx, |_| gate.completion_read_started.load(Ordering::SeqCst));
+    if case == RevisedCandidate {
+        store
+            .blocking_lock()
+            .update_notes(&old, "updated".into())
+            .unwrap();
+        let retry = Arc::new(crate::PreviousResponseTestGate::default());
+        app.view.update(cx, |s, _| {
+            s.previous_response_test_gate = Some(retry.clone())
+        });
+        gate.completion_read_release.notify_one();
+        app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+        app.wait(cx, |_| retry.started.load(Ordering::SeqCst));
+        retry.release.notify_one();
+        app.wait(cx, |_| retry.completion_read_started.load(Ordering::SeqCst));
+        gate = retry;
+    }
+    let url = "https://draft.example.test/edited";
+    let body = "unsent history draft";
+    app.click(cx, "replay");
+    let editor = cx.update(|cx| app.view.read(cx).ins.replay.clone().expect("editor"));
+    super::replay_ui::replace(&app, cx, "replay-url", url);
+    app.click(cx, "replay-tab-body");
+    super::replay_ui::replace(&app, cx, "replay-body", body);
+    let check_editor = |cx: &mut TestAppContext| {
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let s = app.view.read(cx);
+            assert_eq!(s.ins.selected, current);
+            assert!(s.ins.replay.as_ref() == Some(&editor));
+            assert_eq!(w.find("replay-url").value(), Some(url));
+            assert_eq!(
+                editor.read(cx).body_for_test(w, cx),
+                (body.to_owned(), true)
+            );
+        })
+        .unwrap();
+    };
+    check_editor(cx);
+    if matches!(case, Closed | Reopened) {
+        app.click(cx, "replay-cancel");
+        if case == Reopened {
+            app.click(cx, "replay");
+            app.click(cx, "replay-body");
+            check_editor(cx);
+        }
+    }
+    gate.completion_read_release.notify_one();
+    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, current);
+        assert_eq!(s.ins.formatted.previous.as_ref(), Some(&old));
+        assert!(s.ins.back_to_304.is_none());
+        assert_eq!(s.notifications.event_count(), 0);
+        if case == Closed {
+            assert!(s.ins.replay.is_none());
+            assert!(s.ins.drafts.get(&current) == Some(&editor));
+        }
+    });
+    if case != Closed {
+        check_editor(cx);
+        app.click(cx, "replay-cancel");
+    }
+    app.click(cx, "replay");
+    app.click(cx, "replay-body");
+    check_editor(cx);
+    assert_ui_isolated(&app.owner);
+}
+
+#[gpui_kit::test]
+fn history_success_cannot_discard_active_replay(cx: &mut TestAppContext) {
+    replay_while_reading_history(cx, ReplayWhileReading::Active);
+}
+
+#[gpui_kit::test]
+fn history_success_stays_cancelled_after_leaving_replay(cx: &mut TestAppContext) {
+    replay_while_reading_history(cx, ReplayWhileReading::Closed);
+}
+
+#[gpui_kit::test]
+fn history_success_cannot_discard_reopened_replay(cx: &mut TestAppContext) {
+    replay_while_reading_history(cx, ReplayWhileReading::Reopened);
+}
+
+#[gpui_kit::test]
+fn history_miss_cannot_remove_action_during_replay(cx: &mut TestAppContext) {
+    replay_while_reading_history(cx, ReplayWhileReading::MissingCandidate);
+}
+
+#[gpui_kit::test]
+fn history_reread_cannot_discard_active_replay(cx: &mut TestAppContext) {
+    replay_while_reading_history(cx, ReplayWhileReading::RevisedCandidate);
+}
+
+#[gpui_kit::test]
+fn older_history_miss_cannot_hide_a_newer_click(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let (app, old, current, first, store) = previous_response_barrier_case(cx, "original");
+    app.click(cx, "previous-response");
+    app.wait(cx, |_| first.started.load(Ordering::SeqCst));
+    let saved = store.blocking_lock().get_by_id(&old).unwrap();
+    assert!(store.blocking_lock().ui_test_remove_hot_proxy(&old));
+    first.release.notify_one();
+    app.wait(cx, |_| first.completion_read_started.load(Ordering::SeqCst));
+    store.blocking_lock().add_traffic_record(saved);
+    let second = Arc::new(crate::PreviousResponseTestGate::default());
+    app.view.update(cx, |s, _| {
+        s.previous_response_test_gate = Some(second.clone())
+    });
+    app.click(cx, "previous-response");
+    app.wait(cx, |_| second.started.load(Ordering::SeqCst));
+    first.completion_read_release.notify_one();
+    app.wait(cx, |_| first.callback_completed.load(Ordering::SeqCst));
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, current);
+        assert_eq!(s.ins.formatted.previous.as_ref(), Some(&old));
+    });
+    second.release.notify_one();
+    app.wait(cx, |_| {
+        second.completion_read_started.load(Ordering::SeqCst)
+    });
+    second.completion_read_release.notify_one();
+    app.wait(cx, |_| second.callback_completed.load(Ordering::SeqCst));
+    cx.update(|cx| assert_eq!(app.view.read(cx).ins.selected, old));
+    assert_ui_isolated(&app.owner);
+}
+
+#[gpui_kit::test]
+fn replaced_304_after_history_read_cannot_adopt_previous_response(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let (app, _, current, gate, store) = previous_response_barrier_case(cx, "prior");
+    app.click(cx, "previous-response");
+    app.wait(cx, |_| gate.started.load(Ordering::SeqCst));
+    gate.release.notify_one();
+    app.wait(cx, |_| gate.completion_read_started.load(Ordering::SeqCst));
+    let mut replacement = history_records().1;
+    replacement.request.path = "/replacement".into();
+    store
+        .blocking_lock()
+        .add_traffic_record(TrafficRecord::Proxy(Box::new(replacement)));
+    gate.completion_read_release.notify_one();
+    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, current);
+        assert!(s.ins.back_to_304.is_none());
+    });
+    assert_ui_isolated(&app.owner);
+}
+
+#[gpui_kit::test]
 fn same_generation_previous_response_opens_after_second_read(cx: &mut TestAppContext) {
     use std::sync::atomic::Ordering;
 

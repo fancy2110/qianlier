@@ -939,13 +939,14 @@ impl Workspace {
                             s.open_previous_response(id.clone(), generation, w, cx);
                         })),
                 );
-            } else if self
-                .ins
-                .record
-                .as_ref()
-                .and_then(|r| r.as_proxy())
-                .and_then(|r| r.response.as_ref())
-                .is_some_and(|r| r.status_code == 304)
+            } else if self.ins.tab == 2
+                && self
+                    .ins
+                    .record
+                    .as_ref()
+                    .and_then(|r| r.as_proxy())
+                    .and_then(|r| r.response.as_ref())
+                    .is_some_and(|r| r.status_code == 304)
             {
                 let hint_text = self.t(
                     "No verified earlier response. Disable browser caching and reload to capture the body.",
