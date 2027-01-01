@@ -1266,6 +1266,28 @@ mod tests {
 
     #[tokio::test]
     async fn failed_dataset_clear_preserves_record_owner_and_sql_history() {
+        const SAVED_NOTE: &str = "retained after failure";
+
+        async fn assert_history(
+            storage: &TrafficStorage,
+            original: &TrafficRecord,
+            expected_owner: Option<RecordInstance>,
+        ) {
+            assert_eq!(storage.count().await.expect("count historical SQL rows"), 1);
+            let row = storage
+                .get(&original.id)
+                .await
+                .expect("read historical SQL row")
+                .expect("historical SQL row remains present");
+            assert_eq!(row.id, original.id);
+            assert_eq!(row.request.uri, original.request.uri);
+            assert_eq!(row.metadata.notes.as_deref(), Some(SAVED_NOTE));
+
+            // Ownership is process-local and is not restored from the SQL row.
+            let active = storage.identity_gate.active.lock().await;
+            assert_eq!(active.by_id.get(&original.id).copied(), expected_owner);
+        }
+
         let storage = create_memory_storage(8).await;
         let record = create_test_record();
         let id = record.id.clone();
@@ -1287,11 +1309,11 @@ mod tests {
         assert_eq!(failed, Err("synthetic clear failure"));
         assert!(
             storage
-                .update_notes_for_instance(&id, instance, Some("retained after failure"))
+                .update_notes_for_instance(&id, instance, Some(SAVED_NOTE))
                 .await
                 .expect("active record identity survives failed clear")
         );
-        assert_eq!(storage.count().await.expect("count preserved SQL"), 1);
+        assert_history(&storage, &record, Some(instance)).await;
 
         storage
             .clear_dataset(|| async { Ok::<(), ()>(()) })
@@ -1305,14 +1327,7 @@ mod tests {
             Err(ProxyError::StorageError(ref message))
                 if message == "record instance is no longer active"
         ));
-        assert_eq!(storage.count().await.expect("historical SQL remains"), 1);
-        let historical = storage
-            .get(&id)
-            .await
-            .expect("historical SQL row remains readable")
-            .expect("historical SQL row remains present");
-        assert_eq!(historical.request.uri, record.request.uri);
-        assert_eq!(historical.metadata.notes, record.metadata.notes);
+        assert_history(&storage, &record, None).await;
     }
 
     #[tokio::test]
