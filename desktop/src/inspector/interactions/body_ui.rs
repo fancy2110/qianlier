@@ -77,7 +77,8 @@ fn return_304_icon_restores_304_detail(cx: &mut TestAppContext) {
     app.wait(cx, |s| {
         s.ins.selected == old_id
             && s.ins.record.is_some()
-            && s.ins.back_to_304.as_deref() == Some(current_id.as_str())
+            && s.ins.back_to_304.as_ref().map(|origin| origin.id.as_str())
+                == Some(current_id.as_str())
             && s.ins.formatted.previous.is_none()
     });
     assert_ui_isolated(&app.owner);
@@ -97,6 +98,268 @@ fn return_304_icon_restores_304_detail(cx: &mut TestAppContext) {
     app.wait(cx, |s| {
         s.ins.selected == current_id && s.ins.record.is_some() && s.ins.back_to_304.is_none()
     });
+}
+
+fn open_history_200(
+    cx: &mut TestAppContext,
+    old: proxy::TrafficRecord,
+    current: &proxy::TrafficRecord,
+    instance: Option<proxy::RecordInstance>,
+) -> Harness {
+    let app = Harness::new(cx);
+    let old_id = old.id.clone();
+    {
+        let mut store = app.owner.state.traffic_store.blocking_lock();
+        store.add_traffic_record(TrafficRecord::Proxy(Box::new(old)));
+        let epoch = store.publication_epoch();
+        store.add_publication(qianlier::model::traffic::TrafficPublication::tracked(
+            TrafficRecord::Proxy(Box::new(current.clone())),
+            instance,
+            &epoch,
+        ));
+        assert_eq!(store.proxy_instance(&current.id), instance);
+    }
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+    app.click(cx, current.id.clone());
+    app.wait(cx, |s| s.ins.formatted.previous.as_ref() == Some(&old_id));
+    app.click(cx, "previous-response");
+    app.wait(cx, |s| {
+        s.ins.selected == old_id
+            && !s.ins.navigation.loading
+            && s.ins
+                .back_to_304
+                .as_ref()
+                .is_some_and(|origin| origin.id == current.id && origin.instance == instance)
+    });
+    app
+}
+
+#[gpui_kit::test]
+fn empty_decoded_history_keeps_return_to_original_304(cx: &mut TestAppContext) {
+    let (mut old, current) = history_records();
+    let encoded = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default())
+        .finish()
+        .unwrap();
+    assert!(!encoded.is_empty());
+    let response = old.response.as_mut().unwrap();
+    response.headers.clear();
+    response
+        .headers
+        .insert("etag".into(), vec!["\"v3\"".into()]);
+    response
+        .headers
+        .insert("content-encoding".into(), vec!["gzip".into()]);
+    response.content_type = Some("text/plain".into());
+    response.content_length = Some(encoded.len() as u64);
+    response.body = Some(proxy::BodyRecord::new_binary(encoded, false));
+    response.body_omitted = false;
+    let instance = Some(proxy::TrafficStorage::new_record_instance().unwrap());
+    let app = open_history_200(cx, old, &current, instance);
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        w.render_frame(cx);
+        let s = app.view.read(cx);
+        assert_eq!(
+            s.ins.formatted.notice.map(|(_, description)| description),
+            Some(s.t("Empty decoded body", "解压后正文为空"))
+        );
+        assert!(w.find("return-304").visible());
+    })
+    .unwrap();
+    app.click(cx, "return-304");
+    app.wait(cx, |s| {
+        s.ins.selected == current.id
+            && s.ins.back_to_304.is_none()
+            && s.ins.annotation_instance == instance
+            && s.ins
+                .record
+                .as_ref()
+                .and_then(|r| r.as_proxy())
+                .and_then(|r| r.response.as_ref())
+                .is_some_and(|r| r.status_code == 304)
+    });
+    assert_ui_isolated(&app.owner);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ReturnRace {
+    Missing,
+    WrongStatus,
+    NewInstance,
+    ReusedId,
+    RevisedAfterRead,
+    ClearedAfterRead,
+    ReplayAfterRead,
+}
+
+fn check_return_preserves_history(cx: &mut TestAppContext, case: ReturnRace) {
+    use ReturnRace::*;
+    use std::sync::atomic::Ordering;
+
+    let (old, mut current) = history_records();
+    let old_id = old.id.clone();
+    let instance =
+        (case == NewInstance).then(|| proxy::TrafficStorage::new_record_instance().unwrap());
+    let app = open_history_200(cx, old, &current, instance);
+    for (title, tab, value) in [("备注", 7, "unsaved note"), ("标签", 6, "unsaved-tag")] {
+        app.choose(cx, "request-more", title);
+        app.wait(cx, |s| s.ins.tab == tab);
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let s = app.view.read(cx);
+            let input = if tab == 7 { &s.notes } else { &s.tags };
+            let id = ElementId::from(("input", input.entity_id()));
+            w.click(id, cx);
+            w.press("secondary-a", cx);
+            w.input(value, cx);
+        })
+        .unwrap();
+    }
+    app.click(cx, "Response");
+    app.wait(cx, |s| s.ins.tab == 2 && !s.ins.navigation.loading);
+    app.click(cx, "replay");
+    let editor = cx.update(|cx| app.view.read(cx).ins.replay.clone().unwrap());
+    let url = "https://draft.example.test/history";
+    let body = "unsent 200 draft";
+    super::replay_ui::replace(&app, cx, "replay-url", url);
+    app.click(cx, "replay-tab-body");
+    super::replay_ui::replace(&app, cx, "replay-body", body);
+    app.click(cx, "replay-cancel");
+    let (displayed, request, epoch) = cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(s.ins.drafts.get(&old_id) == Some(&editor));
+        (
+            s.ins.record.clone().unwrap(),
+            s.ins.request,
+            s.ins.selection_epoch,
+        )
+    });
+    let (started, release) = app.defer_next_detail(cx);
+    let gate = Arc::new(crate::PreviousResponseTestGate::default());
+    app.view.update(cx, |s, _| {
+        s.previous_response_test_gate = Some(gate.clone())
+    });
+    app.click(cx, "return-304");
+    assert_eq!(app.wait_for_detail_gate(cx, started), current.id);
+    cx.update(|cx| assert_eq!(app.view.read(cx).ins.selected, old_id));
+
+    // Synthetic reuse is a Store injection, not an action exposed by the UI.
+    let store = &app.owner.state.traffic_store;
+    match case {
+        Missing => assert!(store.blocking_lock().ui_test_remove_hot_proxy(&current.id)),
+        WrongStatus => {
+            current.response.as_mut().unwrap().status_code = 200;
+            store
+                .blocking_lock()
+                .add_traffic_record(TrafficRecord::Proxy(Box::new(current.clone())));
+        }
+        NewInstance => {
+            let replacement = Some(proxy::TrafficStorage::new_record_instance().unwrap());
+            let mut store = store.blocking_lock();
+            let epoch = store.publication_epoch();
+            store.add_publication(qianlier::model::traffic::TrafficPublication::tracked(
+                TrafficRecord::Proxy(Box::new(current.clone())),
+                replacement,
+                &epoch,
+            ));
+            assert_ne!(instance, replacement);
+            assert_eq!(store.proxy_instance(&current.id), replacement);
+        }
+        ReusedId => {
+            // Identical untracked content is not proof of the original publication.
+            store
+                .blocking_lock()
+                .add_traffic_record(TrafficRecord::Proxy(Box::new(current.clone())));
+        }
+        _ => {}
+    }
+    release.send(()).unwrap();
+    app.wait(cx, |_| gate.completion_read_started.load(Ordering::SeqCst));
+    match case {
+        RevisedAfterRead => {
+            current.request.path = "/other".into();
+            store
+                .blocking_lock()
+                .add_traffic_record(TrafficRecord::Proxy(Box::new(current.clone())));
+        }
+        ClearedAfterRead => {
+            let mut store = store.blocking_lock();
+            store.clear().unwrap();
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(current.clone())));
+        }
+        ReplayAfterRead => {
+            app.click(cx, "replay");
+            app.click(cx, "replay-body");
+        }
+        _ => {}
+    }
+    gate.completion_read_release.notify_one();
+    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, old_id);
+        assert_eq!((s.ins.request, s.ins.selection_epoch), (request, epoch));
+        assert!(Arc::ptr_eq(s.ins.record.as_ref().unwrap(), &displayed));
+        assert_eq!(s.ins.back_to_304.as_ref().unwrap().id, current.id);
+        assert_eq!(s.notes.read(cx).value(), "unsaved note");
+        assert_eq!(s.tags.read(cx).value(), "unsaved-tag");
+        assert_eq!(
+            editor.read(cx).body_for_test(w, cx),
+            (body.to_owned(), case == ReplayAfterRead)
+        );
+        if case == ReplayAfterRead {
+            assert!(s.ins.replay.as_ref() == Some(&editor));
+            assert_eq!(w.find("replay-url").value(), Some(url));
+        } else {
+            assert!(s.ins.drafts.get(&old_id) == Some(&editor));
+        }
+        assert_eq!(
+            s.notifications.event_count(),
+            usize::from(matches!(
+                case,
+                Missing | WrongStatus | NewInstance | ReusedId
+            ))
+        );
+    })
+    .unwrap();
+    assert_ui_isolated(&app.owner);
+}
+
+#[gpui_kit::test]
+fn missing_original_304_keeps_history_and_drafts(cx: &mut TestAppContext) {
+    check_return_preserves_history(cx, ReturnRace::Missing);
+}
+
+#[gpui_kit::test]
+fn injected_non_304_cannot_replace_original_on_return(cx: &mut TestAppContext) {
+    check_return_preserves_history(cx, ReturnRace::WrongStatus);
+}
+
+#[gpui_kit::test]
+fn injected_new_instance_cannot_replace_original_304_on_return(cx: &mut TestAppContext) {
+    check_return_preserves_history(cx, ReturnRace::NewInstance);
+}
+
+#[gpui_kit::test]
+fn injected_identical_untracked_304_cannot_replace_original_on_return(cx: &mut TestAppContext) {
+    check_return_preserves_history(cx, ReturnRace::ReusedId);
+}
+
+#[gpui_kit::test]
+fn untracked_304_replaced_after_return_read_is_rejected(cx: &mut TestAppContext) {
+    check_return_preserves_history(cx, ReturnRace::RevisedAfterRead);
+}
+
+#[gpui_kit::test]
+fn clear_after_return_read_invalidates_304_before_refresh(cx: &mut TestAppContext) {
+    check_return_preserves_history(cx, ReturnRace::ClearedAfterRead);
+}
+
+#[gpui_kit::test]
+fn return_304_cannot_discard_reopened_history_replay(cx: &mut TestAppContext) {
+    check_return_preserves_history(cx, ReturnRace::ReplayAfterRead);
 }
 
 #[gpui_kit::test]
@@ -436,7 +699,7 @@ fn filtered_expired_304_hint_keeps_current_projection_and_position(cx: &mut Test
             s.query.read(cx).value().to_string(),
             s.ins.rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
             s.ins.selected_ix,
-            s.ins.back_to_304.clone(),
+            s.ins.back_to_304.as_ref().map(|origin| origin.id.clone()),
             s.ins.formatted.notice.is_some(),
             s.t(
                 "No verified earlier response. Disable browser caching and reload to capture the body.",
@@ -862,7 +1125,7 @@ fn same_generation_previous_response_opens_after_second_read(cx: &mut TestAppCon
                         .map(|response| response.status_code)
                 }),
                 body_visible,
-                s.ins.back_to_304.clone(),
+                s.ins.back_to_304.as_ref().map(|origin| origin.id.clone()),
                 s.ins.tab,
                 s.notifications.event_count(),
             )
@@ -972,7 +1235,7 @@ fn store_replacement_after_second_read_is_rejected(cx: &mut TestAppContext) {
             }),
             body.is_some_and(|body| body_text_contains(body, stale_marker)),
             body.is_some_and(|body| body_text_contains(body, replacement_marker)),
-            s.ins.back_to_304.clone(),
+            s.ins.back_to_304.as_ref().map(|origin| origin.id.clone()),
             s.ins.tab,
             s.notifications.event_count(),
         )
@@ -1169,7 +1432,7 @@ fn same_generation_source_swap_after_second_read_rejects_old_history(cx: &mut Te
             }),
             body.is_some_and(|body| body_text_contains(body, loaded_marker)),
             body.is_some_and(|body| body_text_contains(body, stored_replacement_marker)),
-            s.ins.back_to_304.clone(),
+            s.ins.back_to_304.as_ref().map(|origin| origin.id.clone()),
             s.ins.tab,
             s.ins.request,
             s.ins.selection_epoch,
@@ -1315,7 +1578,7 @@ fn unrelated_capacity_insert_preserves_valid_history_and_return(cx: &mut TestApp
                     .as_ref()
                     .map(|response| response.status_code)
             }),
-            s.ins.back_to_304.clone(),
+            s.ins.back_to_304.as_ref().map(|origin| origin.id.clone()),
             body_visible,
         )
     });
@@ -1477,7 +1740,7 @@ fn capacity_eviction_after_second_read_keeps_current_304(cx: &mut TestAppContext
                     .map(|response| response.status_code)
             }),
             body_visible,
-            s.ins.back_to_304.clone(),
+            s.ins.back_to_304.as_ref().map(|origin| origin.id.clone()),
             s.ins.tab,
             s.ins.request,
             s.ins.selection_epoch,
@@ -1712,7 +1975,7 @@ fn run_single_field_history_replacement(
             }),
             body.is_some_and(|body| body_text_contains(body, loaded_marker)),
             body.is_some_and(|body| body_text_contains(body, stored_marker)),
-            s.ins.back_to_304.clone(),
+            s.ins.back_to_304.as_ref().map(|origin| origin.id.clone()),
             s.ins.tab,
             s.ins.request,
             s.ins.selection_epoch,
@@ -2119,7 +2382,7 @@ fn run_annotation_swap_after_second_read(cx: &mut TestAppContext, update: Option
         (
             s.ins.selected.clone(),
             record.map(|record| record.id.clone()),
-            s.ins.back_to_304.clone(),
+            s.ins.back_to_304.as_ref().map(|origin| origin.id.clone()),
             s.ins.tab,
             s.notes.read(cx).value().to_string(),
             s.tags.read(cx).value().to_string(),
@@ -2269,7 +2532,7 @@ fn adopted_previous_response_is_replaced_by_later_generation_refresh(cx: &mut Te
             .is_some_and(|body| body_text_contains(body, old_marker));
         (
             s.ins.selected.clone(),
-            s.ins.back_to_304.clone(),
+            s.ins.back_to_304.as_ref().map(|origin| origin.id.clone()),
             body_visible,
         )
     });
@@ -2412,7 +2675,7 @@ fn stale_previous_callback_is_rejected_before_dataset_refresh_applies(cx: &mut T
                 .and_then(|r| r.as_proxy())
                 .map(|r| r.id.clone()),
             s.ins.lines.clone(),
-            s.ins.back_to_304.clone(),
+            s.ins.back_to_304.as_ref().map(|origin| origin.id.clone()),
             s.notifications.event_count(),
         )
     });
@@ -2647,7 +2910,7 @@ fn verify_same_generation_candidate_update(
                 .map(|row| row.id.clone())
                 .collect::<Vec<_>>(),
             s.ins.selected_ix,
-            s.ins.back_to_304.clone(),
+            s.ins.back_to_304.as_ref().map(|origin| origin.id.clone()),
             s.notifications.event_count(),
             s.query.read(cx).value().to_string(),
         )
@@ -2836,7 +3099,7 @@ fn previous_response_roundtrip_keeps_304_unsaved_notes_draft(cx: &mut TestAppCon
             s.ins.selected.clone(),
             record.map(|r| r.id.clone()),
             record.and_then(|r| r.response.as_ref().map(|r| r.status_code)),
-            s.ins.back_to_304.clone(),
+            s.ins.back_to_304.as_ref().map(|origin| origin.id.clone()),
             body_visible,
             record.and_then(|r| r.metadata.notes.clone()),
             record.map(|r| r.metadata.tags.clone()),

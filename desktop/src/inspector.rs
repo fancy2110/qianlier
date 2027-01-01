@@ -274,13 +274,15 @@ impl HistoryRecord {
     }
 
     fn current_in(&self, store: &qianlier::model::traffic::TrafficStore) -> bool {
-        store.generation() == self.dataset
-            && store.proxy_instance(&self.id) == self.instance
-            && store
-                .track_candidate_revision(&self.id)
-                .is_some_and(|(cell, revision)| {
-                    Arc::ptr_eq(&cell, &self.cell) && revision == self.revision
-                })
+        Self::track(store, &self.id).is_some_and(|current| self.same_version(&current))
+    }
+
+    fn same_version(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.dataset == other.dataset
+            && self.instance == other.instance
+            && Arc::ptr_eq(&self.cell, &other.cell)
+            && self.revision == other.revision
     }
 
     fn guard(&self) -> Option<std::sync::MutexGuard<'_, u64>> {
@@ -394,7 +396,7 @@ pub(super) struct Inspector {
     #[cfg(test)]
     initial_history_gate: Option<Arc<PreviousResponseTestGate>>,
     current_304: Option<HistoryRecord>,
-    back_to_304: Option<String>,
+    back_to_304: Option<HistoryRecord>,
     request: u64,
     lines: Vec<SharedString>,
     route_return: Option<RouteReturn>,
@@ -1724,7 +1726,10 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        if self.route != Route::Proxy {
+        if self.route != Route::Proxy
+            || self.ins.selected == id
+            || !self.stash_annotation_drafts(cx)
+        {
             return;
         }
         if let Some(ix) = self
@@ -1734,9 +1739,10 @@ impl Workspace {
             .position(|row| row.is_entity() && row.id == id)
         {
             self.ins.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-        }
-        if self.ins.selected == id || !self.stash_annotation_drafts(cx) {
-            return;
+        } else if self.ins.tree && source.is_some() {
+            self.ins.reveal_selection = true;
+            self.ins.groups.request_reveal(id.clone());
+            self.refresh(w, cx);
         }
         self.ins.begin_detail(id);
         self.ins.annotation_instance = instance;
@@ -1927,7 +1933,7 @@ impl Workspace {
                 };
                 let request = s.ins.begin_detail(id.clone());
                 s.ins.annotation_instance = candidate.instance;
-                s.ins.back_to_304 = Some(source.id.clone());
+                s.ins.back_to_304 = Some(source.clone());
                 s.ins.record = Some(record.clone());
                 drop(candidate_guard);
                 drop(source_guard);
@@ -1938,6 +1944,72 @@ impl Workspace {
                 if s.ins.accepts_detail(&id, request) {
                     s.format(w, cx);
                 }
+            },
+        );
+    }
+
+    fn return_to_304(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(origin) = self.ins.back_to_304.clone() else {
+            return;
+        };
+        self.ins.history_sequence = self.ins.history_sequence.wrapping_add(1);
+        let Some(operation) = self.history_operation(200) else {
+            return;
+        };
+        if origin.dataset != operation.dataset {
+            return;
+        }
+        let backend = self.backend.clone();
+        let id = origin.id.clone();
+        #[cfg(test)]
+        let detail_gate = self.ins.detail_load_gate.take();
+        #[cfg(test)]
+        let completion_gate = self.previous_response_test_gate.take();
+        #[cfg(test)]
+        let test_gate = completion_gate.clone();
+        self.run(
+            w,
+            cx,
+            async move {
+                #[cfg(test)]
+                if let Some(gate) = detail_gate {
+                    let _ = gate.started.send(id.clone());
+                    gate.release
+                        .await
+                        .map_err(|_| "test detail load gate was dropped".to_owned())?;
+                }
+                let loaded = load_record_with_instance(&backend, &id).await;
+                #[cfg(test)]
+                if let Some(gate) = test_gate {
+                    gate.completion_read_started
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    gate.completion_read_release.notified().await;
+                }
+                Ok(loaded)
+            },
+            move |s, (record, generation, instance, source), w, cx| {
+                #[cfg(test)]
+                let _completion = completion_gate.map(PreviousResponseCompletion);
+                if !s.accepts_history(&operation) || generation != operation.dataset {
+                    return;
+                }
+                // The single detail read issues a token only for a retained 304.
+                // Preserve the displayed 200 and its editors until we can adopt it.
+                let Some((record, source)) = record
+                    .zip(source)
+                    .filter(|(_, current)| origin.same_version(current))
+                else {
+                    s.alert(
+                        s.t("Couldn’t verify the original 304", "无法核实原 304 会话"),
+                        w,
+                        cx,
+                    );
+                    return;
+                };
+                let Some(_guard) = origin.guard() else {
+                    return;
+                };
+                s.open_loaded_detail(source.id.clone(), record, instance, Some(source), w, cx);
             },
         );
     }

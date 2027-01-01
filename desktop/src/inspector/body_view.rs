@@ -918,6 +918,47 @@ impl Workspace {
                     .child(self.t("Loading…", "正在加载…")),
             );
         }
+        if self.ins.tab == 2 && self.ins.back_to_304.is_some() {
+            let request = self.ins.request;
+            let epoch = self.ins.selection_epoch;
+            let captured_at = self
+                .ins
+                .record
+                .as_ref()
+                .and_then(|r| r.as_proxy())
+                .map(|r| r.timing.start_time)
+                // HTTP dates are defined through year 9999. Imports may carry invalid timestamps.
+                .filter(|ms| (1..253_402_300_800_000).contains(ms))
+                .and_then(|ms| std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
+                .map(httpdate::fmt_http_date);
+            pane = pane.child(
+                h_flex()
+                    .flex_shrink_0()
+                    .px_2()
+                    .gap_2()
+                    .flex_wrap()
+                    .items_center()
+                    .child(
+                        icon_button(
+                            "return-304",
+                            Glyph::ArrowLeft,
+                            self.t("Back to 304", "返回 304"),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if epoch == s.ins.selection_epoch && request == s.ins.request {
+                                s.return_to_304(w, cx);
+                            }
+                        })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(self.t("Earlier 200", "历史 200"))
+                            .when_some(captured_at, |v, date| v.child(format!(" · {date}"))),
+                    ),
+            );
+        }
         if let Some((title, description)) = self.ins.formatted.notice {
             let mut note = v_flex()
                 .p_3()
@@ -980,47 +1021,6 @@ impl Workspace {
                 .vertical_scrollbar(&self.ins.response_scroll);
             pane = pane.child(detail_scroll);
             return frame.child(pane).into_any_element();
-        }
-        if self.ins.tab == 2
-            && let Some(id) = self.ins.back_to_304.clone()
-        {
-            let epoch = self.ins.selection_epoch;
-            let captured_at = self
-                .ins
-                .record
-                .as_ref()
-                .and_then(|r| r.as_proxy())
-                .map(|r| r.timing.start_time)
-                // HTTP dates are defined through year 9999. Imports may carry invalid timestamps.
-                .filter(|ms| (1..253_402_300_800_000).contains(ms))
-                .and_then(|ms| std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
-                .map(httpdate::fmt_http_date);
-            pane = pane.child(
-                h_flex()
-                    .px_2()
-                    .gap_2()
-                    .flex_wrap()
-                    .items_center()
-                    .child(
-                        icon_button(
-                            "return-304",
-                            Glyph::ArrowLeft,
-                            self.t("Back to 304", "返回 304"),
-                        )
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            if epoch == s.ins.selection_epoch {
-                                s.open_detail(id.clone(), false, w, cx);
-                            }
-                        })),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(self.t("Earlier 200", "历史 200"))
-                            .when_some(captured_at, |v, date| v.child(format!(" · {date}"))),
-                    ),
-            );
         }
         if self.ins.formatted.offer_hex {
             let request = self.ins.request;

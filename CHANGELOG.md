@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Keep the earlier 200 and its drafts open if the original 304 can no longer be verified. The return button also stays visible when a compressed response decodes to an empty body.
+
 - Keep a replay draft and its focus when an earlier 304 history lookup finishes. Stale history clicks and failed rechecks cannot replace a newer action.
 
 - Require fresh confirmation when shared sessions or packets change before a clear can commit, including hidden arrivals and same-ID updates.

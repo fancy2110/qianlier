@@ -108,8 +108,14 @@ Initial lookup, explicit clicks and candidate re-reads are scoped to the
 response tab, detail request, selection, dataset and editor state. A new
 click or opening replay invalidates older operations even after replay closes.
 A candidate revision change requires rechecking the current detail before
-using either a match or a miss. No automatic request, browser cache access or body substitution
-occurs. These rules use existing fields without changing the archived DTOs.
+using either a match or a miss. The return action keeps the original 304's
+dataset, ID, optional instance and record revision. It checks these against
+one detail read and guards that revision through adoption. Even without an
+engine instance, a same-ID replacement invalidates the original revision.
+A failed return leaves the earlier 200 and its drafts in place. The return
+action remains available above an empty decoded body notice. No automatic
+request, browser cache access or body substitution occurs. These rules use
+existing fields without changing the archived DTOs.
 
 ### Native HAR files
 
