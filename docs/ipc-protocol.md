@@ -131,7 +131,10 @@ click or opening replay invalidates older operations even after replay closes.
 The overview action to open a replay’s original shares these operation
 guards, bound to the overview tab. Both a successful read and an expired
 original must still belong to the same child before changing the view or
-reporting an error. Opening replay also invalidates this navigation.
+reporting an error. A missing or superseded original triggers one membership
+check under the Store lock after releasing record guards. Only an original
+that is still absent can produce an expiry warning. This check never opens
+a replacement. Opening replay also invalidates this navigation.
 Locale changes and annotation receipts behind a replay editor defer 304
 formatting until exit and coalesce into one refresh. A click may re-read
 the candidate once after a revision change. Another change requires a

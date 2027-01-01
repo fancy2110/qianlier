@@ -678,11 +678,12 @@ fn missing_replay_original_keeps_child_selected(cx: &mut TestAppContext) {
     app.wait(cx, |s| s.ins.record.is_some());
     app.click(cx, "Overview");
     app.wait(cx, |s| s.ins.tab == 0 && s.ins.overview.is_some());
+    let before = cx.update(|cx| app.view.read(cx).notifications.event_count());
     app.click(cx, "overview-replay-tags-replay_of");
     app.wait(cx, |s| {
         s.ins.selected == "replay-child"
             && s.ins.record.is_some()
-            && s.notifications.entry_len() > 0
+            && s.notifications.event_count() > before
     });
     cx.update(|cx| {
         let s = app.view.read(cx);
@@ -695,11 +696,13 @@ fn missing_replay_original_keeps_child_selected(cx: &mut TestAppContext) {
             Some("replay-child")
         );
         assert_eq!(s.ins.tab, 0);
+        assert_eq!(s.notifications.event_count(), before + 1);
         assert!(
             s.notifications.entry_len() > 0,
             "expired original must report a recoverable error"
         );
     });
+    super::body_ui::assert_ui_isolated(&app.owner);
 }
 
 #[gpui_kit::test]
@@ -1576,6 +1579,8 @@ enum OriginalRace {
     Missing,
     ChangedTab,
     ChangedDataset,
+    EvictedAfterRead,
+    ReinsertedAfterMiss,
 }
 
 fn check_late_original(cx: &mut TestAppContext, case: OriginalRace) {
@@ -1599,12 +1604,29 @@ fn check_late_original(cx: &mut TestAppContext, case: OriginalRace) {
     app.wait(cx, |s| s.ins.record.is_some());
     app.click(cx, "Overview");
     app.wait(cx, |s| s.ins.tab == 0 && s.ins.overview.is_some());
+    let draft = if matches!(case, EvictedAfterRead | ReinsertedAfterMiss) {
+        app.click(cx, "replay");
+        let editor = cx.update(|cx| app.view.read(cx).ins.replay.clone().unwrap());
+        super::replay_ui::replace(
+            &app,
+            cx,
+            "replay-url",
+            "https://draft.example.test/original",
+        );
+        app.click(cx, "replay-tab-body");
+        super::replay_ui::replace(&app, cx, "replay-body", "keep original draft");
+        app.click(cx, "replay-cancel");
+        Some(editor)
+    } else {
+        None
+    };
+    let before = cx.update(|cx| app.view.read(cx).notifications.event_count());
     let gate = Arc::new(crate::PreviousResponseTestGate::default());
     app.view
         .update(cx, |s, _| s.ins.original_gate = Some(gate.clone()));
     app.click(cx, "overview-replay-tags-replay_of");
     app.wait(cx, |_| gate.started.load(Ordering::SeqCst));
-    if case == Missing {
+    if matches!(case, Missing | ReinsertedAfterMiss) {
         assert!(
             app.owner
                 .state
@@ -1644,6 +1666,18 @@ fn check_late_original(cx: &mut TestAppContext, case: OriginalRace) {
                 app.click(cx, "replay-body");
             }
         }
+        EvictedAfterRead => {
+            assert!(
+                app.owner
+                    .state
+                    .traffic_store
+                    .blocking_lock()
+                    .ui_test_remove_hot_proxy("slow-original")
+            );
+        }
+        ReinsertedAfterMiss => {
+            add_record(&app, fixture_record("http-json-200", "slow-original"));
+        }
         ChangedTab => {
             app.click(cx, "Response");
             app.click(cx, "Overview");
@@ -1659,6 +1693,9 @@ fn check_late_original(cx: &mut TestAppContext, case: OriginalRace) {
         _ => {}
     }
     let selected = cx.update(|cx| app.view.read(cx).ins.record.clone().unwrap());
+    let focus_before = cx
+        .update_window(app.window, |_, w, cx| w.focused(cx))
+        .unwrap();
     gate.completion_read_release.notify_one();
     app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
     cx.update_window(app.window, |_, w, cx| {
@@ -1667,7 +1704,20 @@ fn check_late_original(cx: &mut TestAppContext, case: OriginalRace) {
         assert_eq!(s.ins.selected, "editing-child");
         assert!(Arc::ptr_eq(s.ins.record.as_ref().unwrap(), &selected));
         assert_eq!(s.ins.tab, 0);
-        assert_eq!(s.notifications.event_count(), 0);
+        assert_eq!(
+            s.notifications.event_count(),
+            before + usize::from(case == EvictedAfterRead)
+        );
+        if let Some(draft) = &draft {
+            assert!(s.ins.drafts.get("editing-child") == Some(draft));
+            assert_eq!(
+                draft.read(cx).body_for_test(w, cx),
+                ("keep original draft".to_owned(), false)
+            );
+            assert!(w.focused(cx) == focus_before);
+        } else {
+            assert_eq!(s.notifications.event_count(), 0);
+        }
         if let Some(editor) = &editor {
             if case == Closed {
                 assert!(s.ins.replay.is_none());
@@ -1697,7 +1747,29 @@ fn check_late_original(cx: &mut TestAppContext, case: OriginalRace) {
         })
         .unwrap();
     }
-    assert_eq!(app.owner.listener_bind_hits(), 0);
+    if let Some(draft) = draft {
+        app.click(cx, "replay");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(app.view.read(cx).ins.replay.as_ref() == Some(&draft));
+            assert_eq!(
+                w.find("replay-url").value(),
+                Some("https://draft.example.test/original")
+            );
+        })
+        .unwrap();
+    }
+    super::body_ui::assert_ui_isolated(&app.owner);
+}
+
+#[gpui_kit::test]
+fn original_evicted_after_read_reports_once_and_keeps_child_draft(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::EvictedAfterRead);
+}
+
+#[gpui_kit::test]
+fn original_reinserted_after_miss_does_not_notify_or_navigate(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::ReinsertedAfterMiss);
 }
 
 #[gpui_kit::test]

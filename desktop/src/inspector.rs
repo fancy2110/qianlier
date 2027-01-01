@@ -1765,21 +1765,47 @@ impl Workspace {
                 if !s.accepts_history(&operation) || generation != operation.dataset {
                     return;
                 }
-                let Some(_child_guard) = child
-                    .as_ref()
-                    .filter(|child| child.instance == operation.instance)
-                    .and_then(HistoryRecord::guard)
-                else {
+                let Some(child) = child.filter(|child| child.instance == operation.instance) else {
                     return;
                 };
-                let target_guard = target.as_ref().and_then(HistoryRecord::guard);
-                if target.is_some() && target_guard.is_none() {
+                let Some(child_guard) = child.guard() else {
                     return;
-                }
-                let Some(record) =
-                    record.filter(|r| target.is_some() && r.as_proxy().is_some_and(|r| r.id == id))
+                };
+                let Some(_target_guard) = target.as_ref().and_then(HistoryRecord::guard) else {
+                    // A missing read can be followed by reinsertion, and a
+                    // successful read by eviction. Recheck membership once,
+                    // never re-read the payload or adopt the stale snapshot.
+                    drop(child_guard);
+                    let store = s.backend.state.traffic_store.clone();
+                    cx.spawn_in(w, async move |this, cx| {
+                        #[cfg(test)]
+                        let _expiry_completion = _completion;
+                        let store = store.lock().await;
+                        if store.generation() != operation.dataset
+                            || !child.current_in(&store)
+                            || store.contains_proxy(&id)
+                        {
+                            return;
+                        }
+                        if let Err(error) = this.update_in(cx, |s, w, cx| {
+                            if s.accepts_history(&operation) {
+                                s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
+                                cx.notify();
+                            }
+                        }) {
+                            eprintln!("Window closed while checking original session: {error}");
+                        }
+                    })
+                    .detach();
+                    return;
+                };
+                let Some(record) = record.filter(|r| r.as_proxy().is_some_and(|r| r.id == id))
                 else {
-                    s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
+                    s.alert(
+                        s.t("Couldn’t read original detail", "无法读取原请求详情"),
+                        w,
+                        cx,
+                    );
                     return;
                 };
                 s.open_loaded_detail(id, record, instance, source, w, cx);
