@@ -84,15 +84,16 @@ impl TrafficStorage {
     /// Perform the fallible store clear before invalidating active record
     /// owners, under the same dataset gate. A failed clear keeps old owners
     /// valid so the operation can be retried against the intact dataset.
-    pub async fn clear_dataset<F, Fut, E>(&self, clear_store: F) -> Result<(), E>
+    /// Forward the commit receipt unchanged, including any cleanup warning.
+    pub async fn clear_dataset<F, Fut, T, E>(&self, clear_store: F) -> Result<T, E>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<(), E>>,
+        Fut: std::future::Future<Output = Result<T, E>>,
     {
         let _dataset = self.lock_dataset().await;
-        clear_store().await?;
+        let receipt = clear_store().await?;
         self.invalidate_all_instances_locked().await;
-        Ok(())
+        Ok(receipt)
     }
 
     #[doc(hidden)]

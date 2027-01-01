@@ -99,26 +99,25 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
   uses the last successfully replaced snapshot. An interruption before
   replacement cannot restore a prefix of the batch. Spill writes remain
   independent of the session snapshot.
-- Clearing traffic is fallible. With full persistence enabled, the store first
-  atomically replaces the session snapshot with an empty snapshot, then clears
-  the temporary body spill in a SQLite transaction, and only then drops the
-  in-memory session and advances its dataset generation. A snapshot write
-  failure leaves memory, spill rows, and active identities available for retry.
-  If spill deletion fails, the store restores the previous session snapshot
-  before returning an error; memory, spill rows, and active identities remain
-  available. The JSON snapshot and SQLite cache cannot be committed atomically
-  together. Before replacing the snapshot with an empty one, the store writes a
-  private same-directory recovery copy. If restoring the snapshot also fails,
-  the command reports both failures, retains that copy and gives its exact
-  `cp -p` recovery command; memory, identities and spill rows remain available
-  for another clear attempt. The copy is removed after a later successful
-  clear. Before a later clear can replace the active snapshot, the store
-  refreshes the recovery copy from the current in-memory session through a
-  synced temporary file and atomic replacement; a refresh failure stops before
-  the active snapshot is changed and keeps the prior recovery copy. The UI
-  does not publish a successful clear event on failure. This
-  protects the current in-process retry path and the old snapshot from this
-  reported failure; it does not provide a cross-file crash transaction.
+- With full persistence enabled, clear first syncs and keeps a private
+  same-directory recovery snapshot. A subsequent explicit clear refreshes that
+  copy from current hot records by atomic replacement. Preparation or refresh
+  failure stops before replacing the active snapshot. A failed empty snapshot
+  replacement needs no rollback and leaves any prior recovery copy in place.
+- The enabled spill cache uses one SQLite delete transaction. If it fails
+  after writing the empty snapshot, the Store attempts snapshot restoration.
+  Even a successful rollback is a failed clear. A failed rollback leaves the
+  main snapshot potentially empty and retains the copy for manual recovery.
+  Startup never restores a recovery copy automatically. In all failure cases
+  hot records, cold summaries and bodies, identities and generation remain live.
+- A successful spill commit, or the last required snapshot write without
+  spill, makes the clear irreversible. The Store retires the hot and cold
+  tiers, advances generation and publication epoch and revokes note owners.
+  A subsequent recovery-copy deletion failure is a committed clear with a
+  warning. Do not repeat the clear to clean up that file. Disabling full
+  persistence leaves prior recovery material alone. The JSON and SQLite
+  changes have no joint crash transaction. Clear does not guarantee physical
+  erasure or delete user exports.
 - Startup restores only records with complete detail, preventing summary-only sessions from opening an empty inspector.
 
 Capture and VPN records are not persisted by this store.

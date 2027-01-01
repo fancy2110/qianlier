@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Keep cold session details accessible when clear rolls back. If a private recovery copy remains after clear commits, retire the cleared sessions and report the residual copy without repeating the clear.
+
 - Report clear-session snapshot and body-spill failures to the caller, preserve the current session and a private recovery snapshot for retry if snapshot restoration fails, and avoid invalidating proxy record identities or publishing a cleared event until storage cleanup succeeds.
 - Improve conditional 304 history lookup within the four-cold-candidate limit by skipping summaries whose existing source-app ID or name projection conflicts with the current request, while retaining the full matcher for every selected detail.
 

@@ -56,6 +56,28 @@ one. `ws-capture-incomplete` flags interrupted capture. Opaque tunnels
 provide no frames. Refreshing a selected handshake preserves annotations
 and the current draft.
 
+### Native traffic clear
+
+`Backend::clear_traffic` and `commands::traffic::clear_traffic_result` return
+`ClearResult`. The inspector emits `WorkspaceEvent::ClearFinished` with the
+typed receipt. `Ok(ClearCommit)` carries the new generation. Only commits
+invalidate owners, advance the backend watch and cause the initiating
+inspector to release drafts and emit `Cleared`. A nonempty `RecoveryCopy`
+on a commit requires separate handling, never another automatic clear.
+
+`Err(ClearFailure)` carries the unchanged generation and a stage code.
+Preparation, refresh, snapshot replacement and spill without a snapshot
+need no rollback. `SpillSnapshotRestored` still means clear failed.
+`SpillRestoreFailed` requires manual recovery. `RecoveryCopy` distinguishes
+no outstanding copy, a retained copy and failed cleanup with an I/O error
+kind. Clear notices use fixed summaries. No path, traffic field, raw SQLite
+diagnostic or recovery command enters the workspace event.
+
+The unit/string command adapter retains its signature. Its exceptional
+committed warning explicitly says that the clear committed and must not be
+repeated. Use the typed call for all state transitions. Historical engine
+SQL rows and frozen WebView DTOs are unchanged.
+
 ### Native response sizes and revalidation
 
 The proxy records the original Content-Length even when it describes a

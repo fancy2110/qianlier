@@ -123,7 +123,7 @@ impl BodySpillStore {
         let transaction = conn.transaction().map_err(sqlite_io_error)?;
         transaction
             .execute("DELETE FROM spilled_records", [])
-            .map_err(sqlite_io_error)?;
+            .map_err(std::io::Error::other)?;
         transaction.commit().map_err(sqlite_io_error)?;
         Ok(())
     }

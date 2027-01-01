@@ -288,10 +288,10 @@ impl Backend {
         }
     }
     /// Clear shared traffic and invalidate every attached inspector.
-    pub async fn clear_traffic(&self) -> Result<(), String> {
-        commands::traffic::clear_traffic(&self.state).await?;
+    pub async fn clear_traffic(&self) -> model::traffic::ClearResult {
+        let commit = commands::traffic::clear_traffic_result(&self.state).await?;
         self.notify_traffic_changed();
-        Ok(())
+        Ok(commit)
     }
     /// Announce store mutations outside the live service relay, such as HAR imports.
     pub fn notify_traffic_changed(&self) {

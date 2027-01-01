@@ -1209,34 +1209,58 @@ impl Workspace {
         if !accepted || self.ins.clearing {
             return;
         }
+        #[cfg(test)]
+        if std::mem::take(&mut self.ins.fail_clear_before_command_once) {
+            self.failure(
+                self.t("Couldn’t clear sessions", "无法清空会话"),
+                "injected clear failure before command".into(),
+                w,
+                cx,
+            );
+            return;
+        }
         self.ins.clearing = true;
         let b = self.backend.clone();
-        #[cfg(test)]
-        let fail_clear = std::mem::take(&mut self.ins.fail_clear_before_command_once);
-        #[cfg(not(test))]
-        let fail_clear = false;
         self.run(
             w,
             cx,
-            async move {
-                if fail_clear {
-                    Ok(Err("injected clear failure before command".to_owned()))
-                } else {
-                    Ok(b.clear_traffic().await)
-                }
-            },
+            async move { Ok(b.clear_traffic().await) },
             |s, result, w, cx| {
+                use qianlier::model::traffic::ClearFailureKind;
                 s.ins.clearing = false;
-                if let Err(error) = result {
-                    s.failure(s.t("Couldn’t clear sessions", "无法清空会话"), error, w, cx)
-                } else {
-                    s.ins.drafts.clear();
-                    s.ins.reset();
-                    s.ins.library.clear_selection();
-                    s.notes.update(cx, |n, cx| n.set_value("", w, cx));
-                    s.tags.update(cx, |n, cx| n.set_value("", w, cx));
-                    s.refresh(w, cx);
-                    cx.emit(WorkspaceEvent::Cleared)
+                cx.emit(WorkspaceEvent::ClearFinished(result.clone()));
+                match result {
+                    Err(error) => {
+                        let title = match error.kind() {
+                            ClearFailureKind::SpillRestoreFailed => s.t(
+                                "Clear and snapshot restore failed. Recover manually before quitting.",
+                                "清空和快照回滚均失败。请在退出前手动恢复。",
+                            ),
+                            ClearFailureKind::SpillSnapshotRestored => s.t(
+                                "Couldn’t clear the body cache. Session snapshot restored.",
+                                "临时正文库清空失败，已回写会话快照。",
+                            ),
+                            _ => s.t("Couldn’t clear sessions", "无法清空会话"),
+                        };
+                        s.failure(title, error.summary().into(), w, cx);
+                    }
+                    Ok(commit) => {
+                        s.ins.dataset = commit.generation();
+                        s.ins.annotation_drafts.retain_dataset(commit.generation());
+                        s.ins.drafts.clear();
+                        s.ins.reset();
+                        s.ins.library.clear_selection();
+                        s.notes.update(cx, |n, cx| n.set_value("", w, cx));
+                        s.tags.update(cx, |n, cx| n.set_value("", w, cx));
+                        s.refresh(w, cx);
+                        cx.emit(WorkspaceEvent::Cleared);
+                        if commit.recovery_copy() != qianlier::model::traffic::RecoveryCopy::None {
+                            s.alert(s.t(
+                                "Sessions cleared. A private recovery copy remains. Do not clear again.",
+                                "会话已清空，仍有私密恢复副本待处理。请勿重复清空。",
+                            ), w, cx);
+                        }
+                    }
                 }
             },
         );
@@ -4442,6 +4466,81 @@ mod interactions {
                 .list_records()
                 .is_empty()
         );
+    }
+
+    #[gpui_kit::test]
+    fn committed_clear_warning_invalidates_owner_and_notifies_once(cx: &mut TestAppContext) {
+        use qianlier::model::traffic::{RecoveryCopy, TrafficPublication, TrafficStore};
+        let app = Harness::new(cx);
+        let dir = tempfile::tempdir().expect("isolated snapshot");
+        let storage = Arc::new(
+            app.runtime
+                .block_on(proxy::TrafficStorage::memory_for_tests(8)),
+        );
+        let instance = proxy::TrafficStorage::new_record_instance().expect("identity");
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = "clear-warning".into();
+        let id = record.id.clone();
+        app.runtime.block_on(async {
+            assert!(
+                storage
+                    .reserve_record_instance(&id, instance)
+                    .await
+                    .unwrap()
+            );
+            storage.save_with_instance(&record, instance).await.unwrap();
+        });
+        app.owner
+            .state
+            .service
+            .blocking_lock()
+            .set_proxy_storage_for_tests(Some(storage.clone()));
+        {
+            let mut store = app.owner.state.traffic_store.blocking_lock();
+            *store = TrafficStore::new_in(dir.path(), true, true);
+            let epoch = store.publication_epoch();
+            store.add_publication(TrafficPublication::tracked(
+                TrafficRecord::Proxy(Box::new(record)),
+                Some(instance),
+                &epoch,
+            ));
+            store.fail_clear_recovery_cleanup_once();
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| s.ins.record.is_some());
+        let revision = *app.owner.revision.borrow();
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| {
+            !s.ins.clearing && s.ins.dataset == 1 && s.ins.selected.is_empty()
+        });
+        assert_eq!(*app.owner.revision.borrow(), revision + 1);
+        assert_eq!(
+            app.events
+                .borrow()
+                .iter()
+                .filter(|e| matches!(e, WorkspaceEvent::Cleared))
+                .count(),
+            1
+        );
+        assert!(app.events.borrow().iter().any(|e| matches!(e,
+            WorkspaceEvent::ClearFinished(Ok(commit)) if matches!(commit.recovery_copy(), RecoveryCopy::CleanupFailed(_)))));
+        assert!(app.owner.state.traffic_store.blocking_lock().is_empty());
+        app.runtime.block_on(async {
+            assert!(storage.get(&id).await.unwrap().is_some());
+            assert!(
+                storage
+                    .update_notes_for_instance(&id, instance, Some("stale"))
+                    .await
+                    .is_err()
+            );
+        });
+        cx.update_window(app.window, |_, w, cx| {
+            assert!(!w.notifications(cx).is_empty())
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

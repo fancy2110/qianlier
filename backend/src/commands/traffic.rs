@@ -1,3 +1,4 @@
+use crate::model::traffic::{ClearResult, RecoveryCopy};
 use crate::state::AppState;
 use tracing::warn;
 
@@ -345,28 +346,42 @@ pub async fn import_traffic_har(state: &AppState, content: String) -> Result<usi
     Ok(count)
 }
 
+/// Compatibility entry point for callers limited to a unit/string result.
+/// Native callers use the typed receipt so a warning never gates invalidation.
 pub async fn clear_traffic(state: &AppState) -> Result<(), String> {
-    let storage = state.service.lock().await.proxy_storage();
-    let result = if let Some(storage) = storage {
-        storage
-            .clear_dataset(|| async {
-                let mut store = state.traffic_store.lock().await;
-                store.clear()
-            })
-            .await
-    } else {
-        let mut store = state.traffic_store.lock().await;
-        store.clear()
-    };
-    result.map_err(|error| {
-        tracing::warn!(
-            target: "qianlier_ipc",
-            command = "clear_traffic",
-            %error,
-            "ipc.command.failed"
+    let receipt = clear_traffic_result(state)
+        .await
+        .map_err(|error| error.to_string())?;
+    if receipt.recovery_copy() != RecoveryCopy::None {
+        return Err(
+            "Clear committed. A private recovery copy remains. Do not repeat the clear.".into(),
         );
-        format!("{error:#}")
-    })
+    }
+    Ok(())
+}
+
+pub async fn clear_traffic_result(state: &AppState) -> ClearResult {
+    let storage = state.service.lock().await.proxy_storage();
+    let clear_store = || async { state.traffic_store.lock().await.clear() };
+    let result = if let Some(storage) = storage {
+        storage.clear_dataset(clear_store).await
+    } else {
+        clear_store().await
+    };
+    match &result {
+        Err(error) => tracing::warn!(
+            target: "qianlier_ipc", command = "clear_traffic",
+            kind = ?error.kind(), generation = error.generation(),
+            recovery_copy = ?error.recovery_copy(),
+            "ipc.command.failed"
+        ),
+        Ok(commit) if commit.recovery_copy() != RecoveryCopy::None => tracing::warn!(
+            target: "qianlier_ipc", command = "clear_traffic",
+            generation = commit.generation(), recovery_copy = ?commit.recovery_copy(), "clear.committed.recovery_copy_pending"
+        ),
+        Ok(_) => {}
+    }
+    result
 }
 
 /// Save tags for the editor's captured dataset generation through the same
