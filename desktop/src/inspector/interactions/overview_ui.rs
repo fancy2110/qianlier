@@ -18,14 +18,14 @@ fn add_record(app: &Harness, record: TrafficRecord) {
 
 fn route_stage_log(stage: &str, details: impl std::fmt::Display) {
     use std::io::Write;
-    let path = std::env::var_os("QIANLIER_ROUTE_STAGE_LOG")
-        .expect("route stage evidence path must stay under target/route-selection");
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .expect("open route stage evidence log");
-    writeln!(file, "stage={stage} {details}").expect("write route stage evidence log");
+    if let Some(path) = std::env::var_os("QIANLIER_ROUTE_STAGE_LOG") {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .expect("open route stage evidence log");
+        writeln!(file, "stage={stage} {details}").expect("write route stage evidence log");
+    }
     println!("ROUTE_STAGE stage={stage} {details}");
 }
 
@@ -377,14 +377,20 @@ fn route_selection_joint_case(cx: &mut TestAppContext, width: f32, height: f32) 
     let group = "group-route-joint.example.test";
     cx.update_window(app.window, |_, w, cx| {
         w.render_frame(cx);
-        assert!(
-            w.find(group).visible(),
-            "group must be on screen before expansion"
-        );
+        let header = w.find(group);
+        assert!(header.visible(), "group must be on screen before expansion");
+        if header.expanded() == Some(false) {
+            w.click(group, cx);
+        }
     })
     .unwrap();
-    app.click(cx, group);
-    app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == first));
+    app.wait(cx, |s| {
+        s.ins.scope_ready
+            && s.ins
+                .rows
+                .iter()
+                .any(|row| row.is_entity() && row.id == first)
+    });
     cx.update_window(app.window, |_, w, cx| {
         w.render_frame(cx);
         assert!(
@@ -396,7 +402,7 @@ fn route_selection_joint_case(cx: &mut TestAppContext, width: f32, height: f32) 
     app.click(cx, first);
     app.wait(cx, |s| s.ins.selected == first && s.ins.record.is_some());
 
-    app.click(cx, "Tags");
+    app.choose(cx, "request-more", "标签");
     app.wait(cx, |s| s.ins.tab == 6);
     cx.update_window(app.window, |_, w, cx| {
         w.render_frame(cx);
@@ -408,7 +414,7 @@ fn route_selection_joint_case(cx: &mut TestAppContext, width: f32, height: f32) 
         assert_eq!(w.find("edit-tags").value(), Some("draft-tag-a"));
     })
     .unwrap();
-    app.click(cx, "Notes");
+    app.choose(cx, "request-more", "备注");
     app.wait(cx, |s| s.ins.tab == 7);
     let notes_input =
         cx.update(|cx| gpui_kit::ElementId::from(("input", app.view.read(cx).notes.entity_id())));
@@ -433,7 +439,13 @@ fn route_selection_joint_case(cx: &mut TestAppContext, width: f32, height: f32) 
         assert_eq!(w.find("traffic-query").value(), Some("route-joint"));
     })
     .unwrap();
-    app.wait(cx, |s| s.ins.rows.len() == 2);
+    app.wait(cx, |s| {
+        s.ins.scope_ready
+            && s.ins.matched == 2
+            && [first, second]
+                .into_iter()
+                .all(|id| s.ins.rows.iter().any(|row| row.is_entity() && row.id == id))
+    });
     let (list_scroll, detail_scroll, dataset) = cx.update(|cx| {
         let s = app.view.read(cx);
         (

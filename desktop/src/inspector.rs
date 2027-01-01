@@ -229,7 +229,7 @@ fn cold_summary(r: &TrafficListRecord) -> Row {
 }
 
 #[cfg(test)]
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct RefreshStageEvidence {
     request_revision: u64,
     callback_order: usize,
@@ -248,6 +248,31 @@ struct RefreshStageEvidence {
     raw_rows: Vec<(String, String)>,
     matched: usize,
     projected_rows: Vec<(String, String)>,
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for RefreshStageEvidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RefreshStageEvidence")
+            .field("request_revision", &self.request_revision)
+            .field("callback_order", &self.callback_order)
+            .field("callback_accepted", &self.callback_accepted)
+            .field("dataset_generation", &self.dataset_generation)
+            .field("source_revision", &self.source_revision)
+            .field("store_revision", &self.store_revision)
+            .field("capture", &self.capture)
+            .field("query", &self.query)
+            .field("tree", &self.tree)
+            .field("filters_active", &self.filters_active)
+            .field("favorites_only", &self.favorites_only)
+            .field("oldest_first", &self.oldest_first)
+            .field("favorites", &self.favorites)
+            .field("hot_records", &self.hot_records)
+            .field("raw_rows", &self.raw_rows)
+            .field("matched", &self.matched)
+            .field("projected_rows", &self.projected_rows)
+            .finish()
+    }
 }
 
 /// A retained revision cell distinguishes same-ID replacements, including
@@ -1518,7 +1543,7 @@ impl Workspace {
             cx,
             async move {
                 #[cfg(test)]
-                let mut hot_evidence = Vec::new();
+                let hot_evidence;
                 let (hot, mut records, latest, dataset, source_revision, store_revision) = {
                     let store = b.state.traffic_store.lock().await;
                     let hot = store.hot_records().to_vec();
