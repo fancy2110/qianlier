@@ -947,11 +947,7 @@ impl AnnotationSnapshot {
         let record = load_stored_record(&store, id).0?;
         let proxy = record.as_proxy()?;
         if proxy.id != id
-            || (source.is_some()
-                && !proxy
-                    .response
-                    .as_ref()
-                    .is_some_and(|r| r.status_code == 304))
+            || (source.is_some() && proxy.response.as_ref().is_none_or(|r| r.status_code != 304))
         {
             return None;
         }
