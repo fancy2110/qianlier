@@ -5327,6 +5327,9 @@ mod interactions {
         .unwrap();
         cx.run_until_parked();
         assert!(cx.has_pending_prompt());
+        let (_, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(detail.lines().last(), path.to_str());
+        assert!(detail.contains("另行安全保全"));
         cx.simulate_prompt_answer("关闭");
         cx.run_until_parked();
         assert_eq!(
@@ -5334,6 +5337,139 @@ mod interactions {
             diagnostic
         );
         assert_eq!(std::fs::read(path).unwrap(), data);
+        body_ui::assert_ui_isolated(&app.owner);
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn clear_history_bounds_repeated_copies_and_locates_each_original_after_mute(
+        cx: &mut TestAppContext,
+    ) {
+        use qianlier::model::traffic::{ClearFailureKind, TrafficStore};
+        let dir = tempfile::tempdir().unwrap();
+        let app = Harness::new(cx);
+        let mut store = TrafficStore::new_in(dir.path(), true, true);
+        let mut hot = proxy::mock::create_mock_traffic_records().remove(0);
+        let mut cold = hot.clone();
+        let mut copies = Vec::new();
+        let mut stages = None;
+        app.click(cx, "notifications");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view.update(cx, |s, cx| {
+                for index in 0..33 {
+                    hot.id = format!("private-{index}");
+                    cold.id = format!("cold-{index}");
+                    store.add_traffic_record(TrafficRecord::Proxy(Box::new(hot.clone())));
+                    store.ui_test_seed_cold(&cold).unwrap();
+                    store.ui_test_double_failure(true).unwrap();
+                    let scope = store.clear_scope();
+                    let failed = store.clear();
+                    store.ui_test_double_failure(false).unwrap();
+                    let error = failed.as_ref().unwrap_err();
+                    assert_eq!(error.kind(), ClearFailureKind::SpillRestoreFailed);
+                    let original = error.recovery_ticket().unwrap();
+                    s.record_clear_result(scope, &failed, w, cx);
+                    let manual = s.notifications.clear_entry_for_test().unwrap().0;
+                    assert!(s.notifications.entry_len() <= 32);
+
+                    if index == 32 {
+                        for n in 0..40 {
+                            let issue =
+                                crate::Issue::new(crate::Fault::Event, format!("event {n}"));
+                            if n % 2 == 0 {
+                                s.record_issue(issue, true, w, cx);
+                            } else {
+                                assert!(s.record_proxy_notice(
+                                    issue.proxy_notice(crate::ProxyNoticeKey::new(
+                                        &format!("host{n}.test"),
+                                        "127.0.0.1",
+                                        "UnknownCA"
+                                    )),
+                                    w,
+                                    cx
+                                ));
+                            }
+                            assert!(s.notifications.entry_len() <= 32);
+                        }
+                    }
+                    let scope = store.clear_scope();
+                    store.fail_clear_recovery_cleanup_once();
+                    let committed = store.clear();
+                    let ticket = committed.as_ref().unwrap().recovery_ticket().unwrap();
+                    let path = store.recovery_location(ticket).unwrap().to_owned();
+                    assert_ne!(ticket, original);
+                    assert!(copies.iter().all(|(old, _)| *old != ticket));
+                    copies.push((ticket, path));
+                    s.record_clear_result(scope, &committed, w, cx);
+                    let residual = s.notifications.clear_entry_for_test().unwrap().0;
+                    assert_ne!(manual, residual);
+                    assert_eq!(
+                        *stages.get_or_insert((manual, residual)),
+                        (manual, residual)
+                    );
+                    assert_eq!(
+                        s.notifications.entry_len(),
+                        if index == 32 { 32 } else { 2 }
+                    );
+                    for (id, key) in [(manual, original), (residual, ticket)] {
+                        assert_eq!(
+                            s.notifications.clear_copy_for_test(id),
+                            (index, index + 1, scope.generation(), key)
+                        );
+                    }
+                }
+            });
+        })
+        .unwrap();
+        *app.owner.state.traffic_store.blocking_lock() = store;
+        let (_, id) = stages.unwrap();
+        let click = |cx: &mut TestAppContext, action: &'static str| {
+            cx.update_window(app.window, |_, w, cx| {
+                w.render_frame(cx);
+                assert!(w.try_find(("clear-retry", id)).is_none());
+                w.click((action, id), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        click(cx, "clear-dismiss");
+        app.click(cx, "notifications-close");
+        for (action, index) in [("clear-newer", 0), ("clear-older", 32)] {
+            app.click(cx, "notifications");
+            click(cx, action);
+            cx.update_window(app.window, |_, w, cx| {
+                w.render_frame(cx);
+                assert_eq!(
+                    app.view.read(cx).notifications.clear_copy_for_test(id),
+                    (index, 33, index as u64, copies[index].0)
+                );
+                let label = format!("副本 {}/33 · 原数据代次 {index}", index + 1);
+                assert!(
+                    gpui_kit::base::test_support::texts(w)
+                        .iter()
+                        .any(|t| t.text() == label.as_str())
+                );
+            })
+            .unwrap();
+            click(cx, "clear-locate");
+            let (_, detail) = cx.pending_prompt().unwrap();
+            assert!(detail.contains("仅为残余副本"));
+            assert_eq!(detail.lines().last(), copies[index].1.to_str());
+            cx.simulate_prompt_answer("关闭");
+            cx.run_until_parked();
+        }
+        std::fs::remove_file(&copies[0].1).unwrap();
+        app.click(cx, "notifications");
+        click(cx, "clear-newer");
+        click(cx, "clear-copy-diagnostic");
+        let diagnostic = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(diagnostic.contains("generation=33 code=CL08"));
+        assert!(!diagnostic.contains('/') && !diagnostic.contains("private-"));
+        click(cx, "clear-locate");
+        let (_, detail) = cx.pending_prompt().unwrap();
+        assert!(detail.contains("已失效") && !detail.contains('/'));
+        cx.simulate_prompt_answer("关闭");
+        cx.run_until_parked();
         body_ui::assert_ui_isolated(&app.owner);
     }
 

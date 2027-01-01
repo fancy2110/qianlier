@@ -16,6 +16,59 @@ pub(super) struct ClearNotice {
     time: Option<u64>,
 }
 
+// Only the store holds file identities and locations. Keep one receipt for
+// display, with a compact link for each earlier copy in the same stage.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CopyLink {
+    ticket: RecoveryTicket,
+    generation: u64,
+}
+
+#[derive(Default)]
+pub(super) struct ClearHistory {
+    earlier: Vec<CopyLink>,
+    index: usize,
+    // A different dataset can never settle an ordinary failed clear.
+    pending: Vec<ClearNotice>,
+}
+
+impl ClearHistory {
+    pub(super) fn merge(&mut self, previous: ClearNotice, next: ClearNotice) {
+        if let Some(link) = previous.link() {
+            if next.ticket != previous.ticket {
+                self.earlier.push(link);
+            }
+            self.index = self.earlier.len();
+        } else if !previous.manual() && !previous.scope.same_dataset(next.scope) {
+            self.pending.retain(|n| !n.scope.same_dataset(next.scope));
+            self.pending.push(previous);
+        }
+    }
+
+    fn selected(&self, latest: ClearNotice) -> Option<CopyLink> {
+        if self.index == self.earlier.len() {
+            latest.link()
+        } else {
+            self.earlier.get(self.index).copied()
+        }
+    }
+
+    fn settle(&mut self, latest: &mut ClearNotice, scope: ClearScope) -> bool {
+        if latest.manual() {
+            return false;
+        }
+        self.pending.retain(|n| !n.scope.same_dataset(scope));
+        if !latest.scope.same_dataset(scope) {
+            return false;
+        }
+        if let Some(previous) = self.pending.pop() {
+            *latest = previous;
+            return false;
+        }
+        true
+    }
+}
+
 impl ClearNotice {
     fn new(scope: ClearScope, result: &ClearResult) -> Option<Self> {
         let (generation, failure, copy, ticket) = match result {
@@ -55,10 +108,14 @@ impl ClearNotice {
     }
 
     pub(super) fn groups_with(self, other: Self) -> bool {
-        // Each retained file needs its own permanent action in history.
-        self.failure == other.failure
-            && self.ticket == other.ticket
-            && self.scope.same_dataset(other.scope)
+        self.failure == other.failure && self.ticket.is_some() == other.ticket.is_some()
+    }
+
+    fn link(self) -> Option<CopyLink> {
+        self.ticket.map(|ticket| CopyLink {
+            ticket,
+            generation: self.scope.generation(),
+        })
     }
 
     fn retryable(self) -> bool {
@@ -210,12 +267,12 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
+        self.notifications.copied_clear = None;
         if result.is_ok() {
             for entry in &mut self.notifications.entries {
-                if entry
-                    .issue
-                    .clear
-                    .is_some_and(|old| !old.manual() && old.scope.same_dataset(scope))
+                if !entry.recovered
+                    && let Some(latest) = entry.issue.clear.as_mut()
+                    && entry.clear_history.settle(latest, scope)
                 {
                     entry.recovered = true;
                     entry.unread = false;
@@ -229,7 +286,6 @@ impl Workspace {
             let (en, zh) = clear.title();
             let mut issue = Issue::localized(Fault::Clear, en, zh);
             issue.clear = Some(clear);
-            self.notifications.copied_clear = None;
             self.publish(issue, w, cx);
         }
     }
@@ -292,17 +348,58 @@ impl Workspace {
             .any(|e| e.id == id && !e.recovered && e.issue.clear == Some(clear))
     }
 
-    fn locate_clear_copy(&mut self, id: usize, clear: ClearNotice, w: &mut Window, cx: &mut Cx) {
-        if !self.current_clear_notice(id, clear) || !self.notifications.open {
+    fn select_clear_copy(
+        &mut self,
+        id: usize,
+        clear: ClearNotice,
+        from: usize,
+        to: usize,
+        cx: &mut Cx,
+    ) {
+        if self.notifications.open
+            && let Some(entry) = self
+                .notifications
+                .entries
+                .iter_mut()
+                .find(|e| e.id == id && !e.recovered && e.issue.clear == Some(clear))
+            && entry.clear_history.index == from
+            && to <= entry.clear_history.earlier.len()
+        {
+            entry.clear_history.index = to;
+            cx.notify();
+        }
+    }
+
+    fn locate_clear_copy(
+        &mut self,
+        id: usize,
+        clear: ClearNotice,
+        selected: CopyLink,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if !self.notifications.open
+            || !self.notifications.entries.iter().any(|e| {
+                e.id == id
+                    && !e.recovered
+                    && e.issue.clear == Some(clear)
+                    && e.clear_history.selected(clear) == Some(selected)
+            })
+        {
             return;
         }
         // Only this explicit, local prompt receives the verified location.
         // Never invoke a shell, open a file or transfer its contents.
-        let location = clear.ticket.and_then(|ticket| {
-            let store = self.backend.state.traffic_store.try_lock().ok()?;
-            let path = store.recovery_location(ticket)?.to_str()?;
-            (!path.chars().any(char::is_control)).then(|| path.to_owned())
-        });
+        let location = self
+            .backend
+            .state
+            .traffic_store
+            .try_lock()
+            .ok()
+            .and_then(|store| {
+                let path = store.recovery_location(selected.ticket)?.to_str()?;
+                (!path.chars().any(char::is_control)).then(|| path.to_owned())
+            });
         let detail = match location {
             Some(path) => {
                 let guide = if clear.failure.is_none() {
@@ -337,8 +434,60 @@ impl Workspace {
         let retry = !entry.recovered && clear.retryable();
         let applicable = retry && self.can_retry_clear(clear.scope);
         let copied = self.notifications.copied_clear == Some(id);
+        let selected = entry
+            .clear_history
+            .selected(clear)
+            .filter(|_| !entry.recovered);
+        let index = entry.clear_history.index;
+        let total = entry.clear_history.earlier.len() + 1;
         v_flex()
             .gap_2()
+            .when_some(selected.filter(|_| total > 1), |v, link| {
+                let label = format!(
+                    "{} {}/{} · {} {}",
+                    self.t("Copy", "副本"),
+                    index + 1,
+                    total,
+                    self.t("Original generation", "原数据代次"),
+                    link.generation
+                );
+                v.child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            Button::new(("clear-older", id))
+                                .small()
+                                .outline()
+                                .label(self.t("Previous copy", "上一份"))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.select_clear_copy(
+                                        id,
+                                        clear,
+                                        index,
+                                        (index + total - 1) % total,
+                                        cx,
+                                    )
+                                })),
+                        )
+                        .child(
+                            Button::new(("clear-newer", id))
+                                .small()
+                                .outline()
+                                .label(self.t("Next copy", "下一份"))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.select_clear_copy(id, clear, index, (index + 1) % total, cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(("clear-copy-position", id))
+                                .role(Role::Status)
+                                .aria_label(label.clone())
+                                .child(label),
+                        ),
+                )
+            })
             .child(
                 h_flex()
                     .flex_wrap()
@@ -349,6 +498,8 @@ impl Workspace {
                             .outline()
                             .label(if copied {
                                 self.t("Copied", "已复制")
+                            } else if total > 1 {
+                                self.t("Copy latest diagnostics", "复制最近一次脱敏诊断")
                             } else {
                                 self.t("Copy diagnostics", "复制脱敏诊断")
                             })
@@ -367,14 +518,14 @@ impl Workspace {
                                 }
                             })),
                     )
-                    .when(!entry.recovered && clear.ticket.is_some(), |v| {
+                    .when_some(selected, |v, link| {
                         v.child(
                             Button::new(("clear-locate", id))
                                 .small()
                                 .outline()
                                 .label(self.t("Locate copy…", "定位副本…"))
                                 .on_click(cx.listener(move |s, _, w, cx| {
-                                    s.locate_clear_copy(id, clear, w, cx)
+                                    s.locate_clear_copy(id, clear, link, w, cx)
                                 })),
                         )
                     })
@@ -401,7 +552,11 @@ impl Workspace {
                             Button::new(("clear-dismiss", id))
                                 .small()
                                 .ghost()
-                                .label(if clear.muted {
+                                .label(if total > 1 && clear.muted {
+                                    self.t("Resume group reminder", "恢复本组提醒")
+                                } else if total > 1 {
+                                    self.t("Mute group reminder", "静音本组提醒")
+                                } else if clear.muted {
                                     self.t("Resume reminder", "恢复提醒")
                                 } else {
                                     self.t("Mute reminder", "静音提醒")
@@ -436,17 +591,37 @@ impl Workspace {
                     "暂不可重试。请先核对当前会话，再重新发起清空。",
                 ))
             })
-            .child(div().child(clear.help(self.locale())))
+            .when(!entry.clear_history.pending.is_empty(), |v| {
+                v.child(self.t(
+                    "Other datasets also have unresolved attempts.",
+                    "其他数据集也有未解决的清空记录。",
+                ))
+            })
             .child(div().text_color(cx.theme().muted_foreground).child(format!(
                 "{} · {}",
-                self.t("Original generation", "原数据代次"),
+                self.t(
+                    "Latest attempt · original generation",
+                    "最近一次 · 原数据代次"
+                ),
                 clear.scope.generation()
             )))
+            .child(div().child(clear.help(self.locale())))
     }
 }
 
 #[cfg(test)]
 impl Notifications {
+    #[cfg(unix)]
+    pub(crate) fn clear_copy_for_test(&self, id: usize) -> (usize, usize, u64, RecoveryTicket) {
+        let entry = self.entries.iter().find(|e| e.id == id).unwrap();
+        let history = &entry.clear_history;
+        let clear = entry.issue.clear.unwrap();
+        let link = history.selected(clear).unwrap();
+        assert!(!entry.recovered && !clear.retryable());
+        assert_eq!(entry.count, history.earlier.len() + 1);
+        (history.index, entry.count, link.generation, link.ticket)
+    }
+
     pub(crate) fn clear_entry_for_test(&self) -> Option<(usize, bool)> {
         self.entries
             .iter()
@@ -459,6 +634,33 @@ impl Notifications {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_clear_failures_settle_only_the_matching_dataset() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = qianlier::model::traffic::TrafficStore::new_in(dir.path(), false, false);
+        let other = qianlier::model::traffic::TrafficStore::new_in(dir.path(), false, false);
+        let old = ClearNotice {
+            scope: first.clear_scope(),
+            generation: 0,
+            failure: Some(SpillWithoutSnapshot),
+            copy: RecoveryCopy::None,
+            ticket: None,
+            muted: false,
+            time: None,
+        };
+        let mut latest = ClearNotice {
+            scope: other.clear_scope(),
+            ..old
+        };
+        assert!(old.groups_with(latest));
+        let mut history = ClearHistory::default();
+        history.merge(old, latest);
+        assert!(!history.settle(&mut latest, other.clear_scope()));
+        assert!(latest == old);
+        assert!(!history.settle(&mut latest, other.clear_scope()));
+        assert!(history.settle(&mut latest, first.clear_scope()));
+    }
 
     #[test]
     fn clear_diagnostic_is_allowlisted_and_manual_copy_never_retries() {

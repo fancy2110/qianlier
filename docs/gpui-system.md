@@ -129,8 +129,12 @@ A clear incident remains available through the workspace bell and a compact
 reminder when its card folds. Opening history shows the impact and manual
 steps. Dismissing a reminder never changes storage. Only a committed clear
 of the same dataset settles an ordinary failed attempt. Manual recovery and
-residual copies require separate attention. Repeat incidents of the same
-manual stage show a count and actions for the latest receipt. An eligible
+residual copies require separate attention. Group unresolved attempts by
+stage and whether they retained a copy. Show the count and the most recent
+attempt's impact and diagnostics. Previous and Next cycle through the group's
+copies in receipt order, showing position and original generation. Locate
+checks only the selected ticket. Muting a group keeps every location check
+available. A new receipt selects the newest copy and resumes the reminder. An eligible
 retry opens the normal confirmation with Cancel focused. A changed scope
 requires reviewing the current records and starting a new clear.
 

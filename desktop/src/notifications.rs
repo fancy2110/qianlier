@@ -274,6 +274,7 @@ struct Entry {
     fold: Option<FocusHandle>,
     report_focus: Option<FocusHandle>,
     issue: Issue,
+    clear_history: clear::ClearHistory,
     local: bool,
     unread: bool,
     recovered: bool,
@@ -550,8 +551,13 @@ impl Workspace {
             }
             e.issue == issue || (issue.fault != Fault::Event && e.issue.fault == issue.fault)
         });
+        let mut clear_history = clear::ClearHistory::default();
         let (id, count, previous_focus, previous_report_focus) = if let Some(ix) = same {
             let old = state.entries.remove(ix);
+            if let (Some(previous), Some(next)) = (old.issue.clear, issue.clear) {
+                clear_history = old.clear_history;
+                clear_history.merge(previous, next);
+            }
             (
                 old.id,
                 if (old.issue == issue || issue.clear.is_some()) && !old.recovered {
@@ -563,7 +569,9 @@ impl Workspace {
                 old.report_focus,
             )
         } else {
-            // The small finite set of active faults stays pinned.
+            // At most 14 other faults + 8 clear stages with/without a copy
+            // stay pinned. Both insertion paths have room to evict an event
+            // or settled fault at 32, independent of the number of files.
             if state.entries.len() >= 32
                 && let Some(ix) = state
                     .entries
@@ -588,6 +596,7 @@ impl Workspace {
         state.entries.push(Entry {
             id,
             issue,
+            clear_history,
             local,
             unread: !state.open,
             count,
@@ -669,6 +678,7 @@ impl Workspace {
         state.entries.push(Entry {
             id,
             issue,
+            clear_history: Default::default(),
             local: false,
             unread: !state.open,
             count: 1,
