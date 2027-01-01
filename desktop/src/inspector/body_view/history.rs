@@ -351,6 +351,17 @@ impl Evidence {
     }
 }
 
+fn hot_candidate(current: &proxy::TrafficRecord, r: &proxy::TrafficRecord) -> bool {
+    r.request.method == "GET"
+        && r.request.uri == current.request.uri
+        && r.response
+            .as_ref()
+            .is_some_and(|response| response.status_code == 200)
+        && r.timing.start_time < current.timing.start_time
+        && r.metadata.device_id == current.metadata.device_id
+        && r.metadata.source_app == current.metadata.source_app
+}
+
 pub(in crate::inspector) async fn previous(
     backend: &Backend,
     current: &proxy::TrafficRecord,
@@ -409,23 +420,12 @@ pub(in crate::inspector) async fn previous(
             .collect::<Vec<_>>();
         (store.hot_records().to_vec(), cold)
     };
-    let mut candidates = hot
-        .iter()
-        .filter(|record| {
-            record.as_proxy().is_some_and(|r| {
-                r.request.method == "GET"
-                    && r.request.uri == current.request.uri
-                    && r.response
-                        .as_ref()
-                        .is_some_and(|response| response.status_code == 200)
-                    && r.timing.start_time < current.timing.start_time
-                    && r.metadata.device_id == current.metadata.device_id
-                    && r.metadata.source_app == current.metadata.source_app
-            })
-        })
-        .peekable();
+    let mut candidates = hot.iter();
     while let Some(record) = candidates.next() {
         let Some(r) = record.as_proxy() else { continue };
+        if !hot_candidate(current, r) {
+            continue;
+        }
         result.report.initial.hot += 1;
         result.report.initial.checked += 1;
         if matches(current, r) {
@@ -441,7 +441,9 @@ pub(in crate::inspector) async fn previous(
                 continue;
             }
             result.hit = HistoryRecord::track(&store, &r.id);
-            result.report.more = candidates.peek().is_some() || !cold.is_empty();
+            result.report.more = !cold.is_empty()
+                || candidates
+                    .any(|item| item.as_proxy().is_some_and(|r| hot_candidate(current, r)));
             return result;
         }
     }
