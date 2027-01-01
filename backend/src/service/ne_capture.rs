@@ -23,7 +23,7 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
-use crate::model::traffic::TrafficRecord;
+use crate::model::traffic::{TrafficEpoch, TrafficPublication, TrafficRecord};
 use crate::service::agent::NetAgent;
 use crate::service::capture_parser::{MAX_PACKET_BYTES, parse_ip_packet};
 
@@ -53,7 +53,8 @@ struct Frame {
 
 /// Passive capture agent fed by the macOS Network Extension over a UDS.
 pub(crate) struct SystemExtensionCapture {
-    traffic_tx: broadcast::Sender<TrafficRecord>,
+    traffic_tx: broadcast::Sender<TrafficPublication>,
+    publication_epoch: TrafficEpoch,
     exit: Option<CaptureExit>,
     cancel: CancellationToken,
     thread: Option<JoinHandle<()>>,
@@ -66,6 +67,7 @@ impl NetAgent for SystemExtensionCapture {
         }
         let (startup_tx, startup_rx) = mpsc::sync_channel::<Result<()>>(1);
         let traffic_tx = self.traffic_tx.clone();
+        let publication_epoch = self.publication_epoch.clone();
         let cancel = self.cancel.clone();
         let exit = self
             .exit
@@ -75,7 +77,7 @@ impl NetAgent for SystemExtensionCapture {
             thread::Builder::new()
                 .name("qianlier-ne-capture".to_string())
                 .spawn(move || {
-                    let result = run(traffic_tx, cancel, startup_tx);
+                    let result = run(traffic_tx, publication_epoch, cancel, startup_tx);
                     if exit.send(result).is_err() {
                         debug!("Capture monitor closed");
                     }
@@ -96,7 +98,7 @@ impl NetAgent for SystemExtensionCapture {
         }
     }
 
-    fn subscribe(&self) -> broadcast::Receiver<TrafficRecord> {
+    fn subscribe(&self) -> broadcast::Receiver<TrafficPublication> {
         self.traffic_tx.subscribe()
     }
 
@@ -105,9 +107,13 @@ impl NetAgent for SystemExtensionCapture {
     }
 }
 
-pub(crate) fn factory_system_extension(exit: CaptureExit) -> Box<dyn NetAgent> {
+pub(crate) fn factory_system_extension(
+    exit: CaptureExit,
+    publication_epoch: TrafficEpoch,
+) -> Box<dyn NetAgent> {
     Box::new(SystemExtensionCapture {
         traffic_tx: broadcast::channel(1024).0,
+        publication_epoch,
         exit: Some(exit),
         cancel: CancellationToken::new(),
         thread: None,
@@ -154,7 +160,8 @@ async fn bind_listener(path: &Path) -> io::Result<(UnixListener, Metadata)> {
 }
 
 fn run(
-    traffic_tx: broadcast::Sender<TrafficRecord>,
+    traffic_tx: broadcast::Sender<TrafficPublication>,
+    publication_epoch: TrafficEpoch,
     cancel: CancellationToken,
     startup_tx: SyncSender<Result<()>>,
 ) -> Result<()> {
@@ -204,7 +211,12 @@ fn run(
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
                         debug!(target: "qianlier_nepacket", "nepacket.connection.accepted");
-                        tokio::spawn(relay_frames(stream, traffic_tx.clone(), cancel.clone()));
+                        tokio::spawn(relay_frames(
+                            stream,
+                            traffic_tx.clone(),
+                            publication_epoch.clone(),
+                            cancel.clone(),
+                        ));
                     }
                     Err(e) => {
                         error!(target: "qianlier_nepacket", error = %e, "nepacket.accept.failed");
@@ -225,7 +237,8 @@ fn run(
 
 async fn relay_frames(
     mut stream: UnixStream,
-    traffic_tx: broadcast::Sender<TrafficRecord>,
+    traffic_tx: broadcast::Sender<TrafficPublication>,
+    publication_epoch: TrafficEpoch,
     cancel: CancellationToken,
 ) {
     let mut packet_count: u64 = 0;
@@ -250,7 +263,10 @@ async fn relay_frames(
                         }
                         .to_string(),
                     );
-                    if traffic_tx.send(TrafficRecord::Capture(raw)).is_err() {
+                    if traffic_tx.send(TrafficPublication::untracked(
+                        TrafficRecord::Capture(raw),
+                        &publication_epoch,
+                    )).is_err() {
                         debug!(target: "qianlier_nepacket", "nepacket.no_subscribers");
                         break;
                     }

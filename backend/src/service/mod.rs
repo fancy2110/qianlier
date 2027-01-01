@@ -6,7 +6,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, error, info};
 
 use crate::model::traffic::NetworkMode;
-use crate::model::traffic::TrafficRecord;
+use crate::model::traffic::{TrafficEpoch, TrafficPublication};
 use crate::service::agent::NetAgent;
 use crate::service::capture::CaptureStartOptions;
 use crate::service::tunnel::TunnelService;
@@ -122,7 +122,8 @@ pub struct Service {
     pub last_error: Option<String>,
     status: ServiceStatus,
     current_mode: NetworkMode,
-    traffic_tx: broadcast::Sender<TrafficRecord>,
+    publication_epoch: TrafficEpoch,
+    traffic_tx: broadcast::Sender<TrafficPublication>,
     status_tx: broadcast::Sender<ServiceStatus>,
     breakpoint_tx: BreakpointBus,
     notice_tx: broadcast::Sender<::proxy::ProxyNotice>,
@@ -132,12 +133,18 @@ pub struct Service {
     capture_options: Option<(CaptureStartOptions, capture::CaptureExit)>,
     active_proxy_settings: Option<crate::settings::DaoSettings>,
     tunnel_service: Option<Arc<TunnelService>>,
+    #[cfg(feature = "test-support")]
+    test_proxy_storage: Option<Arc<::proxy::TrafficStorage>>,
+    #[cfg(feature = "test-support")]
+    proxy_listener_bind_guard: Option<::proxy::ListenerBindGuard>,
+    #[cfg(feature = "test-support")]
+    fixture_context: Option<crate::ui_test_guard::UiFixtureContext>,
 }
 
 impl Service {
     pub fn new(
         network_mode: NetworkMode,
-        traffic_tx: broadcast::Sender<TrafficRecord>,
+        traffic_tx: broadcast::Sender<TrafficPublication>,
         status_tx: broadcast::Sender<ServiceStatus>,
     ) -> Self {
         let breakpoint_tx = BreakpointBus::new();
@@ -147,6 +154,7 @@ impl Service {
             last_error: None,
             status: ServiceStatus::Idle,
             current_mode: network_mode,
+            publication_epoch: TrafficEpoch::new(),
             traffic_tx,
             status_tx,
             breakpoint_tx,
@@ -157,7 +165,23 @@ impl Service {
             capture_options: None,
             active_proxy_settings: None,
             tunnel_service: None,
+            #[cfg(feature = "test-support")]
+            test_proxy_storage: None,
+            #[cfg(feature = "test-support")]
+            proxy_listener_bind_guard: None,
+            #[cfg(feature = "test-support")]
+            fixture_context: None,
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn set_proxy_listener_bind_guard(&mut self, guard: ::proxy::ListenerBindGuard) {
+        self.proxy_listener_bind_guard = Some(guard);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn set_ui_fixture_context(&mut self, context: crate::ui_test_guard::UiFixtureContext) {
+        self.fixture_context = Some(context);
     }
 
     pub fn status(&self) -> &ServiceStatus {
@@ -209,9 +233,19 @@ impl Service {
     }
 
     pub fn proxy_storage(&self) -> Option<Arc<::proxy::TrafficStorage>> {
+        #[cfg(feature = "test-support")]
+        if self.test_proxy_storage.is_some() {
+            return self.test_proxy_storage.clone();
+        }
         self.agent
             .as_ref()
             .and_then(|agent| agent.traffic_storage())
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn set_proxy_storage_for_tests(&mut self, storage: Option<Arc<::proxy::TrafficStorage>>) {
+        self.test_proxy_storage = storage;
     }
 
     fn publish_status(&self, status: ServiceStatus) {
@@ -384,11 +418,26 @@ impl Service {
     }
 
     pub(crate) fn set_tunnel_service(&mut self, tunnel_service: Arc<TunnelService>) {
+        tunnel_service.set_publication_epoch(self.publication_epoch.clone());
         self.tunnel_service = Some(tunnel_service);
+    }
+
+    pub(crate) fn set_publication_epoch(&mut self, epoch: TrafficEpoch) {
+        self.publication_epoch = epoch;
+        if let Some(tunnel_service) = &self.tunnel_service {
+            tunnel_service.set_publication_epoch(self.publication_epoch.clone());
+        }
     }
 
     /// Start capture service. Called from IPC command handlers.
     pub async fn connect(&mut self, settings: &crate::settings::DaoSettings) -> anyhow::Result<()> {
+        #[cfg(feature = "test-support")]
+        if self.fixture_context.is_some() && self.current_mode != NetworkMode::Proxy {
+            if let Some(context) = &self.fixture_context {
+                context.block(crate::ui_test_guard::Boundary::ServiceStart);
+            }
+            anyhow::bail!("System capture is unavailable in this UI fixture");
+        }
         if self.is_active {
             debug!(
                 target: "qianlier_service",
@@ -417,6 +466,9 @@ impl Service {
                         config,
                         self.breakpoint_tx.clone(),
                         self.notice_tx.clone(),
+                        self.publication_epoch.clone(),
+                        #[cfg(feature = "test-support")]
+                        self.proxy_listener_bind_guard.clone(),
                     )
                 })
             }
@@ -425,7 +477,10 @@ impl Service {
                 Some((options, exit)) if options.is_system_extension() => {
                     #[cfg(target_os = "macos")]
                     {
-                        Ok(ne_capture::factory_system_extension(exit))
+                        Ok(ne_capture::factory_system_extension(
+                            exit,
+                            self.publication_epoch.clone(),
+                        ))
                     }
                     #[cfg(not(target_os = "macos"))]
                     {
@@ -433,7 +488,11 @@ impl Service {
                         Err(anyhow::anyhow!("System Capture is only available on macOS"))
                     }
                 }
-                Some((options, exit)) => Ok(capture::factory_capture(options, exit)),
+                Some((options, exit)) => Ok(capture::factory_capture(
+                    options,
+                    exit,
+                    self.publication_epoch.clone(),
+                )),
             },
             NetworkMode::Vpn => Err(anyhow::anyhow!(
                 "VPN is a read-only system tunnel monitor; packet capture is not implemented"

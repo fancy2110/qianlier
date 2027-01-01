@@ -1,4 +1,8 @@
 use super::*;
+#[cfg(test)]
+use gpui_kit::base::TestTextExt as _;
+#[cfg(test)]
+use gpui_kit::test::TestSupportExt;
 use ui::{Glyph, icon_button, unit};
 
 pub(super) mod graphql;
@@ -501,6 +505,9 @@ impl Workspace {
                 .overflow_hidden()
         };
         let mut extended_caption = false;
+        #[cfg(test)]
+        let mut pane = card().id("response-detail-pane").test_support().flex_1();
+        #[cfg(not(test))]
         let mut pane = card().flex_1();
 
         if let Some(r) = self.ins.record.as_ref().and_then(|r| r.as_proxy()) {
@@ -899,8 +906,6 @@ impl Workspace {
                     );
                 if tree {
                     nav = nav.child(div().flex_1().truncate().child(self.ins.path.clone()));
-                } else if r.ws_frames.is_empty() && r.ws_frame.is_none() {
-                    nav = nav.child(self.t("No stored frames", "没有已记录的帧"));
                 }
                 pane = pane.child(nav);
             }
@@ -931,9 +936,7 @@ impl Workspace {
                             if s.ins.request != generation {
                                 return;
                             }
-                            let from = s.ins.selected.clone();
-                            s.open_checked_detail(id.clone(), false, s.ins.record.clone(), w, cx);
-                            s.ins.back_to_304 = Some(from);
+                            s.open_previous_response(id.clone(), generation, w, cx);
                         })),
                 );
             } else if self
@@ -944,18 +947,37 @@ impl Workspace {
                 .and_then(|r| r.response.as_ref())
                 .is_some_and(|r| r.status_code == 304)
             {
-                let hint = self.t(
+                let hint_text = self.t(
                     "No verified earlier response. Disable browser caching and reload to capture the body.",
                     "未找到可确认的历史响应。可禁用浏览器缓存后重新加载，以采集正文。",
                 );
-                note = note.child(
-                    div()
-                        .w_full()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(hint),
-                );
+                let hint = div()
+                    .w_full()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(hint_text);
+                #[cfg(test)]
+                let hint = hint
+                    .id("previous-response-recovery-hint")
+                    .aria_label(hint_text)
+                    .test_support()
+                    .test_text(hint_text);
+                note = note.child(hint);
             }
-            pane = pane.child(note.flex_1().min_h_0().overflow_y_scrollbar());
+            let detail_scroll_area = note
+                .flex_1()
+                .min_h_0()
+                .id("response-detail-scroll")
+                .track_scroll(&self.ins.response_scroll);
+            #[cfg(test)]
+            let detail_scroll = detail_scroll_area
+                .test_support()
+                .overflow_y_scroll()
+                .vertical_scrollbar(&self.ins.response_scroll);
+            #[cfg(not(test))]
+            let detail_scroll = detail_scroll_area
+                .overflow_y_scroll()
+                .vertical_scrollbar(&self.ins.response_scroll);
+            pane = pane.child(detail_scroll);
             return frame.child(pane).into_any_element();
         }
         if self.ins.tab == 2
@@ -1109,6 +1131,8 @@ impl Workspace {
                                 0,
                                 cx,
                             );
+                            #[cfg(test)]
+                            let text = text.test_text(line.clone());
                             h_flex()
                                 .h(unit(21.))
                                 .line_height(unit(21.))
@@ -1158,6 +1182,7 @@ impl Workspace {
             let scroll = &self.ins.navigation.scroll;
             v_flex()
                 .id("body-source")
+                .test_support()
                 // A resizable pane can be narrower than its requested size,
                 // including while its divider is moving. Trust actual bounds.
                 .on_prepaint(cx.processor(|s, bounds: Bounds<Pixels>, w, cx| {

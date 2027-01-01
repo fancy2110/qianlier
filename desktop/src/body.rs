@@ -97,7 +97,7 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 /// Display stored frames in connection order. Only materialize the visible page.
-pub fn ws_page(record: &proxy::TrafficRecord, number: usize) -> Page {
+pub fn ws_page(record: &proxy::TrafficRecord, number: usize, locale: crate::Locale) -> Page {
     let frames = if record.ws_frames.is_empty() {
         record.ws_frame.as_slice()
     } else {
@@ -108,12 +108,20 @@ pub fn ws_page(record: &proxy::TrafficRecord, number: usize) -> Page {
         more: frames.len() > start.saturating_add(PAGE),
         ..Default::default()
     };
+    if frames.is_empty() {
+        page.text = super::inspector::ws_selection::empty_page_message(
+            super::inspector::ws_selection::kind_for_record(record),
+            locale,
+        )
+        .to_string();
+        return page;
+    }
+    page.text = format!(
+        "{} {}\n",
+        locale.text("Recorded WebSocket frames:", "已记录 WebSocket 帧："),
+        frames.len()
+    );
     for frame in frames.iter().skip(start).take(PAGE) {
-        let direction = if frame.from_client {
-            "C → S"
-        } else {
-            "S → C"
-        };
         let (payload, shown) = if frame.opcode == 1 {
             let text = &frame.payload_preview;
             let end = text.floor_char_boundary(4096);
@@ -127,10 +135,15 @@ pub fn ws_page(record: &proxy::TrafficRecord, number: usize) -> Page {
         } else {
             ""
         };
-        page.text.push_str(&format!(
-            "#{}  {direction}  {}  {} B{suffix}\n",
-            frame.sequence, frame.opcode_label, frame.payload_len
-        ));
+        let line = super::inspector::ws_selection::frame_line(
+            frame.sequence,
+            frame.from_client,
+            &frame.opcode_label,
+            frame.payload_len,
+        );
+        page.text.push_str(line.trim_end());
+        page.text.push_str(suffix);
+        page.text.push('\n');
         if !payload.is_empty() {
             page.text.push_str(payload.trim_end());
             page.text.push('\n');
@@ -514,7 +527,7 @@ mod tests {
         frame.payload_len = frame.payload_preview.len() as u64;
         record.ws_frame = Some(frame);
         record.ws_frames.clear();
-        let page = ws_page(&record, 0);
+        let page = ws_page(&record, 0, crate::Locale::En);
         assert!(!page.more);
         assert!(page.text.contains("S → C  Text  6000 B …"));
         assert_eq!(page.text.matches('文').count(), 1365);

@@ -94,6 +94,75 @@ impl TrafficRecord {
     }
 }
 
+/// Internal publication envelope keeps the proxy store identity beside its
+/// record without changing any serialized traffic DTO.
+#[derive(Debug, Clone)]
+pub struct TrafficEpoch(Arc<std::sync::atomic::AtomicU64>);
+
+static NEXT_TRAFFIC_DATASET_EPOCH: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+impl TrafficEpoch {
+    pub fn new() -> Self {
+        let generation =
+            NEXT_TRAFFIC_DATASET_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self(Arc::new(std::sync::atomic::AtomicU64::new(generation)))
+    }
+
+    pub fn capture(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn shared_counter(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        self.0.clone()
+    }
+
+    fn advance(&self) -> u64 {
+        let generation =
+            NEXT_TRAFFIC_DATASET_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.0
+            .store(generation, std::sync::atomic::Ordering::Release);
+        generation
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TrafficPublication {
+    pub record: TrafficRecord,
+    pub proxy_instance: Option<proxy::RecordInstance>,
+    pub dataset_generation: u64,
+}
+
+impl TrafficPublication {
+    pub fn with_generation(
+        record: TrafficRecord,
+        proxy_instance: Option<proxy::RecordInstance>,
+        dataset_generation: u64,
+    ) -> Self {
+        Self {
+            record,
+            proxy_instance,
+            dataset_generation,
+        }
+    }
+
+    pub fn tracked(
+        record: TrafficRecord,
+        proxy_instance: Option<proxy::RecordInstance>,
+        epoch: &TrafficEpoch,
+    ) -> Self {
+        Self::with_generation(record, proxy_instance, epoch.capture())
+    }
+
+    pub fn untracked(record: TrafficRecord, epoch: &TrafficEpoch) -> Self {
+        Self::tracked(record, None, epoch)
+    }
+
+    fn as_proxy_id(&self) -> Option<&str> {
+        self.record.as_proxy().map(|record| record.id.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrafficListRecord {
@@ -497,6 +566,15 @@ enum RecordOrigin {
 pub struct TrafficStore {
     // A cleared dataset may subsequently import the same proxy IDs.
     generation: u64,
+    publication_epoch: TrafficEpoch,
+    // Store-wide version for consumers that freeze an aggregate export range.
+    change_revision: u64,
+    proxy_instances: HashMap<String, proxy::RecordInstance>,
+    annotation_overrides: HashMap<String, AnnotationOverrides>,
+    /// Short-lived revision cells for records currently being opened from
+    /// history. Store mutation and UI adoption lock the same cell, closing
+    /// the same-ID replacement gap without making unrelated arrivals stale.
+    candidate_revisions: std::sync::Mutex<HashMap<String, std::sync::Weak<std::sync::Mutex<u64>>>>,
     /// Hot tier: full records, newest first, byte+count bounded.
     hot: Vec<Arc<TrafficRecord>>,
     /// Rolling approximate retained bytes of `hot`.
@@ -512,6 +590,15 @@ pub struct TrafficStore {
     capture_sequence: u64,
     config_dir: std::path::PathBuf,
     full_persistence: bool,
+    #[cfg(feature = "test-support")]
+    fixture_context: Option<crate::ui_test_guard::UiFixtureContext>,
+}
+
+#[derive(Clone)]
+struct AnnotationOverrides {
+    instance: proxy::RecordInstance,
+    notes: Option<Option<String>>,
+    tags: Option<Vec<String>>,
 }
 
 fn memory_only_replay(record: &proxy::TrafficRecord) -> bool {
@@ -520,8 +607,39 @@ fn memory_only_replay(record: &proxy::TrafficRecord) -> bool {
 
 impl TrafficStore {
     #[cfg(feature = "test-support")]
-    pub(crate) fn for_ui_tests() -> Self {
-        Self::new_in(std::path::Path::new(""), false, false)
+    pub(crate) fn for_ui_tests(context: crate::ui_test_guard::UiFixtureContext) -> Self {
+        Self::new_with_fixture_context(false, false, context)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn new_with_fixture_context(
+        full_persistence: bool,
+        body_spill: bool,
+        context: crate::ui_test_guard::UiFixtureContext,
+    ) -> Self {
+        if full_persistence || body_spill {
+            context.block(crate::ui_test_guard::Boundary::TrafficRead);
+        }
+        let mut store = Self::new_in(std::path::Path::new(""), false, false);
+        store.fixture_context = Some(context);
+        store
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn ui_test_remove_hot_proxy(&mut self, id: &str) -> bool {
+        let Some(index) = self
+            .hot
+            .iter()
+            .position(|record| record.as_proxy().is_some_and(|record| record.id == id))
+        else {
+            return false;
+        };
+        let record = self.hot.remove(index);
+        self.hot_bytes = self
+            .hot_bytes
+            .saturating_sub(record_memory_estimate(record.as_ref()));
+        self.bump_candidate_revision_cell(self.candidate_revision_cell(id));
+        true
     }
 
     /// Construct the store. When `body_spill` is enabled, records leaving the
@@ -553,6 +671,11 @@ impl TrafficStore {
 
         let mut store = Self {
             generation: 0,
+            publication_epoch: TrafficEpoch::new(),
+            change_revision: 0,
+            proxy_instances: HashMap::new(),
+            annotation_overrides: HashMap::new(),
+            candidate_revisions: std::sync::Mutex::new(HashMap::new()),
             hot,
             hot_bytes,
             cold: Vec::new(),
@@ -561,6 +684,8 @@ impl TrafficStore {
             capture_sequence: 0,
             config_dir: dir.to_owned(),
             full_persistence,
+            #[cfg(feature = "test-support")]
+            fixture_context: None,
         };
         store.set_body_spill(body_spill);
         // Restore in file order, without rewriting the source session. The
@@ -580,6 +705,13 @@ impl TrafficStore {
     }
 
     pub fn set_full_persistence(&mut self, full_persistence: bool) {
+        #[cfg(feature = "test-support")]
+        if full_persistence {
+            if let Some(context) = &self.fixture_context {
+                context.block(crate::ui_test_guard::Boundary::TrafficWrite);
+                return;
+            }
+        }
         self.full_persistence = full_persistence;
     }
 
@@ -587,6 +719,13 @@ impl TrafficStore {
     /// lazily opens the disk cache; disabling drops the cold tier and clears
     /// the spilled rows so no on-disk data remains behind.
     pub fn set_body_spill(&mut self, enabled: bool) {
+        #[cfg(feature = "test-support")]
+        if enabled && self.spill.is_none() {
+            if let Some(context) = &self.fixture_context {
+                context.block(crate::ui_test_guard::Boundary::TrafficWrite);
+                return;
+            }
+        }
         if enabled == self.spill.is_some() {
             return;
         }
@@ -650,8 +789,19 @@ impl TrafficStore {
     }
 
     pub fn persist(&self) {
+        #[cfg(feature = "test-support")]
+        if let Some(context) = &self.fixture_context {
+            context.block(crate::ui_test_guard::Boundary::TrafficWrite);
+            return;
+        }
         if let Err(error) = self.write_snapshot() {
             warn!("Failed to persist session: {error:#}");
+        }
+    }
+
+    pub(crate) fn persist_if_enabled(&self) {
+        if self.full_persistence {
+            self.persist();
         }
     }
 
@@ -699,19 +849,171 @@ impl TrafficStore {
         self.add_traffic_records([record]);
     }
 
+    pub fn add_publication(&mut self, publication: TrafficPublication) {
+        if publication.dataset_generation != self.publication_epoch.capture() {
+            return;
+        }
+        let id = publication.as_proxy_id().map(str::to_owned);
+        let same_instance = id
+            .as_deref()
+            .and_then(|id| self.proxy_instances.get(id).copied())
+            == publication.proxy_instance;
+        if let Some(id) = id.as_deref()
+            && let Some(current) = self.proxy_instances.get(id).copied()
+        {
+            match publication.proxy_instance {
+                Some(incoming) if incoming == current => {}
+                Some(incoming) if incoming.is_newer_than(current) => {}
+                _ => return,
+            }
+        }
+        let incoming_instance = publication.proxy_instance;
+        let mut record = publication.record;
+        if let Some(id) = id.as_deref()
+            && let Some(instance) = incoming_instance
+            && let Some(overrides) = self.annotation_overrides.get(id)
+            && overrides.instance == instance
+            && let TrafficRecord::Proxy(proxy_record) = &mut record
+        {
+            if let Some(notes) = &overrides.notes {
+                proxy_record.metadata.notes.clone_from(notes);
+            }
+            if let Some(tags) = &overrides.tags {
+                proxy_record.metadata.tags.clone_from(tags);
+            }
+        }
+        let tracked = {
+            let mut revisions = self
+                .candidate_revisions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            revisions.retain(|_, revision| revision.strong_count() > 0);
+            revisions
+                .iter()
+                .filter_map(|(id, revision)| revision.upgrade().map(|cell| (id.clone(), cell)))
+                .collect::<Vec<_>>()
+        };
+        let before = tracked
+            .iter()
+            .map(|(id, _)| self.contains_proxy(id))
+            .collect::<Vec<_>>();
+        let inserted_id = record.as_proxy().map(|proxy| proxy.id.clone());
+        let changed = self.insert_record(record, same_instance);
+        if changed {
+            for (index, (tracked_id, cell)) in tracked.iter().enumerate() {
+                if inserted_id.as_deref() == Some(tracked_id.as_str())
+                    || (before[index] && !self.contains_proxy(tracked_id))
+                {
+                    let mut revision = cell
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *revision = revision.wrapping_add(1);
+                }
+            }
+        }
+        if changed && self.full_persistence {
+            self.persist();
+        }
+        if changed {
+            self.change_revision = self.change_revision.wrapping_add(1);
+        }
+        if let Some(id) = id {
+            match incoming_instance {
+                Some(instance) => {
+                    self.proxy_instances.insert(id.clone(), instance);
+                    if self
+                        .annotation_overrides
+                        .get(&id)
+                        .is_some_and(|overrides| overrides.instance != instance)
+                    {
+                        self.annotation_overrides.remove(&id);
+                    }
+                }
+                None => {
+                    self.proxy_instances.remove(&id);
+                    self.annotation_overrides.remove(&id);
+                }
+            }
+            self.prune_record_identities();
+        }
+    }
+
+    pub fn publication_epoch(&self) -> TrafficEpoch {
+        self.publication_epoch.clone()
+    }
+
+    pub fn proxy_instance(&self, id: &str) -> Option<proxy::RecordInstance> {
+        self.proxy_instances.get(id).copied()
+    }
+
     /// Apply a validated batch in arrival order, enforcing retention per row.
     /// Publish only the final hot window while the caller still holds the lock.
     pub(crate) fn add_traffic_records(&mut self, records: impl IntoIterator<Item = TrafficRecord>) {
         let mut changed = false;
         for record in records {
-            changed |= self.insert_record(record);
+            // Pending history reads retain per-ID revision cells. Advance
+            // affected cells after insertion/retention so the mutation and a
+            // UI adoption have a clear order without locking across spill I/O.
+            let tracked = {
+                let mut revisions = self
+                    .candidate_revisions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                revisions.retain(|_, revision| revision.strong_count() > 0);
+                revisions
+                    .iter()
+                    .filter_map(|(id, revision)| revision.upgrade().map(|cell| (id.clone(), cell)))
+                    .collect::<Vec<_>>()
+            };
+            let before = tracked
+                .iter()
+                .map(|(id, _)| self.contains_proxy(id))
+                .collect::<Vec<_>>();
+            let inserted_id = record.as_proxy().map(|proxy| proxy.id.clone());
+            let inserted = self.insert_record(record, true);
+            if inserted {
+                // The mutation finishes before the revision cell advances. A
+                // UI commit that gets the cell first linearizes before this
+                // insertion; no cell lock spans retention or spill I/O.
+                for (index, (id, cell)) in tracked.iter().enumerate() {
+                    if inserted_id.as_deref() == Some(id.as_str())
+                        || (before[index] && !self.contains_proxy(id))
+                    {
+                        let mut revision = cell
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        *revision = revision.wrapping_add(1);
+                    }
+                }
+            }
+            changed |= inserted;
         }
         if changed && self.full_persistence {
             self.persist();
         }
+        if changed {
+            self.change_revision = self.change_revision.wrapping_add(1);
+            self.prune_record_identities();
+        }
     }
 
-    fn insert_record(&mut self, mut record: TrafficRecord) -> bool {
+    fn prune_record_identities(&mut self) {
+        let retained: HashSet<_> = self
+            .list_records()
+            .into_iter()
+            .map(|record| record.id)
+            .collect();
+        self.proxy_instances.retain(|id, _| retained.contains(id));
+        self.annotation_overrides.retain(|id, overrides| {
+            retained.contains(id) && self.proxy_instances.get(id) == Some(&overrides.instance)
+        });
+    }
+
+    fn insert_record(
+        &mut self,
+        mut record: TrafficRecord,
+        preserve_relay_annotations: bool,
+    ) -> bool {
         // Each packet arrival is distinct, even when a timestamp, payload or
         // previously assigned id is repeated. Assign before byte accounting.
         if let TrafficRecord::Capture(raw) = &mut record {
@@ -736,7 +1038,7 @@ impl TrafficStore {
                 .tags
                 .iter()
                 .any(|tag| tag == "ws-capture-incomplete");
-            if is_relay_update(next) {
+            if is_relay_update(next) && preserve_relay_annotations {
                 let stored;
                 let previous = if let Some(index) = existing {
                     self.hot[index].as_proxy()
@@ -949,14 +1251,142 @@ impl TrafficStore {
             p.metadata.notes = (!notes.is_empty()).then_some(notes)
         })
     }
+    pub fn update_notes_for_generation(
+        &mut self,
+        generation: u64,
+        id: &str,
+        notes: String,
+    ) -> anyhow::Result<()> {
+        self.ensure_generation(generation)?;
+        self.update_notes(id, notes)
+    }
+    pub fn update_notes_for_identity(
+        &mut self,
+        generation: u64,
+        id: &str,
+        instance: Option<proxy::RecordInstance>,
+        notes: String,
+    ) -> anyhow::Result<()> {
+        self.update_annotations_for_identity(generation, id, instance, None, Some(notes))
+    }
     pub fn update_tags(&mut self, id: &str, tags: Vec<String>) -> anyhow::Result<()> {
         self.annotate(id, |p| p.metadata.tags = tags)
+    }
+    pub fn update_tags_for_generation(
+        &mut self,
+        generation: u64,
+        id: &str,
+        tags: Vec<String>,
+    ) -> anyhow::Result<()> {
+        self.ensure_generation(generation)?;
+        self.update_tags(id, tags)
+    }
+    pub fn update_tags_for_identity(
+        &mut self,
+        generation: u64,
+        id: &str,
+        instance: Option<proxy::RecordInstance>,
+        tags: Vec<String>,
+    ) -> anyhow::Result<()> {
+        self.update_annotations_for_identity(generation, id, instance, Some(tags), None)
+    }
+    /// Update all requested annotation fields in one Store mutation. A cold
+    /// record is read, changed and written to the spill row once, so a note
+    /// failure cannot leave only its tag half applied.
+    pub fn update_annotations_for_identity(
+        &mut self,
+        generation: u64,
+        id: &str,
+        instance: Option<proxy::RecordInstance>,
+        tags: Option<Vec<String>>,
+        notes: Option<String>,
+    ) -> anyhow::Result<()> {
+        self.update_annotations_for_identity_inner(generation, id, instance, tags, notes, true)
+    }
+    pub(crate) fn update_annotations_for_identity_deferred_snapshot(
+        &mut self,
+        generation: u64,
+        id: &str,
+        instance: Option<proxy::RecordInstance>,
+        tags: Option<Vec<String>>,
+        notes: Option<String>,
+    ) -> anyhow::Result<()> {
+        self.update_annotations_for_identity_inner(generation, id, instance, tags, notes, false)
+    }
+    fn update_annotations_for_identity_inner(
+        &mut self,
+        generation: u64,
+        id: &str,
+        instance: Option<proxy::RecordInstance>,
+        tags: Option<Vec<String>>,
+        notes: Option<String>,
+        persist_snapshot: bool,
+    ) -> anyhow::Result<()> {
+        self.ensure_generation(generation)?;
+        anyhow::ensure!(
+            self.proxy_instances.get(id).copied() == instance,
+            "Traffic record changed while saving session annotation"
+        );
+        self.annotate_with_snapshot(
+            id,
+            |record| {
+                if let Some(tags) = &tags {
+                    record.metadata.tags.clone_from(tags);
+                }
+                if let Some(notes) = &notes {
+                    record.metadata.notes = (!notes.is_empty()).then(|| notes.clone());
+                }
+            },
+            persist_snapshot,
+        )?;
+        if let Some(instance) = instance {
+            if tags.is_some() || notes.is_some() {
+                let overrides = self
+                    .annotation_overrides
+                    .entry(id.to_owned())
+                    .or_insert_with(|| AnnotationOverrides {
+                        instance,
+                        notes: None,
+                        tags: None,
+                    });
+                if overrides.instance != instance {
+                    *overrides = AnnotationOverrides {
+                        instance,
+                        notes: None,
+                        tags: None,
+                    };
+                }
+                if let Some(tags) = tags {
+                    overrides.tags = Some(tags);
+                }
+                if let Some(notes) = notes {
+                    overrides.notes = Some((!notes.is_empty()).then_some(notes));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn ensure_generation(&self, generation: u64) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.generation == generation,
+            "Traffic dataset changed while saving session annotation"
+        );
+        Ok(())
     }
     fn annotate(
         &mut self,
         id: &str,
         apply: impl FnOnce(&mut proxy::TrafficRecord),
     ) -> anyhow::Result<()> {
+        self.annotate_with_snapshot(id, apply, true)
+    }
+    fn annotate_with_snapshot(
+        &mut self,
+        id: &str,
+        apply: impl FnOnce(&mut proxy::TrafficRecord),
+        persist_snapshot: bool,
+    ) -> anyhow::Result<()> {
+        let revision_cell = self.candidate_revision_cell(id);
         if let Some(record) = self
             .hot
             .iter_mut()
@@ -965,15 +1395,24 @@ impl TrafficStore {
             let TrafficRecord::Proxy(proxy) = Arc::make_mut(record) else {
                 anyhow::bail!("Traffic notes are only supported for proxy records");
             };
-            apply(proxy);
-            if self.full_persistence {
+            if let Some(cell) = &revision_cell {
+                let mut revision = cell
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                apply(proxy);
+                *revision = revision.wrapping_add(1);
+            } else {
+                apply(proxy);
+            }
+            if persist_snapshot && self.full_persistence {
                 self.persist();
             }
+            self.change_revision = self.change_revision.wrapping_add(1);
             return Ok(());
         }
-
-        // Publish filter metadata only after a successful write.
-        if let Some(summary) = self.cold.iter_mut().find(|row| row.id == id)
+        // Publish filter metadata and its candidate revision only after a
+        // successful cold-store write; no revision mutex spans disk access.
+        if let Some(index) = self.cold.iter().position(|row| row.id == id)
             && let Some(spill) = &self.spill
         {
             let mut record = spill
@@ -982,11 +1421,14 @@ impl TrafficStore {
                 .ok_or_else(|| anyhow::anyhow!("Proxy traffic record not found: {id}"))?;
             if let TrafficRecord::Proxy(proxy) = &mut record {
                 apply(proxy);
+                let tags = proxy.metadata.tags.clone();
                 spill
                     .put(proxy)
                     .map_err(|error| anyhow::anyhow!("update cold record: {error}"))?;
-                summary.tags.clone_from(&proxy.metadata.tags);
+                self.cold[index].tags = tags;
             }
+            self.bump_candidate_revision_cell(revision_cell);
+            self.change_revision = self.change_revision.wrapping_add(1);
             return Ok(());
         }
 
@@ -995,6 +1437,80 @@ impl TrafficStore {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Version accepted traffic mutations independently from clear/reuse generations.
+    pub fn change_revision(&self) -> u64 {
+        self.change_revision
+    }
+
+    /// Track a stored history candidate while a UI request is in flight.
+    /// The cell is shared by concurrent requests for the same ID and updated
+    /// only when that ID changes or leaves retention.
+    fn candidate_revision_cell(&self, id: &str) -> Option<std::sync::Arc<std::sync::Mutex<u64>>> {
+        self.candidate_revisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .and_then(std::sync::Weak::upgrade)
+    }
+
+    fn bump_candidate_revision_cell(&self, cell: Option<std::sync::Arc<std::sync::Mutex<u64>>>) {
+        if let Some(cell) = cell {
+            let mut revision = cell
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *revision = revision.wrapping_add(1);
+        }
+    }
+
+    fn bump_all_candidate_revisions(&self) {
+        let cells = {
+            let mut revisions = self
+                .candidate_revisions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            revisions.retain(|_, revision| revision.strong_count() > 0);
+            revisions
+                .values()
+                .filter_map(std::sync::Weak::upgrade)
+                .collect::<Vec<_>>()
+        };
+        for cell in cells {
+            let mut revision = cell
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *revision = revision.wrapping_add(1);
+        }
+    }
+
+    /// Track a stored history candidate while a UI request is in flight.
+    /// The cell is shared by concurrent requests for the same ID and updated
+    /// when that ID changes, its annotations change, or it leaves retention.
+    pub fn track_candidate_revision(
+        &self,
+        id: &str,
+    ) -> Option<(std::sync::Arc<std::sync::Mutex<u64>>, u64)> {
+        if !self.contains_proxy(id) {
+            return None;
+        }
+        let mut revisions = self
+            .candidate_revisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        revisions.retain(|_, revision| revision.strong_count() > 0);
+        let cell = revisions
+            .get(id)
+            .and_then(std::sync::Weak::upgrade)
+            .unwrap_or_else(|| {
+                let cell = std::sync::Arc::new(std::sync::Mutex::new(0));
+                revisions.insert(id.to_owned(), std::sync::Arc::downgrade(&cell));
+                cell
+            });
+        let revision = *cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some((cell, revision))
     }
 
     pub fn contains_proxy(&self, id: &str) -> bool {
@@ -1006,7 +1522,11 @@ impl TrafficStore {
     }
 
     pub fn clear(&mut self) {
+        self.publication_epoch.advance();
         self.generation = self.generation.wrapping_add(1);
+        self.change_revision = self.change_revision.wrapping_add(1);
+        self.proxy_instances.clear();
+        self.annotation_overrides.clear();
         self.hot.clear();
         self.hot_bytes = 0;
         self.cold.clear();
@@ -1016,6 +1536,7 @@ impl TrafficStore {
                 warn!("Failed to clear body spill store: {error}");
             }
         }
+        self.bump_all_candidate_revisions();
         if self.full_persistence {
             self.persist();
         }
@@ -1355,6 +1876,693 @@ mod tests {
         assert!(store.update_notes("missing", "note".to_string()).is_err());
     }
 
+    #[test]
+    fn generation_guard_rejects_hung_old_annotation_after_same_id_reappears() {
+        let directory = tempfile::tempdir().expect("isolated test directory");
+        let mut store = TrafficStore::new_in(directory.path(), false, false);
+        let first = proxy_record("GET", "same.example.test", "/first", 200, true);
+        let id = first.as_proxy().expect("fixture proxy record").id.clone();
+        store.add_traffic_record(first.as_ref().clone());
+        let old_generation = store.generation();
+
+        // A's save is delayed while clear/re-import installs B with the same ID.
+        store.clear();
+        let mut second = first.as_ref().clone();
+        if let TrafficRecord::Proxy(record) = &mut second {
+            record.request.path = "/second".to_owned();
+        }
+        store.add_traffic_record(second);
+
+        assert!(
+            store
+                .update_notes_for_generation(old_generation, &id, "stale A".into())
+                .is_err()
+        );
+        let current = store.get_by_id(&id).expect("B remains available");
+        assert_eq!(
+            current.as_proxy().and_then(|r| r.metadata.notes.as_deref()),
+            None
+        );
+
+        let generation = store.generation();
+        store
+            .update_notes_for_generation(generation, &id, "current B".into())
+            .expect("current generation can save");
+        assert_eq!(
+            store
+                .get_by_id(&id)
+                .and_then(|r| r.as_proxy().and_then(|p| p.metadata.notes.clone())),
+            Some("current B".into())
+        );
+    }
+
+    #[test]
+    fn delayed_old_proxy_publication_cannot_replace_newer_same_id_record() {
+        let directory = tempfile::tempdir().expect("isolated test directory");
+        let mut store = TrafficStore::new_in(directory.path(), false, false);
+        let mut record_a = (*proxy_record("GET", "same.example.test", "/A", 200, true)).clone();
+        let id = record_a.as_proxy().expect("A proxy").id.clone();
+        if let TrafficRecord::Proxy(record) = &mut record_a {
+            record.id.clone_from(&id);
+        }
+        let instance_a = proxy::TrafficStorage::new_record_instance().expect("A identity");
+        let instance_b = proxy::TrafficStorage::new_record_instance().expect("B identity");
+        let epoch = store.publication_epoch();
+        store.add_publication(TrafficPublication::tracked(
+            record_a,
+            Some(instance_a),
+            &epoch,
+        ));
+
+        let mut record_b = (*proxy_record("GET", "same.example.test", "/B", 201, true)).clone();
+        if let TrafficRecord::Proxy(record) = &mut record_b {
+            record.id.clone_from(&id);
+        }
+        store.add_publication(TrafficPublication::tracked(
+            record_b,
+            Some(instance_b),
+            &epoch,
+        ));
+        let mut delayed_a =
+            (*proxy_record("GET", "same.example.test", "/late-A", 202, true)).clone();
+        if let TrafficRecord::Proxy(record) = &mut delayed_a {
+            record.id.clone_from(&id);
+        }
+        store.add_publication(TrafficPublication::tracked(
+            delayed_a,
+            Some(instance_a),
+            &epoch,
+        ));
+
+        let current = store.get_by_id(&id).expect("B remains available");
+        let current = current.as_proxy().expect("B proxy");
+        assert_eq!(current.request.path, "/B");
+        assert_eq!(store.proxy_instance(&id), Some(instance_b));
+    }
+
+    #[test]
+    fn clear_epoch_rejects_delayed_tracked_and_untracked_publications() {
+        let directory = tempfile::tempdir().expect("isolated store directory");
+        let mut store = TrafficStore::new_in(directory.path(), false, false);
+        let epoch = store.publication_epoch();
+        let old_generation = epoch.capture();
+        let old_id = "delayed-old-a";
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut old_proxy =
+            (*proxy_record("GET", "same.example.test", "/old-a", 200, true)).clone();
+        if let TrafficRecord::Proxy(record) = &mut old_proxy {
+            record.id = old_id.into();
+        }
+        tx.send(TrafficPublication::with_generation(
+            old_proxy,
+            Some(proxy::TrafficStorage::new_record_instance().expect("old identity")),
+            old_generation,
+        ))
+        .expect("enqueue old A");
+        let mut failed_save =
+            (*proxy_record("GET", "same.example.test", "/failed-save-a", 500, true)).clone();
+        if let TrafficRecord::Proxy(record) = &mut failed_save {
+            record.id = old_id.into();
+        }
+        tx.send(TrafficPublication::with_generation(
+            failed_save,
+            Some(proxy::TrafficStorage::new_record_instance().expect("failed-save identity")),
+            old_generation,
+        ))
+        .expect("enqueue failed-save-shaped A");
+        tx.send(TrafficPublication::with_generation(
+            TrafficRecord::Capture(RawTraffic {
+                timestamp: 1,
+                source: "source".into(),
+                destination: "destination".into(),
+                protocol: "tcp".into(),
+                size: 1,
+                metadata: HashMap::new(),
+                raw_bytes: Vec::new(),
+                captured_length: 0,
+                truncated: false,
+                layers: Vec::new(),
+            }),
+            None,
+            old_generation,
+        ))
+        .expect("enqueue old untracked A");
+
+        store.clear();
+        store.clear();
+        while let Ok(publication) = rx.try_recv() {
+            store.add_publication(publication);
+        }
+        assert!(store.get_by_id(old_id).is_none());
+        assert!(store.list_records().is_empty());
+
+        let new_generation = epoch.capture();
+        let mut new_record =
+            (*proxy_record("GET", "same.example.test", "/new-b", 201, true)).clone();
+        if let TrafficRecord::Proxy(record) = &mut new_record {
+            record.id = old_id.into();
+            record.metadata.notes = Some("B note".into());
+        }
+        tx.send(TrafficPublication::with_generation(
+            new_record,
+            None,
+            new_generation,
+        ))
+        .expect("enqueue new B");
+        store.add_publication(rx.try_recv().expect("receive new B"));
+        assert_eq!(
+            store.get_by_id(old_id).and_then(|record| record
+                .as_proxy()
+                .and_then(|record| record.metadata.notes.clone())),
+            Some("B note".into())
+        );
+        let mut delayed_after_b =
+            (*proxy_record("GET", "same.example.test", "/late-old-a", 202, true)).clone();
+        if let TrafficRecord::Proxy(record) = &mut delayed_after_b {
+            record.id = old_id.into();
+        }
+        tx.send(TrafficPublication::with_generation(
+            delayed_after_b,
+            None,
+            old_generation,
+        ))
+        .expect("enqueue old A after B");
+        store.add_publication(rx.try_recv().expect("receive old A after B"));
+        assert_eq!(
+            store
+                .get_by_id(old_id)
+                .and_then(|record| record.as_proxy().map(|record| record.request.path.clone())),
+            Some("/new-b".into())
+        );
+        let mut rebuilt = TrafficStore::new_in(directory.path(), false, false);
+        assert_ne!(rebuilt.publication_epoch().capture(), old_generation);
+        let stale_after_rebuild = TrafficPublication::with_generation(
+            (*proxy_record("GET", "same.example.test", "/old-after-rebuild", 203, true)).clone(),
+            None,
+            old_generation,
+        );
+        rebuilt.add_publication(stale_after_rebuild);
+        assert!(rebuilt.list_records().is_empty());
+    }
+
+    #[test]
+    fn actual_proxy_and_tunnel_ingress_queues_fence_old_a_and_accept_new_b() {
+        let directory = tempfile::tempdir().expect("isolated store directory");
+        let mut proxy_store = TrafficStore::new_in(directory.path(), false, false);
+        let proxy_epoch = proxy_store.publication_epoch();
+        let (proxy_tx, mut proxy_rx) = tokio::sync::mpsc::unbounded_channel();
+        let proxy_sender = proxy::TrafficRecordSender::new(proxy_tx, proxy_epoch.shared_counter());
+        let flow_sender = proxy_sender.capture();
+        let id = "same-proxy-id";
+        let mut old_a = proxy_record("GET", "epoch.test", "/A", 200, true)
+            .as_proxy()
+            .expect("proxy A")
+            .clone();
+        old_a.id = id.into();
+        flow_sender.send(old_a).expect("queue proxy A");
+
+        proxy_store.clear();
+        let old_a = proxy_rx.try_recv().expect("release proxy A after clear");
+        proxy_store.add_publication(TrafficPublication::with_generation(
+            TrafficRecord::Proxy(Box::new(old_a.record)),
+            None,
+            old_a.dataset_generation,
+        ));
+        assert!(proxy_store.get_by_id(id).is_none());
+
+        let mut new_b = proxy_record("GET", "epoch.test", "/B", 201, true)
+            .as_proxy()
+            .expect("proxy B")
+            .clone();
+        new_b.id = id.into();
+        proxy_sender.capture().send(new_b).expect("queue proxy B");
+        let new_b = proxy_rx.try_recv().expect("receive proxy B");
+        proxy_store.add_publication(TrafficPublication::with_generation(
+            TrafficRecord::Proxy(Box::new(new_b.record)),
+            None,
+            new_b.dataset_generation,
+        ));
+        let mut old_terminal = proxy_record("GET", "epoch.test", "/A-terminal", 202, true)
+            .as_proxy()
+            .expect("proxy A terminal")
+            .clone();
+        old_terminal.id = id.into();
+        flow_sender
+            .send(old_terminal)
+            .expect("queue old proxy A terminal");
+        let old_terminal = proxy_rx.try_recv().expect("release old A terminal");
+        proxy_store.add_publication(TrafficPublication::with_generation(
+            TrafficRecord::Proxy(Box::new(old_terminal.record)),
+            None,
+            old_terminal.dataset_generation,
+        ));
+        assert_eq!(
+            proxy_store
+                .get_by_id(id)
+                .and_then(|record| record.as_proxy().map(|record| record.request.path.clone())),
+            Some("/B".into())
+        );
+
+        let mut tunnel_store = TrafficStore::new_in(directory.path(), false, false);
+        let tunnel_epoch = tunnel_store.publication_epoch();
+        let (tunnel_tx, mut tunnel_rx) = tokio::sync::mpsc::unbounded_channel();
+        let tunnel_sender =
+            tunnel_gateway::TunnelRecordSender::new(tunnel_tx, tunnel_epoch.shared_counter());
+        let mut tunnel_a = proxy_record("GET", "epoch.test", "/tunnel-A", 210, true)
+            .as_proxy()
+            .expect("tunnel A")
+            .clone();
+        tunnel_a.id = id.into();
+        tunnel_sender.send(tunnel_a).expect("queue tunnel A");
+        tunnel_store.clear();
+        tunnel_store.clear();
+        let tunnel_a = tunnel_rx.try_recv().expect("release tunnel A after clears");
+        tunnel_store.add_publication(TrafficPublication::with_generation(
+            TrafficRecord::Proxy(Box::new(tunnel_a.record)),
+            None,
+            tunnel_a.dataset_generation,
+        ));
+        assert!(tunnel_store.get_by_id(id).is_none());
+        let mut tunnel_b = proxy_record("GET", "epoch.test", "/tunnel-B", 211, true)
+            .as_proxy()
+            .expect("tunnel B")
+            .clone();
+        tunnel_b.id = id.into();
+        tunnel_sender.send(tunnel_b).expect("queue tunnel B");
+        let tunnel_b = tunnel_rx.try_recv().expect("receive tunnel B");
+        tunnel_store.add_publication(TrafficPublication::with_generation(
+            TrafficRecord::Proxy(Box::new(tunnel_b.record)),
+            None,
+            tunnel_b.dataset_generation,
+        ));
+        assert_eq!(
+            tunnel_store
+                .get_by_id(id)
+                .and_then(|record| record.as_proxy().map(|record| record.request.path.clone())),
+            Some("/tunnel-B".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn clear_and_proxy_queue_receive_share_store_mutex() {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let directory = tempfile::tempdir().expect("isolated store directory");
+            let store = std::sync::Arc::new(tokio::sync::Mutex::new(TrafficStore::new_in(
+                directory.path(),
+                false,
+                false,
+            )));
+            let epoch = store.lock().await.publication_epoch();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let sender = proxy::TrafficRecordSender::new(tx, epoch.shared_counter());
+            let mut old_a = proxy_record("GET", "mutex.test", "/A", 220, true)
+                .as_proxy()
+                .expect("proxy A")
+                .clone();
+            old_a.id = "mutex-shared-id".into();
+            sender
+                .capture()
+                .send(old_a)
+                .expect("enqueue A before clear");
+
+            store.lock().await.clear();
+            let mut new_b = proxy_record("GET", "mutex.test", "/B", 221, true)
+                .as_proxy()
+                .expect("proxy B")
+                .clone();
+            new_b.id = "mutex-shared-id".into();
+            sender.capture().send(new_b).expect("enqueue B after clear");
+
+            let queued_a = rx.recv().await.expect("receive delayed A");
+            store
+                .lock()
+                .await
+                .add_publication(TrafficPublication::with_generation(
+                    TrafficRecord::Proxy(Box::new(queued_a.record)),
+                    None,
+                    queued_a.dataset_generation,
+                ));
+            assert!(store.lock().await.get_by_id("mutex-shared-id").is_none());
+
+            let queued_b = rx.recv().await.expect("receive B");
+            store
+                .lock()
+                .await
+                .add_publication(TrafficPublication::with_generation(
+                    TrafficRecord::Proxy(Box::new(queued_b.record)),
+                    None,
+                    queued_b.dataset_generation,
+                ));
+            assert_eq!(
+                store
+                    .lock()
+                    .await
+                    .get_by_id("mutex-shared-id")
+                    .and_then(|record| record.as_proxy().map(|record| record.request.path.clone())),
+                Some("/B".into())
+            );
+        })
+        .await
+        .expect("in-memory store/queue synchronization test timed out");
+    }
+
+    #[tokio::test]
+    async fn delayed_first_proxy_save_cannot_reserve_or_replace_after_clear() {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let directory = tempfile::tempdir().expect("isolated store directory");
+            let store = std::sync::Arc::new(tokio::sync::Mutex::new(TrafficStore::new_in(
+                directory.path(),
+                false,
+                false,
+            )));
+            let storage = proxy::TrafficStorage::memory_for_tests(1).await;
+            let epoch = store.lock().await.publication_epoch();
+            let epoch_counter = epoch.shared_counter();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let sender = proxy::TrafficRecordSender::new(tx, epoch_counter.clone());
+
+            let mut old_a = proxy_record("GET", "first-save.test", "/old-A", 230, true)
+                .as_proxy()
+                .expect("old A")
+                .clone();
+            old_a.id = "synthetic-first-save-shared-id".into();
+            let old_a_id = old_a.id.clone();
+            sender
+                .capture()
+                .send(old_a)
+                .expect("enqueue old A before clear");
+            let old_a = rx.try_recv().expect("retain pre-clear A without token");
+            let old_generation = old_a.dataset_generation;
+            let mut b_instances = std::collections::HashMap::new();
+            let mut b_instance_generation = None;
+            let mut prior_same_id = proxy_record("GET", "first-save.test", "/prior-A", 229, true)
+                .as_proxy()
+                .expect("prior A")
+                .clone();
+            prior_same_id.id.clone_from(&old_a_id);
+            let prior = proxy::persist_proxy_record(
+                &storage,
+                &mut b_instances,
+                &mut b_instance_generation,
+                proxy::StampedTrafficRecord {
+                    record: prior_same_id,
+                    dataset_generation: old_generation,
+                },
+                &epoch_counter,
+            )
+            .await;
+            let prior_instance = prior.instance.expect("prior same-ID owner");
+
+            storage
+                .clear_dataset(|| async {
+                    store.lock().await.clear();
+                })
+                .await;
+            let new_generation = store.lock().await.publication_epoch().capture();
+            assert_ne!(old_generation, new_generation);
+
+            let mut b = proxy_record("GET", "first-save.test", "/new-B", 231, true)
+                .as_proxy()
+                .expect("new B")
+                .clone();
+            b.id.clone_from(&old_a_id);
+            sender.send(b).expect("enqueue B after clear");
+            let b = rx.try_recv().expect("receive B");
+            let pending_b = proxy::persist_proxy_record(
+                &storage,
+                &mut b_instances,
+                &mut b_instance_generation,
+                b,
+                &epoch_counter,
+            )
+            .await;
+            let b_instance = pending_b.instance.expect("B identity");
+            assert!(b_instance.is_newer_than(prior_instance));
+            store
+                .lock()
+                .await
+                .add_publication(TrafficPublication::with_generation(
+                    TrafficRecord::Proxy(Box::new(pending_b.record)),
+                    Some(b_instance),
+                    pending_b.dataset_generation,
+                ));
+
+            let mut a_instances = std::collections::HashMap::new();
+            let mut a_instance_generation = None;
+            let stale_same_id = proxy::persist_proxy_record(
+                &storage,
+                &mut a_instances,
+                &mut a_instance_generation,
+                old_a,
+                &epoch_counter,
+            )
+            .await;
+            assert_eq!(stale_same_id.instance, None);
+            assert!(
+                a_instances.is_empty(),
+                "rejected A must not seed its local token map"
+            );
+            let sql_b = storage
+                .get(&old_a_id)
+                .await
+                .expect("read preserved B SQL")
+                .expect("B SQL row");
+            assert_eq!(sql_b.request.path, "/new-B");
+            assert!(
+                storage
+                    .update_notes_for_instance(&old_a_id, b_instance, Some("B note"))
+                    .await
+                    .expect("B's identity remains valid")
+            );
+
+            let mut distinct_old =
+                proxy_record("GET", "first-save.test", "/distinct-old-A", 232, true)
+                    .as_proxy()
+                    .expect("distinct old A")
+                    .clone();
+            distinct_old.id = "synthetic-distinct-old-id".into();
+            let distinct_id = distinct_old.id.clone();
+            let stale_distinct = proxy::persist_proxy_record(
+                &storage,
+                &mut a_instances,
+                &mut a_instance_generation,
+                proxy::StampedTrafficRecord {
+                    record: distinct_old,
+                    dataset_generation: old_generation,
+                },
+                &epoch_counter,
+            )
+            .await;
+            assert_eq!(stale_distinct.instance, None);
+            assert!(
+                storage
+                    .get(&distinct_id)
+                    .await
+                    .expect("read distinct ID")
+                    .is_none()
+            );
+
+            let sql_b = storage
+                .get(&old_a_id)
+                .await
+                .expect("read B after stale A")
+                .expect("B row");
+            assert_eq!(sql_b.request.path, "/new-B");
+            assert_eq!(sql_b.metadata.notes.as_deref(), Some("B note"));
+            let session_b = store
+                .lock()
+                .await
+                .get_by_id(&old_a_id)
+                .and_then(|record| record.as_proxy().map(|record| record.request.path.clone()));
+            assert_eq!(session_b, Some("/new-B".into()));
+        })
+        .await
+        .expect("first-save clear test timed out");
+    }
+
+    #[tokio::test]
+    async fn clear_fifo_fences_old_a_and_pre_captured_c_but_keeps_p_and_new_b() {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let directory = tempfile::tempdir().expect("isolated store directory");
+            let store = std::sync::Arc::new(tokio::sync::Mutex::new(TrafficStore::new_in(
+                directory.path(),
+                false,
+                false,
+            )));
+            let storage = proxy::TrafficStorage::memory_for_tests(8).await;
+            let epoch = store.lock().await.publication_epoch();
+            let epoch_counter = epoch.shared_counter();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let sender = proxy::TrafficRecordSender::new(tx, epoch_counter.clone());
+            let mut instances = std::collections::HashMap::new();
+            let mut instance_generation = None;
+
+            let p = proxy_record("GET", "fifo.test", "/P", 240, true)
+                .as_proxy()
+                .expect("retained P")
+                .clone();
+            let p_id = p.id.clone();
+            let pending_p = proxy::persist_proxy_record(
+                &storage,
+                &mut instances,
+                &mut instance_generation,
+                proxy::StampedTrafficRecord {
+                    record: p,
+                    dataset_generation: epoch.capture(),
+                },
+                &epoch_counter,
+            )
+            .await;
+            let p_instance = pending_p.instance.expect("P identity");
+            store
+                .lock()
+                .await
+                .add_publication(TrafficPublication::with_generation(
+                    TrafficRecord::Proxy(Box::new(pending_p.record)),
+                    Some(p_instance),
+                    pending_p.dataset_generation,
+                ));
+
+            let a = proxy_record("GET", "fifo.test", "/A", 241, true)
+                .as_proxy()
+                .expect("queued old A")
+                .clone();
+            let a_id = a.id.clone();
+            sender
+                .capture()
+                .send(a)
+                .expect("enqueue old A before clear");
+            let flow_c = sender.capture();
+            let c = proxy_record("GET", "fifo.test", "/C", 242, true)
+                .as_proxy()
+                .expect("pre-captured C")
+                .clone();
+            let c_id = c.id.clone();
+            let old_generation = epoch.capture();
+            let p_store_generation = store.lock().await.generation();
+
+            storage
+                .clear_dataset(|| async {
+                    store.lock().await.clear();
+                })
+                .await;
+            assert!(store.lock().await.get_by_id(&p_id).is_none());
+            flow_c
+                .send(c)
+                .expect("first send C after clear keeps captured generation");
+            let b = proxy_record("GET", "fifo.test", "/B", 243, true)
+                .as_proxy()
+                .expect("new B")
+                .clone();
+            let b_id = b.id.clone();
+            sender.capture().send(b.clone()).expect("enqueue new B");
+            assert_eq!(a_id != c_id && c_id != b_id && a_id != b_id, true);
+
+            let queued_a = rx.recv().await.expect("receive queued A first");
+            assert_eq!(queued_a.record.request.path, "/A");
+            let stale_a = proxy::persist_proxy_record(
+                &storage,
+                &mut instances,
+                &mut instance_generation,
+                queued_a,
+                &epoch_counter,
+            )
+            .await;
+            assert_eq!(stale_a.instance, None);
+            store
+                .lock()
+                .await
+                .add_publication(TrafficPublication::with_generation(
+                    TrafficRecord::Proxy(Box::new(stale_a.record)),
+                    stale_a.instance,
+                    stale_a.dataset_generation,
+                ));
+            assert!(storage.get(&a_id).await.expect("read A SQL").is_none());
+
+            let queued_c = rx.recv().await.expect("receive delayed C second");
+            assert_eq!(queued_c.dataset_generation, old_generation);
+            let stale_c = proxy::persist_proxy_record(
+                &storage,
+                &mut instances,
+                &mut instance_generation,
+                queued_c,
+                &epoch_counter,
+            )
+            .await;
+            assert_eq!(stale_c.instance, None);
+            store
+                .lock()
+                .await
+                .add_publication(TrafficPublication::with_generation(
+                    TrafficRecord::Proxy(Box::new(stale_c.record)),
+                    stale_c.instance,
+                    stale_c.dataset_generation,
+                ));
+            assert!(storage.get(&c_id).await.expect("read C SQL").is_none());
+
+            let queued_b = rx.recv().await.expect("receive B third");
+            let pending_b = proxy::persist_proxy_record(
+                &storage,
+                &mut instances,
+                &mut instance_generation,
+                queued_b,
+                &epoch_counter,
+            )
+            .await;
+            let b_instance = pending_b.instance.expect("B token");
+            store
+                .lock()
+                .await
+                .add_publication(TrafficPublication::with_generation(
+                    TrafficRecord::Proxy(Box::new(pending_b.record)),
+                    Some(b_instance),
+                    pending_b.dataset_generation,
+                ));
+            assert!(
+                storage
+                    .update_notes_for_instance(&b_id, b_instance, Some("B note"))
+                    .await
+                    .expect("B SQL note")
+            );
+            {
+                let mut guard = store.lock().await;
+                let generation = guard.generation();
+                guard
+                    .update_notes_for_identity(generation, &b_id, Some(b_instance), "B note".into())
+                    .expect("B store note");
+            }
+
+            let p_sql = storage
+                .get(&p_id)
+                .await
+                .expect("read retained P")
+                .expect("P row remains");
+            assert_eq!(p_sql.request.path, "/P");
+            assert!(
+                storage
+                    .update_notes_for_instance(&p_id, p_instance, Some("stale P"))
+                    .await
+                    .is_err()
+            );
+            let b_sql = storage.get(&b_id).await.expect("read B").expect("B row");
+            assert_eq!(b_sql.metadata.notes.as_deref(), Some("B note"));
+            let session = store.lock().await;
+            assert!(session.get_by_id(&a_id).is_none());
+            assert!(session.get_by_id(&c_id).is_none());
+            assert!(session.get_by_id(&p_id).is_none());
+            let session_b = session.get_by_id(&b_id).expect("B session row");
+            assert_eq!(
+                session_b
+                    .as_proxy()
+                    .and_then(|record| record.metadata.notes.as_deref()),
+                Some("B note")
+            );
+            assert!(session.generation() > p_store_generation);
+        })
+        .await
+        .expect("FIFO clear test timed out");
+    }
+
     fn owned_proxy_record(id: &str, response_body_len: usize) -> TrafficRecord {
         let mut record = match proxy_record("GET", "big.example.test", "/", 200, true)
             .as_ref()
@@ -1479,6 +2687,357 @@ mod tests {
         store.clear();
         assert_eq!(store.len(), 0);
         assert_eq!(store.retained_bytes(), 0);
+    }
+    #[test]
+    fn untracked_same_id_publication_cannot_replace_owned_proxy_record() {
+        let directory = tempfile::tempdir().expect("isolated test directory");
+        let mut store = TrafficStore::new_in(directory.path(), false, false);
+        let mut record_a =
+            (*proxy_record("GET", "same.example.test", "/owned-A", 200, true)).clone();
+        let id = record_a.as_proxy().expect("A proxy").id.clone();
+        if let TrafficRecord::Proxy(record) = &mut record_a {
+            record.id.clone_from(&id);
+        }
+        let instance_a = proxy::TrafficStorage::new_record_instance().expect("A identity");
+        let epoch = store.publication_epoch();
+        store.add_publication(TrafficPublication::tracked(
+            record_a,
+            Some(instance_a),
+            &epoch,
+        ));
+
+        let mut untracked_b =
+            (*proxy_record("GET", "same.example.test", "/untracked-B", 201, true)).clone();
+        if let TrafficRecord::Proxy(record) = &mut untracked_b {
+            record.id.clone_from(&id);
+        }
+        store.add_publication(TrafficPublication::untracked(untracked_b, &epoch));
+
+        let current = store.get_by_id(&id).expect("owned A remains");
+        assert_eq!(current.as_proxy().expect("proxy").request.path, "/owned-A");
+        assert_eq!(store.proxy_instance(&id), Some(instance_a));
+    }
+
+    #[test]
+    fn deferred_annotation_snapshot_changes_only_after_commit_and_reopens() {
+        let directory = tempfile::tempdir().expect("isolated snapshot directory");
+        let mut store = TrafficStore::new_in(directory.path(), true, false);
+        let fixture = proxy_record("GET", "snapshot.example.test", "/commit", 200, true);
+        let record_id = fixture.as_proxy().expect("proxy fixture").id.clone();
+        let instance = proxy::TrafficStorage::new_record_instance().expect("fixture instance");
+        let epoch = store.publication_epoch();
+        store.add_publication(TrafficPublication::tracked(
+            fixture.as_ref().clone(),
+            Some(instance),
+            &epoch,
+        ));
+        let generation = store.generation();
+        assert_eq!(store.proxy_instance(&record_id), Some(instance));
+        let snapshot_path = directory.path().join(STORE_FILE);
+        let original_snapshot = std::fs::read_to_string(&snapshot_path).expect("initial snapshot");
+        assert!(!original_snapshot.contains("uncommitted marker"));
+        assert!(!original_snapshot.contains("committed marker"));
+
+        // This models the Store callback before SQLite COMMIT. Its value is
+        // visible in memory but must not leak into the durable session snapshot.
+        store
+            .update_annotations_for_identity_deferred_snapshot(
+                generation,
+                &record_id,
+                Some(instance),
+                Some(vec!["uncommitted marker".into()]),
+                Some("uncommitted marker".into()),
+            )
+            .expect("deferred Store callback");
+        let in_memory = store
+            .get_by_id(&record_id)
+            .expect("updated in-memory record");
+        assert_eq!(
+            in_memory
+                .as_proxy()
+                .and_then(|record| record.metadata.notes.as_deref()),
+            Some("uncommitted marker")
+        );
+        let during_commit =
+            std::fs::read_to_string(&snapshot_path).expect("snapshot before commit");
+        assert_eq!(
+            during_commit, original_snapshot,
+            "no snapshot write is attempted before SQL COMMIT"
+        );
+
+        // On COMMIT failure the production rollback closure applies the prior
+        // values through the same deferred path. The snapshot stays untouched.
+        store
+            .update_annotations_for_identity_deferred_snapshot(
+                generation,
+                &record_id,
+                Some(instance),
+                Some(Vec::new()),
+                Some(String::new()),
+            )
+            .expect("deferred Store rollback");
+        let after_rollback =
+            std::fs::read_to_string(&snapshot_path).expect("snapshot after rollback");
+        assert_eq!(
+            after_rollback, original_snapshot,
+            "rollback does not write a transient snapshot"
+        );
+        let reopened_after_failure = TrafficStore::new_in(directory.path(), true, false);
+        let restored = reopened_after_failure
+            .get_by_id(&record_id)
+            .expect("reopened baseline record");
+        assert_eq!(
+            restored
+                .as_proxy()
+                .and_then(|record| record.metadata.notes.as_deref()),
+            None
+        );
+
+        // Successful SQL COMMIT is followed by the command's existing best-effort
+        // persist call, which writes the current Store state once.
+        store
+            .update_annotations_for_identity_deferred_snapshot(
+                generation,
+                &record_id,
+                Some(instance),
+                Some(vec!["committed marker".into()]),
+                Some("committed marker".into()),
+            )
+            .expect("committed Store callback");
+        let before_persist =
+            std::fs::read_to_string(&snapshot_path).expect("snapshot before post-commit persist");
+        assert_eq!(
+            before_persist, original_snapshot,
+            "Store callback itself does not persist"
+        );
+        store.persist();
+        let committed_snapshot =
+            std::fs::read_to_string(&snapshot_path).expect("committed snapshot");
+        assert!(committed_snapshot.contains("committed marker"));
+        assert!(!committed_snapshot.contains("uncommitted marker"));
+        let reopened_after_success = TrafficStore::new_in(directory.path(), true, false);
+        let restored = reopened_after_success
+            .get_by_id(&record_id)
+            .expect("reopened committed record");
+        assert_eq!(
+            restored
+                .as_proxy()
+                .and_then(|record| record.metadata.notes.as_deref()),
+            Some("committed marker")
+        );
+        assert_eq!(
+            restored
+                .as_proxy()
+                .map(|record| record.metadata.tags.clone()),
+            Some(vec!["committed marker".to_string()])
+        );
+    }
+
+    #[test]
+    fn same_instance_publications_preserve_user_annotation_edits_and_clear() {
+        let directory = tempfile::tempdir().expect("isolated test directory");
+        let mut store = TrafficStore::new_in(directory.path(), false, false);
+        let epoch = store.publication_epoch();
+        let mut initial = (*proxy_record("GET", "same.example.test", "/live", 200, true)).clone();
+        let id = initial.as_proxy().expect("proxy record").id.clone();
+        let instance_a = proxy::TrafficStorage::new_record_instance().expect("A identity");
+        if let TrafficRecord::Proxy(record) = &mut initial {
+            record.metadata.notes = Some("source note".into());
+            record.metadata.tags = vec!["source tag".into()];
+        }
+        store.add_publication(TrafficPublication::tracked(
+            initial,
+            Some(instance_a),
+            &epoch,
+        ));
+        let generation = store.generation();
+        let mut ordinary = (*proxy_record("GET", "same.example.test", "/live", 200, true)).clone();
+        if let TrafficRecord::Proxy(record) = &mut ordinary {
+            record.id.clone_from(&id);
+            record.metadata.notes = Some("normal source note".into());
+            record.metadata.tags = vec!["normal source tag".into()];
+        }
+        store.add_publication(TrafficPublication::tracked(
+            ordinary,
+            Some(instance_a),
+            &epoch,
+        ));
+        let normal = store.get_by_id(&id).expect("normal update");
+        let normal = normal.as_proxy().expect("proxy record");
+        assert_eq!(normal.metadata.notes.as_deref(), Some("normal source note"));
+        assert_eq!(normal.metadata.tags, vec!["normal source tag"]);
+
+        store
+            .update_notes_for_identity(generation, &id, Some(instance_a), String::new())
+            .expect("clear note");
+        store
+            .update_tags_for_identity(generation, &id, Some(instance_a), Vec::new())
+            .expect("clear tags");
+
+        let mut terminal = (*proxy_record("GET", "same.example.test", "/live", 200, true)).clone();
+        if let TrafficRecord::Proxy(record) = &mut terminal {
+            record.id.clone_from(&id);
+            record.metadata.notes = Some("stale source note".into());
+            record.metadata.tags = vec!["stale source tag".into()];
+            record.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+                finished_stream: true,
+                ..Default::default()
+            }));
+        }
+        store.add_publication(TrafficPublication::tracked(
+            terminal,
+            Some(instance_a),
+            &epoch,
+        ));
+        let current = store.get_by_id(&id).expect("same record");
+        let current = current.as_proxy().expect("proxy record");
+        assert_eq!(current.metadata.notes, None);
+        assert!(current.metadata.tags.is_empty());
+
+        store
+            .update_notes_for_identity(generation, &id, Some(instance_a), "local note".into())
+            .expect("edit note");
+        store
+            .update_tags_for_identity(generation, &id, Some(instance_a), vec!["local tag".into()])
+            .expect("edit tags");
+        let mut continuation =
+            (*proxy_record("GET", "same.example.test", "/live", 200, true)).clone();
+        if let TrafficRecord::Proxy(record) = &mut continuation {
+            record.id.clone_from(&id);
+            record.metadata.notes = Some("stale note".into());
+            record.metadata.tags = vec!["stale tag".into()];
+        }
+        store.add_publication(TrafficPublication::tracked(
+            continuation,
+            Some(instance_a),
+            &epoch,
+        ));
+        let current = store.get_by_id(&id).expect("edited record");
+        let current = current.as_proxy().expect("proxy record");
+        assert_eq!(current.metadata.notes.as_deref(), Some("local note"));
+        assert_eq!(current.metadata.tags, vec!["local tag"]);
+
+        let instance_b = proxy::TrafficStorage::new_record_instance().expect("B identity");
+        let mut replacement =
+            (*proxy_record("GET", "same.example.test", "/replacement", 201, true)).clone();
+        if let TrafficRecord::Proxy(record) = &mut replacement {
+            record.id.clone_from(&id);
+            record.metadata.notes = Some("B source note".into());
+            record.metadata.tags = vec!["B source tag".into()];
+            record.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+                finished_stream: true,
+                ..Default::default()
+            }));
+        }
+        store.add_publication(TrafficPublication::tracked(
+            replacement,
+            Some(instance_b),
+            &epoch,
+        ));
+        let current = store.get_by_id(&id).expect("replacement B");
+        let current = current.as_proxy().expect("proxy record");
+        assert_eq!(current.request.path, "/replacement");
+        assert_eq!(current.metadata.notes.as_deref(), Some("B source note"));
+        assert_eq!(current.metadata.tags, vec!["B source tag"]);
+    }
+    #[test]
+    fn ordinary_same_instance_update_keeps_explicitly_cleared_note() {
+        let directory = tempfile::tempdir().expect("isolated test directory");
+        let mut store = TrafficStore::new_in(directory.path(), false, false);
+        let epoch = store.publication_epoch();
+        let initial = proxy_record("GET", "same.example.test", "/before", 200, true);
+        let id = initial.as_proxy().expect("proxy record").id.clone();
+        let instance = proxy::TrafficStorage::new_record_instance().expect("identity");
+        store.add_publication(TrafficPublication::tracked(
+            initial.as_ref().clone(),
+            Some(instance),
+            &epoch,
+        ));
+        let generation = store.generation();
+        store
+            .update_notes_for_identity(generation, &id, Some(instance), "saved note".into())
+            .expect("save old note");
+        store
+            .update_notes_for_identity(generation, &id, Some(instance), String::new())
+            .expect("clear note");
+
+        let mut ordinary =
+            (*proxy_record("GET", "same.example.test", "/ordinary-update", 201, true)).clone();
+        if let TrafficRecord::Proxy(record) = &mut ordinary {
+            record.id.clone_from(&id);
+            record.metadata.notes = Some("stale note".into());
+        }
+        assert!(!is_relay_update(
+            ordinary.as_proxy().expect("ordinary proxy")
+        ));
+        store.add_publication(TrafficPublication::tracked(
+            ordinary,
+            Some(instance),
+            &epoch,
+        ));
+        let current = store.get_by_id(&id).expect("updated record");
+        let current = current.as_proxy().expect("proxy record");
+        assert_eq!(current.request.path, "/ordinary-update");
+        assert_eq!(
+            current
+                .response
+                .as_ref()
+                .map(|response| response.status_code),
+            Some(201)
+        );
+        assert_eq!(current.metadata.notes, None);
+    }
+
+    #[test]
+    fn terminal_same_instance_update_keeps_explicitly_cleared_note() {
+        let directory = tempfile::tempdir().expect("isolated test directory");
+        let mut store = TrafficStore::new_in(directory.path(), false, false);
+        let epoch = store.publication_epoch();
+        let initial = proxy_record("GET", "same.example.test", "/before", 200, true);
+        let id = initial.as_proxy().expect("proxy record").id.clone();
+        let instance = proxy::TrafficStorage::new_record_instance().expect("identity");
+        store.add_publication(TrafficPublication::tracked(
+            initial.as_ref().clone(),
+            Some(instance),
+            &epoch,
+        ));
+        let generation = store.generation();
+        store
+            .update_notes_for_identity(generation, &id, Some(instance), "saved note".into())
+            .expect("save old note");
+        store
+            .update_notes_for_identity(generation, &id, Some(instance), String::new())
+            .expect("clear note");
+
+        let mut terminal =
+            (*proxy_record("GET", "same.example.test", "/terminal-update", 202, true)).clone();
+        if let TrafficRecord::Proxy(record) = &mut terminal {
+            record.id.clone_from(&id);
+            record.metadata.notes = Some("stale note".into());
+            record.timing.network = Some(Box::new(proxy::timing::NetworkTiming {
+                finished_stream: true,
+                ..Default::default()
+            }));
+        }
+        assert!(is_relay_update(
+            terminal.as_proxy().expect("terminal proxy")
+        ));
+        store.add_publication(TrafficPublication::tracked(
+            terminal,
+            Some(instance),
+            &epoch,
+        ));
+        let current = store.get_by_id(&id).expect("updated record");
+        let current = current.as_proxy().expect("proxy record");
+        assert_eq!(current.request.path, "/terminal-update");
+        assert_eq!(
+            current
+                .response
+                .as_ref()
+                .map(|response| response.status_code),
+            Some(202)
+        );
+        assert_eq!(current.metadata.notes, None);
     }
 }
 

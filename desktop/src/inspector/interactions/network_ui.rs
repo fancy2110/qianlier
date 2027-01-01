@@ -1,4 +1,5 @@
 use super::*;
+use crate::notifications::{Fault, Issue};
 use gpui_kit::test::TestQueryExt;
 
 #[gpui_kit::test]
@@ -300,4 +301,322 @@ fn narrow_rail_keeps_tools_reachable(cx: &mut TestAppContext) {
         app.click(cx, tool.id());
         app.wait(cx, |s| s.route == Route::Proxy && !s.in_network_tool());
     }
+}
+
+fn seed_completed_report(cx: &mut TestAppContext, app: &Harness) -> (usize, u64) {
+    let mut source = None;
+    cx.update_window(app.window, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            s.toggle_network_tool(crate::inspector::NetworkTool::Load, w, cx);
+            let generation = s.seed_completed_load_report_for_test();
+            s.record_issue(
+                Issue::new(Fault::Event, "Synthetic completed load report").for_load(generation),
+                true,
+                w,
+                cx,
+            );
+            source = s
+                .notifications
+                .load_report_entry_id_for_test(generation)
+                .map(|id| (id, generation));
+        });
+    })
+    .unwrap();
+    source.expect("synthetic report notification must be recorded")
+}
+
+fn open_report_from_history(cx: &mut TestAppContext, app: &Harness, id: usize) {
+    app.click(cx, "notifications");
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let source = w.find(("load-report", id));
+        assert!(source.visible(), "source report action must be visible");
+        w.click(("load-report", id), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn assert_report_reading_and_tab_to_return(cx: &mut TestAppContext, app: &Harness) {
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("load-report-heading").visible());
+        assert_eq!(w.find("load-report-heading").focused(), Some(true));
+        assert!(w.find("load-report-summary").visible());
+        w.press("tab", cx);
+        assert_eq!(w.find("load-report-return").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+fn return_with_escape(cx: &mut TestAppContext, app: &Harness, expected_open: bool) {
+    cx.update_window(app.window, |_, w, cx| {
+        w.press("escape", cx);
+        assert_eq!(
+            app.view.read(cx).notifications.open,
+            expected_open,
+            "Escape must apply the expected return state synchronously"
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn return_with_button(cx: &mut TestAppContext, app: &Harness, generation: u64) {
+    app.click(cx, "load-report-return");
+    app.wait(cx, |s| s.notifications.open);
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        println!(
+            "return-button state open={} generation={} active={} focus_pending={}",
+            s.notifications.open,
+            generation,
+            s.has_load_report(generation),
+            s.notifications.focus_on_open.is_some()
+        );
+    });
+}
+
+fn assert_source_visible_and_close_history(
+    cx: &mut TestAppContext,
+    app: &Harness,
+    id: usize,
+    generation: u64,
+) {
+    cx.update_window(app.window, |_, w, cx| w.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let state = app.view.read(cx);
+        let index = state
+            .notifications
+            .load_report_entry_index(id, generation)
+            .expect("same report generation must remain in notification history");
+        let viewport_bounds = state.notifications.history_scroll.bounds();
+        let row_bounds = state
+            .notifications
+            .history_scroll
+            .bounds_for_item(index)
+            .expect("report row must have current scroll layout bounds");
+        let offset = state.notifications.history_scroll.offset();
+        let painted_row_top = row_bounds.top() + offset.y;
+        let painted_row_bottom = row_bounds.bottom() + offset.y;
+        let source = w.find(("load-report", id));
+        let source_bounds = source.bounds();
+        let window_bounds = w.bounds();
+        println!(
+            "return-frame generation={generation} open={} active={} row_index={index} offset={offset:?} row={row_bounds:?} painted_row=({painted_row_top:?},{painted_row_bottom:?}) viewport={viewport_bounds:?} action={source_bounds:?} window={window_bounds:?} bell_focus={:?}",
+            state.notifications.open,
+            state.has_load_report(generation),
+            w.try_find("notifications").map(|bell| bell.focused())
+        );
+        assert!(source.visible(), "returned notification must be painted");
+        assert_eq!(source.focused(), Some(true));
+        assert!(
+            painted_row_top >= viewport_bounds.top()
+                && painted_row_bottom <= viewport_bounds.bottom()
+                && row_bounds.left() >= viewport_bounds.left()
+                && row_bounds.right() <= viewport_bounds.right(),
+            "returned report row is outside its scroll viewport: {row_bounds:?} vs {viewport_bounds:?}"
+        );
+        assert!(source_bounds.top() >= viewport_bounds.top()
+            && source_bounds.bottom() <= viewport_bounds.bottom()
+            && source_bounds.left() >= viewport_bounds.left()
+            && source_bounds.right() <= viewport_bounds.right());
+        assert!(painted_row_top >= window_bounds.top()
+            && painted_row_bottom <= window_bounds.bottom()
+            && row_bounds.left() >= window_bounds.left()
+            && row_bounds.right() <= window_bounds.right());
+        assert!(state.has_load_report(generation));
+        w.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(!app.view.read(cx).notifications.open);
+        assert_eq!(w.find("notifications").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+fn insert_synthetic_history(cx: &mut TestAppContext, app: &Harness, id: usize, generation: u64) {
+    cx.update_window(app.window, |_, w, cx| {
+        app.view.update(cx, |s, cx| {
+            assert!(!s.notifications.open);
+            for index in 0..20 {
+                s.record_issue(
+                    Issue::new(Fault::Event, format!("Synthetic inserted notice {index}")),
+                    true,
+                    w,
+                    cx,
+                );
+            }
+            assert!(s.notifications.has_load_report_entry(id, generation));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn assert_insert_control_starts_offscreen(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+    expected_id: usize,
+    expected_generation: u64,
+) {
+    let control = Harness::sized(cx, width, height);
+    let (id, generation) = seed_completed_report(cx, &control);
+    assert_eq!((id, generation), (expected_id, expected_generation));
+    insert_synthetic_history(cx, &control, id, generation);
+    control.click(cx, "notifications");
+    cx.update_window(control.window, |_, w, cx| {
+        w.render_frame(cx);
+        let state = control.view.read(cx);
+        let index = state.notifications.load_report_entry_index(id, generation).unwrap();
+        let viewport = state.notifications.history_scroll.bounds();
+        let row = state.notifications.history_scroll.bounds_for_item(index).unwrap();
+        let offset = state.notifications.history_scroll.offset();
+        println!(
+            "insert-control generation={generation} row_index={index} offset={offset:?} row={row:?} viewport={viewport:?}"
+        );
+        assert_eq!(offset.y, px(0.), "control must keep the initial scroll offset");
+        assert!(
+            row.bottom() > viewport.bottom() || row.top() < viewport.top(),
+            "control must prove the report row starts outside the list viewport: {row:?} vs {viewport:?}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn workbench_report_click_return_880(cx: &mut TestAppContext) {
+    let app = Harness::sized(cx, 880., 540.);
+    let (id, generation) = seed_completed_report(cx, &app);
+    open_report_from_history(cx, &app, id);
+    assert_report_reading_and_tab_to_return(cx, &app);
+    return_with_button(cx, &app, generation);
+    assert_source_visible_and_close_history(cx, &app, id, generation);
+}
+
+fn workbench_report_return_insert(cx: &mut TestAppContext, width: f32, height: f32) {
+    let app = Harness::sized(cx, width, height);
+    let (id, generation) = seed_completed_report(cx, &app);
+    assert_insert_control_starts_offscreen(cx, width, height, id, generation);
+    open_report_from_history(cx, &app, id);
+
+    // The history popover is closed while the synthetic entries are inserted,
+    // so the return callback must resolve the source ID in its new row order.
+    insert_synthetic_history(cx, &app, id, generation);
+    assert_report_reading_and_tab_to_return(cx, &app);
+    return_with_escape(cx, &app, true);
+    assert_source_visible_and_close_history(cx, &app, id, generation);
+}
+
+#[gpui_kit::test]
+fn workbench_report_return_insert_880(cx: &mut TestAppContext) {
+    workbench_report_return_insert(cx, 880., 540.);
+}
+
+#[gpui_kit::test]
+fn workbench_report_return_insert_1220(cx: &mut TestAppContext) {
+    workbench_report_return_insert(cx, 1220., 790.);
+}
+
+#[gpui_kit::test]
+fn workbench_report_expired_return_880(cx: &mut TestAppContext) {
+    let app = Harness::sized(cx, 880., 540.);
+    let (id, generation) = seed_completed_report(cx, &app);
+    open_report_from_history(cx, &app, id);
+    assert_report_reading_and_tab_to_return(cx, &app);
+    cx.update_window(app.window, |_, _, cx| {
+        app.view
+            .update(cx, |s, _| s.expire_load_report_for_test(generation));
+    })
+    .unwrap();
+    return_with_escape(cx, &app, false);
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("notifications").focused(), Some(true));
+        assert!(w.try_find(("load-report", id)).is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn workbench_report_click_return_1220(cx: &mut TestAppContext) {
+    let app = Harness::sized(cx, 1220., 790.);
+    let (id, generation) = seed_completed_report(cx, &app);
+    open_report_from_history(cx, &app, id);
+    assert_report_reading_and_tab_to_return(cx, &app);
+    return_with_button(cx, &app, generation);
+    assert_source_visible_and_close_history(cx, &app, id, generation);
+}
+
+#[gpui_kit::test]
+fn workbench_report_expired_return_1220(cx: &mut TestAppContext) {
+    let app = Harness::sized(cx, 1220., 790.);
+    let (id, generation) = seed_completed_report(cx, &app);
+    open_report_from_history(cx, &app, id);
+    assert_report_reading_and_tab_to_return(cx, &app);
+    cx.update_window(app.window, |_, _, cx| {
+        app.view
+            .update(cx, |s, _| s.expire_load_report_for_test(generation));
+    })
+    .unwrap();
+    return_with_escape(cx, &app, false);
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("notifications").focused(), Some(true));
+        assert!(w.try_find(("load-report", id)).is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn workbench_report_context_switch_does_not_reopen_history_1220(cx: &mut TestAppContext) {
+    let app = Harness::sized(cx, 1220., 790.);
+    let (id, generation) = seed_completed_report(cx, &app);
+    open_report_from_history(cx, &app, id);
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(!app.view.read(cx).notifications.open);
+        assert!(w.try_find("load-report-heading").is_none());
+        let input = w.find("https-host");
+        assert!(input.visible());
+        w.click("https-host", cx);
+        w.press("secondary-a", cx);
+        w.input("synthetic-setting.example", cx);
+        assert_eq!(
+            w.find("https-host").value(),
+            Some("synthetic-setting.example")
+        );
+        assert_eq!(w.find("https-host").focused(), Some(true));
+        assert_eq!(w.find("notifications").focused(), Some(false));
+        assert!(
+            app.view
+                .read(cx)
+                .notifications
+                .has_load_report_entry(id, generation)
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(app.view.read(cx).route, Route::Settings);
+        assert!(!app.view.read(cx).notifications.open);
+        assert!(w.try_find("load-report-heading").is_none());
+        assert_eq!(
+            w.find("https-host").value(),
+            Some("synthetic-setting.example")
+        );
+        assert_eq!(w.find("https-host").focused(), Some(true));
+        assert_eq!(w.find("notifications").focused(), Some(false));
+    })
+    .unwrap();
 }

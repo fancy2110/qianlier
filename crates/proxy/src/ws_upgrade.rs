@@ -5,10 +5,7 @@ use http::{HeaderMap, Method, Version, header};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use std::sync::Mutex;
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::mpsc::UnboundedSender,
-};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 fn single(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
@@ -200,7 +197,7 @@ impl Frames {
 struct Capture {
     frames: Frames,
     record: Option<TrafficRecord>,
-    tx: UnboundedSender<TrafficRecord>,
+    tx: crate::record::TrafficRecordSender,
 }
 
 impl Capture {
@@ -257,7 +254,7 @@ async fn pump(
 pub(crate) async fn relay(
     client: OnUpgrade,
     upstream: OnUpgrade,
-    capture: Option<(TrafficRecord, usize, UnboundedSender<TrafficRecord>)>,
+    capture: Option<(TrafficRecord, usize, crate::record::TrafficRecordSender)>,
 ) {
     let (client, upstream) = match tokio::try_join!(client, upstream) {
         Ok(pair) => pair,

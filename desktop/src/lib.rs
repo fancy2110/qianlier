@@ -88,6 +88,34 @@ pub struct Workspace {
     window_reactivation_branch_hits: usize,
     #[cfg(test)]
     system_refresh_entry_hits: usize,
+    #[cfg(test)]
+    previous_response_test_gate: Option<std::sync::Arc<PreviousResponseTestGate>>,
+    #[cfg(test)]
+    last_inspected_text: Option<(String, String)>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct PreviousResponseTestGate {
+    pub(crate) started: std::sync::atomic::AtomicBool,
+    pub(crate) release: tokio::sync::Notify,
+    pub(crate) completion_read_started: std::sync::atomic::AtomicBool,
+    pub(crate) completion_read_generation: std::sync::atomic::AtomicU64,
+    pub(crate) completion_read_release: tokio::sync::Notify,
+    pub(crate) callback_ran: std::sync::atomic::AtomicBool,
+    pub(crate) callback_completed: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+struct PreviousResponseCompletion(std::sync::Arc<PreviousResponseTestGate>);
+
+#[cfg(test)]
+impl Drop for PreviousResponseCompletion {
+    fn drop(&mut self) {
+        self.0
+            .callback_completed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 impl Workspace {
     fn new(
@@ -142,7 +170,25 @@ impl Workspace {
             window_reactivation_branch_hits: 0,
             #[cfg(test)]
             system_refresh_entry_hits: 0,
+            #[cfg(test)]
+            previous_response_test_gate: None,
+            #[cfg(test)]
+            last_inspected_text: None,
         };
+        cx.subscribe_in(&s.notes, window, |s, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                s.track_notes_change(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe_in(&s.tags, window, |s, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                s.track_tags_change(cx);
+                cx.notify();
+            }
+        })
+        .detach();
         cx.subscribe_in(&s.find, window, Self::find_event).detach();
         // A host edit can precede the first visit to Settings or Rules.
         cx.subscribe_self(|s, event: &WorkspaceEvent, cx| {
@@ -228,11 +274,19 @@ impl Render for Workspace {
         let bar = self.title(window, cx);
         // Each route owns scrolling within the actual remaining viewport.
         let decisions = self.decisions(window, cx);
+        let details_focus = window
+            .use_keyed_state(
+                format!("ssl-tls-error-details-{}", self.ins.selected_id()),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
         let content = (!self.hit_fills_view(window)).then(|| {
             if let Some(editor) = self.active_replay() {
                 editor.into_any_element()
             } else {
-                self.content(window, cx)
+                self.content(window, cx, &details_focus)
             }
         });
         let footer = self.footer(window, cx);
@@ -379,6 +433,18 @@ impl Workspace {
             self.show_notifications(false, w, cx);
         }
         if self.route != ix {
+            if self.route == Route::Proxy
+                && ix != Route::Capture
+                && !self.stash_annotation_drafts(cx)
+            {
+                return;
+            }
+            if self.route == Route::Proxy
+                && ix == Route::Capture
+                && !self.stash_annotation_drafts(cx)
+            {
+                return;
+            }
             // An unmounted search input cannot forward Tab to the new route.
             if w.has_focused_input(cx)
                 && !(self.query.focus_handle(cx).is_focused(w)
@@ -387,7 +453,14 @@ impl Workspace {
                 w.focus(&self.menu_focus.active_route, cx);
             }
             self.dismiss_pickers();
-            self.ins.reset();
+            if self.route == Route::Proxy && ix != Route::Capture {
+                self.ins.leave_proxy_route();
+            } else {
+                self.ins.reset();
+                if ix == Route::Capture {
+                    self.ins.discard_route_return();
+                }
+            }
         }
         self.route = ix;
         self.sync_query_hint(w, cx);

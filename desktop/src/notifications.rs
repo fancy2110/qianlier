@@ -1,12 +1,14 @@
 //! Session-only notification history. Kit Root owns presentation and dismissal.
 //! Only fixed copy, listener diagnostics and reviewed failure reasons enter history.
 use super::*;
+use gpui_kit::ScrollHandle;
 use gpui_kit::component::{
     FocusableExt,
     badge::Badge,
     live_region::LiveRegion,
     notification::{Notification, NotificationType},
     popover::Popover,
+    scroll::ScrollableElement,
 };
 use std::cell::Cell;
 use std::net::{IpAddr, SocketAddr};
@@ -197,6 +199,10 @@ pub(super) struct Issue {
 }
 
 impl Issue {
+    pub(super) fn load_generation(&self) -> Option<u64> {
+        self.load
+    }
+
     pub(super) fn new(fault: Fault, summary: impl Into<String>) -> Self {
         let summary = summary.into();
         Self::localized(fault, summary.clone(), summary)
@@ -262,6 +268,7 @@ impl Issue {
 struct Entry {
     id: usize,
     fold: Option<FocusHandle>,
+    report_focus: Option<FocusHandle>,
     issue: Issue,
     local: bool,
     unread: bool,
@@ -296,29 +303,13 @@ pub(super) struct Notifications {
     entries: Vec<Entry>,
     next_id: usize,
     pub(super) open: bool,
+    pub(super) focus_on_open: Option<FocusHandle>,
+    pub(super) history_scroll: ScrollHandle,
 }
 
 struct ErrorCard;
 
 impl Workspace {
-    #[cfg(test)]
-    pub(super) fn notification_texts_for_test(&self) -> Vec<String> {
-        self.notifications
-            .entries
-            .iter()
-            .map(|entry| {
-                let issue = &entry.issue;
-                let locale = usize::from(self.chinese);
-                format!(
-                    "{} {} {}",
-                    issue.summary[locale],
-                    issue.detail_text(self.chinese),
-                    issue.recovery[locale]
-                )
-            })
-            .collect()
-    }
-
     /// The host supplies only fixed, localized text, never a path or OS payload.
     pub fn host_error(&mut self, message: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         self.alert(message, w, cx);
@@ -547,7 +538,7 @@ impl Workspace {
         let same = state.entries.iter().position(|e| {
             e.issue == issue || (issue.fault != Fault::Event && e.issue.fault == issue.fault)
         });
-        let (id, count, previous_focus) = if let Some(ix) = same {
+        let (id, count, previous_focus, previous_report_focus) = if let Some(ix) = same {
             let old = state.entries.remove(ix);
             (
                 old.id,
@@ -557,6 +548,7 @@ impl Workspace {
                     1
                 },
                 old.fold,
+                old.report_focus,
             )
         } else {
             // The small finite set of active faults stays pinned.
@@ -572,12 +564,15 @@ impl Workspace {
                 }
             }
             state.next_id += 1;
-            (state.next_id, 1, None)
+            (state.next_id, 1, None, None)
         };
         if inline && previous_focus.is_some() {
             w.remove_notification1::<ErrorCard>(id, cx);
         }
         let fold = show.then(|| previous_focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true)));
+        let report_focus = issue
+            .load
+            .map(|_| previous_report_focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true)));
         state.entries.push(Entry {
             id,
             issue,
@@ -586,6 +581,7 @@ impl Workspace {
             count,
             recovered: false,
             fold,
+            report_focus,
             window_start: None,
             last_at: None,
         });
@@ -638,9 +634,9 @@ impl Workspace {
                 return false;
             }
         }
-        let (id, previous_focus) = if let Some(ix) = same {
+        let (id, previous_focus, previous_report_focus) = if let Some(ix) = same {
             let old = state.entries.remove(ix);
-            (old.id, old.fold)
+            (old.id, old.fold, old.report_focus)
         } else {
             // Keep the same 32-entry bound as other notification history.
             if state.entries.len() >= 32
@@ -655,7 +651,7 @@ impl Workspace {
                 }
             }
             state.next_id += 1;
-            (state.next_id, None)
+            (state.next_id, None, None)
         };
         let fold = show.then(|| previous_focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true)));
         state.entries.push(Entry {
@@ -666,6 +662,7 @@ impl Workspace {
             count: 1,
             recovered: false,
             fold,
+            report_focus: previous_report_focus,
             window_start: Some(now),
             last_at: Some(now),
         });
@@ -816,12 +813,16 @@ impl Workspace {
                 return;
             }
             self.dismiss_pickers();
+            self.notifications.focus_on_open = None;
             for entry in &mut self.notifications.entries {
                 entry.unread = false;
             }
             self.limit_cards(0, w, cx);
         } else if w.last_input_was_keyboard() {
             w.focus(&self.menu_focus.notifications, cx);
+            self.notifications.focus_on_open = None;
+        } else {
+            self.notifications.focus_on_open = None;
         }
         self.notifications.open = open;
         cx.notify();
@@ -866,10 +867,15 @@ impl Workspace {
                     .bg(ui::palette(cx).danger_surface)
             })
             .aria_expanded(state.open);
+        let focus_on_open = state
+            .focus_on_open
+            .as_ref()
+            .unwrap_or(&self.menu_focus.notifications);
         let panel = Popover::new("notification-center")
             .anchor(Anchor::TopRight)
             .offset(w.rem_size() * 0.75)
             .trigger(trigger)
+            .track_focus(focus_on_open)
             .open(state.open)
             .on_open_change(cx.listener(|s, open, w, cx| s.show_notifications(*open, w, cx)))
             .when(state.open, |popover| {
@@ -884,6 +890,22 @@ impl Workspace {
                         || system.is_some_and(|latest| latest.id == e.id);
                     self.notification_row(e, actions, cx)
                 });
+                let notification_rows = v_flex().id("notification-content");
+                let notification_scroll = notification_rows
+                    .track_scroll(&state.history_scroll)
+                    .max_h((w.viewport_size().height - w.rem_size() * 7.).min(w.rem_size() * 28.))
+                    .overflow_y_scroll()
+                    .vertical_scrollbar(&state.history_scroll)
+                    .when(state.entries.is_empty(), |v| {
+                        v.child(
+                            div()
+                                .p_4()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(self.t("No notifications", "暂无通知")),
+                        )
+                    })
+                    .children(rows);
                 popover
                     .p_0()
                     .w((w.rem_size() * 24.).min(w.viewport_size().width - w.rem_size() * 2.))
@@ -911,25 +933,7 @@ impl Workspace {
                                 ),
                             ),
                     )
-                    .child(
-                        v_flex()
-                            .id("notification-rows")
-                            .max_h(
-                                (w.viewport_size().height - w.rem_size() * 7.)
-                                    .min(w.rem_size() * 28.),
-                            )
-                            .overflow_y_scrollbar()
-                            .when(state.entries.is_empty(), |v| {
-                                v.child(
-                                    div()
-                                        .p_4()
-                                        .text_sm()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(self.t("No notifications", "暂无通知")),
-                                )
-                            })
-                            .children(rows),
-                    )
+                    .child(notification_scroll)
             });
         div()
             .relative()
@@ -992,20 +996,33 @@ impl Workspace {
             )
             .when_some(issue.load.filter(|_| actions), |v, generation| {
                 let live = self.has_load_report(generation);
-                v.child(
-                    Button::new(("load-report", entry.id))
-                        .small()
-                        .outline()
-                        .disabled(!live)
-                        .label(if live {
-                            self.t("View report", "查看报告")
-                        } else {
-                            self.t("Report expired", "报告已过期")
-                        })
-                        .on_click(
-                            cx.listener(move |s, _, w, cx| s.focus_load_report(generation, w, cx)),
-                        ),
-                )
+                if let Some(return_focus) = entry.report_focus.as_ref() {
+                    let entry_id = entry.id;
+                    let focus_for_click = return_focus.clone();
+                    v.child(
+                        Button::new(("load-report", entry_id))
+                            .track_focus(return_focus)
+                            .small()
+                            .outline()
+                            .disabled(!live)
+                            .label(if live {
+                                self.t("View report", "查看报告")
+                            } else {
+                                self.t("Report expired", "报告已过期")
+                            })
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.focus_load_report(
+                                    generation,
+                                    entry_id,
+                                    focus_for_click.clone(),
+                                    w,
+                                    cx,
+                                )
+                            })),
+                    )
+                } else {
+                    v
+                }
             })
             .when(!detail.is_empty(), |v| v.child(div().child(detail)))
             .when(!entry.recovered, |v| {
@@ -1103,6 +1120,28 @@ pub(super) fn safe_reason(error: &str) -> String {
         }
     }
     String::new()
+}
+
+impl Notifications {
+    #[cfg(test)]
+    pub(super) fn load_report_entry_id_for_test(&self, generation: u64) -> Option<usize> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| entry.issue.load_generation() == Some(generation))
+            .map(|entry| entry.id)
+    }
+
+    pub(super) fn load_report_entry_index(&self, id: usize, generation: u64) -> Option<usize> {
+        self.entries
+            .iter()
+            .rev()
+            .position(|entry| entry.id == id && entry.issue.load_generation() == Some(generation))
+    }
+
+    pub(super) fn has_load_report_entry(&self, id: usize, generation: u64) -> bool {
+        self.load_report_entry_index(id, generation).is_some()
+    }
 }
 
 #[cfg(test)]

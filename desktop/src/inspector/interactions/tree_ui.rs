@@ -231,3 +231,333 @@ fn folded_dial_failure_keeps_200_and_shows_localized_failure_text(cx: &mut TestA
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn folded_client_tls_failure_shows_only_structured_local_stage_at_narrow_widths(
+    cx: &mut TestAppContext,
+) {
+    for (pane_width, window_width) in [(304., 348.), (356., 400.)] {
+        let app = Harness::sized(cx, window_width, 540.);
+        let store = &app.owner.state.traffic_store;
+        for index in 0..41 {
+            store
+                .blocking_lock()
+                .add_traffic_record(failed_connect(&format!("tls-{index}"), index));
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 41);
+        app.dispatch(cx, DesktopCommand::ToggleTree);
+        app.wait(cx, |s| {
+            s.ins.tree && s.ins.rows.len() == 2 && s.ins.rows[1].record_type == "Group"
+        });
+        let bucket = cx.update(|cx| app.view.read(cx).ins.rows[1].id.clone());
+        let label_id = format!("tunnel-failure-label-{bucket}");
+
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let row = w.find(bucket.clone());
+            let label = w.find(label_id.clone());
+            let code = w.find(format!("tunnel-status-code-{bucket}"));
+            let count = w.find(format!("tunnel-session-count-{bucket}"));
+            let actual_window_width = w.bounds().size.width;
+            let pane_bounds = w.find("traffic-list").bounds();
+            let actual_pane_width = pane_bounds.size.width;
+            eprintln!(
+                "TLS fold measurement: window={actual_window_width:?}, traffic-list pane={actual_pane_width:?}"
+            );
+            assert_eq!(actual_pane_width, px(pane_width));
+            assert_eq!(
+                row.label().map(|s| s.contains("525")),
+                Some(true)
+            );
+            assert_eq!(
+                row.label().map(|s| s.contains("41 条会话")),
+                Some(true)
+            );
+            assert!(label.visible());
+            assert!(
+                row.label()
+                    .is_some_and(|name| name.contains("客户端 TLS 握手失败"))
+            );
+            assert!(label.bounds().right() <= row.bounds().right());
+            assert!(code.bounds().right() <= pane_bounds.right());
+            assert!(label.bounds().left() >= code.bounds().right());
+            assert!(count.bounds().left() >= label.bounds().right());
+            assert!(count.bounds().right() <= pane_bounds.right());
+            assert!(row.bounds().size.width <= actual_pane_width);
+            assert!(row.bounds().right() <= pane_bounds.right());
+        })
+        .unwrap();
+
+        app.click(cx, "locale");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let label = w.find(label_id);
+            assert!(label.visible());
+            assert!(w.find(bucket.clone()).label().is_some_and(|name| {
+                name.contains("client TLS handshake failed at the local proxy")
+                    && name.contains("41 sessions")
+                    && name.contains("525")
+            }));
+        })
+        .unwrap();
+    }
+}
+
+fn grouping_tls_record(id: &str, status: Option<u16>, start: u64) -> TrafficRecord {
+    let TrafficRecord::Proxy(mut record) = failed_connect(id, start) else {
+        unreachable!("synthetic TLS fixture is a proxy record")
+    };
+    if let Some(response) = record.response.as_mut() {
+        response.status_code = status.unwrap_or_default();
+        response.status_text = status.map_or_else(String::new, |code| code.to_string());
+    }
+    if status.is_none() {
+        record.response = None;
+    }
+    TrafficRecord::Proxy(record)
+}
+
+fn click_visible_list_row(app: &Harness, cx: &mut TestAppContext, id: &str) -> String {
+    let id = id.to_owned();
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let list_bounds = w.find("traffic-list").bounds();
+        let row = w.within("traffic-list").find(id.clone());
+        let row_bounds = row.bounds();
+        let left = row_bounds.origin.x.max(list_bounds.origin.x);
+        let top = row_bounds.origin.y.max(list_bounds.origin.y);
+        let right = (row_bounds.origin.x + row_bounds.size.width)
+            .min(list_bounds.origin.x + list_bounds.size.width);
+        let bottom = (row_bounds.origin.y + row_bounds.size.height)
+            .min(list_bounds.origin.y + list_bounds.size.height);
+        assert!(
+            right > left && bottom > top,
+            "row must intersect traffic-list: {id}"
+        );
+        let x = (left + right) / 2.;
+        let y = (top + bottom) / 2.;
+        let label = row.label().unwrap_or_default().to_owned();
+        w.within("traffic-list").click_at(
+            id,
+            gpui_kit::point(x - row_bounds.origin.x, y - row_bounds.origin.y),
+            cx,
+        );
+        label
+    })
+    .unwrap()
+}
+
+fn tunnel_group_is_folded(cx: &mut TestAppContext, app: &Harness, id: &str) -> bool {
+    cx.update(|cx| {
+        let state = app.view.read(cx);
+        let group = state
+            .ins
+            .rows
+            .iter()
+            .find(|row| row.id == id)
+            .expect("group remains projected");
+        state
+            .ins
+            .groups
+            .is_folded(group.group_key().expect("group key"))
+    })
+}
+
+fn run_tls_group_case(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+    case: &'static str,
+    codes: [Option<u16>; 2],
+) {
+    let app = Harness::sized(cx, width, height);
+    let chinese = width < 1000.;
+    cx.update(|cx| {
+        gpui_kit::component::Theme::change(
+            if chinese {
+                gpui_kit::component::ThemeMode::Light
+            } else {
+                gpui_kit::component::ThemeMode::Dark
+            },
+            None,
+            cx,
+        )
+    });
+    if cx.update(|cx| app.view.read(cx).chinese) != chinese {
+        app.click(cx, "locale");
+    }
+    let first = format!("group-{case}-a");
+    let second = format!("group-{case}-b");
+    let store = &app.owner.state.traffic_store;
+    store
+        .blocking_lock()
+        .add_traffic_record(grouping_tls_record(&first, codes[0], 20));
+    store
+        .blocking_lock()
+        .add_traffic_record(grouping_tls_record(&second, codes[1], 10));
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| {
+        s.ins.rows.iter().any(|row| row.id == first)
+            && s.ins.rows.iter().any(|row| row.id == second)
+    });
+    app.dispatch(cx, DesktopCommand::ToggleTree);
+    app.wait(cx, |s| {
+        s.ins.rows.iter().any(|row| row.record_type == "Group")
+    });
+    let group_id = cx.update(|cx| {
+        app.view
+            .read(cx)
+            .ins
+            .rows
+            .iter()
+            .find(|row| {
+                matches!(
+                    row.group_key(),
+                    Some(crate::inspector::tree::GroupKey::Tunnel(_))
+                )
+            })
+            .expect("folded TLS group")
+            .id
+            .clone()
+    });
+    let folded_label = cx
+        .update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let group = w.within("traffic-list").find(group_id.clone());
+            assert!(group.expanded().is_some(), "group reports its child state");
+            group.label().unwrap_or_default().to_owned()
+        })
+        .unwrap();
+    assert!(
+        !folded_label.contains("525") && !folded_label.contains("526"),
+        "folded {case} summary must not claim a common code: {folded_label}"
+    );
+    assert!(
+        tunnel_group_is_folded(cx, &app, &group_id),
+        "initial model state must be folded"
+    );
+    app.click(cx, group_id.clone());
+    app.wait(cx, |s| {
+        s.ins.rows.iter().any(|row| row.id == first)
+            && s.ins.rows.iter().any(|row| row.id == second)
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.within("traffic-list").find(first.clone()).visible());
+        assert!(w.within("traffic-list").find(second.clone()).visible());
+    })
+    .unwrap();
+
+    assert!(
+        !tunnel_group_is_folded(cx, &app, &group_id),
+        "group expanded after one click"
+    );
+    for (id, expected) in [(&first, codes[0]), (&second, codes[1])] {
+        let label = click_visible_list_row(&app, cx, id);
+        let dispatched = cx.update(|cx| {
+            let state = app.view.read(cx);
+            (
+                state.ins.selected.clone(),
+                state
+                    .ins
+                    .record
+                    .as_deref()
+                    .and_then(qianlier::model::traffic::record_id)
+                    .map(str::to_owned),
+            )
+        });
+        println!(
+            "GROUP_DISPATCH case={case} id={id} selected={:?} loaded={:?} label={label:?}",
+            dispatched.0, dispatched.1
+        );
+        app.wait(cx, |s| {
+            s.ins.selected == *id
+                && s.ins
+                    .record
+                    .as_deref()
+                    .and_then(qianlier::model::traffic::record_id)
+                    == Some(id.as_str())
+        });
+        let observed = cx.update(|cx| {
+            let state = app.view.read(cx);
+            let record = state.ins.record.as_deref().expect("loaded clicked record");
+            let raw = record
+                .as_proxy()
+                .and_then(|proxy| proxy.response.as_ref())
+                .map(|response| response.status_code);
+            let stage = record
+                .as_proxy()
+                .map(qianlier::model::status::ConnectionStage::from_proxy)
+                .unwrap_or_default();
+            (
+                state.ins.selected.clone(),
+                qianlier::model::traffic::record_id(record).map(str::to_owned),
+                raw,
+                stage,
+            )
+        });
+        assert_eq!(observed.0, *id);
+        assert_eq!(observed.1.as_deref(), Some(id.as_str()));
+        assert_eq!(observed.2, expected);
+        assert_eq!(
+            observed.3,
+            qianlier::model::status::ConnectionStage::ConnectClientTlsFailed
+        );
+        match expected {
+            Some(code) => assert!(
+                label.contains(&code.to_string()),
+                "real response code is retained: {label}"
+            ),
+            None => assert!(
+                !label.contains("525"),
+                "missing response must not display fallback 525: {label}"
+            ),
+        }
+        println!(
+            "GROUP_LOADED case={case} id={id} raw={:?} stage={:?} selected={} loaded={:?}",
+            observed.2, observed.3, observed.0, observed.1
+        );
+    }
+    app.click(cx, group_id.clone());
+    app.wait(cx, |s| {
+        !s.ins
+            .rows
+            .iter()
+            .any(|row| row.id == first || row.id == second)
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.within("traffic-list").find(group_id.clone()).visible());
+    })
+    .unwrap();
+    assert!(
+        tunnel_group_is_folded(cx, &app, &group_id),
+        "one click folds the group"
+    );
+}
+
+#[gpui_kit::test]
+fn group_missing_codes_880x540_chinese(cx: &mut TestAppContext) {
+    run_tls_group_case(cx, 880., 540., "missing-880", [None, None]);
+}
+#[gpui_kit::test]
+fn group_missing_codes_1220x790_english(cx: &mut TestAppContext) {
+    run_tls_group_case(cx, 1220., 790., "missing-1220", [None, None]);
+}
+#[gpui_kit::test]
+fn group_mixed_525_missing_880x540_chinese(cx: &mut TestAppContext) {
+    run_tls_group_case(cx, 880., 540., "partial-880", [Some(525), None]);
+}
+#[gpui_kit::test]
+fn group_mixed_525_missing_1220x790_english(cx: &mut TestAppContext) {
+    run_tls_group_case(cx, 1220., 790., "partial-1220", [Some(525), None]);
+}
+#[gpui_kit::test]
+fn group_different_525_526_880x540_chinese(cx: &mut TestAppContext) {
+    run_tls_group_case(cx, 880., 540., "different-880", [Some(525), Some(526)]);
+}
+#[gpui_kit::test]
+fn group_different_525_526_1220x790_english(cx: &mut TestAppContext) {
+    run_tls_group_case(cx, 1220., 790., "different-1220", [Some(525), Some(526)]);
+}

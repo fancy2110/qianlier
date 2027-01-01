@@ -891,10 +891,23 @@ impl Workspace {
             rail = rail.child(
                 rail_button(id, nav_glyph(route), label, active, true).on_click(cx.listener(
                     move |s, _, w, cx| {
+                        let route_changed = s.route != route;
+                        let proxy_tool_was_open =
+                            route == Route::Proxy && s.route == Route::Proxy && s.in_network_tool();
                         if route == Route::Proxy {
                             s.open_proxy(w, cx);
                         } else {
                             s.navigate(route, w, cx);
+                        }
+                        let transitioned = route_changed || proxy_tool_was_open;
+                        let target_has_focus = w.focused(cx).is_some_and(|focused| {
+                            focused == s.menu_focus.active_route
+                                || (s.route == Route::Proxy
+                                    && (focused == s.list_focus
+                                        || focused == s.query.read(cx).focus_handle(cx)))
+                        });
+                        if transitioned && !target_has_focus {
+                            w.focus(&s.menu_focus.active_route, cx);
                         }
                     },
                 )),

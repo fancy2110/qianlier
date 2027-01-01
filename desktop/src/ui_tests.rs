@@ -322,7 +322,6 @@ fn run_button_keeps_geometry_and_action_during_late_completion(cx: &mut TestAppC
             w.hover("notifications", cx);
             w.render_frame(cx);
             w.click("notifications", cx);
-            w.render_frame(cx);
             assert!(
                 w.try_find("proxy-retry").is_some_and(|e| e.visible()),
                 "retry at {width}, panel open {}",
@@ -331,6 +330,10 @@ fn run_button_keeps_geometry_and_action_during_late_completion(cx: &mut TestAppC
             w.press("escape", cx);
             assert_eq!(w.find("notifications").focused(), Some(true));
             assert_eq!(frames(w), expected);
+            assert!(view.read(cx).notifications.open);
+            w.click("notifications", cx);
+            w.render_frame(cx);
+            assert!(!view.read(cx).notifications.open);
             view.update(cx, |s, cx| {
                 s.status = "Running".into();
                 s.running = Some(super::events::Running {
@@ -353,6 +356,7 @@ fn run_button_keeps_geometry_and_action_during_late_completion(cx: &mut TestAppC
             assert!(address.right() <= services.left());
             assert!(services.right() <= px(width));
             w.click("notifications", cx);
+            w.render_frame(cx);
             assert!(
                 w.find(("proxy-diagnostics", super::Fault::Stop as usize))
                     .visible()

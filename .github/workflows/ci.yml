@@ -72,6 +72,7 @@ jobs:
       # wpcap.dll is absent, so `check` needs no Npcap SDK; linking does, and
       # the release job installs it.
       - run: cargo check --locked --workspace --all-targets
+      - run: cargo test --locked -p tunnel-gateway --features test-support --lib windows_tests::replacement_is_atomic_when_destination_is_locked_and_succeeds_after_release
 
   fmt:
     name: cargo fmt

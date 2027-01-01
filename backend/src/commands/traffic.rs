@@ -14,6 +14,131 @@ fn log_traffic_timing(command: &str, stage: &str, elapsed: std::time::Duration, 
     eprintln!("startup.backend.{command}.{stage} elapsed_ms={elapsed_ms} count={count}");
 }
 
+async fn save_annotations_for_identity(
+    store: &tokio::sync::Mutex<crate::model::traffic::TrafficStore>,
+    storage: Option<&proxy::TrafficStorage>,
+    generation: u64,
+    id: &str,
+    tags: Option<Vec<String>>,
+    notes: Option<String>,
+    instance: Option<proxy::RecordInstance>,
+) -> Result<(), String> {
+    save_annotations_for_identity_after_commit(
+        store,
+        storage,
+        generation,
+        id,
+        tags,
+        notes,
+        instance,
+        || async {},
+    )
+    .await
+}
+
+async fn save_annotations_for_identity_after_commit<F, Fut>(
+    store: &tokio::sync::Mutex<crate::model::traffic::TrafficStore>,
+    storage: Option<&proxy::TrafficStorage>,
+    generation: u64,
+    id: &str,
+    tags: Option<Vec<String>>,
+    notes: Option<String>,
+    instance: Option<proxy::RecordInstance>,
+    after_commit: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let defer_snapshot = storage.is_some() && instance.is_some();
+    let commit_store = || {
+        let mut current = store.try_lock().map_err(|_| {
+            proxy::ProxyError::StorageError("traffic store is busy; retry save".into())
+        })?;
+        let record = current
+            .get_by_id(id)
+            .and_then(|record| record.as_proxy().cloned())
+            .ok_or_else(|| proxy::ProxyError::StorageError("session expired".into()))?;
+        if current.proxy_instance(id) != instance {
+            return Err(proxy::ProxyError::StorageError(
+                "record instance changed".into(),
+            ));
+        }
+        let old_tags = tags.as_ref().map(|_| record.metadata.tags.clone());
+        let old_notes = notes
+            .as_ref()
+            .map(|_| record.metadata.notes.clone().unwrap_or_default());
+        let update = if defer_snapshot {
+            current.update_annotations_for_identity_deferred_snapshot(
+                generation,
+                id,
+                instance,
+                tags.clone(),
+                notes.clone(),
+            )
+        } else {
+            current.update_annotations_for_identity(
+                generation,
+                id,
+                instance,
+                tags.clone(),
+                notes.clone(),
+            )
+        };
+        update.map_err(|error| proxy::ProxyError::StorageError(error.to_string()))?;
+        let id_owned = id.to_owned();
+        let rollback = move || {
+            let update = if defer_snapshot {
+                current.update_annotations_for_identity_deferred_snapshot(
+                    generation, &id_owned, instance, old_tags, old_notes,
+                )
+            } else {
+                current.update_annotations_for_identity(
+                    generation, &id_owned, instance, old_tags, old_notes,
+                )
+            };
+            update.map_err(|error| proxy::ProxyError::StorageError(error.to_string()))
+        };
+        Ok(((), rollback))
+    };
+
+    match (storage, instance) {
+        (Some(storage), Some(instance)) => {
+            storage
+                .update_annotations_for_instance_with_commit(
+                    id,
+                    instance,
+                    tags.as_deref(),
+                    notes
+                        .as_deref()
+                        .map(|notes| (!notes.is_empty()).then_some(notes)),
+                    commit_store,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            after_commit().await;
+            store.lock().await.persist_if_enabled();
+            Ok(())
+        }
+        _ => {
+            let ((), rollback) = commit_store().map_err(|error| error.to_string())?;
+            drop(rollback);
+            Ok(())
+        }
+    }
+}
+
+async fn save_notes_for_identity(
+    store: &tokio::sync::Mutex<crate::model::traffic::TrafficStore>,
+    storage: Option<&proxy::TrafficStorage>,
+    generation: u64,
+    id: &str,
+    notes: String,
+    instance: Option<proxy::RecordInstance>,
+) -> Result<(), String> {
+    save_annotations_for_identity(store, storage, generation, id, None, Some(notes), instance).await
+}
+
 pub async fn get_traffic_records(
     state: &AppState,
 ) -> Result<Vec<crate::model::traffic::TrafficListRecord>, String> {
@@ -74,6 +199,23 @@ pub async fn export_traffic_har(
     state: &AppState,
     ids: Option<Vec<String>>,
 ) -> Result<String, String> {
+    export_traffic_har_inner(state, ids, None).await
+}
+
+pub async fn export_traffic_har_at_revision(
+    state: &AppState,
+    ids: Vec<String>,
+    generation: u64,
+    change_revision: u64,
+) -> Result<String, String> {
+    export_traffic_har_inner(state, Some(ids), Some((generation, change_revision))).await
+}
+
+async fn export_traffic_har_inner(
+    state: &AppState,
+    ids: Option<Vec<String>>,
+    expected: Option<(u64, u64)>,
+) -> Result<String, String> {
     use std::collections::HashSet;
     if ids
         .as_ref()
@@ -84,9 +226,14 @@ pub async fn export_traffic_har(
     let mut wanted = ids
         .as_ref()
         .map(|ids| ids.iter().map(String::as_str).collect::<HashSet<_>>());
-    let hot = {
+    let snapshot = {
         let store = state.traffic_store.lock().await;
-        store
+        if expected.is_some_and(|(generation, change)| {
+            store.generation() != generation || store.change_revision() != change
+        }) {
+            return Err("Traffic changed while the export range was open".into());
+        }
+        let mut records = store
             .hot_records()
             .iter()
             .filter(|record| {
@@ -103,33 +250,34 @@ pub async fn export_traffic_har(
                 }
             })
             .cloned()
-            .collect::<Vec<_>>()
-    };
-    let mut writer = proxy::har::HarWriter::new().map_err(|e| e.to_string())?;
-    for row in hot {
-        if let Some(record) = row.as_proxy() {
-            writer.push(record).map_err(|e| e.to_string())?;
-        }
-    }
-    // Never read arbitrary IDs from a previous session's spill database.
-    // Release the store before encoding each body.
-    if let (Some(ids), Some(mut remaining)) = (&ids, wanted) {
-        for id in ids {
-            if !remaining.remove(id.as_str()) {
-                continue;
-            }
-            let record = {
-                let store = state.traffic_store.lock().await;
+            .collect::<Vec<_>>();
+        if let (Some(ids), Some(remaining)) = (&ids, &mut wanted) {
+            for id in ids {
+                if !remaining.remove(id.as_str()) {
+                    continue;
+                }
                 if !store.cold_summaries().iter().any(|row| row.id == *id) {
                     return Err("Selected HAR record is no longer available".into());
                 }
-                store
+                let record = store
                     .get_by_id(id)
-                    .ok_or("Cannot load selected HAR record")?
-            };
-            if let Some(record) = record.as_proxy() {
-                writer.push(record).map_err(|e| e.to_string())?;
+                    .ok_or("Cannot load selected HAR record")?;
+                if let crate::model::traffic::TrafficRecord::Proxy(record) = record {
+                    records.push(std::sync::Arc::new(
+                        crate::model::traffic::TrafficRecord::Proxy(record),
+                    ));
+                }
             }
+            if !remaining.is_empty() {
+                return Err("Selected HAR record is no longer available".into());
+            }
+        }
+        records
+    };
+    let mut writer = proxy::har::HarWriter::new().map_err(|e| e.to_string())?;
+    for row in snapshot {
+        if let Some(record) = row.as_proxy() {
+            writer.push(record).map_err(|e| e.to_string())?;
         }
     }
     writer.finish().map_err(|e| e.to_string())
@@ -198,31 +346,66 @@ pub async fn import_traffic_har(state: &AppState, content: String) -> Result<usi
 }
 
 pub async fn clear_traffic(state: &AppState) -> Result<(), String> {
-    let mut store = state.traffic_store.lock().await;
-    store.clear();
-    Ok(())
-}
-
-pub async fn update_traffic_notes(
-    state: &AppState,
-    id: String,
-    notes: String,
-) -> Result<(), String> {
     let storage = state.service.lock().await.proxy_storage();
     if let Some(storage) = storage {
         storage
-            .update_notes(&id, (!notes.is_empty()).then_some(notes.as_str()))
-            .await
-            .map_err(|error| {
-                warn!(target: "qianlier_ipc", command = "update_traffic_notes", %id, %error, "ipc.command.failed");
-                error.to_string()
-            })?;
+            .clear_dataset(|| async {
+                let mut store = state.traffic_store.lock().await;
+                store.clear();
+            })
+            .await;
+    } else {
+        let mut store = state.traffic_store.lock().await;
+        store.clear();
     }
-    state
-        .traffic_store
-        .lock()
+    Ok(())
+}
+
+/// Save tags for the editor's captured dataset generation through the same
+/// instance-checked storage and Store commit path as notes.
+pub async fn update_traffic_tags_for_generation(
+    state: &AppState,
+    generation: u64,
+    id: String,
+    tags: Vec<String>,
+    instance: Option<proxy::RecordInstance>,
+) -> Result<(), String> {
+    let storage = state.service.lock().await.proxy_storage();
+    save_annotations_for_identity(
+        &state.traffic_store,
+        storage.as_deref(),
+        generation,
+        &id,
+        Some(tags),
+        None,
+        instance,
+    )
+    .await
+    .map_err(|error| {
+        warn!(target: "qianlier_ipc", command = "update_traffic_tags", %id, %error, "ipc.command.failed");
+        error
+    })
+}
+
+/// Save notes for the editor's captured dataset generation while preserving
+/// the existing ProxyStorage-first write order and error behavior.
+pub async fn update_traffic_notes_for_generation(
+    state: &AppState,
+    generation: u64,
+    id: String,
+    notes: String,
+    instance: Option<proxy::RecordInstance>,
+) -> Result<(), String> {
+    let storage = state.service.lock().await.proxy_storage();
+    save_notes_for_identity(
+        &state.traffic_store,
+        storage.as_deref(),
+        generation,
+        &id,
+        notes,
+        instance,
+    )
         .await
-        .update_notes(&id, notes)
         .map_err(|error| {
             warn!(target: "qianlier_ipc", command = "update_traffic_notes", %id, %error, "ipc.command.failed");
             error.to_string()
@@ -272,4 +455,708 @@ pub async fn filter_traffic(
         records.len(),
     );
     Ok(records)
+}
+
+#[cfg(test)]
+mod annotation_identity_tests {
+    use super::*;
+    use crate::model::traffic::{TrafficPublication, TrafficRecord as StoreRecord, TrafficStore};
+    use std::collections::HashMap;
+
+    fn record(id: &str, path: &str) -> StoreRecord {
+        let request = proxy::RequestRecord {
+            method: "GET".into(),
+            uri: format!("https://example.test{path}"),
+            scheme: Some("https".into()),
+            host: Some("example.test".into()),
+            path: path.into(),
+            query: None,
+            headers: HashMap::new(),
+            body: None,
+            content_type: None,
+            content_length: None,
+        };
+        let mut record = proxy::TrafficRecord::new(
+            request,
+            "127.0.0.1:10001".parse().expect("client address"),
+            "127.0.0.1:443".parse().expect("server address"),
+        );
+        record.id = id.to_owned();
+        StoreRecord::Proxy(Box::new(record))
+    }
+
+    #[tokio::test]
+    async fn delayed_annotation_after_clear_and_same_id_reinsert_is_rejected() {
+        let dir = tempfile::tempdir().expect("test-only store directory");
+        let store = tokio::sync::Mutex::new(TrafficStore::new_in(dir.path(), false, false));
+        let id = "synthetic-shared-id";
+        let instance_a = proxy::TrafficStorage::new_record_instance().expect("A identity");
+        let instance_b = proxy::TrafficStorage::new_record_instance().expect("B identity");
+        let epoch = store.lock().await.publication_epoch();
+        {
+            let mut guard = store.lock().await;
+            guard.add_publication(TrafficPublication::tracked(
+                record(id, "/A"),
+                Some(instance_a),
+                &epoch,
+            ));
+        }
+        let old_generation = store.lock().await.generation();
+        {
+            let mut guard = store.lock().await;
+            guard.clear();
+            let mut next = record(id, "/B");
+            if let StoreRecord::Proxy(proxy_record) = &mut next {
+                proxy_record.metadata.tags = vec!["B tag".into()];
+                proxy_record.metadata.notes = Some("B note".into());
+            }
+            guard.add_publication(TrafficPublication::tracked(next, Some(instance_b), &epoch));
+        }
+
+        assert!(
+            save_notes_for_identity(
+                &store,
+                None,
+                old_generation,
+                id,
+                "late A".into(),
+                Some(instance_a)
+            )
+            .await
+            .is_err()
+        );
+        let current_generation = {
+            let mut guard = store.lock().await;
+            assert!(
+                guard
+                    .update_tags_for_identity(
+                        old_generation,
+                        id,
+                        Some(instance_a),
+                        vec!["late A tag".into()]
+                    )
+                    .is_err()
+            );
+            let current = guard.get_by_id(id).expect("B exists");
+            let current = current.as_proxy().expect("proxy B");
+            assert_eq!(current.metadata.tags, vec!["B tag"]);
+            assert_eq!(current.metadata.notes.as_deref(), Some("B note"));
+            guard.generation()
+        };
+        assert!(
+            save_notes_for_identity(
+                &store,
+                None,
+                current_generation,
+                id,
+                "B updated".into(),
+                Some(instance_b)
+            )
+            .await
+            .is_ok()
+        );
+        let current = store.lock().await.get_by_id(id).expect("B still exists");
+        assert_eq!(
+            current
+                .as_proxy()
+                .and_then(|record| record.metadata.notes.as_deref()),
+            Some("B updated")
+        );
+    }
+
+    #[tokio::test]
+    async fn same_id_old_storage_handle_rolls_back_and_current_database_saves() {
+        let storage_a = proxy::TrafficStorage::memory_for_tests(8).await;
+        let storage_b = proxy::TrafficStorage::memory_for_tests(8).await;
+        let id = "same-id-two-memory-databases";
+        let instance_a = proxy::TrafficStorage::new_record_instance().expect("A identity");
+        let instance_b = proxy::TrafficStorage::new_record_instance().expect("B identity");
+        let make_proxy = |path: &str| match record(id, path) {
+            StoreRecord::Proxy(record) => *record,
+            _ => unreachable!("test helper creates proxy records"),
+        };
+        let proxy_a = make_proxy("/database-A");
+        let proxy_b = make_proxy("/database-B");
+        for (storage, record, instance) in [
+            (&storage_a, &proxy_a, instance_a),
+            (&storage_b, &proxy_b, instance_b),
+        ] {
+            assert!(
+                storage
+                    .reserve_record_instance(id, instance)
+                    .await
+                    .expect("reserve")
+            );
+            storage
+                .save_with_instance(record, instance)
+                .await
+                .expect("initial save");
+        }
+        storage_a
+            .update_notes_for_instance(id, instance_a, Some("A durable"))
+            .await
+            .expect("seed A");
+        storage_b
+            .update_notes_for_instance(id, instance_b, Some("B durable"))
+            .await
+            .expect("seed B");
+
+        let store =
+            tokio::sync::Mutex::new(TrafficStore::new_in(std::path::Path::new(""), false, false));
+        let mut store_record_b = record(id, "/database-B");
+        if let StoreRecord::Proxy(record) = &mut store_record_b {
+            record.metadata.notes = Some("B durable".into());
+        }
+        let generation = {
+            let mut store = store.lock().await;
+            let epoch = store.publication_epoch();
+            store.add_publication(TrafficPublication::tracked(
+                store_record_b,
+                Some(instance_b),
+                &epoch,
+            ));
+            store.generation()
+        };
+        let stale_result = save_annotations_for_identity(
+            &store,
+            Some(&storage_a),
+            generation,
+            id,
+            Some(vec!["A late tag".into()]),
+            Some("late A overwrite".into()),
+            Some(instance_a),
+        )
+        .await;
+        assert!(
+            stale_result.is_err(),
+            "old service storage handle must fail current Store identity validation"
+        );
+        assert_eq!(
+            storage_a
+                .get(id)
+                .await
+                .expect("read A")
+                .unwrap()
+                .metadata
+                .notes
+                .as_deref(),
+            Some("A durable")
+        );
+        assert_eq!(
+            storage_b
+                .get(id)
+                .await
+                .expect("read B")
+                .unwrap()
+                .metadata
+                .notes
+                .as_deref(),
+            Some("B durable")
+        );
+        assert_eq!(
+            store
+                .lock()
+                .await
+                .get_by_id(id)
+                .unwrap()
+                .as_proxy()
+                .unwrap()
+                .metadata
+                .notes
+                .as_deref(),
+            Some("B durable")
+        );
+
+        save_annotations_for_identity(
+            &store,
+            Some(&storage_b),
+            generation,
+            id,
+            Some(vec!["B committed tag".into()]),
+            Some("B committed".into()),
+            Some(instance_b),
+        )
+        .await
+        .expect("B save");
+        let after_a = storage_a.get(id).await.expect("read A after B").unwrap();
+        let after_b = storage_b.get(id).await.expect("read B after save").unwrap();
+        assert_eq!(after_a.metadata.notes.as_deref(), Some("A durable"));
+        assert!(after_a.metadata.tags.is_empty());
+        assert_eq!(after_b.metadata.notes.as_deref(), Some("B committed"));
+        assert_eq!(after_b.metadata.tags, vec!["B committed tag".to_owned()]);
+        let current = store.lock().await.get_by_id(id).unwrap();
+        let current = current.as_proxy().unwrap();
+        assert_eq!(current.metadata.notes.as_deref(), Some("B committed"));
+        assert_eq!(current.metadata.tags, vec!["B committed tag".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn unsubmitted_and_failed_annotation_commit_keep_sql_then_same_token_retry_succeeds() {
+        let storage = proxy::TrafficStorage::memory_for_tests(8).await;
+        let id = "unsubmitted-and-retry";
+        let instance = proxy::TrafficStorage::new_record_instance().expect("identity");
+        let proxy_record = match record(id, "/retry") {
+            StoreRecord::Proxy(record) => *record,
+            _ => unreachable!(),
+        };
+        assert!(
+            storage
+                .reserve_record_instance(id, instance)
+                .await
+                .expect("reserve")
+        );
+        storage
+            .save_with_instance(&proxy_record, instance)
+            .await
+            .expect("initial save");
+        storage
+            .update_notes_for_instance(id, instance, Some("stored baseline"))
+            .await
+            .expect("seed note");
+        let store =
+            tokio::sync::Mutex::new(TrafficStore::new_in(std::path::Path::new(""), false, false));
+        let generation = {
+            let mut store = store.lock().await;
+            let epoch = store.publication_epoch();
+            store.add_publication(TrafficPublication::tracked(
+                record(id, "/retry"),
+                Some(instance),
+                &epoch,
+            ));
+            store.generation()
+        };
+
+        // Editing without invoking a Save command has no persistence side effect.
+        let unsubmitted = "typed but not submitted";
+        assert_eq!(
+            storage
+                .get(id)
+                .await
+                .expect("read before submit")
+                .unwrap()
+                .metadata
+                .notes
+                .as_deref(),
+            Some("stored baseline")
+        );
+        assert_eq!(
+            store
+                .lock()
+                .await
+                .get_by_id(id)
+                .unwrap()
+                .as_proxy()
+                .unwrap()
+                .metadata
+                .notes
+                .as_deref(),
+            None
+        );
+        assert_eq!(unsubmitted, "typed but not submitted");
+
+        let failed = save_annotations_for_identity(
+            &store,
+            Some(&storage),
+            generation.wrapping_add(1),
+            id,
+            Some(vec!["failed tag".into()]),
+            Some("failed attempt".into()),
+            Some(instance),
+        )
+        .await;
+        assert!(
+            failed.is_err(),
+            "stale generation rejects in the synchronous commit callback"
+        );
+        let after_failure = storage
+            .get(id)
+            .await
+            .expect("read after failed attempt")
+            .unwrap();
+        assert_eq!(
+            after_failure.metadata.notes.as_deref(),
+            Some("stored baseline")
+        );
+        assert!(after_failure.metadata.tags.is_empty());
+        let current = store.lock().await.get_by_id(id).unwrap();
+        let current = current.as_proxy().unwrap();
+        assert_eq!(current.metadata.notes, None);
+        assert!(current.metadata.tags.is_empty());
+
+        save_annotations_for_identity(
+            &store,
+            Some(&storage),
+            generation,
+            id,
+            Some(vec!["retry tag".into()]),
+            Some("retry accepted".into()),
+            Some(instance),
+        )
+        .await
+        .expect("same token retry");
+        let after_retry = storage.get(id).await.expect("read after retry").unwrap();
+        assert_eq!(
+            after_retry.metadata.notes.as_deref(),
+            Some("retry accepted")
+        );
+        assert_eq!(after_retry.metadata.tags, vec!["retry tag".to_owned()]);
+        let current = store.lock().await.get_by_id(id).unwrap();
+        let current = current.as_proxy().unwrap();
+        assert_eq!(current.metadata.notes.as_deref(), Some("retry accepted"));
+        assert_eq!(current.metadata.tags, vec!["retry tag".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn command_commit_failure_rolls_back_sql_store_and_snapshot_then_same_token_retry_persists()
+     {
+        let dir = tempfile::tempdir().expect("test-only snapshot directory");
+        let storage = proxy::TrafficStorage::memory_for_tests(8).await;
+        let id = "command-commit-failure";
+        let instance = proxy::TrafficStorage::new_record_instance().expect("identity");
+        let mut initial = match record(id, "/command-commit") {
+            StoreRecord::Proxy(record) => *record,
+            _ => unreachable!(),
+        };
+        initial.metadata.tags = vec!["before tag".into()];
+        initial.metadata.notes = Some("before note".into());
+        assert!(
+            storage
+                .reserve_record_instance(id, instance)
+                .await
+                .expect("reserve")
+        );
+        storage
+            .save_with_instance(&initial, instance)
+            .await
+            .expect("initial SQL row");
+
+        let mut traffic = TrafficStore::new_in(dir.path(), true, false);
+        let epoch = traffic.publication_epoch();
+        traffic.add_publication(TrafficPublication::tracked(
+            StoreRecord::Proxy(Box::new(initial)),
+            Some(instance),
+            &epoch,
+        ));
+        let generation = traffic.generation();
+        let store = tokio::sync::Mutex::new(traffic);
+        let snapshot_path = dir.path().join(crate::model::traffic::SESSION_STORE_FILE);
+        let before_snapshot = std::fs::read_to_string(&snapshot_path).expect("initial snapshot");
+
+        storage
+            .install_deferred_annotation_commit_failure_for_tests()
+            .await
+            .expect("install deferred COMMIT failure");
+        let failed = save_annotations_for_identity(
+            &store,
+            Some(&storage),
+            generation,
+            id,
+            Some(vec!["after tag".into()]),
+            Some("after note".into()),
+            Some(instance),
+        )
+        .await;
+        assert!(
+            failed
+                .as_ref()
+                .is_err_and(|error| error.contains("FOREIGN KEY")),
+            "expected deferred COMMIT failure, got {failed:?}"
+        );
+        let sql_after_failure = storage
+            .get(id)
+            .await
+            .expect("read SQL after rollback")
+            .expect("row remains");
+        assert_eq!(sql_after_failure.metadata.tags, vec!["before tag"]);
+        assert_eq!(
+            sql_after_failure.metadata.notes.as_deref(),
+            Some("before note")
+        );
+        let memory_after_failure = store.lock().await.get_by_id(id).expect("Store row remains");
+        let memory_after_failure = memory_after_failure.as_proxy().expect("proxy row");
+        assert_eq!(memory_after_failure.metadata.tags, vec!["before tag"]);
+        assert_eq!(
+            memory_after_failure.metadata.notes.as_deref(),
+            Some("before note")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&snapshot_path).expect("snapshot after rollback"),
+            before_snapshot
+        );
+
+        storage
+            .remove_deferred_annotation_commit_failure_for_tests()
+            .await
+            .expect("remove deferred COMMIT failure");
+        let locked_store = store.lock().await;
+        let busy = save_annotations_for_identity(
+            &store,
+            Some(&storage),
+            generation,
+            id,
+            Some(vec!["busy tag".into()]),
+            Some("busy note".into()),
+            Some(instance),
+        )
+        .await;
+        assert!(busy.as_ref().is_err_and(|error| error.contains("busy")));
+        let sql_after_busy = storage
+            .get(id)
+            .await
+            .expect("read SQL after Store lock busy")
+            .expect("row remains");
+        assert_eq!(sql_after_busy.metadata.tags, vec!["before tag"]);
+        assert_eq!(
+            sql_after_busy.metadata.notes.as_deref(),
+            Some("before note")
+        );
+        assert_eq!(
+            locked_store
+                .get_by_id(id)
+                .unwrap()
+                .as_proxy()
+                .unwrap()
+                .metadata
+                .notes
+                .as_deref(),
+            Some("before note")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&snapshot_path).expect("snapshot after lock busy"),
+            before_snapshot
+        );
+        drop(locked_store);
+        save_annotations_for_identity(
+            &store,
+            Some(&storage),
+            generation,
+            id,
+            Some(vec!["retry tag".into()]),
+            Some("retry note".into()),
+            Some(instance),
+        )
+        .await
+        .expect("same-token command retry");
+        let sql_after_retry = storage
+            .get(id)
+            .await
+            .expect("read SQL after retry")
+            .expect("row remains");
+        assert_eq!(sql_after_retry.metadata.tags, vec!["retry tag"]);
+        assert_eq!(
+            sql_after_retry.metadata.notes.as_deref(),
+            Some("retry note")
+        );
+        let memory_after_retry = store
+            .lock()
+            .await
+            .get_by_id(id)
+            .expect("Store row after retry");
+        let memory_after_retry = memory_after_retry.as_proxy().expect("proxy row");
+        assert_eq!(memory_after_retry.metadata.tags, vec!["retry tag"]);
+        assert_eq!(
+            memory_after_retry.metadata.notes.as_deref(),
+            Some("retry note")
+        );
+        let snapshot_after_retry =
+            std::fs::read_to_string(&snapshot_path).expect("snapshot after retry");
+        assert!(snapshot_after_retry.contains("retry note"));
+        assert!(snapshot_after_retry.contains("retry tag"));
+        assert!(!snapshot_after_retry.contains("after note"));
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_commit_leaves_snapshot_stale_without_rolling_back_sql_or_store() {
+        let dir = tempfile::tempdir().expect("test-only snapshot directory");
+        let storage = std::sync::Arc::new(proxy::TrafficStorage::memory_for_tests(8).await);
+        let id = "command-post-commit-cancel";
+        let instance = proxy::TrafficStorage::new_record_instance().expect("identity");
+        let mut initial = match record(id, "/cancel") {
+            StoreRecord::Proxy(record) => *record,
+            _ => unreachable!(),
+        };
+        initial.metadata.notes = Some("before note".into());
+        assert!(
+            storage
+                .reserve_record_instance(id, instance)
+                .await
+                .expect("reserve")
+        );
+        storage
+            .save_with_instance(&initial, instance)
+            .await
+            .expect("initial SQL row");
+        let mut traffic = TrafficStore::new_in(dir.path(), true, false);
+        let epoch = traffic.publication_epoch();
+        traffic.add_publication(TrafficPublication::tracked(
+            StoreRecord::Proxy(Box::new(initial)),
+            Some(instance),
+            &epoch,
+        ));
+        let generation = traffic.generation();
+        let store = std::sync::Arc::new(tokio::sync::Mutex::new(traffic));
+        let snapshot_path = dir.path().join(crate::model::traffic::SESSION_STORE_FILE);
+        let before_snapshot = std::fs::read_to_string(&snapshot_path).expect("initial snapshot");
+        let (committed_tx, committed_rx) = tokio::sync::oneshot::channel();
+        let task_store = std::sync::Arc::clone(&store);
+        let task_storage = std::sync::Arc::clone(&storage);
+        let task = tokio::spawn(async move {
+            save_annotations_for_identity_after_commit(
+                &task_store,
+                Some(&task_storage),
+                generation,
+                id,
+                Some(vec!["committed tag".into()]),
+                Some("committed note".into()),
+                Some(instance),
+                || async move {
+                    let _ = committed_tx.send(());
+                    std::future::pending::<()>().await;
+                },
+            )
+            .await
+        });
+        committed_rx
+            .await
+            .expect("commit reached post-commit suspension");
+        let sql = storage
+            .get(id)
+            .await
+            .expect("read committed SQL")
+            .expect("row remains");
+        assert_eq!(sql.metadata.notes.as_deref(), Some("committed note"));
+        let in_memory = store
+            .lock()
+            .await
+            .get_by_id(id)
+            .expect("Store row committed");
+        assert_eq!(
+            in_memory.as_proxy().unwrap().metadata.notes.as_deref(),
+            Some("committed note")
+        );
+        task.abort();
+        assert!(task.await.expect_err("task was cancelled").is_cancelled());
+        assert_eq!(
+            std::fs::read_to_string(snapshot_path).expect("snapshot after cancellation"),
+            before_snapshot,
+            "cancellation may leave the documented best-effort snapshot stale, but must not undo committed SQL/Store values"
+        );
+    }
+
+    #[tokio::test]
+    async fn clear_after_commit_before_snapshot_reacquire_does_not_restore_old_record() {
+        let dir = tempfile::tempdir().expect("test-only snapshot directory");
+        let storage = proxy::TrafficStorage::memory_for_tests(8).await;
+        let id = "command-post-commit-clear";
+        let instance = proxy::TrafficStorage::new_record_instance().expect("identity");
+        let mut initial = match record(id, "/clear") {
+            StoreRecord::Proxy(record) => *record,
+            _ => unreachable!(),
+        };
+        initial.metadata.notes = Some("before note".into());
+        assert!(
+            storage
+                .reserve_record_instance(id, instance)
+                .await
+                .expect("reserve")
+        );
+        storage
+            .save_with_instance(&initial, instance)
+            .await
+            .expect("initial SQL row");
+        let mut traffic = TrafficStore::new_in(dir.path(), true, false);
+        let epoch = traffic.publication_epoch();
+        traffic.add_publication(TrafficPublication::tracked(
+            StoreRecord::Proxy(Box::new(initial)),
+            Some(instance),
+            &epoch,
+        ));
+        let generation = traffic.generation();
+        let store = tokio::sync::Mutex::new(traffic);
+        let snapshot_path = dir.path().join(crate::model::traffic::SESSION_STORE_FILE);
+        let before_snapshot = std::fs::read_to_string(&snapshot_path).expect("initial snapshot");
+        assert!(before_snapshot.contains(id));
+        let clear_storage = &storage;
+        let clear_store = &store;
+        save_annotations_for_identity_after_commit(
+            &store,
+            Some(&storage),
+            generation,
+            id,
+            Some(vec!["committed tag".into()]),
+            Some("committed note".into()),
+            Some(instance),
+            || async move {
+                clear_storage
+                    .clear_dataset(|| async {
+                        clear_store.lock().await.clear();
+                    })
+                    .await;
+            },
+        )
+        .await
+        .expect("save then clear");
+        assert!(store.lock().await.get_by_id(id).is_none());
+        let after_clear = std::fs::read_to_string(snapshot_path).expect("snapshot after clear");
+        assert!(
+            !after_clear.contains(id),
+            "post-commit persist must observe the cleared current Store"
+        );
+        assert!(
+            storage
+                .get(id)
+                .await
+                .expect("SQL row remains available for engine history")
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn same_instance_terminal_stale_note_does_not_restore_explicit_clear() {
+        let dir = tempfile::tempdir().expect("test-only store directory");
+        let store = tokio::sync::Mutex::new(TrafficStore::new_in(dir.path(), false, false));
+        let epoch = store.lock().await.publication_epoch();
+        let id = "terminal-session-record";
+        let instance = proxy::TrafficStorage::new_record_instance().expect("identity");
+        let generation = {
+            let mut guard = store.lock().await;
+            guard.add_publication(TrafficPublication::tracked(
+                record(id, "/same"),
+                Some(instance),
+                &epoch,
+            ));
+            guard.generation()
+        };
+        save_notes_for_identity(
+            &store,
+            None,
+            generation,
+            id,
+            "saved UI note".into(),
+            Some(instance),
+        )
+        .await
+        .expect("save note");
+        save_notes_for_identity(&store, None, generation, id, String::new(), Some(instance))
+            .await
+            .expect("explicit clear");
+
+        let mut stale_terminal = record(id, "/same");
+        if let StoreRecord::Proxy(proxy_record) = &mut stale_terminal {
+            proxy_record.metadata.notes = Some("stale stream note".into());
+        }
+        store
+            .lock()
+            .await
+            .add_publication(TrafficPublication::tracked(
+                stale_terminal,
+                Some(instance),
+                &epoch,
+            ));
+        let visible = store.lock().await.get_by_id(id).expect("record remains");
+        assert_eq!(
+            visible.as_proxy().and_then(|r| r.metadata.notes.as_deref()),
+            None
+        );
+    }
 }

@@ -37,7 +37,7 @@ enum ForwardBody {
 pub struct HttpMessageHandler {
     config: Arc<ProxyConfig>,
     forwarder: Arc<HttpsForwarder>,
-    traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    traffic_sender: crate::record::TrafficRecordSender,
     notice_sender: Option<mpsc::UnboundedSender<crate::notice::ProxyNotice>>,
     cert_cache: Option<Arc<CertCache>>,
     mitm_policy: crate::mitm_policy::SharedMitmPolicy,
@@ -56,6 +56,18 @@ impl HttpMessageHandler {
         config: Arc<ProxyConfig>,
         forwarder: Arc<HttpsForwarder>,
         traffic_sender: mpsc::UnboundedSender<TrafficRecord>,
+    ) -> Self {
+        Self::new_with_sender(
+            config,
+            forwarder,
+            crate::record::TrafficRecordSender::legacy(traffic_sender),
+        )
+    }
+
+    pub fn new_with_sender(
+        config: Arc<ProxyConfig>,
+        forwarder: Arc<HttpsForwarder>,
+        traffic_sender: crate::record::TrafficRecordSender,
     ) -> Self {
         Self {
             config,
@@ -234,6 +246,8 @@ impl HttpMessageHandler {
             request_record.omit_body();
         }
         let mut traffic_record = TrafficRecord::new(request_record, client_addr, server_addr);
+        let mut handler = self.clone_handler();
+        handler.traffic_sender = self.traffic_sender.capture();
         if let Some(app) = source_app {
             traffic_record.set_source_app(app);
         }
@@ -248,7 +262,7 @@ impl HttpMessageHandler {
         traffic_record.set_http_version(&req.version());
 
         let mut timing = crate::timing::Exchange::new(started_at);
-        let result = self
+        let result = handler
             .handle_request_inner(
                 req,
                 &mut traffic_record,
@@ -304,7 +318,7 @@ impl HttpMessageHandler {
             }
         };
 
-        timing.finish(&mut traffic_record, &self.traffic_sender);
+        timing.finish(&mut traffic_record, &handler.traffic_sender);
         if let Some((key, protocols, client)) = upgrade
             && response.status() == StatusCode::SWITCHING_PROTOCOLS
             && ws_upgrade::accepted(response.headers(), &key)
@@ -322,13 +336,13 @@ impl HttpMessageHandler {
                 (
                     traffic_record.clone(),
                     self.config.max_body_capture_size,
-                    self.traffic_sender.clone(),
+                    handler.traffic_sender.clone(),
                 )
             });
-            self.record_traffic(traffic_record);
+            handler.record_traffic(traffic_record);
             tokio::spawn(ws_upgrade::relay(client, upstream, capture));
         } else {
-            self.record_traffic(traffic_record);
+            handler.record_traffic(traffic_record);
         }
 
         Ok(response)
@@ -1321,7 +1335,7 @@ fn values_to_header_map(values: &HashMap<String, Vec<String>>) -> http::HeaderMa
 pub struct HttpMessageHandlerBuilder {
     config: Option<Arc<ProxyConfig>>,
     forwarder: Option<Arc<HttpsForwarder>>,
-    traffic_sender: Option<mpsc::UnboundedSender<TrafficRecord>>,
+    traffic_sender: Option<crate::record::TrafficRecordSender>,
     notice_sender: Option<mpsc::UnboundedSender<crate::notice::ProxyNotice>>,
     cert_cache: Option<Arc<CertCache>>,
     mitm_policy: Option<crate::mitm_policy::SharedMitmPolicy>,
@@ -1401,6 +1415,11 @@ impl HttpMessageHandlerBuilder {
     }
 
     pub fn traffic_sender(mut self, sender: mpsc::UnboundedSender<TrafficRecord>) -> Self {
+        self.traffic_sender = Some(crate::record::TrafficRecordSender::legacy(sender));
+        self
+    }
+
+    pub fn stamped_traffic_sender(mut self, sender: crate::record::TrafficRecordSender) -> Self {
         self.traffic_sender = Some(sender);
         self
     }

@@ -61,6 +61,32 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
 - With `full_persistence` enabled, hot Proxy records are written to
   `session_store.json`. The active engine also writes `proxy_traffic.db` only
   if `storage_enabled` is enabled. Engine settings take effect at proxy start.
+- Proxy-engine note writes require the process-local record identity captured
+  with the selected record and the current traffic-store generation. The
+  identity travels only in internal Rust relay messages; it is not serialized
+  into either store. Imported, replayed, restored, disabled-storage and
+  capacity-untracked records keep their existing in-memory/session-store note
+  path and do not claim a matching engine database row by ID alone.
+- A tracked explicit annotation save validates the captured generation and record
+  identity at the in-memory commit point while holding that record's storage
+  stripe. Its SQLite annotation update and `TrafficStore` update are one
+  synchronous commit section: if Store validation fails, the SQLite transaction
+  rolls back; after that section begins there is no async suspension point for
+  cancellation to split those two writes. Full-session snapshot replacement
+  remains the Store's existing best-effort side effect and is not a joint SQLite
+  transaction. For a tracked save, snapshot persistence is deferred until the
+  SQLite transaction commits; a commit failure rolls Store values back without
+  writing transient values to `session_store.json`. The snapshot remains
+  best-effort and is not atomic with SQLite. Replacing the service/storage
+  handle does not authorize an old handle to update a different current Store
+  record. Desktop adapters must
+  invoke the generation-scoped backend save only from the explicit Save action;
+  editing an unsaved draft does not persist it.
+- Clearing the visible traffic store revokes its active engine database note
+  owners without deleting `proxy_traffic.db` rows. The identity registry is
+  bounded by `storage_max_records`; when it is full, new records are saved
+  without a process-local note identity rather than evicting an identity for a
+  still-present SQL row.
 - Hot notes and tags are persisted with full sessions. Cold edits update
   the individual spill row. Neither makes cold history restorable.
 - Each record retains its complete serialized request, response, timing, and metadata detail.

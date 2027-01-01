@@ -10,7 +10,7 @@ use anyhow::Error;
 use tokio::sync::broadcast;
 use tracing::{debug, error};
 
-use crate::model::traffic::TrafficRecord;
+use crate::model::traffic::{TrafficEpoch, TrafficPublication, TrafficRecord};
 use crate::service::capture_parser::parse_pcap;
 use crate::service::{
     agent::NetAgent, capture_context::CaptureContext, capture_source::CaptureSource,
@@ -62,7 +62,8 @@ struct CaptureService {
     options: CaptureStartOptions,
     cancel: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
-    traffic_tx: broadcast::Sender<TrafficRecord>,
+    traffic_tx: broadcast::Sender<TrafficPublication>,
+    publication_epoch: TrafficEpoch,
     exit: Option<CaptureExit>,
 }
 
@@ -83,10 +84,11 @@ impl NetAgent for CaptureService {
             .take()
             .ok_or_else(|| anyhow::anyhow!("Capture already stopped"))?;
         let traffic_tx = self.traffic_tx.clone();
+        let publication_epoch = self.publication_epoch.clone();
         let cancel = self.cancel.clone();
         self.handle = Some(thread::Builder::new().name("qianlier-pcap".into()).spawn(
             move || {
-                let result = capture_loop(context, traffic_tx, cancel);
+                let result = capture_loop(context, traffic_tx, publication_epoch, cancel);
                 if exit.send(result).is_err() {
                     debug!("Capture monitor closed");
                 }
@@ -104,7 +106,7 @@ impl NetAgent for CaptureService {
         }
     }
 
-    fn subscribe(&self) -> broadcast::Receiver<TrafficRecord> {
+    fn subscribe(&self) -> broadcast::Receiver<TrafficPublication> {
         self.traffic_tx.subscribe()
     }
 
@@ -116,19 +118,22 @@ impl NetAgent for CaptureService {
 pub(super) fn factory_capture(
     options: CaptureStartOptions,
     exit: CaptureExit,
+    publication_epoch: TrafficEpoch,
 ) -> Box<dyn NetAgent> {
     Box::new(CaptureService {
         options,
         cancel: Arc::new(AtomicBool::new(false)),
         handle: None,
         traffic_tx: broadcast::channel(1024).0,
+        publication_epoch,
         exit: Some(exit),
     })
 }
 
 fn capture_loop(
     mut context: CaptureContext,
-    traffic_tx: broadcast::Sender<TrafficRecord>,
+    traffic_tx: broadcast::Sender<TrafficPublication>,
+    publication_epoch: TrafficEpoch,
     cancel: Arc<AtomicBool>,
 ) -> Result<(), Error> {
     let link = context.datalink();
@@ -141,7 +146,10 @@ fn capture_loop(
         match packet {
             Ok(packet) => {
                 let record = TrafficRecord::Capture(parse_pcap(packet, link));
-                if traffic_tx.send(record).is_err() {
+                if traffic_tx
+                    .send(TrafficPublication::untracked(record, &publication_epoch))
+                    .is_err()
+                {
                     anyhow::bail!("Capture traffic relay closed");
                 }
             }

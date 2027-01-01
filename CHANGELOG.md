@@ -5,8 +5,21 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Restore the selected Proxy session, detail tab, and list and body scroll positions after visiting another route when the same traffic dataset is still active. Looking up a replay's original session now keeps the child selected and reports a recoverable error when the source has expired.
+
+- Defer session snapshot persistence for tracked annotation saves until the engine SQLite transaction commits, so a failed commit cannot leave transient notes or tags in the restored session.
+
+- Track note and tag editor changes by dataset and record instance as they happen, so a late save receipt cannot displace a new same-ID record's unsaved edits after clearing traffic.
+
+- Keep WebSocket details while selecting WebSocket records, reset per-record paging and location, show recorded frame counts with direction/type/bytes including zero-byte frames, and return to Response for known HTTP records while preserving manual explanations.
+
+- Open completed load reports from notification history at a stable, readable report heading; the first Tab and layered Escape return through the originating notification item without activating load-test controls.
+
+- Add a native HAR export scope decision for current matching Proxy sessions, all exportable Proxy sessions, and context-menu targets. Show hidden session and favorite counts before file selection, warn about sensitive request data, and reject stale or empty snapshots.
+
 - Show whether saved HTTPS inspection hosts match the running proxy, and distinguish unrelated pending restarts.
 - Use a neutral selected-row surface while preserving keyboard focus separately, and make folded CONNECT groups keep visible host context, exact shared status codes, distinct `×N` counts, and localized accessible names with a visible dial-failure cue.
+- Reveal a device row when keyboard focus reaches its revoke action, keeping the full device identity and action visible without moving an already visible row. Label online device counts as current sessions and active streams with singular and plural English copy; keep offline counts as an em dash.
 - Redesign the Proxy detail Overview tab as structured `DescriptionList` cards: summary (status badge, duration jump, sizes, protocol, inspection disposition), connection (source, addresses, encryption, copyable connection ID with hover details), device/app attribution, and tags/notes with edit jumps. Diagnostic headers or native tunnel failures show a top Alert linking to the SSL tab; the full metadata JSON stays available in a collapsed fallback. Replace the SSL tab raw dump with TLS-specific facts and copyable diagnostic headers with explicit missing markers, and turn the TLS passthrough notice into a compact icon header with a `ListenerState` switch (new-connection-only behavior and `ssl-feedback` preserved).
 - Redesign proxy session rows as full-width flat compact rows (26/28 unit, shared group/leaf height, reserved selection edge, tighter indentation) with icon-only status/TLS/content states from the shared status table, compact method plus exact status code, width-budgeted tail clusters, context-aware path shortening that preserves ports, domain tails and path tails, and accessible row/group names. CONNECT and pass-through rows show `host:port` without TLS text placeholders; the group listening switch is an icon toggle with localized `ListenerState` readout, tooltip and independent hit area. Capture rows and list behavior remain unchanged.
 - Add a shared pure status classification table for native CONNECT stages, HTTP responses, content evidence, and per-host listener readouts, with embedded offline icon mappings and a per-page text-to-icon audit plus narrow-column width budgets in `docs/design/icons.md`. Hot and cold session summaries share the native stage mapping; serialized list DTOs are unchanged.

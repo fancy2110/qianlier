@@ -127,6 +127,10 @@ pub(crate) struct State {
     visit: u64,
     request: u64,
     read: Option<tokio::task::AbortHandle>,
+    pending_reveal: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+    focused_row: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+    user_scrolled_focus: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+    last_reveal_attempt: std::rc::Rc<std::cell::RefCell<Option<view::RevealAttempt>>>,
 }
 
 impl Panel for State {
@@ -425,6 +429,31 @@ impl State {
     }
 
     fn apply(&mut self, snapshot: Snapshot, w: &mut Window, cx: &mut Cx) {
+        let device_ids: std::collections::HashSet<_> = snapshot
+            .status
+            .devices
+            .iter()
+            .map(|device| device.device_id.as_str())
+            .collect();
+        if let Some(device_id) = self
+            .pending_reveal
+            .borrow()
+            .clone()
+            .filter(|device_id| !device_ids.contains(device_id.as_str()))
+        {
+            view::cancel_reveal(&mut self.pending_reveal.borrow_mut(), Some(&device_id));
+            self.last_reveal_attempt.borrow_mut().take();
+        }
+        if self
+            .focused_row
+            .borrow()
+            .as_ref()
+            .is_some_and(|device_id| !device_ids.contains(device_id.as_str()))
+        {
+            self.focused_row.borrow_mut().take();
+            self.user_scrolled_focus.borrow_mut().take();
+            self.last_reveal_attempt.borrow_mut().take();
+        }
         if self.bind.is_none() {
             let host = if snapshot.status.host == "0.0.0.0" {
                 "127.0.0.1".to_string()
