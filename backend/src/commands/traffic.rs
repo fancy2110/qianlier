@@ -646,6 +646,17 @@ mod annotation_identity_tests {
             .unwrap_or_else(|error| panic!("remove synthetic-data root: {error}"));
     }
 
+    fn require_reopen_record(
+        result: proxy::ProxyResult<Option<proxy::TrafficRecord>>,
+        context: &str,
+    ) -> proxy::TrafficRecord {
+        let record = result
+            .unwrap_or_else(|error| panic!("{context} SQLite read failed: {error}"))
+            .unwrap_or_else(|| panic!("{context} missing record {REOPEN_RECORD_ID}"));
+        assert_eq!(record.id, REOPEN_RECORD_ID, "{context} wrong record ID");
+        record
+    }
+
     fn reopen_writer_process(root: &std::path::Path) {
         use crate::model::traffic::TrafficRecord;
 
@@ -796,8 +807,8 @@ mod annotation_identity_tests {
                     b_sql.get(REOPEN_RECORD_ID).await,
                 )
             });
-        let a_saved = a_saved.expect("A record persists");
-        let b_saved = b_saved.expect("B record persists");
+        let a_saved = require_reopen_record(a_saved, "writer A");
+        let b_saved = require_reopen_record(b_saved, "writer B");
         assert_eq!(
             a_saved.metadata.notes.as_deref(),
             Some("A initial durable note")
@@ -852,8 +863,8 @@ mod annotation_identity_tests {
                     storage_b.get(REOPEN_RECORD_ID).await,
                 )
             });
-        let a = a.expect("fresh process reads A authoritative row");
-        let b = b.expect("fresh process reads B authoritative row");
+        let a = require_reopen_record(a, "reader A");
+        let b = require_reopen_record(b, "reader B");
         assert_eq!(a.request.path, "/alpha-origin-A");
         assert_eq!(a.request.host.as_deref(), Some("alpha-A.example.test"));
         assert_eq!(a.metadata.notes.as_deref(), Some("A initial durable note"));
@@ -1932,7 +1943,6 @@ mod annotation_identity_tests {
 #[cfg(all(test, feature = "test-support"))]
 mod clear_order_worker_tests {
     use super::*;
-    use crate::model::traffic::TrafficStore;
     use std::collections::HashMap;
     use std::sync::atomic::Ordering;
 
