@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Keep the current replay editor and draft when a delayed “Open original session” action finishes after leaving the overview or opening replay.
+
 - Keep clear failures and pending private copies visible across views. Review their impact, copy safe diagnostics or check the local copy location before quitting. Eligible retries require an unchanged scope and fresh confirmation.
 
 - Keep the earlier 200 and its drafts open if the original 304 can no longer be verified. The return button also stays visible when a compressed response decodes to an empty body.

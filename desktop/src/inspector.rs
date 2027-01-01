@@ -296,6 +296,7 @@ impl HistoryRecord {
 
 #[derive(Clone)]
 struct HistoryOperation {
+    tab: usize,
     sequence: u64,
     request: u64,
     selection: u64,
@@ -395,6 +396,8 @@ pub(super) struct Inspector {
     history_sequence: u64,
     #[cfg(test)]
     initial_history_gate: Option<Arc<PreviousResponseTestGate>>,
+    #[cfg(test)]
+    original_gate: Option<Arc<PreviousResponseTestGate>>,
     current_304: Option<HistoryRecord>,
     back_to_304: Option<HistoryRecord>,
     request: u64,
@@ -871,16 +874,19 @@ async fn load_record(backend: &Backend, id: &str) -> Option<Arc<TrafficRecord>> 
         .or_else(|| store.get_by_id(id).map(Arc::new))
 }
 
-async fn load_record_with_instance(
-    backend: &Backend,
-    id: &str,
-) -> (
+type LoadedRecord = (
     Option<Arc<TrafficRecord>>,
     u64,
     Option<proxy::RecordInstance>,
     Option<HistoryRecord>,
-) {
+);
+
+async fn load_record_with_instance(backend: &Backend, id: &str) -> LoadedRecord {
     let store = backend.state.traffic_store.lock().await;
+    load_stored_record(&store, id)
+}
+
+fn load_stored_record(store: &qianlier::model::traffic::TrafficStore, id: &str) -> LoadedRecord {
     let record = store
         .hot_records()
         .iter()
@@ -899,7 +905,7 @@ async fn load_record_with_instance(
                 .as_ref()
                 .is_some_and(|response| response.status_code == 304)
         })
-        .and_then(|r| HistoryRecord::track(&store, &r.id));
+        .and_then(|r| HistoryRecord::track(store, &r.id));
     (record, store.generation(), instance, source)
 }
 
@@ -1702,35 +1708,68 @@ impl Workspace {
         let Some(original) = child.metadata.replay_of.as_deref() else {
             return;
         };
-        if original != id || self.route != Route::Proxy {
+        if original != id || child.id == id || self.ins.tab != 0 {
             return;
         }
+        self.ins.history_sequence = self.ins.history_sequence.wrapping_add(1);
+        let Some(operation) = self.detail_operation(0) else {
+            return;
+        };
         let child_id = self.ins.selected.clone();
-        let epoch = self.ins.selection_epoch;
-        let dataset = self.ins.dataset;
-        let source_id = id.clone();
         let backend = self.backend.clone();
+        #[cfg(test)]
+        let completion = self.ins.original_gate.take();
+        #[cfg(test)]
+        let gate = completion.clone();
         self.run(
             w,
             cx,
-            async move { Ok(load_record_with_instance(&backend, &source_id).await) },
-            move |s, (record, generation, instance, source), w, cx| {
-                if s.route != Route::Proxy
-                    || s.ins.dataset != dataset
-                    || generation != dataset
-                    || s.ins.selection_epoch != epoch
-                    || s.ins.selected != child_id
-                {
+            async move {
+                #[cfg(test)]
+                if let Some(gate) = &gate {
+                    gate.started
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    gate.release.notified().await;
+                }
+                let (child, target, loaded) = {
+                    let store = backend.state.traffic_store.lock().await;
+                    (
+                        HistoryRecord::track(&store, &child_id),
+                        HistoryRecord::track(&store, &id),
+                        load_stored_record(&store, &id),
+                    )
+                };
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    gate.completion_read_started
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    gate.completion_read_release.notified().await;
+                }
+                Ok((id, child, target, loaded))
+            },
+            move |s, (id, child, target, (record, generation, instance, source)), w, cx| {
+                #[cfg(test)]
+                let _completion = completion.map(PreviousResponseCompletion);
+                if !s.accepts_history(&operation) || generation != operation.dataset {
                     return;
                 }
-                let Some(record) = record else {
+                let Some(_child_guard) = child
+                    .as_ref()
+                    .filter(|child| child.instance == operation.instance)
+                    .and_then(HistoryRecord::guard)
+                else {
+                    return;
+                };
+                let target_guard = target.as_ref().and_then(HistoryRecord::guard);
+                if target.is_some() && target_guard.is_none() {
+                    return;
+                }
+                let Some(record) =
+                    record.filter(|r| target.is_some() && r.as_proxy().is_some_and(|r| r.id == id))
+                else {
                     s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
                     return;
                 };
-                if record.as_proxy().is_none() {
-                    s.alert(s.t("Couldn’t load original", "无法加载原请求"), w, cx);
-                    return;
-                }
                 s.open_loaded_detail(id, record, instance, source, w, cx);
             },
         );
@@ -1782,18 +1821,23 @@ impl Workspace {
     }
 
     fn history_operation(&self, status: u16) -> Option<HistoryOperation> {
+        let operation = self.detail_operation(2)?;
+        (operation.record.as_proxy()?.response.as_ref()?.status_code == status).then_some(operation)
+    }
+
+    fn detail_operation(&self, tab: usize) -> Option<HistoryOperation> {
         let record = self.ins.record.clone()?;
         let proxy = record.as_proxy()?;
         if self.route != Route::Proxy
-            || self.ins.tab != 2
+            || self.ins.tab != tab
             || self.in_network_tool()
             || self.replaying()
             || proxy.id != self.ins.selected
-            || proxy.response.as_ref()?.status_code != status
         {
             return None;
         }
         Some(HistoryOperation {
+            tab,
             sequence: self.ins.history_sequence,
             request: self.ins.request,
             selection: self.ins.selection_epoch,
@@ -1805,7 +1849,7 @@ impl Workspace {
 
     fn accepts_history(&self, operation: &HistoryOperation) -> bool {
         self.route == Route::Proxy
-            && self.ins.tab == 2
+            && self.ins.tab == operation.tab
             && !self.in_network_tool()
             && !self.replaying()
             && self.ins.history_sequence == operation.sequence

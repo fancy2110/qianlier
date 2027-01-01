@@ -680,7 +680,9 @@ fn missing_replay_original_keeps_child_selected(cx: &mut TestAppContext) {
     app.wait(cx, |s| s.ins.tab == 0 && s.ins.overview.is_some());
     app.click(cx, "overview-replay-tags-replay_of");
     app.wait(cx, |s| {
-        s.ins.selected == "replay-child" && s.ins.record.is_some()
+        s.ins.selected == "replay-child"
+            && s.ins.record.is_some()
+            && s.notifications.entry_len() > 0
     });
     cx.update(|cx| {
         let s = app.view.read(cx);
@@ -1564,6 +1566,168 @@ fn expired_route_return_detail_cannot_clear_new_selection_or_consume_drafts(
         assert_eq!(s.notes.read(cx).value(), "replacement draft");
         assert_eq!(s.tags.read(cx).value(), "replacement-draft-tag");
     });
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum OriginalRace {
+    Editing,
+    Reopened,
+    Closed,
+    Missing,
+    ChangedTab,
+    ChangedDataset,
+}
+
+fn check_late_original(cx: &mut TestAppContext, case: OriginalRace) {
+    use OriginalRace::*;
+    use std::sync::atomic::Ordering;
+    let app = Harness::new(cx);
+    cx.update(|cx| app.view.update(cx, |s, _| s.ins.tree = false));
+    add_record(&app, fixture_record("http-json-200", "slow-original"));
+    let mut child = fixture_record("http-json-200", "editing-child");
+    let TrafficRecord::Proxy(inner) = &mut child else {
+        unreachable!()
+    };
+    inner.metadata.replay_of = Some("slow-original".into());
+    inner.metadata.source = proxy::TrafficSource::Proxy;
+    inner.metadata.client_addr = "replay".into();
+    inner.metadata.tags = vec!["replay".into(), "replay-source:slow-original".into()];
+    add_record(&app, child);
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+    app.click(cx, "editing-child");
+    app.wait(cx, |s| s.ins.record.is_some());
+    app.click(cx, "Overview");
+    app.wait(cx, |s| s.ins.tab == 0 && s.ins.overview.is_some());
+    let gate = Arc::new(crate::PreviousResponseTestGate::default());
+    app.view
+        .update(cx, |s, _| s.ins.original_gate = Some(gate.clone()));
+    app.click(cx, "overview-replay-tags-replay_of");
+    app.wait(cx, |_| gate.started.load(Ordering::SeqCst));
+    if case == Missing {
+        assert!(
+            app.owner
+                .state
+                .traffic_store
+                .blocking_lock()
+                .ui_test_remove_hot_proxy("slow-original")
+        );
+    }
+    let url = "https://preserve.example.test/edited";
+    let body = "my unsent child body";
+    let editor = if matches!(case, Editing | Reopened | Closed | Missing) {
+        app.click(cx, "replay");
+        let editor = cx.update(|cx| app.view.read(cx).ins.replay.clone().unwrap());
+        super::replay_ui::replace(&app, cx, "replay-url", url);
+        app.click(cx, "replay-tab-body");
+        super::replay_ui::replace(&app, cx, "replay-body", body);
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("replay-url").value(), Some(url));
+            assert_eq!(
+                editor.read(cx).body_for_test(w, cx),
+                (body.to_owned(), true)
+            );
+        })
+        .unwrap();
+        Some(editor)
+    } else {
+        None
+    };
+    gate.release.notify_one();
+    app.wait(cx, |_| gate.completion_read_started.load(Ordering::SeqCst));
+    match case {
+        Closed | Reopened => {
+            app.click(cx, "replay-cancel");
+            if case == Reopened {
+                app.click(cx, "replay");
+                app.click(cx, "replay-body");
+            }
+        }
+        ChangedTab => {
+            app.click(cx, "Response");
+            app.click(cx, "Overview");
+        }
+        ChangedDataset => {
+            app.owner
+                .state
+                .traffic_store
+                .blocking_lock()
+                .clear()
+                .unwrap();
+        }
+        _ => {}
+    }
+    let selected = cx.update(|cx| app.view.read(cx).ins.record.clone().unwrap());
+    gate.completion_read_release.notify_one();
+    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, "editing-child");
+        assert!(Arc::ptr_eq(s.ins.record.as_ref().unwrap(), &selected));
+        assert_eq!(s.ins.tab, 0);
+        assert_eq!(s.notifications.event_count(), 0);
+        if let Some(editor) = &editor {
+            if case == Closed {
+                assert!(s.ins.replay.is_none());
+                assert!(s.ins.drafts.get("editing-child") == Some(editor));
+            } else {
+                assert!(s.ins.replay.as_ref() == Some(editor));
+                assert_eq!(w.find("replay-url").value(), Some(url));
+            }
+            assert_eq!(
+                editor.read(cx).body_for_test(w, cx),
+                (body.to_owned(), case != Closed)
+            );
+        }
+    })
+    .unwrap();
+    if case == Closed {
+        app.click(cx, "replay");
+        app.click(cx, "replay-body");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(app.view.read(cx).ins.replay.as_ref() == editor.as_ref());
+            assert_eq!(w.find("replay-url").value(), Some(url));
+            assert_eq!(
+                editor.as_ref().unwrap().read(cx).body_for_test(w, cx),
+                (body.to_owned(), true)
+            );
+        })
+        .unwrap();
+    }
+    assert_eq!(app.owner.listener_bind_hits(), 0);
+}
+
+#[gpui_kit::test]
+fn original_success_does_not_discard_child_editor(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::Editing);
+}
+
+#[gpui_kit::test]
+fn original_miss_does_not_notify_during_child_replay(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::Missing);
+}
+
+#[gpui_kit::test]
+fn original_success_cannot_replace_reopened_child_editor(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::Reopened);
+}
+
+#[gpui_kit::test]
+fn original_success_stays_invalid_after_closing_child_editor(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::Closed);
+}
+
+#[gpui_kit::test]
+fn original_success_stays_invalid_after_overview_tab_roundtrip(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::ChangedTab);
+}
+
+#[gpui_kit::test]
+fn original_success_stays_invalid_after_clear_before_refresh(cx: &mut TestAppContext) {
+    check_late_original(cx, OriginalRace::ChangedDataset);
 }
 
 #[gpui_kit::test]
