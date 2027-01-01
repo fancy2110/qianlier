@@ -136,7 +136,13 @@ check under the Store lock after releasing record guards. Only an original
 that is still absent can produce an expiry warning. This check never opens
 a replacement. Opening replay also invalidates this navigation.
 Locale changes and annotation receipts behind a replay editor defer 304
-formatting until exit and coalesce into one refresh. A click may re-read
+formatting until exit and coalesce into one refresh. Each annotation field
+settles its own draft revision independently. The returned record may update
+the detail and 304 origin only while its Store revision remains current.
+If a tracked save fails after advancing the 304 revision, one read checks
+the same dataset and instance for the stored state after rollback. This
+refresh does not assign either editor value or retry the save.
+A click may re-read
 the candidate once after a revision change. Another change requires a
 fresh user action. Stale matches and misses cannot navigate. The return action keeps the original 304's
 dataset, ID, optional instance and record revision. It checks these against

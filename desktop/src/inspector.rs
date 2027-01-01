@@ -915,6 +915,50 @@ fn load_stored_record(store: &qianlier::model::traffic::TrafficStore, id: &str) 
     (record, store.generation(), instance, source)
 }
 
+// A field receipt and the snapshot taken after its write have different
+// lifetimes. Another field can commit before this snapshot reaches the UI.
+struct AnnotationSnapshot {
+    record: Arc<TrafficRecord>,
+    version: HistoryRecord,
+}
+
+impl AnnotationSnapshot {
+    async fn read(
+        backend: &Backend,
+        dataset: u64,
+        id: &str,
+        instance: Option<proxy::RecordInstance>,
+        source: Option<&HistoryRecord>,
+        saved: bool,
+    ) -> Option<Self> {
+        // A deferred SQLite COMMIT can fail after changing and rolling back
+        // the Store. Only a stale, instance-bound 304 needs a read on failure.
+        if !saved && (instance.is_none() || source.is_none_or(|prior| prior.guard().is_some())) {
+            return None;
+        }
+        let store = backend.state.traffic_store.lock().await;
+        let version = HistoryRecord::track(&store, id)?;
+        if version.dataset != dataset
+            || version.instance != instance
+            || source.is_some_and(|prior| !Arc::ptr_eq(&prior.cell, &version.cell))
+        {
+            return None;
+        }
+        let record = load_stored_record(&store, id).0?;
+        let proxy = record.as_proxy()?;
+        if proxy.id != id
+            || (source.is_some()
+                && !proxy
+                    .response
+                    .as_ref()
+                    .is_some_and(|r| r.status_code == 304))
+        {
+            return None;
+        }
+        Some(Self { record, version })
+    }
+}
+
 impl Inspector {
     pub(super) fn selected_id(&self) -> &str {
         &self.selected
@@ -1142,6 +1186,42 @@ impl Workspace {
         ) {
             self.ins.annotation_feedback[index] = None;
         }
+    }
+
+    fn adopt_annotation_snapshot(
+        &mut self,
+        snapshot: AnnotationSnapshot,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let AnnotationSnapshot { record, version } = snapshot;
+        let Some(live) = self.ins.record.as_deref().and_then(TrafficRecord::as_proxy) else {
+            return;
+        };
+        let Some(incoming) = record.as_proxy() else {
+            return;
+        };
+        if live.id != version.id
+            || self
+                .ins
+                .current_304
+                .as_ref()
+                .is_some_and(|source| source.same_version(&version))
+            || (pending_relay(incoming) && qianlier::model::traffic::is_relay_update(live))
+        {
+            return;
+        }
+        // Apply a complete stored snapshot only while its revision is current.
+        // Never assign the editor contents, which may already be newer drafts.
+        let Some(guard) = version.guard() else { return };
+        self.ins.current_304 = incoming
+            .response
+            .as_ref()
+            .is_some_and(|response| response.status_code == 304)
+            .then(|| version.clone());
+        self.ins.record = Some(record);
+        drop(guard);
+        self.format(w, cx);
     }
 
     pub(super) fn stash_annotation_drafts(&mut self, cx: &Cx) -> bool {
@@ -4085,6 +4165,7 @@ impl Workspace {
                             #[cfg(test)]
                             let receipt_pause = s.ins.annotation_receipt_pauses.remove(&(dataset, id.clone(), instance, field));
                             s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = None;
+                            let source = s.ins.current_304.clone();
                             let save_id = id.clone();
                             let handle = s.runtime.spawn(async move {
                                 let result = if tags {
@@ -4112,60 +4193,47 @@ impl Workspace {
                                     )
                                     .await
                                 };
-                                result?;
-                                b.notify_traffic_changed();
-                                let (record, generation, loaded_instance, current_304) = load_record_with_instance(&b, &save_id).await;
-                                Ok::<_, String>((save_id, record, generation, loaded_instance, current_304))
+                                let saved = result.is_ok();
+                                if saved {
+                                    b.notify_traffic_changed();
+                                }
+                                let snapshot = AnnotationSnapshot::read(&b, dataset, &save_id, instance, source.as_ref(), saved).await;
+                                (saved, snapshot)
                             });
                             cx.spawn_in(w, async move |this, cx| {
-                                let result = handle.await.map_err(|error| error.to_string()).and_then(|result| result);
+                                let (saved, snapshot) = match handle.await {
+                                    Ok(receipt) => receipt,
+                                    Err(_) => {
+                                        eprintln!("Annotation save task did not complete");
+                                        (false, None)
+                                    }
+                                };
                                 #[cfg(test)]
                                 if let Some(pause) = receipt_pause { pause.wait().await; }
                                 if let Err(error) = this.update_in(cx, |s, w, cx| {
+                                    use annotation_drafts::Finish;
                                     let still_current = s.ins.dataset == dataset && s.ins.selected == id && s.ins.selection_epoch == epoch && s.ins.annotation_instance == instance;
-                                    match result {
-                                        Ok((_, record, generation, loaded_instance, current_304)) => {
-                                            if still_current { s.track_annotation_edit(field, cx); }
-                                            if still_current {
-                                                match s.ins.annotation_drafts.saved(dataset, &id, instance, field, revision) {
-                                                    annotation_drafts::Finish::Clean => s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = Some(s.t("Saved", "已保存").into()),
-                                                    annotation_drafts::Finish::NewerDraft => s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = None,
-                                                    annotation_drafts::Finish::Stale | annotation_drafts::Finish::FailedCurrent | annotation_drafts::Finish::FailedOlder => {}
-                                                }
-                                            } else {
-                                                s.ins.annotation_drafts.saved(dataset, &id, instance, field, revision);
-                                                cx.notify();
-                                                return;
-                                            }
-                                            if generation != dataset || loaded_instance != instance { cx.notify(); return; }
-                                            // Keep a newer editor value visible; only update the stored record.
-                                            if record
-                                                .as_deref()
-                                                .and_then(TrafficRecord::as_proxy)
-                                                .is_some_and(pending_relay)
-                                                && s.ins
-                                                    .record
-                                                    .as_deref()
-                                                    .and_then(TrafficRecord::as_proxy)
-                                                    .is_some_and(qianlier::model::traffic::is_relay_update)
-                                            {
-                                                cx.notify();
-                                                return;
-                                            }
-                                            if let Some(record) = record {
-                                                s.ins.current_304 = current_304;
-                                                s.ins.record = Some(record);
-                                            }
-                                            s.format(w, cx);
-                                        }
-                                        Err(error) => {
-                                            eprintln!("annotation-save-result=error:{error}");
-                                            if still_current { s.track_annotation_edit(field, cx); }
-                                            let finish = s.ins.annotation_drafts.failed(dataset, &id, instance, field, revision);
-                                            if still_current && matches!(finish, annotation_drafts::Finish::FailedCurrent | annotation_drafts::Finish::FailedOlder) { s.ins.annotation_feedback[annotation_drafts::AnnotationDrafts::field_index(field)] = Some(s.t(
+                                    if still_current { s.track_annotation_edit(field, cx); }
+                                    // Finish the individual field even when a later write
+                                    // has superseded the full record carried by this receipt.
+                                    let finish = if saved {
+                                        s.ins.annotation_drafts.saved(dataset, &id, instance, field, revision)
+                                    } else {
+                                        s.ins.annotation_drafts.failed(dataset, &id, instance, field, revision)
+                                    };
+                                    if still_current && finish != Finish::Stale {
+                                        let index = annotation_drafts::AnnotationDrafts::field_index(field);
+                                        match finish {
+                                            Finish::Clean => s.ins.annotation_feedback[index] = Some(s.t("Saved", "已保存").into()),
+                                            Finish::NewerDraft => s.ins.annotation_feedback[index] = None,
+                                            Finish::FailedCurrent | Finish::FailedOlder => s.ins.annotation_feedback[index] = Some(s.t(
                                                 "Couldn’t save this field. Your draft is still here; retry Save.",
                                                 "保存失败，草稿仍保留；可再次点击保存。",
-                                            ).into()); }
+                                            ).into()),
+                                            Finish::Stale => {}
+                                        }
+                                        if let Some(snapshot) = snapshot {
+                                            s.adopt_annotation_snapshot(snapshot, w, cx);
                                         }
                                     }
                                     cx.notify();

@@ -1241,6 +1241,317 @@ fn tag_receipt_during_replay_refreshes_304_only_on_exit(cx: &mut TestAppContext)
     assert_ui_isolated(&app.owner);
 }
 
+fn reversed_annotation_receipts(cx: &mut TestAppContext, edit_again: bool) {
+    use super::super::annotation_drafts::{Field, ReceiptPause};
+    use std::sync::atomic::Ordering;
+    let (app, old, current, _, store) = previous_response_barrier_case(cx, "two receipts");
+    let tags = ReceiptPause::default();
+    let notes = ReceiptPause::default();
+    let (dataset, instance) = app.view.update(cx, |s, _| {
+        s.previous_response_test_gate = None;
+        for (field, pause) in [(Field::Tags, &tags), (Field::Notes, &notes)] {
+            s.ins.annotation_receipt_pauses.insert(
+                (
+                    s.ins.dataset,
+                    current.clone(),
+                    s.ins.annotation_instance,
+                    field,
+                ),
+                pause.clone(),
+            );
+        }
+        (s.ins.dataset, s.ins.annotation_instance)
+    });
+    app.choose(cx, "request-more", "标签");
+    super::replay_ui::replace(&app, cx, "edit-tags", "stored-tag");
+    cx.update(|cx| assert_eq!(app.view.read(cx).tags.read(cx).value(), "stored-tag"));
+    app.click(cx, "save");
+    app.wait(cx, |_| tags.reached());
+    if edit_again {
+        super::replay_ui::replace(&app, cx, "edit-tags", "unsaved-tag");
+    }
+    let displayed_tag = if edit_again {
+        "unsaved-tag"
+    } else {
+        "stored-tag"
+    };
+    cx.update(|cx| assert_eq!(app.view.read(cx).tags.read(cx).value(), displayed_tag));
+    app.choose(cx, "request-more", "备注");
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let input = ElementId::from(("input", app.view.read(cx).notes.entity_id()));
+        w.click(input.clone(), cx);
+        w.press("secondary-a", cx);
+        w.input("stored note", cx);
+        assert_eq!(w.find(input).value(), Some("stored note"));
+    })
+    .unwrap();
+    app.click(cx, "save");
+    app.wait(cx, |_| notes.reached());
+    {
+        let stored = store.blocking_lock().get_by_id(&current).unwrap();
+        let proxy = stored.as_proxy().unwrap();
+        assert_eq!(proxy.metadata.notes.as_deref(), Some("stored note"));
+        assert_eq!(proxy.metadata.tags, ["stored-tag"]);
+    }
+    app.click(cx, "Response");
+    app.click(cx, "replay");
+    let editor = cx.update(|cx| app.view.read(cx).ins.replay.clone().unwrap());
+    let request = cx.update(|cx| app.view.read(cx).ins.request);
+    super::replay_ui::replace(
+        &app,
+        cx,
+        "replay-url",
+        "https://draft.example.test/receipts",
+    );
+    app.click(cx, "replay-tab-body");
+    super::replay_ui::replace(&app, cx, "replay-body", "unsent with two receipts");
+    notes.release();
+    app.wait(cx, |s| {
+        s.ins.completed_annotation_receipts.contains(&(
+            dataset,
+            current.clone(),
+            instance,
+            Field::Notes,
+        ))
+    });
+    let latest = cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(
+            s.ins
+                .annotation_drafts
+                .is_in_flight(dataset, &current, instance, Field::Tags)
+        );
+        assert!(s.ins.deferred_304_format);
+        assert!(
+            s.ins
+                .current_304
+                .as_ref()
+                .unwrap()
+                .current_in(&store.blocking_lock())
+        );
+        s.ins.record.clone().unwrap()
+    });
+    tags.release();
+    app.wait(cx, |s| {
+        s.ins.completed_annotation_receipts.contains(&(
+            dataset,
+            current.clone(),
+            instance,
+            Field::Tags,
+        ))
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, current);
+        assert_eq!(s.ins.request, request);
+        assert!(Arc::ptr_eq(s.ins.record.as_ref().unwrap(), &latest));
+        assert!(
+            s.ins
+                .current_304
+                .as_ref()
+                .unwrap()
+                .current_in(&store.blocking_lock())
+        );
+        assert!(s.ins.replay.as_ref() == Some(&editor));
+        assert_eq!(
+            w.find("replay-url").value(),
+            Some("https://draft.example.test/receipts")
+        );
+        assert_eq!(
+            editor.read(cx).body_for_test(w, cx),
+            ("unsent with two receipts".to_owned(), true)
+        );
+        assert!(
+            s.ins
+                .annotation_drafts
+                .get(dataset, &current, instance, Field::Notes)
+                .is_none()
+        );
+        assert_eq!(
+            s.ins
+                .annotation_drafts
+                .get(dataset, &current, instance, Field::Tags)
+                .map(|draft| draft.text.as_str()),
+            edit_again.then_some("unsaved-tag")
+        );
+        assert!(
+            !s.ins
+                .annotation_drafts
+                .is_in_flight(dataset, &current, instance, Field::Tags)
+        );
+    })
+    .unwrap();
+    let gate = Arc::new(crate::PreviousResponseTestGate::default());
+    app.view
+        .update(cx, |s, _| s.ins.initial_history_gate = Some(gate.clone()));
+    app.click(cx, "replay-cancel");
+    app.wait(cx, |_| gate.completion_read_started.load(Ordering::SeqCst));
+    gate.completion_read_release.notify_one();
+    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, current);
+        assert_eq!(s.ins.request, request + 1);
+        assert!(!s.ins.deferred_304_format && !s.ins.navigation.loading);
+        assert_eq!(s.ins.formatted.previous.as_ref(), Some(&old));
+        assert!(w.find("previous-response").visible());
+        let proxy = s.ins.record.as_ref().unwrap().as_proxy().unwrap();
+        assert_eq!(proxy.metadata.tags, ["stored-tag"]);
+        assert_eq!(proxy.metadata.notes.as_deref(), Some("stored note"));
+        assert_eq!(s.tags.read(cx).value(), displayed_tag);
+        assert_eq!(s.notes.read(cx).value(), "stored note");
+        assert!(s.ins.drafts.get(&current) == Some(&editor));
+    })
+    .unwrap();
+    assert_ui_isolated(&app.owner);
+}
+
+#[gpui_kit::test]
+fn older_tag_receipt_cannot_roll_back_newer_note_or_304_revision(cx: &mut TestAppContext) {
+    reversed_annotation_receipts(cx, false);
+}
+
+#[gpui_kit::test]
+fn older_tag_receipt_keeps_newer_tag_draft_and_coalesces_history_refresh(cx: &mut TestAppContext) {
+    reversed_annotation_receipts(cx, true);
+}
+
+#[gpui_kit::test]
+fn deferred_commit_rollback_rebinds_304_without_overwriting_editors(cx: &mut TestAppContext) {
+    use super::super::annotation_drafts::{Field, ReceiptPause};
+    let app = Harness::new(cx);
+    let storage = Arc::new(
+        app.runtime
+            .block_on(proxy::TrafficStorage::memory_for_tests(8)),
+    );
+    let (old, mut current) = history_records();
+    current.metadata.tags = vec!["before".into()];
+    current.metadata.notes = Some("unchanged note".into());
+    let id = current.id.clone();
+    let instance = proxy::TrafficStorage::new_record_instance().unwrap();
+    app.runtime.block_on(async {
+        assert!(
+            storage
+                .reserve_record_instance(&id, instance)
+                .await
+                .unwrap()
+        );
+        storage
+            .save_with_instance(&current, instance)
+            .await
+            .unwrap();
+        storage
+            .install_deferred_annotation_commit_failure_for_tests()
+            .await
+            .unwrap();
+    });
+    app.owner
+        .state
+        .service
+        .blocking_lock()
+        .set_proxy_storage_for_tests(Some(storage.clone()));
+    let store = &app.owner.state.traffic_store;
+    {
+        let mut store = store.blocking_lock();
+        store.add_traffic_record(TrafficRecord::Proxy(Box::new(old.clone())));
+        let epoch = store.publication_epoch();
+        store.add_publication(qianlier::model::traffic::TrafficPublication::tracked(
+            TrafficRecord::Proxy(Box::new(current)),
+            Some(instance),
+            &epoch,
+        ));
+    }
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+    app.click(cx, id.clone());
+    app.wait(cx, |s| s.ins.formatted.previous.as_ref() == Some(&old.id));
+    let pause = ReceiptPause::default();
+    let original = app.view.update(cx, |s, _| {
+        s.ins.annotation_receipt_pauses.insert(
+            (s.ins.dataset, id.clone(), Some(instance), Field::Tags),
+            pause.clone(),
+        );
+        s.ins.current_304.clone().unwrap()
+    });
+    app.choose(cx, "request-more", "标签");
+    super::replay_ui::replace(&app, cx, "edit-tags", "failed-save");
+    cx.update(|cx| assert_eq!(app.view.read(cx).tags.read(cx).value(), "failed-save"));
+    app.click(cx, "save");
+    app.wait(cx, |_| pause.reached());
+    assert!(original.guard().is_none());
+    super::replay_ui::replace(&app, cx, "edit-tags", "newer-draft");
+    app.click(cx, "Response");
+    app.click(cx, "replay");
+    let editor = cx.update(|cx| app.view.read(cx).ins.replay.clone().unwrap());
+    let request = cx.update(|cx| app.view.read(cx).ins.request);
+    app.click(cx, "replay-tab-body");
+    super::replay_ui::replace(&app, cx, "replay-body", "unsent rollback draft");
+    pause.release();
+    app.wait(cx, |s| {
+        s.ins.completed_annotation_receipts.contains(&(
+            original.dataset,
+            id.clone(),
+            Some(instance),
+            Field::Tags,
+        ))
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let s = app.view.read(cx);
+        let version = s.ins.current_304.as_ref().unwrap();
+        assert!(version.current_in(&store.blocking_lock()));
+        assert_eq!(version.instance, Some(instance));
+        assert_eq!(version.revision, original.revision + 2);
+        assert_eq!(s.ins.request, request);
+        assert!(s.ins.deferred_304_format);
+        assert_eq!(s.ins.selected, id);
+        assert!(s.ins.replay.as_ref() == Some(&editor));
+        assert_eq!(
+            editor.read(cx).body_for_test(w, cx),
+            ("unsent rollback draft".to_owned(), true)
+        );
+        assert!(s.ins.annotation_feedback[0].is_some());
+        let stored = s.ins.record.as_ref().unwrap().as_proxy().unwrap();
+        assert_eq!(stored.metadata.tags, ["before"]);
+        assert_eq!(stored.metadata.notes.as_deref(), Some("unchanged note"));
+        assert_eq!(s.tags.read(cx).value(), "newer-draft");
+        assert_eq!(
+            s.ins
+                .annotation_drafts
+                .get(original.dataset, &id, Some(instance), Field::Tags)
+                .unwrap()
+                .text,
+            "newer-draft"
+        );
+    })
+    .unwrap();
+    app.click(cx, "replay-cancel");
+    app.wait(cx, |s| {
+        s.ins.formatted.previous.as_ref() == Some(&old.id) && !s.ins.navigation.loading
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.request, request + 1);
+        assert_eq!(s.ins.selected, id);
+        assert!(s.ins.drafts.get(&id) == Some(&editor));
+    });
+    let persisted = app.runtime.block_on(storage.get(&id)).unwrap().unwrap();
+    assert_eq!(persisted.metadata.tags, ["before"]);
+    app.choose(cx, "request-more", "标签");
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("edit-tags").value(), Some("newer-draft"));
+    })
+    .unwrap();
+    app.runtime
+        .block_on(storage.remove_deferred_annotation_commit_failure_for_tests())
+        .unwrap();
+    assert_ui_isolated(&app.owner);
+}
+
 #[gpui_kit::test]
 fn initial_history_lookup_is_invalidated_on_replay_entry(cx: &mut TestAppContext) {
     use std::sync::atomic::Ordering;

@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Keep the latest saved notes, tags and 304 history link when saves finish out of order. A failed database commit preserves unsaved edits while refreshing the stored response revision.
+
 - Report an original session that expires while opening it from the overview. Keep the replay child and its draft selected, and suppress a stale warning if the original has returned.
 
 - Preserve each failed clear’s private copy separately across later clears. Muting a reminder keeps its original location check available in notification history.
