@@ -1263,7 +1263,33 @@ impl Workspace {
                 .is_ok_and(|store| store.is_empty())
     }
     pub(super) fn clear_sessions(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.ins.clearing || self.ins.confirm_clear.is_some() {
+        self.begin_clear(None, w, cx);
+    }
+
+    pub(crate) fn can_retry_clear(&self, scope: qianlier::model::traffic::ClearScope) -> bool {
+        !self.ins.clearing
+            && !self.inspector_modal()
+            && !self.system_confirming()
+            && !scope.recovery_pending()
+            && self
+                .backend
+                .state
+                .traffic_store
+                .try_lock()
+                .is_ok_and(|store| store.clear_scope() == scope)
+    }
+
+    pub(crate) fn begin_clear(
+        &mut self,
+        expected: Option<qianlier::model::traffic::ClearScope>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.ins.clearing
+            || self.inspector_modal()
+            || self.system_confirming()
+            || w.has_active_dialog(cx)
+        {
             return;
         }
         let scope = self
@@ -1283,6 +1309,17 @@ impl Workspace {
             );
             return;
         };
+        if expected.is_some_and(|old| old != scope || scope.recovery_pending()) {
+            self.alert(
+                self.t(
+                    "Clear request expired. Review sessions first.",
+                    "原清空请求已失效，请重新核对会话。",
+                ),
+                w,
+                cx,
+            );
+            return;
+        }
         if scope.record_count() == 0 {
             return;
         }
@@ -1321,29 +1358,17 @@ impl Workspace {
             w,
             cx,
             async move { Ok(b.clear_traffic_if_unchanged(scope).await) },
-            |s, result, w, cx| {
-                use qianlier::model::traffic::ClearFailureKind;
+            move |s, result, w, cx| {
                 s.ins.clearing = false;
                 cx.emit(WorkspaceEvent::ClearFinished(result.clone()));
+                s.record_clear_result(scope, &result, w, cx);
                 match result {
                     Err(error) => {
-                        let title = match error.kind() {
-                            ClearFailureKind::ScopeChanged => {
-                                // A coalesced traffic update may have arrived while clearing.
-                                s.refresh(w, cx);
-                                s.t("Sessions changed. Review and confirm again.", "会话已变化，请核对后重新确认清空。")
-                            }
-                            ClearFailureKind::SpillRestoreFailed => s.t(
-                                "Clear and snapshot restore failed. Recover manually before quitting.",
-                                "清空和快照回滚均失败。请在退出前手动恢复。",
-                            ),
-                            ClearFailureKind::SpillSnapshotRestored => s.t(
-                                "Couldn’t clear the body cache. Session snapshot restored.",
-                                "临时正文库清空失败，已回写会话快照。",
-                            ),
-                            _ => s.t("Couldn’t clear sessions", "无法清空会话"),
-                        };
-                        s.failure(title, error.summary().into(), w, cx);
+                        if error.kind() == qianlier::model::traffic::ClearFailureKind::ScopeChanged
+                        {
+                            s.refresh(w, cx);
+                        }
+                        cx.emit(WorkspaceEvent::Notice(error.summary().into()));
                     }
                     Ok(commit) => {
                         s.ins.dataset = commit.generation();
@@ -1355,12 +1380,6 @@ impl Workspace {
                         s.tags.update(cx, |n, cx| n.set_value("", w, cx));
                         s.refresh(w, cx);
                         cx.emit(WorkspaceEvent::Cleared);
-                        if commit.recovery_copy() != qianlier::model::traffic::RecoveryCopy::None {
-                            s.alert(s.t(
-                                "Sessions cleared. A private recovery copy remains. Do not clear again.",
-                                "会话已清空，仍有私密恢复副本待处理。请勿重复清空。",
-                            ), w, cx);
-                        }
                     }
                 }
             },
@@ -4793,6 +4812,139 @@ mod interactions {
         app.wait(cx, |s| !s.ins.clearing && s.ins.selected.is_empty());
         assert!(store.blocking_lock().is_empty());
         assert_eq!(*app.owner.revision.borrow(), revision + 1);
+    }
+
+    #[gpui_kit::test]
+    fn clear_notice_retry_requires_same_scope_then_fresh_confirmation(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Harness::new(cx);
+        let store = &app.owner.state.traffic_store;
+        let mut seed = proxy::mock::create_mock_traffic_records().remove(0);
+        seed.id = "private-traffic-marker".into();
+        {
+            let mut store = store.blocking_lock();
+            *store = qianlier::model::traffic::TrafficStore::new_in(dir.path(), true, false);
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(seed.clone())));
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 1);
+        let snapshot = dir.path().join("session_store.json");
+        std::fs::remove_file(&snapshot).unwrap();
+        std::fs::create_dir(&snapshot).unwrap();
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| {
+            !s.ins.clearing && s.notifications.clear_entry_for_test().is_some()
+        });
+        let (id, resolved) = cx.update(|cx| {
+            app.view
+                .read(cx)
+                .notifications
+                .clear_entry_for_test()
+                .unwrap()
+        });
+        assert!(!resolved);
+        std::fs::remove_dir(snapshot).unwrap();
+        app.click(cx, "notifications");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(("clear-copy-diagnostic", id), cx);
+            w.render_frame(cx);
+            w.click(("clear-retry", id), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let diagnostic = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(diagnostic.contains("code=CL04"));
+        for forbidden in [
+            "private-traffic-marker",
+            "session_store",
+            "/",
+            "http",
+            "password",
+        ] {
+            assert!(!diagnostic.contains(forbidden));
+        }
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(app.view.read(cx).menu_focus.cancel.is_focused(w));
+        })
+        .unwrap();
+        assert_eq!(store.blocking_lock().len(), 1);
+        app.click(cx, "cancel-clear");
+        assert_eq!(store.blocking_lock().len(), 1);
+        seed.id = "new-arrival".into();
+        store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(seed)));
+        app.click(cx, "notifications");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(("clear-retry", id)).is_none());
+        })
+        .unwrap();
+        app.click(cx, "notifications-close");
+        assert_eq!(store.blocking_lock().len(), 2);
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| {
+            !s.ins.clearing && s.notifications.clear_entry_for_test() == Some((id, true))
+        });
+        assert!(store.blocking_lock().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn residual_notice_survives_other_events_and_commits_without_retry(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Harness::new(cx);
+        let mut store = qianlier::model::traffic::TrafficStore::new_in(dir.path(), true, false);
+        let seed = proxy::mock::create_mock_traffic_records().remove(0);
+        store.add_traffic_record(TrafficRecord::Proxy(Box::new(seed.clone())));
+        store.fail_clear_recovery_cleanup_once();
+        let first_scope = store.clear_scope();
+        let residual = store.clear();
+        assert!(residual.as_ref().unwrap().recovery_ticket().is_some());
+        store.add_traffic_record(TrafficRecord::Proxy(Box::new(seed)));
+        let new_scope = store.clear_scope();
+        let later = store.clear();
+        assert!(later.is_ok());
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = w.focused(cx);
+            app.view.update(cx, |s, cx| {
+                s.record_clear_result(first_scope, &residual, w, cx);
+                let active = s.notifications.clear_entry_for_test().unwrap();
+                for index in 0..40 {
+                    s.record_issue(
+                        crate::Issue::new(crate::Fault::Event, format!("event {index}")),
+                        true,
+                        w,
+                        cx,
+                    );
+                }
+                s.record_clear_result(new_scope, &later, w, cx);
+                assert_eq!(s.notifications.entry_len(), 32);
+                assert_eq!(s.notifications.clear_entry_for_test(), Some(active));
+                assert!(!active.1);
+                s.fold_notifications(w, cx);
+            });
+            w.render_frame(cx);
+            assert!(w.focused(cx) == focus);
+            assert!(w.find("clear-notice-details").visible());
+        })
+        .unwrap();
+        app.click(cx, "clear-notice-details");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            let (id, _) = app
+                .view
+                .read(cx)
+                .notifications
+                .clear_entry_for_test()
+                .unwrap();
+            assert!(w.try_find(("clear-retry", id)).is_none());
+            assert!(w.try_find(("clear-locate", id)).is_some());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Keep clear failures and pending private copies visible across views. Review their impact, copy safe diagnostics or check the local copy location before quitting. Eligible retries require an unchanged scope and fresh confirmation.
+
 - Keep the earlier 200 and its drafts open if the original 304 can no longer be verified. The return button also stays visible when a compressed response decodes to an empty body.
 
 - Keep a replay draft and its focus when an earlier 304 history lookup finishes. Stale history clicks and failed rechecks cannot replace a newer action.

@@ -125,6 +125,21 @@ and recognized error reasons. Never store raw requests, responses, URLs,
 paths, credentials or arbitrary command output in notification history.
 Captured HTTP status codes alone never generate notifications.
 
+A clear incident remains available through the workspace bell and a compact
+reminder when its card folds. Opening history shows the impact and manual
+steps. Dismissing a reminder never changes storage. Only a committed clear
+of the same dataset settles an ordinary failed attempt. Manual recovery and
+residual copies require separate attention. Repeat incidents of the same
+manual stage show a count and actions for the latest receipt. An eligible
+retry opens the normal confirmation with Cancel focused. A changed scope
+requires reviewing the current records and starting a new clear.
+
+Only an explicit request for a private copy location can show its local
+path, in a separate native prompt. The prompt neither opens nor alters
+the file. Before quitting, secure a retained copy if rollback failed.
+A committed clear with a residual copy calls for secure cleanup only.
+Restart does not scan for these copies.
+
 Proxy reports dropped records in the footer alongside the listener.
 Loss counts survive navigation and stopping. Starting or changing mode
 resets them. Receivers read the current total on subscription and after lag.

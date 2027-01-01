@@ -41,7 +41,7 @@ pub enum WorkspaceEvent {
     },
     Notice(String),
     Dropped(u64),
-    /// The outcome contains only stage, generation and recovery status.
+    /// Stage, generation and recovery status with an optional opaque copy ticket.
     ClearFinished(qianlier::model::traffic::ClearResult),
     Cleared,
     HarExported(std::path::PathBuf),

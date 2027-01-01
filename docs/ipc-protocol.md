@@ -82,6 +82,16 @@ no outstanding copy, a retained copy and failed cleanup with an I/O error
 kind. Clear notices use fixed summaries. No path, traffic field, raw SQLite
 diagnostic or recovery command enters the workspace event.
 
+A retained copy can carry a process-local opaque recovery ticket. Only a
+user-initiated location request may borrow the local path. On Unix this
+requires the original dataset epoch, copy version and pinned regular file
+identity, unchanged status time and size, and a single link. Unverifiable
+locations fail closed. Clipboard diagnostics use fixed category, stage,
+application code and copy status plus time and dataset generation.
+Notification retries exclude pending copies, rollback failures, stale
+confirmations and commits. Both the retry action and final confirmation
+recheck the complete scope including any copy version.
+
 The unit/string command adapter retains its signature. Its exceptional
 committed warning explicitly says that the clear committed and must not be
 repeated. Use the typed call for all state transitions. Historical engine
