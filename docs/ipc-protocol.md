@@ -58,6 +58,15 @@ and the current draft.
 
 ### Native traffic clear
 
+The native confirmation captures `TrafficStore::clear_scope()` under the
+store lock. Its scope includes all hot and cold rows across routes, generation,
+publication epoch, accepted change revision, enabled snapshot/spill and pending
+recovery state. `Backend::clear_traffic_if_unchanged` rechecks it under the
+same store guard as clear, inside the dataset gate when storage is active.
+`ScopeChanged` consumes the dialog without writing, revoking identities or
+advancing the watch. A new confirmation is required. Direct unconditional
+calls remain available to explicit non-dialog callers.
+
 `Backend::clear_traffic` and `commands::traffic::clear_traffic_result` return
 `ClearResult`. The inspector emits `WorkspaceEvent::ClearFinished` with the
 typed receipt. `Ok(ClearCommit)` carries the new generation. Only commits

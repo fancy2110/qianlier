@@ -389,8 +389,8 @@ impl Workspace {
         if self.ins.confirm_clear.is_some() {
             let title = self.t("Clear all sessions and packets?", "清空所有会话和数据包？");
             let body = self.t(
-                "This includes hidden and starred sessions, notes and tags in shared storage. This cannot be undone. Capture continues and new records may appear.",
-                "筛选隐藏的记录、收藏会话、备注和标签也将从共享库清空。此操作无法撤销。采集将继续，新记录仍会出现。",
+                "This includes hidden and starred sessions, notes and tags in shared storage. This cannot be undone. Capture continues. Changes require a new confirmation.",
+                "筛选隐藏的记录、收藏会话、备注和标签也将从共享库清空。此操作无法撤销。采集将继续，记录变化后需重新确认。",
             );
             let card = v_flex()
                 .gap_3()

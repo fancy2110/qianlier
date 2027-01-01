@@ -250,6 +250,11 @@ struct RefreshStageEvidence {
     projected_rows: Vec<(String, String)>,
 }
 
+struct ClearConfirmation {
+    focus: FocusHandle,
+    scope: qianlier::model::traffic::ClearScope,
+}
+
 #[derive(Default)]
 pub(super) struct Inspector {
     annotation_drafts: annotation_drafts::AnnotationDrafts,
@@ -281,7 +286,7 @@ pub(super) struct Inspector {
     reconcile_favorite: bool,
     total: usize,
     pub(super) clearing: bool,
-    confirm_clear: Option<FocusHandle>,
+    confirm_clear: Option<ClearConfirmation>,
     selected_ix: Option<usize>,
     selected_row: Option<Row>,
     sending: bool,
@@ -1189,22 +1194,44 @@ impl Workspace {
                 .is_ok_and(|store| store.is_empty())
     }
     pub(super) fn clear_sessions(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.clear_unavailable() || self.ins.confirm_clear.is_some() {
+        if self.ins.clearing || self.ins.confirm_clear.is_some() {
+            return;
+        }
+        let scope = self
+            .backend
+            .state
+            .traffic_store
+            .try_lock()
+            .map(|store| store.clear_scope());
+        let Ok(scope) = scope else {
+            self.alert(
+                self.t(
+                    "Sessions are busy. Reopen Clear to review them.",
+                    "会话库正忙，请稍后重新打开清空确认。",
+                ),
+                w,
+                cx,
+            );
+            return;
+        };
+        if scope.record_count() == 0 {
             return;
         }
         self.dismiss_pickers();
-        self.ins.confirm_clear = Some(
-            w.focused(cx)
+        self.ins.confirm_clear = Some(ClearConfirmation {
+            focus: w
+                .focused(cx)
                 .unwrap_or_else(|| self.menu_focus.clear.clone()),
-        );
+            scope,
+        });
         w.focus(&self.menu_focus.cancel, cx);
         cx.notify();
     }
     fn finish_clear(&mut self, accepted: bool, w: &mut Window, cx: &mut Cx) {
-        let Some(target) = self.ins.confirm_clear.take() else {
+        let Some(ClearConfirmation { focus, scope }) = self.ins.confirm_clear.take() else {
             return;
         };
-        w.focus(&target, cx);
+        w.focus(&focus, cx);
         cx.notify();
         if !accepted || self.ins.clearing {
             return;
@@ -1224,7 +1251,7 @@ impl Workspace {
         self.run(
             w,
             cx,
-            async move { Ok(b.clear_traffic().await) },
+            async move { Ok(b.clear_traffic_if_unchanged(scope).await) },
             |s, result, w, cx| {
                 use qianlier::model::traffic::ClearFailureKind;
                 s.ins.clearing = false;
@@ -1232,6 +1259,11 @@ impl Workspace {
                 match result {
                     Err(error) => {
                         let title = match error.kind() {
+                            ClearFailureKind::ScopeChanged => {
+                                // A coalesced traffic update may have arrived while clearing.
+                                s.refresh(w, cx);
+                                s.t("Sessions changed. Review and confirm again.", "会话已变化，请核对后重新确认清空。")
+                            }
                             ClearFailureKind::SpillRestoreFailed => s.t(
                                 "Clear and snapshot restore failed. Recover manually before quitting.",
                                 "清空和快照回滚均失败。请在退出前手动恢复。",
@@ -4466,6 +4498,90 @@ mod interactions {
                 .list_records()
                 .is_empty()
         );
+    }
+
+    #[gpui_kit::test]
+    fn clear_requires_new_confirmation_for_hidden_packets_even_after_acceptance(
+        cx: &mut TestAppContext,
+    ) {
+        use qianlier::model::traffic::ClearFailureKind;
+        let app = Harness::new(cx);
+        let storage = Arc::new(
+            app.runtime
+                .block_on(proxy::TrafficStorage::memory_for_tests(8)),
+        );
+        app.owner
+            .state
+            .service
+            .blocking_lock()
+            .set_proxy_storage_for_tests(Some(storage.clone()));
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = "clear-scope".into();
+        let id = record.id.clone();
+        let store = &app.owner.state.traffic_store;
+        store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| s.ins.record.is_some());
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).notes.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("scope draft", cx);
+        })
+        .unwrap();
+        let revision = *app.owner.revision.borrow();
+        let epoch = store.blocking_lock().publication_epoch().capture();
+        for after_accept in [false, true] {
+            app.click(cx, "clear");
+            let gate = app.runtime.block_on(storage.lock_dataset());
+            if after_accept {
+                app.click(cx, "confirm-clear");
+                app.runtime.block_on(tokio::task::yield_now());
+                cx.update(|cx| assert!(app.view.read(cx).ins.clearing));
+            }
+            // A hidden Capture packet is part of the shared operation on Proxy.
+            store
+                .blocking_lock()
+                .add_traffic_record(packet(u8::from(after_accept)));
+            let changed = store.blocking_lock().clear_scope();
+            if !after_accept {
+                app.click(cx, "confirm-clear");
+            }
+            drop(gate);
+            app.wait(cx, |s| {
+                !s.ins.clearing && s.ins.store_revision == changed.change_revision()
+            });
+            assert_eq!(store.blocking_lock().clear_scope(), changed);
+            assert_eq!(store.blocking_lock().publication_epoch().capture(), epoch);
+            assert_eq!(*app.owner.revision.borrow(), revision);
+            assert!(!app.events.borrow().contains(&WorkspaceEvent::Cleared));
+            cx.update(|cx| {
+                let view = app.view.read(cx);
+                assert!(view.ins.confirm_clear.is_none());
+                assert_eq!(view.ins.selected, id);
+                assert_eq!(view.notes.read(cx).value(), "scope draft");
+            });
+        }
+        assert_eq!(
+            app.events
+                .borrow()
+                .iter()
+                .filter(|e| matches!(e,
+            WorkspaceEvent::ClearFinished(Err(f)) if f.kind() == ClearFailureKind::ScopeChanged))
+                .count(),
+            2
+        );
+        assert_eq!(store.blocking_lock().len(), 3);
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| !s.ins.clearing && s.ins.selected.is_empty());
+        assert!(store.blocking_lock().is_empty());
+        assert_eq!(*app.owner.revision.borrow(), revision + 1);
     }
 
     #[gpui_kit::test]

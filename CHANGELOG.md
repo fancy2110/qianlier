@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Require fresh confirmation when shared sessions or packets change before a clear can commit, including hidden arrivals and same-ID updates.
+
 - Keep cold session details accessible when clear rolls back. If a private recovery copy remains after clear commits, retire the cleared sessions and report the residual copy without repeating the clear.
 
 - Report clear-session snapshot and body-spill failures to the caller, preserve the current session and a private recovery snapshot for retry if snapshot restoration fails, and avoid invalidating proxy record identities or publishing a cleared event until storage cleanup succeeds.

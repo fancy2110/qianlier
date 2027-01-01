@@ -1,4 +1,4 @@
-use crate::model::traffic::{ClearResult, RecoveryCopy};
+use crate::model::traffic::{ClearResult, ClearScope, RecoveryCopy};
 use crate::state::AppState;
 use tracing::warn;
 
@@ -361,8 +361,21 @@ pub async fn clear_traffic(state: &AppState) -> Result<(), String> {
 }
 
 pub async fn clear_traffic_result(state: &AppState) -> ClearResult {
+    clear_traffic_with_scope(state, None).await
+}
+
+pub(crate) async fn clear_traffic_with_scope(
+    state: &AppState,
+    scope: Option<ClearScope>,
+) -> ClearResult {
     let storage = state.service.lock().await.proxy_storage();
-    let clear_store = || async { state.traffic_store.lock().await.clear() };
+    let clear_store = || async {
+        let mut store = state.traffic_store.lock().await;
+        match scope {
+            Some(expected) => store.clear_if_unchanged(expected),
+            None => store.clear(),
+        }
+    };
     let result = if let Some(storage) = storage {
         storage.clear_dataset(clear_store).await
     } else {
@@ -876,6 +889,62 @@ mod annotation_identity_tests {
             std::process::id()
         );
         eprintln!("{REOPEN_READER_COMPLETE}");
+    }
+
+    #[tokio::test]
+    async fn stale_clear_scope_rejects_same_count_changes_before_any_snapshot_work() {
+        use crate::model::traffic::ClearFailureKind;
+        let dir = tempfile::tempdir().expect("isolated clear scope");
+        let state = clear_test_state(dir.path(), true, true);
+        let id = "scope-reuse";
+        let (expected, actual) = {
+            let mut store = state.traffic_store.lock().await;
+            store.add_traffic_record(record(id, "/first"));
+            let expected = store.clear_scope();
+            store.add_traffic_record(record(id, "/second"));
+            store.fail_clear_snapshot_replace_once();
+            (expected, store.clear_scope())
+        };
+        assert_eq!(expected.record_count(), actual.record_count());
+        assert_eq!(expected.generation(), actual.generation());
+        assert_ne!(expected.change_revision(), actual.change_revision());
+        let path = dir.path().join(crate::model::traffic::SESSION_STORE_FILE);
+        let snapshot = std::fs::read(&path).unwrap();
+        let rejected = clear_traffic_with_scope(&state, Some(expected))
+            .await
+            .expect_err("stale");
+        assert_eq!(rejected.kind(), ClearFailureKind::ScopeChanged);
+        assert_eq!(state.traffic_store.lock().await.clear_scope(), actual);
+        assert_eq!(std::fs::read(&path).unwrap(), snapshot);
+        // Stale confirmation did not even consume the injected write fault.
+        assert_eq!(
+            clear_traffic_with_scope(&state, Some(actual))
+                .await
+                .unwrap_err()
+                .kind(),
+            ClearFailureKind::ReplaceSnapshot
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), snapshot);
+        let mut store = state.traffic_store.lock().await;
+        let fresh = store.clear_scope();
+        store.clear_if_unchanged(fresh).unwrap();
+        store.add_traffic_record(record(id, "/next-generation"));
+        let next = store.clear_scope();
+        assert_eq!(
+            store.clear_if_unchanged(actual).unwrap_err().kind(),
+            ClearFailureKind::ScopeChanged
+        );
+        assert_eq!(store.clear_scope(), next);
+        assert_eq!(
+            store
+                .get_by_id(id)
+                .unwrap()
+                .as_proxy()
+                .unwrap()
+                .request
+                .path,
+            "/next-generation"
+        );
     }
 
     #[tokio::test]

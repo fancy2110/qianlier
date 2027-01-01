@@ -590,9 +590,38 @@ impl ClearCommit {
     }
 }
 
+/// All shared records, including hidden sessions and packets. The process-wide
+/// epoch also distinguishes two newly constructed stores with equal counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClearScope {
+    generation: u64,
+    epoch: u64,
+    change_revision: u64,
+    hot: usize,
+    cold: usize,
+    snapshot_enabled: bool,
+    spill_enabled: bool,
+    recovery_pending: bool,
+}
+
+impl ClearScope {
+    pub fn generation(self) -> u64 {
+        self.generation
+    }
+
+    pub fn change_revision(self) -> u64 {
+        self.change_revision
+    }
+
+    pub fn record_count(self) -> usize {
+        self.hot + self.cold
+    }
+}
+
 /// Stable stage/rollback codes. All failures leave the live dataset intact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClearFailureKind {
+    ScopeChanged,
     PrepareRecovery,
     RefreshRecovery,
     ReplaceSnapshot,
@@ -628,6 +657,7 @@ impl ClearFailure {
     pub fn summary(&self) -> &'static str {
         use ClearFailureKind::*;
         match self.kind {
+            ScopeChanged => "Sessions changed. Review and confirm the new scope.",
             PrepareRecovery => "prepare clear recovery snapshot; clear has not started",
             RefreshRecovery => "refresh clear recovery snapshot; clear has not started",
             ReplaceSnapshot => "clear session snapshot; current sessions remain available",
@@ -1801,6 +1831,31 @@ impl TrafficStore {
         }
     }
 
+    pub fn clear_scope(&self) -> ClearScope {
+        ClearScope {
+            generation: self.generation,
+            epoch: self.publication_epoch.capture(),
+            change_revision: self.change_revision,
+            hot: self.hot.len(),
+            cold: self.cold.len(),
+            snapshot_enabled: self.full_persistence,
+            spill_enabled: self.spill.is_some(),
+            recovery_pending: self.clear_recovery_snapshot.is_some(),
+        }
+    }
+
+    /// The caller holds the same store guard through comparison and commit.
+    pub fn clear_if_unchanged(&mut self, expected: ClearScope) -> ClearResult {
+        if self.clear_scope() != expected {
+            return Err(self.clear_failure(
+                ClearFailureKind::ScopeChanged,
+                self.recovery_copy(),
+                "stale confirmation",
+            ));
+        }
+        self.clear()
+    }
+
     pub fn clear(&mut self) -> ClearResult {
         use ClearFailureKind::*;
         if self.full_persistence {
@@ -2122,6 +2177,31 @@ mod tests {
         store.cold_ids.insert(summary.id.clone());
         store.cold.push(summary);
         Ok(store)
+    }
+
+    #[test]
+    fn clear_scope_covers_cold_rows_settings_and_store_identity() -> anyhow::Result<()> {
+        let a = tempfile::tempdir()?;
+        let b = tempfile::tempdir()?;
+        let mut first = store_with_clear_fixture(a.path())?;
+        let mut second = store_with_clear_fixture(b.path())?;
+        let scope = first.clear_scope();
+        assert_eq!(scope.record_count(), 2);
+        assert_eq!(scope.generation(), second.generation());
+        assert_eq!(scope.change_revision(), second.change_revision());
+        assert_eq!(
+            second.clear_if_unchanged(scope).unwrap_err().kind(),
+            ClearFailureKind::ScopeChanged
+        );
+        assert!(second.get_by_id("clear-cold").is_some());
+        first.set_full_persistence(false);
+        assert_eq!(
+            first.clear_if_unchanged(scope).unwrap_err().kind(),
+            ClearFailureKind::ScopeChanged
+        );
+        assert!(first.get_by_id("clear-cold").is_some());
+        assert!(first.get_by_id("clear-hot").is_some());
+        Ok(())
     }
 
     #[test]
