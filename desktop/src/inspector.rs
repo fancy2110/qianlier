@@ -5117,6 +5117,136 @@ mod interactions {
         assert!(store.blocking_lock().is_empty());
     }
 
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn muted_manual_copy_can_be_located_after_fresh_clear_without_leaking_diagnostics(
+        cx: &mut TestAppContext,
+    ) {
+        use qianlier::model::traffic::{ClearFailureKind, TrafficStore};
+        let directory = tempfile::tempdir().unwrap();
+        let app = Harness::new(cx);
+        let mut active = proxy::mock::create_mock_traffic_records().remove(0);
+        active.id = "sensitive-original".into();
+        let mut cold = active.clone();
+        cold.id = "spilled-before-clear".into();
+        let store = &app.owner.state.traffic_store;
+        {
+            let mut store = store.blocking_lock();
+            *store = TrafficStore::new_in(directory.path(), true, true);
+            store.ui_test_seed_cold(&cold).unwrap();
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(active.clone())));
+            store.ui_test_double_failure(true).unwrap();
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.len() == 2);
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| {
+            !s.ins.clearing && s.notifications.clear_entry_for_test().is_some()
+        });
+        let ticket = app
+            .events
+            .borrow()
+            .iter()
+            .find_map(|event| match event {
+                WorkspaceEvent::ClearFinished(Err(failure))
+                    if failure.kind() == ClearFailureKind::SpillRestoreFailed =>
+                {
+                    failure.recovery_ticket()
+                }
+                _ => None,
+            })
+            .unwrap();
+        let path = store
+            .blocking_lock()
+            .recovery_location(ticket)
+            .unwrap()
+            .to_owned();
+        let data = std::fs::read(&path).unwrap();
+        assert!(String::from_utf8_lossy(&data).contains(&active.id));
+        let id = cx.update(|cx| {
+            app.view
+                .read(cx)
+                .notifications
+                .clear_entry_for_test()
+                .unwrap()
+                .0
+        });
+        app.click(cx, "notifications");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(("clear-retry", id)).is_none());
+            w.click(("clear-copy-diagnostic", id), cx);
+            w.render_frame(cx);
+            w.click(("clear-dismiss", id), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let diagnostic = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(diagnostic.contains("code=CL07"));
+        for forbidden in [
+            "sensitive-original",
+            "spilled-before-clear",
+            "/",
+            "http",
+            "injected",
+            "session_store",
+        ] {
+            assert!(!diagnostic.contains(forbidden));
+        }
+        app.click(cx, "notifications-close");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("clear-notice-details").is_none());
+            assert_eq!(
+                app.view.read(cx).notifications.clear_entry_for_test(),
+                Some((id, false))
+            );
+        })
+        .unwrap();
+        {
+            let mut store = store.blocking_lock();
+            store.ui_test_double_failure(false).unwrap();
+            active.id = "new-activity".into();
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(active)));
+        }
+        app.click(cx, "clear");
+        cx.update(|cx| {
+            let scope = app.view.read(cx).ins.confirm_clear.as_ref().unwrap().scope;
+            assert!(scope.recovery_pending());
+            assert_eq!(scope.record_count(), 3);
+        });
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| !s.ins.clearing && s.ins.dataset == 1);
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        assert_eq!(
+            store.blocking_lock().recovery_location(ticket),
+            Some(path.as_path())
+        );
+        assert!(!cx.has_pending_prompt());
+        app.click(cx, "notifications");
+        cx.update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                app.view.read(cx).notifications.clear_entry_for_test(),
+                Some((id, false))
+            );
+            assert!(w.try_find(("clear-retry", id)).is_none());
+            w.click(("clear-locate", id), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("关闭");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            diagnostic
+        );
+        assert_eq!(std::fs::read(path).unwrap(), data);
+        body_ui::assert_ui_isolated(&app.owner);
+    }
+
     #[gpui_kit::test]
     fn residual_notice_survives_other_events_and_commits_without_retry(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

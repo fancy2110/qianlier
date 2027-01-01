@@ -100,10 +100,15 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
   replacement cannot restore a prefix of the batch. Spill writes remain
   independent of the session snapshot.
 - With full persistence enabled, clear first syncs and keeps a private
-  same-directory recovery snapshot. A subsequent explicit clear refreshes that
-  copy from current hot records by atomic replacement. Preparation or refresh
-  failure stops before replacing the active snapshot. A failed empty snapshot
-  replacement needs no rollback and leaves any prior recovery copy in place.
+  same-directory recovery snapshot. Each explicit clear uses a new exclusive
+  file containing the then-current eligible hot records. Preparation or
+  refresh failure stops before replacing the active snapshot. A failed empty
+  snapshot replacement needs no rollback. Only the file owned by the current
+  attempt is eligible for cleanup. A retained file is never reused, refreshed
+  in place or removed by a subsequent clear. Separate tickets stay bound to
+  the original publication epoch for the lifetime of this Store, even after
+  a successful clear or a change to full persistence. Preserving a snapshot
+  does not preserve the cold tier removed by a later successful clear.
 - The enabled spill cache uses one SQLite delete transaction. If it fails
   after writing the empty snapshot, the Store attempts snapshot restoration.
   Even a successful rollback is a failed clear. A failed rollback leaves the

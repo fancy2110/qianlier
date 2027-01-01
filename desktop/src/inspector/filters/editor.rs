@@ -403,8 +403,8 @@ impl Workspace {
                 .to_owned();
             let warning = if confirmation.scope.recovery_pending() {
                 self.t(
-                    " A private copy may be replaced or deleted. Cancel until you secure it.",
-                    " 原有私密副本可能被替换或删除，未妥善保全前请取消。",
+                    " Previous private copies will be kept separately. Secure them from their original notifications before quitting.",
+                    " 旧私密副本将单独保留，请在退出前从原通知定位并保全。",
                 )
             } else {
                 ""

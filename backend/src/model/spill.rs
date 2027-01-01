@@ -152,7 +152,7 @@ impl BodySpillStore {
         .map_err(sqlite_io_error)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn inject_clear_failure(&self) -> std::io::Result<()> {
         let conn = self.connection.lock().expect("spill connection poisoned");
         conn.execute_batch(
@@ -162,7 +162,7 @@ impl BodySpillStore {
         .map_err(sqlite_io_error)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn remove_clear_failure(&self) -> std::io::Result<()> {
         let conn = self.connection.lock().expect("spill connection poisoned");
         conn.execute_batch("DROP TRIGGER IF EXISTS fail_spill_clear;")

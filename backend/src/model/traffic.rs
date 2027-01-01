@@ -580,6 +580,15 @@ pub struct RecoveryTicket {
     version: u64,
 }
 
+// Only an in-flight clear owns a removable snapshot. After handoff the
+// store exposes immutable location hints, never a path for another clear.
+struct RecoverySnapshot {
+    ticket: RecoveryTicket,
+    path: std::path::PathBuf,
+    #[cfg(unix)]
+    identity: Option<(std::fs::File, std::fs::Metadata)>,
+}
+
 /// Only a committed clear advances the generation and revokes record owners.
 /// A pending private copy requires attention, never a repeat of the clear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -614,7 +623,7 @@ pub struct ClearScope {
     cold: usize,
     snapshot_enabled: bool,
     spill_enabled: bool,
-    recovery: Option<RecoveryTicket>,
+    recovery: Option<u64>,
 }
 
 impl ClearScope {
@@ -758,15 +767,13 @@ pub struct TrafficStore {
     capture_sequence: u64,
     config_dir: std::path::PathBuf,
     full_persistence: bool,
-    clear_recovery_snapshot: Option<std::path::PathBuf>,
+    retained_copies: Vec<RecoverySnapshot>,
     recovery_version: u64,
-    #[cfg(unix)]
-    recovery_identity: Option<(std::fs::File, std::fs::Metadata)>,
     #[cfg(feature = "test-support")]
     fixture_context: Option<crate::ui_test_guard::UiFixtureContext>,
     #[cfg(test)]
     fail_clear_keep_once: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_clear_restore_once: bool,
     #[cfg(test)]
     fail_clear_recovery_refresh_once: bool,
@@ -866,15 +873,13 @@ impl TrafficStore {
             capture_sequence: 0,
             config_dir: dir.to_owned(),
             full_persistence,
-            clear_recovery_snapshot: None,
+            retained_copies: Vec::new(),
             recovery_version: 0,
-            #[cfg(unix)]
-            recovery_identity: None,
             #[cfg(feature = "test-support")]
             fixture_context: None,
             #[cfg(test)]
             fail_clear_keep_once: false,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             fail_clear_restore_once: false,
             #[cfg(test)]
             fail_clear_recovery_refresh_once: false,
@@ -1042,9 +1047,25 @@ impl TrafficStore {
         Ok(recovery)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn fail_clear_snapshot_restore_once(&mut self) {
         self.fail_clear_restore_once = true;
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn ui_test_double_failure(&mut self, enabled: bool) -> std::io::Result<()> {
+        let spill = self
+            .spill
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("missing test spill"))?;
+        if enabled {
+            spill.inject_clear_failure()?;
+            self.fail_clear_snapshot_restore_once();
+            Ok(())
+        } else {
+            spill.remove_clear_failure()
+        }
     }
 
     #[cfg(test)]
@@ -1057,22 +1078,8 @@ impl TrafficStore {
         self.fail_clear_snapshot_replace_once.set(true);
     }
 
-    fn refresh_clear_recovery_snapshot(&mut self, path: &std::path::Path) -> anyhow::Result<()> {
-        let recovery = self.write_recovery_snapshot()?;
-        #[cfg(test)]
-        if std::mem::take(&mut self.fail_clear_recovery_refresh_once) {
-            anyhow::bail!("injected recovery snapshot refresh failure");
-        }
-        let file = recovery
-            .persist(path)
-            .map_err(|error| error.error)
-            .context("replace session recovery copy")?;
-        self.remember_recovery(file);
-        Ok(())
-    }
-
     fn restore_clear_snapshot(&mut self) -> anyhow::Result<()> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if std::mem::take(&mut self.fail_clear_restore_once) {
             anyhow::bail!("injected session snapshot restoration failure");
         }
@@ -1085,60 +1092,60 @@ impl TrafficStore {
         self.fail_clear_cleanup_once = true;
     }
 
-    fn prepare_clear_recovery(&mut self) -> anyhow::Result<()> {
-        // Disarm tempfile's automatic deletion *before* replacing the active
-        // snapshot. No fallible keep or second unlink on Drop after this point.
+    fn prepare_clear_recovery(&mut self) -> anyhow::Result<RecoverySnapshot> {
+        // Refresh the snapshot of the *current* data in a fresh, exclusive file.
+        // No previous recovery path is an input to this operation.
         let temporary = self.write_recovery_snapshot()?;
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_clear_recovery_refresh_once) {
+            anyhow::bail!("injected recovery snapshot refresh failure");
+        }
         #[cfg(test)]
         if std::mem::take(&mut self.fail_clear_keep_once) {
             anyhow::bail!("injected recovery keep failure");
         }
+        // Disarm deletion before replacing the main snapshot. Drop must never
+        // unlink a copy handed to the user, even after an unsuccessful cleanup.
         let (file, path) = temporary
             .keep()
             .map_err(|error| error.error)
             .context("keep session recovery copy")?;
-        self.remember_recovery(file);
-        self.clear_recovery_snapshot = Some(path);
-        Ok(())
-    }
-
-    fn remember_recovery(&mut self, file: std::fs::File) {
         self.recovery_version = self.recovery_version.wrapping_add(1);
-        // Pin the inode to prevent reuse, and capture its state after rename.
         #[cfg(unix)]
-        {
-            self.recovery_identity = match file.metadata() {
-                Ok(metadata) => Some((file, metadata)),
-                Err(error) => {
-                    warn!(kind = ?error.kind(), "Recovery location unavailable");
-                    None
-                }
-            };
-        }
+        let identity = match file.metadata() {
+            Ok(metadata) => Some((file, metadata)),
+            Err(error) => {
+                warn!(kind = ?error.kind(), "Recovery location unavailable");
+                None
+            }
+        };
         #[cfg(not(unix))]
         drop(file);
-    }
-
-    fn recovery_ticket(&self) -> Option<RecoveryTicket> {
-        self.clear_recovery_snapshot
-            .as_ref()
-            .map(|_| RecoveryTicket {
+        Ok(RecoverySnapshot {
+            path,
+            ticket: RecoveryTicket {
                 epoch: self.publication_epoch.capture(),
                 version: self.recovery_version,
-            })
+            },
+            #[cfg(unix)]
+            identity,
+        })
     }
 
     /// Borrow only for a user-requested local location hint. Never put the
     /// result into history, command events, logs or the clipboard.
     pub fn recovery_location(&self, ticket: RecoveryTicket) -> Option<&std::path::Path> {
-        if self.recovery_ticket() != Some(ticket) {
-            return None;
-        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let path = self.clear_recovery_snapshot.as_deref()?;
-            let (_, original) = self.recovery_identity.as_ref()?;
+            // Match the original epoch, including after later clears of this
+            // store. A new store cannot issue or resolve that epoch.
+            let copy = self
+                .retained_copies
+                .iter()
+                .find(|copy| copy.ticket == ticket)?;
+            let path = copy.path.as_path();
+            let (_, original) = copy.identity.as_ref()?;
             let current = std::fs::symlink_metadata(path).ok()?;
             (path.is_absolute()
                 && current.is_file()
@@ -1151,36 +1158,45 @@ impl TrafficStore {
                 .then_some(path)
         }
         #[cfg(not(unix))]
-        None
+        {
+            let _ = ticket;
+            None
+        }
     }
 
-    fn recovery_copy(&self) -> RecoveryCopy {
-        if self.clear_recovery_snapshot.is_some() {
+    fn finish_clear_copy(
+        &mut self,
+        copy: Option<RecoverySnapshot>,
+        preserve: bool,
+    ) -> (RecoveryCopy, Option<RecoveryTicket>) {
+        let Some(copy) = copy else {
+            return (RecoveryCopy::None, None);
+        };
+        let status = if preserve {
             RecoveryCopy::Retained
         } else {
-            RecoveryCopy::None
-        }
-    }
-
-    fn remove_clear_recovery(&mut self) -> RecoveryCopy {
-        let Some(path) = &self.clear_recovery_snapshot else {
-            return RecoveryCopy::None;
+            // Only this attempt's newly created file can reach cleanup. There
+            // is no check-then-delete on a previously retained name.
+            #[cfg(any(test, feature = "test-support"))]
+            let injected = std::mem::take(&mut self.fail_clear_cleanup_once);
+            #[cfg(not(any(test, feature = "test-support")))]
+            let injected = false;
+            let cleanup = if injected {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            } else {
+                std::fs::remove_file(&copy.path)
+            };
+            match cleanup {
+                Ok(()) => return (RecoveryCopy::None, None),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return (RecoveryCopy::None, None);
+                }
+                Err(error) => RecoveryCopy::CleanupFailed(error.kind()),
+            }
         };
-        #[cfg(any(test, feature = "test-support"))]
-        if std::mem::take(&mut self.fail_clear_cleanup_once) {
-            return RecoveryCopy::CleanupFailed(std::io::ErrorKind::PermissionDenied);
-        }
-        if let Err(error) = std::fs::remove_file(path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            return RecoveryCopy::CleanupFailed(error.kind());
-        }
-        self.clear_recovery_snapshot = None;
-        #[cfg(unix)]
-        {
-            self.recovery_identity = None;
-        }
-        RecoveryCopy::None
+        let ticket = copy.ticket;
+        self.retained_copies.push(copy);
+        (status, Some(ticket))
     }
 
     fn snapshot_records(&self) -> impl Iterator<Item = &proxy::TrafficRecord> {
@@ -1945,16 +1961,18 @@ impl TrafficStore {
     }
 
     fn clear_failure(
-        &self,
+        &mut self,
         kind: ClearFailureKind,
-        recovery_copy: RecoveryCopy,
+        copy: Option<RecoverySnapshot>,
         _cause: impl fmt::Display,
     ) -> ClearFailure {
+        let (recovery_copy, ticket) =
+            self.finish_clear_copy(copy, kind == ClearFailureKind::SpillRestoreFailed);
         ClearFailure {
             kind,
             generation: self.generation,
             recovery_copy,
-            ticket: self.recovery_ticket(),
+            ticket,
             #[cfg(test)]
             fixture_detail: format!("{_cause:#}"),
         }
@@ -1969,7 +1987,11 @@ impl TrafficStore {
             cold: self.cold.len(),
             snapshot_enabled: self.full_persistence,
             spill_enabled: self.spill.is_some(),
-            recovery: self.recovery_ticket(),
+            recovery: self
+                .retained_copies
+                .last()
+                .filter(|copy| copy.ticket.epoch == self.publication_epoch.capture())
+                .map(|copy| copy.ticket.version),
         }
     }
 
@@ -1978,7 +2000,7 @@ impl TrafficStore {
         if self.clear_scope() != expected {
             return Err(self.clear_failure(
                 ClearFailureKind::ScopeChanged,
-                self.recovery_copy(),
+                None,
                 "stale confirmation",
             ));
         }
@@ -1987,42 +2009,35 @@ impl TrafficStore {
 
     pub fn clear(&mut self) -> ClearResult {
         use ClearFailureKind::*;
-        if self.full_persistence {
-            let existing = self.clear_recovery_snapshot.clone();
-            if let Some(path) = &existing {
-                self.refresh_clear_recovery_snapshot(path)
-                    .map_err(|cause| {
-                        self.clear_failure(RefreshRecovery, self.recovery_copy(), cause)
-                    })?;
+        let copy = if self.full_persistence {
+            let stage = if self.clear_scope().recovery_pending() {
+                RefreshRecovery
             } else {
-                self.prepare_clear_recovery().map_err(|cause| {
-                    self.clear_failure(PrepareRecovery, self.recovery_copy(), cause)
-                })?;
-            }
+                PrepareRecovery
+            };
+            let copy = self
+                .prepare_clear_recovery()
+                .map_err(|cause| self.clear_failure(stage, None, cause))?;
             if let Err(cause) = self.write_empty_snapshot() {
-                // An earlier failed restore may still depend on its copy.
-                let copy = if existing.is_none() {
-                    self.remove_clear_recovery()
-                } else {
-                    self.recovery_copy()
-                };
-                return Err(self.clear_failure(ReplaceSnapshot, copy, cause));
+                return Err(self.clear_failure(ReplaceSnapshot, Some(copy), cause));
             }
-        }
+            Some(copy)
+        } else {
+            None
+        };
         if let Some(spill) = &self.spill
             && let Err(cause) = spill.clear()
         {
             if !self.full_persistence {
-                return Err(self.clear_failure(SpillWithoutSnapshot, self.recovery_copy(), cause));
+                return Err(self.clear_failure(SpillWithoutSnapshot, None, cause));
             }
             if let Err(restore) = self.restore_clear_snapshot() {
                 return Err(self.clear_failure(
                     SpillRestoreFailed,
-                    self.recovery_copy(),
+                    copy,
                     format_args!("{cause}; {restore:#}"),
                 ));
             }
-            let copy = self.remove_clear_recovery();
             return Err(self.clear_failure(SpillSnapshotRestored, copy, cause));
         }
 
@@ -2039,15 +2054,11 @@ impl TrafficStore {
         self.cold_ids.clear();
         self.bump_all_candidate_revisions();
 
-        let recovery_copy = if self.full_persistence {
-            self.remove_clear_recovery()
-        } else {
-            self.recovery_copy()
-        };
+        let (recovery_copy, ticket) = self.finish_clear_copy(copy, false);
         Ok(ClearCommit {
             generation: self.generation,
             recovery_copy,
-            ticket: self.recovery_ticket(),
+            ticket,
         })
     }
 
@@ -2361,18 +2372,79 @@ mod tests {
         store.fail_clear_snapshot_restore_once();
         let next = store.clear().unwrap_err().recovery_ticket().unwrap();
         assert_ne!(ticket, next);
-        assert!(store.recovery_location(ticket).is_none());
-        assert_eq!(store.recovery_location(next), Some(path.as_path()));
+        assert_eq!(store.recovery_location(ticket), Some(path.as_path()));
+        let second_path = store.recovery_location(next).unwrap().to_owned();
+        assert_ne!(path, second_path);
         let saved = dir.path().join("secured");
         std::fs::rename(&path, &saved)?;
-        assert!(store.recovery_location(next).is_none());
+        assert!(store.recovery_location(ticket).is_none());
         std::fs::write(&path, "unrelated")?;
-        assert!(store.recovery_location(next).is_none());
+        assert!(store.recovery_location(ticket).is_none());
         assert_eq!(std::fs::read_to_string(&path)?, "unrelated");
+        // Ordinary clear cannot replace or delete a same-name sentinel.
+        store.spill.as_ref().unwrap().remove_clear_failure()?;
+        assert_eq!(store.clear()?.recovery_ticket(), None);
+        assert_eq!(std::fs::read_to_string(&path)?, "unrelated");
+        assert_eq!(store.recovery_location(next), Some(second_path.as_path()));
         std::fs::remove_file(&path)?;
         std::os::unix::fs::symlink(&saved, &path)?;
-        assert!(store.recovery_location(next).is_none());
+        assert!(store.recovery_location(ticket).is_none());
+        store.add_traffic_record(owned_proxy_record("new-generation", 8));
+        store.clear()?;
+        assert_eq!(std::fs::read_link(&path)?, saved);
         assert!(std::fs::read_to_string(saved)?.contains("clear-hot"));
+        assert!(store.recovery_location(ticket).is_none());
+        assert_eq!(store.recovery_location(next), Some(second_path.as_path()));
+        Ok(())
+    }
+
+    #[test]
+    fn wrong_scope_never_grants_a_ticket_and_a_new_confirmation_keeps_the_original()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = store_with_clear_fixture(dir.path())?;
+        let stale = store.clear_scope();
+        store.spill.as_ref().unwrap().inject_clear_failure()?;
+        store.fail_clear_snapshot_restore_once();
+        let failed = store.clear_if_unchanged(stale).unwrap_err();
+        let ticket = failed.recovery_ticket().unwrap();
+        let path = store.retained_copies.last().unwrap().path.clone();
+        let original = std::fs::read(&path)?;
+        let current = store.clear_scope();
+        assert_ne!(stale, current);
+        let foreign = tempfile::tempdir()?;
+        let other = store_with_clear_fixture(foreign.path())?;
+        for scope in [stale, other.clear_scope()] {
+            let error = store.clear_if_unchanged(scope).unwrap_err();
+            assert_eq!(error.kind(), ClearFailureKind::ScopeChanged);
+            assert_eq!(error.recovery_ticket(), None);
+            assert_eq!(error.recovery_copy(), RecoveryCopy::None);
+            assert_eq!(store.clear_scope(), current);
+        }
+        store.spill.as_ref().unwrap().remove_clear_failure()?;
+        store.add_traffic_record(owned_proxy_record("next-activity", 16));
+        assert_eq!(
+            store.clear_if_unchanged(current).unwrap_err().kind(),
+            ClearFailureKind::ScopeChanged
+        );
+        store.fail_clear_recovery_cleanup_once();
+        let fresh = store.clear_scope();
+        let residual = store.clear_if_unchanged(fresh)?.recovery_ticket().unwrap();
+        assert_ne!(ticket, residual);
+        assert_eq!(ticket.epoch, residual.epoch);
+        assert_ne!(ticket.epoch, store.clear_scope().epoch);
+        assert_eq!(std::fs::read(&path)?, original);
+        let residual_path = &store.retained_copies.last().unwrap().path;
+        assert_ne!(residual_path, &path);
+        assert!(std::fs::read_to_string(residual_path)?.contains("next-activity"));
+        #[cfg(unix)]
+        {
+            assert_eq!(store.recovery_location(ticket), Some(path.as_path()));
+            assert_eq!(
+                store.recovery_location(residual),
+                Some(residual_path.as_path())
+            );
+        }
         Ok(())
     }
 
@@ -2402,9 +2474,11 @@ mod tests {
         assert!(store.get_by_id("clear-cold").is_none());
         assert_eq!(store.spill.as_ref().expect("spill").count()?, 0);
         let copy = store
-            .clear_recovery_snapshot
-            .clone()
-            .expect("copy left for cleanup");
+            .retained_copies
+            .last()
+            .expect("copy left for cleanup")
+            .path
+            .clone();
         assert!(std::fs::read_to_string(&copy)?.contains("clear-hot"));
         assert_eq!(std::fs::read_to_string(dir.path().join(STORE_FILE))?, "[]");
         drop(store);
@@ -2448,9 +2522,11 @@ mod tests {
         assert!(store.get_by_id("clear-hot").is_some());
         assert!(store.get_by_id("clear-cold").is_some());
         let copy = store
-            .clear_recovery_snapshot
-            .clone()
-            .expect("retained copy");
+            .retained_copies
+            .last()
+            .expect("retained copy")
+            .path
+            .clone();
         assert_eq!(std::fs::read(&copy)?, snapshot);
 
         store.fail_clear_snapshot_restore_once();
@@ -2470,8 +2546,19 @@ mod tests {
             .as_ref()
             .expect("spill")
             .remove_clear_failure()?;
-        assert_eq!(store.clear()?.recovery_copy(), RecoveryCopy::Retained);
+        let retained = failed.recovery_ticket().unwrap();
+        let origin = store.retained_copies.last().unwrap().path.clone();
+        assert_eq!(retained.epoch, epoch);
+        assert_ne!(origin, copy);
+        assert!(store.clear_scope().recovery_pending());
+        let commit = store.clear()?;
+        assert_eq!(commit.recovery_copy(), RecoveryCopy::None);
+        assert_eq!(commit.recovery_ticket(), None);
+        assert!(!store.clear_scope().recovery_pending());
         assert_eq!(std::fs::read(copy)?, snapshot);
+        assert_eq!(std::fs::read(&origin)?, snapshot);
+        #[cfg(unix)]
+        assert_eq!(store.recovery_location(retained), Some(origin.as_path()));
         Ok(())
     }
 
@@ -2541,9 +2628,11 @@ mod tests {
         );
         assert!(error.to_string().contains("cp -p --"));
         let recovery = store
-            .clear_recovery_snapshot
-            .clone()
-            .expect("failed restore keeps a recovery copy");
+            .retained_copies
+            .last()
+            .expect("failed restore keeps a recovery copy")
+            .path
+            .clone();
         assert!(
             std::fs::read_to_string(&recovery)
                 .expect("read preserved recovery snapshot")
@@ -2632,8 +2721,11 @@ mod tests {
                 .to_string()
                 .contains("injected session snapshot restoration failure")
         );
-        let refreshed_recovery = std::fs::read_to_string(&recovery)
-            .expect("read recovery copy refreshed before second clear");
+        let refreshed = store.retained_copies.last().unwrap().path.clone();
+        assert_ne!(recovery, refreshed);
+        assert_eq!(std::fs::read(&recovery).unwrap(), prior_recovery);
+        let refreshed_recovery = std::fs::read_to_string(&refreshed)
+            .expect("read independent recovery copy made before second clear");
         assert!(refreshed_recovery.contains(id));
         assert!(refreshed_recovery.contains(new_id));
         assert_eq!(
@@ -2664,8 +2756,23 @@ mod tests {
             .expect("retry clear through the same entry point");
         assert!(store.is_empty());
         assert_eq!(store.proxy_instance(id), None);
-        assert!(store.clear_recovery_snapshot.is_none());
-        assert!(!recovery.exists());
+        assert_eq!(store.retained_copies.len(), 2);
+        assert_eq!(std::fs::read(&recovery).unwrap(), prior_recovery);
+        assert_eq!(
+            std::fs::read_to_string(&refreshed).unwrap(),
+            refreshed_recovery
+        );
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                store.recovery_location(error.recovery_ticket().unwrap()),
+                Some(recovery.as_path())
+            );
+            assert_eq!(
+                store.recovery_location(second_error.recovery_ticket().unwrap()),
+                Some(refreshed.as_path())
+            );
+        }
         let reopened = TrafficStore::new_in(directory.path(), true, true);
         assert!(reopened.list_records().is_empty());
         assert!(reopened.get_by_id(id).is_none());

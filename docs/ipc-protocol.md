@@ -86,7 +86,11 @@ A retained copy can carry a process-local opaque recovery ticket. Only a
 user-initiated location request may borrow the local path. On Unix this
 requires the original dataset epoch, copy version and pinned regular file
 identity, unchanged status time and size, and a single link. Unverifiable
-locations fail closed. Clipboard diagnostics use fixed category, stage,
+locations fail closed. Each receipt describes only its own attempt. Scope
+rejections never confer a ticket. The same Store can still locate an earlier
+retained copy under its original ticket after a later clear. A new Store
+cannot inherit it. Muting a reminder preserves the incident and locate action
+in history. Clipboard diagnostics use fixed category, stage,
 application code and copy status plus time and dataset generation.
 Notification retries exclude pending copies, rollback failures, stale
 confirmations and commits. Both the retry action and final confirmation

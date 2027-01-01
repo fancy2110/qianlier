@@ -12,6 +12,7 @@ pub(super) struct ClearNotice {
     failure: Option<ClearFailureKind>,
     copy: RecoveryCopy,
     ticket: Option<RecoveryTicket>,
+    pub(super) muted: bool,
     time: Option<u64>,
 }
 
@@ -39,6 +40,7 @@ impl ClearNotice {
             copy,
             // A rejected scope gives no right to locate the current store's copy.
             ticket: ticket.filter(|_| failure != Some(ScopeChanged)),
+            muted: false,
             time: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()
@@ -48,16 +50,15 @@ impl ClearNotice {
 
     fn manual(self) -> bool {
         self.failure.is_none()
-            || matches!(self.failure, Some(SpillRestoreFailed | RefreshRecovery))
+            || matches!(self.failure, Some(SpillRestoreFailed))
             || (self.failure != Some(ScopeChanged) && self.copy != RecoveryCopy::None)
     }
 
     pub(super) fn groups_with(self, other: Self) -> bool {
-        // Keep separate standing reminders for manual work and ordinary failures.
-        // The latest receipt owns the actions, never an earlier file reference.
+        // Each retained file needs its own permanent action in history.
         self.failure == other.failure
-            && self.manual() == other.manual()
-            && (self.manual() || self.scope.same_dataset(other.scope))
+            && self.ticket == other.ticket
+            && self.scope.same_dataset(other.scope)
     }
 
     fn retryable(self) -> bool {
@@ -83,8 +84,8 @@ impl ClearNotice {
             Some(ScopeChanged) => ("Sessions changed · clear cancelled", "范围已变，未执行清空"),
             Some(PrepareRecovery) => ("Clear stopped · backup failed", "准备恢复副本失败，未清空"),
             Some(RefreshRecovery) => (
-                "Clear stopped · check the existing copy",
-                "刷新副本失败，未清空",
+                "Clear stopped · new backup failed",
+                "准备新副本失败，未清空",
             ),
             Some(ReplaceSnapshot) => (
                 "Snapshot write failed · sessions kept",
@@ -175,11 +176,22 @@ impl ClearNotice {
         }
         if self.failure != Some(ScopeChanged) {
             parts.push(match self.copy {
-                RecoveryCopy::None => t("No recovery copy is tracked. Check disk space and write access before confirming again.", "没有登记中的恢复副本。请先检查磁盘空间和写入权限，再重新确认。"),
+                RecoveryCopy::None if self.scope.recovery_pending() => t("This attempt tracked no new copy. Find earlier copies in their original notices and secure them before quitting.", "本次未登记新副本。请从原通知分别查找之前的副本，退出前先安全保全。"),
+                RecoveryCopy::None => t("No recovery copy is tracked for this attempt. Check disk space and write access before confirming again.", "本次未登记恢复副本。请先检查磁盘空间和写入权限，再重新确认。"),
                 RecoveryCopy::Retained => t("A private copy was retained. Its current availability must be checked.", "已保留私密副本，当前位置仍需核实。"),
                 RecoveryCopy::CleanupFailed(_) => t("Removing a private copy failed. It may contain sensitive bodies.", "私密副本清理失败，可能仍含敏感正文。"),
             });
-            if self.failure.is_none() {
+            if self.ticket.is_some() {
+                parts.push(t("This file belongs to the original dataset. Later clears leave it alone. It covers eligible hot sessions only. Never restore intentionally cleared data.", "此文件归属原数据集，后续清空不处理该文件。只包含符合快照条件的热会话，请勿还原主动清除的数据。"));
+                #[cfg(not(unix))]
+                parts.push(t("This platform cannot verify or display the location. Ask an administrator before quitting.", "此平台不支持核验和显示位置，退出前请联系管理员。"));
+            }
+            if self.ticket.is_some() && !cfg!(unix) {
+                parts.push(t(
+                    "Do not repeat the clear or restore intentionally cleared data.",
+                    "请勿重复清空或还原主动清除的数据。",
+                ));
+            } else if self.failure.is_none() {
                 parts.push(t("Do not repeat the clear or restore deleted data. Locate the residual copy and arrange secure cleanup with an administrator.", "请勿重复清空或还原已清除的数据。请定位残余副本，联系管理员安全处理。"));
             } else if self.manual() {
                 parts.push(t("Before quitting, locate and secure the private copy separately. Keep the original intact. Have an administrator verify both snapshots before any repair. Do not retry clearing.", "退出前请先定位私密副本，另行安全保全，保持原件不变。请管理员核实主快照和副本后再处理，勿重复清空。"));
@@ -230,7 +242,7 @@ impl Workspace {
             .entries
             .iter()
             .rev()
-            .find(|e| !e.recovered && e.issue.clear.is_some())?;
+            .find(|e| !e.recovered && e.issue.clear.is_some_and(|notice| !notice.muted))?;
         if entry.fold.is_some() {
             return None;
         }
@@ -296,10 +308,11 @@ impl Workspace {
                 let guide = if clear.failure.is_none() {
                     self.t("Residual copy only. Do not restore. Arrange secure cleanup.", "仅为残余副本，请勿恢复。请安排安全清理。")
                 } else {
-                    self.t("Before quitting, secure this private file separately. Restart will not restore it.", "退出前请将此私密文件另行安全保全，重启不会自动恢复。")
+                    self.t("Before quitting, secure this original copy separately. Restart will not restore it. Never restore intentionally cleared data.", "退出前请另行安全保全这份原始副本，重启不会自动恢复。请勿还原主动清除的数据。")
                 };
                 format!("{guide}\n\n{path}")
             }
+            None if !cfg!(unix) => self.t("Location verification is unsupported on this platform. Ask an administrator before quitting.", "此平台不支持位置核验，退出前请联系管理员。").to_owned(),
             None => self.t("The copy is busy, expired or cannot be verified. Do not use another file. Check again before quitting or contact an administrator.", "副本正忙、已失效或无法核实。请勿使用其他文件，退出前请再次核实或联系管理员。").to_owned(),
         };
         self.show_notifications(false, w, cx);
@@ -388,11 +401,29 @@ impl Workspace {
                             Button::new(("clear-dismiss", id))
                                 .small()
                                 .ghost()
-                                .label(self.t("Dismiss reminder", "关闭提醒"))
+                                .label(if clear.muted {
+                                    self.t("Resume reminder", "恢复提醒")
+                                } else {
+                                    self.t("Mute reminder", "静音提醒")
+                                })
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     if s.notifications.open && s.current_clear_notice(id, clear) {
                                         w.focus(&s.menu_focus.notifications, cx);
-                                        s.notifications.entries.retain(|entry| entry.id != id);
+                                        if let Some(entry) = s
+                                            .notifications
+                                            .entries
+                                            .iter_mut()
+                                            .find(|entry| entry.id == id)
+                                        {
+                                            entry.unread = false;
+                                            entry.issue.clear = Some(ClearNotice {
+                                                muted: !clear.muted,
+                                                ..clear
+                                            });
+                                            if entry.fold_card(&s.menu_focus.notifications, w, cx) {
+                                                w.remove_notification1::<ErrorCard>(entry.id, cx);
+                                            }
+                                        }
                                         cx.notify();
                                     }
                                 })),
@@ -408,8 +439,8 @@ impl Workspace {
             .child(div().child(clear.help(self.locale())))
             .child(div().text_color(cx.theme().muted_foreground).child(format!(
                 "{} · {}",
-                self.t("Generation", "数据代次"),
-                clear.generation
+                self.t("Original generation", "原数据代次"),
+                clear.scope.generation()
             )))
     }
 }
@@ -439,6 +470,7 @@ mod tests {
             failure: Some(SpillRestoreFailed),
             copy: RecoveryCopy::Retained,
             ticket: None,
+            muted: false,
             time: Some(123),
         };
         assert_eq!(

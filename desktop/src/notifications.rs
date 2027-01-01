@@ -855,11 +855,9 @@ impl Workspace {
                 )
                 .to_owned()
         };
-        let active = state
-            .entries
-            .iter()
-            .rev()
-            .find(|e| !e.recovered && e.issue.fault != Fault::Event);
+        let active = state.entries.iter().rev().find(|e| {
+            !e.recovered && e.issue.fault != Fault::Event && !e.issue.clear.is_some_and(|c| c.muted)
+        });
         if let Some(entry) = active.or_else(|| state.entries.iter().rev().find(|e| e.unread)) {
             if active.is_some() {
                 label.push_str(self.t(" · Active", " · 未恢复"));
@@ -870,7 +868,7 @@ impl Workspace {
         let announcement = state
             .entries
             .last()
-            .filter(|e| e.unread || (e.issue.clear.is_some() && !e.recovered))
+            .filter(|e| e.unread || (e.issue.clear.is_some_and(|c| !c.muted) && !e.recovered))
             .map(|e| e.issue.title(self.chinese, e.count))
             .unwrap_or_default();
         let trigger = ui::icon_button("notifications", ui::Glyph::Bell, label)
@@ -983,7 +981,9 @@ impl Workspace {
             (
                 ui::Glyph::CircleAlert,
                 cx.theme().danger,
-                if issue.clear.is_some() {
+                if issue.clear.is_some_and(|c| c.muted) {
+                    self.t("Muted · pending", "已静音，待处理")
+                } else if issue.clear.is_some() {
                     self.t("Pending", "待处理")
                 } else {
                     self.t("Active", "未恢复")

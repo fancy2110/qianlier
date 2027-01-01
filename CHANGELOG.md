@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Preserve each failed clear’s private copy separately across later clears. Muting a reminder keeps its original location check available in notification history.
+
 - Show which 304 history candidates were checked, skipped or unreadable. Retry a failed lookup in place and review the matched IDs and evidence before returning to the original response.
 
 - Defer 304 history refreshes while editing a replay. A changing earlier response gets one automatic recheck per click before another user action is needed.

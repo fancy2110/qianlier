@@ -761,7 +761,7 @@ fn late_previous_response_cannot_replace_completed_new_selection(cx: &mut TestAp
     });
 }
 
-fn assert_ui_isolated(owner: &Backend) {
+pub(super) fn assert_ui_isolated(owner: &Backend) {
     let context = owner.fixture_context().expect("UI backend fixture context");
     let (boundaries, constructed) = context.counts();
     let device_io = context.device_io_counts();
