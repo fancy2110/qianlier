@@ -27,9 +27,10 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
 - Records leaving the hot window keep a body-less summary in memory. The full
   record (including bodies) is written to `body_spill.db` in the config
   directory. Opening an old record pages that single row back.
-- Rows are pruned by a 50,000-row
-  cap and 7-day retention, cleared by “clear traffic” and by turning the option
-  off, and are **not restored** as sessions on next launch.
+- The cache is pruned using a 50,000-row cap and a 7-day retention period.
+  Rows are **not restored** as sessions on next launch. Clearing traffic with
+  the cache enabled requires a successful delete transaction. Turning the
+  option off drops the cold index even if deletion fails and rows remain on disk.
 - Capture and VPN records stay hot-only.
 - Desktop replay drafts, confirmations and generated results stay in memory.
   A replay child with a replay origin and the native replay client marker is

@@ -107,7 +107,9 @@ Defaults:
 
 Body spill is controlled by the `body_spill_enabled` setting (default on) and
 is independent of the opt-in engine persistence (`storage_enabled &&
-full_persistence`). Disabling it clears both the cold tier and the disk rows.
+full_persistence`). Disabling it drops the cold index and invalidates pending
+history reads for removed records even if deleting the disk rows fails.
+Surviving hot records keep their revisions.
 
 For buffered HTTP bodies, `BodyRecord::from_bytes` retains up to the capture
 limit, marks a shorter capture as truncated and records the original byte
@@ -232,8 +234,9 @@ invalidates both pending refresh and detail work.
 
 - The body spill cache (`body_spill.db`) is a **session-level disk cache**, not
   a durable capture log: it extends the browsable history past the hot window
-  while keeping resident memory bounded. It is pruned by age/count and cleared
-  on `clear_traffic` or when the setting is turned off.
+  while keeping resident memory bounded. It is pruned by age/count. An
+  explicit clear requires deletion to commit while the cache is enabled.
+  Turning the setting off attempts deletion and can leave rows on disk.
 - Engine disk capture (`storage_enabled && full_persistence`) uses the separate
   SQLite store and is opt-in/off by default. These two disk paths must not be
   conflated.

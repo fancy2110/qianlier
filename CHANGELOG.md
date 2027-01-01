@@ -15,7 +15,7 @@ All notable changes to Qianlier are documented here. Format follows
 
 - Preserve each failed clear’s private copy separately across later clears. Muting a reminder keeps its original location check available in notification history.
 
-- Show which 304 history candidates were checked, skipped or unreadable. Retry a failed lookup in place and review the matched IDs and evidence before returning to the original response.
+- Show how many 304 history candidates were checked, missing or unreadable and whether others remain unchecked. Retry an incomplete lookup in place and review the matched IDs and evidence before returning to the original response.
 
 - Defer 304 history refreshes while editing a replay. A changing earlier response gets one automatic recheck per click before another user action is needed.
 
@@ -31,7 +31,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 - Keep cold session details accessible when clear rolls back. If a private recovery copy remains after clear commits, retire the cleared sessions and report the residual copy without repeating the clear.
 
-- Report clear-session snapshot and body-spill failures to the caller, preserve the current session and a private recovery snapshot for retry if snapshot restoration fails, and avoid invalidating proxy record identities or publishing a cleared event until storage cleanup succeeds.
+- Keep sessions, selection, drafts and record identities intact when clearing fails. If snapshot rollback also fails, avoid retrying the clear and secure the private copy for manual recovery before quitting.
+
 - Improve conditional 304 history lookup within the four-cold-candidate limit by skipping summaries whose existing source-app ID or name projection conflicts with the current request, while retaining the full matcher for every selected detail.
 
 - Restore the selected Proxy session, detail tab, and list and body scroll positions after visiting another route when the same traffic dataset is still active. Looking up a replay's original session now keeps the child selected and reports a recoverable error when the source has expired.
