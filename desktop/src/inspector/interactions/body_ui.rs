@@ -208,11 +208,16 @@ fn check_return_preserves_history(cx: &mut TestAppContext, case: ReturnRace) {
         cx.update_window(app.window, |_, w, cx| {
             w.render_frame(cx);
             let s = app.view.read(cx);
-            let input = if tab == 7 { &s.notes } else { &s.tags };
-            let id = ElementId::from(("input", input.entity_id()));
-            w.click(id, cx);
+            let id = if tab == 7 {
+                ElementId::from(("input", s.notes.entity_id()))
+            } else {
+                ElementId::from("edit-tags")
+            };
+            assert!(w.find(id.clone()).visible());
+            w.click(id.clone(), cx);
             w.press("secondary-a", cx);
             w.input(value, cx);
+            assert_eq!(w.find(id).value(), Some(value));
         })
         .unwrap();
     }
@@ -874,6 +879,168 @@ fn previous_response_barrier_case(
     (app, old_id, current_id, gate, store)
 }
 
+fn finish_history_reread(
+    app: &Harness,
+    cx: &mut TestAppContext,
+    first: &Arc<crate::PreviousResponseTestGate>,
+) {
+    use std::sync::atomic::Ordering;
+    let next = Arc::new(crate::PreviousResponseTestGate::default());
+    app.view.update(cx, |s, _| {
+        s.previous_response_test_gate = Some(next.clone())
+    });
+    first.completion_read_release.notify_one();
+    app.wait(cx, |_| first.callback_completed.load(Ordering::SeqCst));
+    app.wait(cx, |_| next.started.load(Ordering::SeqCst));
+    next.release.notify_one();
+    app.wait(cx, |_| next.completion_read_started.load(Ordering::SeqCst));
+    next.completion_read_release.notify_one();
+    app.wait(cx, |_| next.callback_completed.load(Ordering::SeqCst));
+}
+
+#[gpui_kit::test]
+fn repeated_revision_changes_stop_after_one_recheck(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let (app, old, current, first, store) = previous_response_barrier_case(cx, "bounded");
+    app.click(cx, "previous-response");
+    app.wait(cx, |_| first.started.load(Ordering::SeqCst));
+    first.release.notify_one();
+    app.wait(cx, |_| first.completion_read_started.load(Ordering::SeqCst));
+    store
+        .blocking_lock()
+        .update_notes(&old, "change one".into())
+        .unwrap();
+    let second = Arc::new(crate::PreviousResponseTestGate::default());
+    app.view.update(cx, |s, _| {
+        s.previous_response_test_gate = Some(second.clone())
+    });
+    first.completion_read_release.notify_one();
+    app.wait(cx, |_| first.callback_completed.load(Ordering::SeqCst));
+    app.wait(cx, |_| second.started.load(Ordering::SeqCst));
+    second.release.notify_one();
+    app.wait(cx, |_| {
+        second.completion_read_started.load(Ordering::SeqCst)
+    });
+    store
+        .blocking_lock()
+        .update_notes(&old, "change two".into())
+        .unwrap();
+    let third = Arc::new(crate::PreviousResponseTestGate::default());
+    app.view.update(cx, |s, _| {
+        s.previous_response_test_gate = Some(third.clone())
+    });
+    second.completion_read_release.notify_one();
+    app.wait(cx, |_| second.callback_completed.load(Ordering::SeqCst));
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, current);
+        assert!(s.ins.history_changed);
+        assert!(!third.started.load(Ordering::SeqCst));
+        assert!(s.previous_response_test_gate.is_some());
+    });
+    app.click(cx, "previous-response");
+    app.wait(cx, |_| third.started.load(Ordering::SeqCst));
+    third.release.notify_one();
+    app.wait(cx, |_| third.completion_read_started.load(Ordering::SeqCst));
+    third.completion_read_release.notify_one();
+    app.wait(cx, |_| third.callback_completed.load(Ordering::SeqCst));
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, old);
+        assert_eq!(s.notes.read(cx).value(), "change two");
+    });
+    assert_ui_isolated(&app.owner);
+}
+
+#[gpui_kit::test]
+fn locale_changes_during_replay_defer_one_304_lookup(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let (app, old, current, _, _) = previous_response_barrier_case(cx, "locale");
+    let before = cx.update(|cx| app.view.read(cx).ins.request);
+    let gate = Arc::new(crate::PreviousResponseTestGate::default());
+    app.view.update(cx, |s, _| {
+        s.ins.initial_history_gate = Some(gate.clone());
+        s.previous_response_test_gate = None;
+    });
+    app.click(cx, "replay");
+    app.click(cx, "locale");
+    app.click(cx, "locale");
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.request, before);
+        assert_eq!(s.ins.formatted.previous.as_ref(), Some(&old));
+        assert!(s.ins.deferred_304_format);
+        assert!(s.ins.initial_history_gate.is_some());
+    });
+    app.click(cx, "replay-cancel");
+    app.wait(cx, |_| gate.completion_read_started.load(Ordering::SeqCst));
+    gate.completion_read_release.notify_one();
+    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.request, before + 1);
+        assert_eq!(s.ins.selected, current);
+        assert_eq!(s.ins.formatted.previous.as_ref(), Some(&old));
+        assert!(!s.ins.deferred_304_format);
+    });
+    assert_ui_isolated(&app.owner);
+}
+
+#[gpui_kit::test]
+fn tag_receipt_during_replay_refreshes_304_only_on_exit(cx: &mut TestAppContext) {
+    use super::super::annotation_drafts::{Field, ReceiptPause};
+    let (app, old, current, _, _) = previous_response_barrier_case(cx, "receipt");
+    let pause = ReceiptPause::default();
+    app.view.update(cx, |s, _| {
+        s.previous_response_test_gate = None;
+        s.ins.annotation_receipt_pauses.insert(
+            (
+                s.ins.dataset,
+                current.clone(),
+                s.ins.annotation_instance,
+                Field::Tags,
+            ),
+            pause.clone(),
+        );
+    });
+    app.choose(cx, "request-more", "标签");
+    super::replay_ui::replace(&app, cx, "edit-tags", "receipt-tag");
+    app.click(cx, "save");
+    app.wait(cx, |_| pause.reached());
+    app.click(cx, "Response");
+    app.click(cx, "replay");
+    let editor = cx.update(|cx| app.view.read(cx).ins.replay.clone().unwrap());
+    let request = cx.update(|cx| app.view.read(cx).ins.request);
+    pause.release();
+    app.wait(cx, |s| s.ins.deferred_304_format);
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(s.ins.replay.as_ref() == Some(&editor));
+        assert_eq!(s.ins.request, request);
+        assert_eq!(
+            s.ins
+                .record
+                .as_ref()
+                .unwrap()
+                .as_proxy()
+                .unwrap()
+                .metadata
+                .tags,
+            ["receipt-tag"]
+        );
+    });
+    app.click(cx, "replay-cancel");
+    app.wait(cx, |s| s.ins.formatted.previous.as_ref() == Some(&old));
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.request, request + 1);
+        assert_eq!(s.ins.selected, current);
+        assert_eq!(s.tags.read(cx).value(), "receipt-tag");
+        assert!(s.ins.drafts.get(&current) == Some(&editor));
+    });
+    assert_ui_isolated(&app.owner);
+}
+
 #[gpui_kit::test]
 fn initial_history_lookup_is_invalidated_on_replay_entry(cx: &mut TestAppContext) {
     use std::sync::atomic::Ordering;
@@ -1033,7 +1200,6 @@ fn older_history_miss_cannot_hide_a_newer_click(cx: &mut TestAppContext) {
     assert!(store.blocking_lock().ui_test_remove_hot_proxy(&old));
     first.release.notify_one();
     app.wait(cx, |_| first.completion_read_started.load(Ordering::SeqCst));
-    store.blocking_lock().add_traffic_record(saved);
     let second = Arc::new(crate::PreviousResponseTestGate::default());
     app.view.update(cx, |s, _| {
         s.previous_response_test_gate = Some(second.clone())
@@ -1047,6 +1213,7 @@ fn older_history_miss_cannot_hide_a_newer_click(cx: &mut TestAppContext) {
         assert_eq!(s.ins.selected, current);
         assert_eq!(s.ins.formatted.previous.as_ref(), Some(&old));
     });
+    store.blocking_lock().add_traffic_record(saved);
     second.release.notify_one();
     app.wait(cx, |_| {
         second.completion_read_started.load(Ordering::SeqCst)
@@ -1400,8 +1567,8 @@ fn same_generation_source_swap_after_second_read_rejects_old_history(cx: &mut Te
         "source-swap stage=replacement_verified_before_callback; store_generation={generation_after_replace}; ui_dataset={ui_dataset_while_blocked}; stored_source={stored_source:?}; stored_replacement_body_visible={stored_marker_visible}; replacement_is_invalid={replacement_is_invalid}; selected={selected_while_blocked}; detail_id={detail_id_while_blocked:?}; status={status_while_blocked:?}; request={request_while_blocked}; selection_epoch={epoch_while_blocked}"
     );
 
-    gate.completion_read_release.notify_one();
-    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    finish_history_reread(&app, cx, &gate);
+    cx.update(|cx| assert!(app.view.read(cx).ins.formatted.previous.is_none()));
     assert_ui_isolated(&app.owner);
     let (
         selected,
@@ -1709,8 +1876,8 @@ fn capacity_eviction_after_second_read_keeps_current_304(cx: &mut TestAppContext
         "capacity-eviction stage=eviction_verified; production_max_records=5000; inserted=4999; generation_before={store_generation_before}; generation_after={generation_after_insert}; old_200_stored={old_still_stored}; current_304_stored={current_still_stored}; hot_count={count}; selected={selected_before_release}; detail={detail_before_release:?}; status={status_before_release:?}; request={request_before_release}; epoch={epoch_before_release}; tab={tab_before_release}"
     );
 
-    gate.completion_read_release.notify_one();
-    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    finish_history_reread(&app, cx, &gate);
+    cx.update(|cx| assert!(app.view.read(cx).ins.formatted.previous.is_none()));
     assert_ui_isolated(&app.owner);
     let (
         selected,
@@ -1943,8 +2110,8 @@ fn run_single_field_history_replacement(
         "{field} stage=replacement_verified_before_callback; generation={generation_after_replace}; history_matches_before_store={match_result}; history_matches_stored={stored_match_result}; stored_source={stored_source:?}; stored_uri={stored_uri}; stored_body_len={stored_body_len:?}; stored_marker_visible={stored_marker_visible}; selected={selected_before_release}; detail={detail_before_release:?}; request={request_before_release}; epoch={epoch_before_release}; tab={tab_before_release}"
     );
 
-    gate.completion_read_release.notify_one();
-    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    finish_history_reread(&app, cx, &gate);
+    cx.update(|cx| assert!(app.view.read(cx).ins.formatted.previous.is_none()));
     assert_ui_isolated(&app.owner);
     let (
         selected,
@@ -2001,6 +2168,11 @@ fn run_single_field_history_replacement(
     );
 
     if expected_matches {
+        assert_eq!(
+            selected, old_id,
+            "a verified replacement must be adopted after the final read"
+        );
+        assert!(stored_body_visible);
         assert!(
             (selected == current_id
                 && detail_id.as_deref() == Some(current_id.as_str())
@@ -2341,7 +2513,12 @@ fn run_annotation_swap_after_second_read(cx: &mut TestAppContext, update: Option
     assert_eq!(delayed_detail.as_deref(), Some(current_id.as_str()));
     assert_eq!(delayed_304_draft.as_deref(), Some(draft_304));
     assert!(delayed_history_match);
-    gate.completion_read_release.notify_one();
+    if update.is_some() {
+        finish_history_reread(&app, cx, &gate);
+    } else {
+        gate.completion_read_release.notify_one();
+        app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    }
     app.wait(cx, |s| {
         s.ins.selected == old_id
             && s.ins

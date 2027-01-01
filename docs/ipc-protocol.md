@@ -121,8 +121,10 @@ The overview action to open a replay’s original shares these operation
 guards, bound to the overview tab. Both a successful read and an expired
 original must still belong to the same child before changing the view or
 reporting an error. Opening replay also invalidates this navigation.
-A candidate revision change requires rechecking the current detail before
-using either a match or a miss. The return action keeps the original 304's
+Locale changes and annotation receipts behind a replay editor defer 304
+formatting until exit and coalesce into one refresh. A click may re-read
+the candidate once after a revision change. Another change requires a
+fresh user action. Stale matches and misses cannot navigate. The return action keeps the original 304's
 dataset, ID, optional instance and record revision. It checks these against
 one detail read and guards that revision through adoption. Even without an
 engine instance, a same-ID replacement invalidates the original revision.

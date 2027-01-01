@@ -198,8 +198,11 @@ impl Workspace {
             editor.update(cx, |e, cx| e.deactivate(cx));
             self.ins.drafts.insert(self.ins.selected.clone(), editor);
             self.ins.replay_sequence = self.ins.replay_sequence.wrapping_add(1);
-            if self.ins.navigation.loading && self.ins.tab == 2 && self.ins.current_304.is_some() {
-                // A still-loading initial lookup was invalidated on editor entry.
+            let deferred = std::mem::take(&mut self.ins.deferred_304_format);
+            if self.ins.tab == 2
+                && (deferred || (self.ins.navigation.loading && self.ins.current_304.is_some()))
+            {
+                // Coalesce hidden refreshes and an interrupted initial lookup.
                 self.format(w, cx);
             }
         }

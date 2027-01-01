@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Defer 304 history refreshes while editing a replay. A changing earlier response gets one automatic recheck per click before another user action is needed.
+
 - Keep the current replay editor and draft when a delayed “Open original session” action finishes after leaving the overview or opening replay.
 
 - Keep clear failures and pending private copies visible across views. Review their impact, copy safe diagnostics or check the local copy location before quitting. Eligible retries require an unchanged scope and fresh confirmation.

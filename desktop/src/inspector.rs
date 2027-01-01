@@ -394,6 +394,8 @@ pub(super) struct Inspector {
     no_wrap: [bool; 2],
     body_modes: [usize; 2],
     history_sequence: u64,
+    deferred_304_format: bool,
+    history_changed: bool,
     #[cfg(test)]
     initial_history_gate: Option<Arc<PreviousResponseTestGate>>,
     #[cfg(test)]
@@ -944,6 +946,8 @@ impl Inspector {
         self.mode = 0;
         self.body_modes = [0; 2];
         self.current_304 = None;
+        self.deferred_304_format = false;
+        self.history_changed = false;
         self.back_to_304 = None;
         self.headers_open = false;
         self.show_find = false;
@@ -1895,7 +1899,8 @@ impl Workspace {
         if !self.stash_annotation_drafts(cx) {
             return;
         }
-        self.read_previous_response(id, source, operation, w, cx);
+        self.ins.history_changed = false;
+        self.read_previous_response(id, source, operation, false, w, cx);
     }
 
     fn read_previous_response(
@@ -1903,6 +1908,7 @@ impl Workspace {
         id: String,
         source: HistoryRecord,
         operation: HistoryOperation,
+        reread: bool,
         w: &mut Window,
         cx: &mut Cx,
     ) {
@@ -1973,6 +1979,7 @@ impl Workspace {
                 // removing an action, without waiting on storage on the UI thread.
                 let Some(candidate) = candidate else {
                     let Ok(store) = s.backend.state.traffic_store.try_lock() else {
+                        s.ins.history_changed = true;
                         return;
                     };
                     if source.current_in(&store) && !store.contains_proxy(&id) {
@@ -1987,7 +1994,12 @@ impl Workspace {
                 // to this click and cannot supersede a later one.
                 let Some(candidate_guard) = candidate.guard() else {
                     drop(source_guard);
-                    s.read_previous_response(id, source, operation, w, cx);
+                    // One re-read for this click. A moving target requires a new user action.
+                    if reread {
+                        s.ins.history_changed = true;
+                    } else {
+                        s.read_previous_response(id, source, operation, true, w, cx);
+                    }
                     return;
                 };
                 let Some(record) = record else {
@@ -2238,6 +2250,20 @@ impl Workspace {
         let Some(record) = self.ins.record.clone() else {
             return;
         };
+        if self.replaying()
+            && self.ins.tab == 2
+            && record
+                .as_proxy()
+                .and_then(|r| r.response.as_ref())
+                .is_some_and(|r| r.status_code == 304)
+        {
+            // Locale changes and save receipts can arrive behind the editor.
+            // Keep the last verified action until the response is visible again.
+            self.ins.deferred_304_format = true;
+            return;
+        }
+        self.ins.deferred_304_format = false;
+        self.ins.history_changed = false;
         let (tab, mode, path, page) = (
             self.ins.tab,
             self.ins.mode,

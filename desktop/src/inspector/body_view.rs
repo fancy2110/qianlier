@@ -972,7 +972,14 @@ impl Workspace {
                     Button::new("previous-response")
                         .small()
                         .outline()
-                        .label(self.t("View earlier 200 response", "查看历史 200 响应"))
+                        .label(if self.ins.history_changed {
+                            self.t(
+                                "Candidate changed or busy · check again",
+                                "候选已变化或正忙，重新核对",
+                            )
+                        } else {
+                            self.t("View earlier 200 response", "查看历史 200 响应")
+                        })
                         .on_click(cx.listener(move |s, _, w, cx| {
                             if s.ins.request != generation {
                                 return;
