@@ -451,6 +451,16 @@ impl Workspace {
                     self.t("Original generation", "原数据代次"),
                     link.generation
                 );
+                let position = div()
+                    .id(("clear-copy-position", id))
+                    .role(Role::Status)
+                    .aria_label(label.clone());
+                #[cfg(test)]
+                let label = {
+                    // Observe the same text leaf that paints inside this copy's position.
+                    let text = SharedString::from(label);
+                    gpui_kit::base::TestTextExt::test_text(text.clone(), text)
+                };
                 v.child(
                     h_flex()
                         .flex_wrap()
@@ -479,13 +489,7 @@ impl Workspace {
                                     s.select_clear_copy(id, clear, index, (index + 1) % total, cx)
                                 })),
                         )
-                        .child(
-                            div()
-                                .id(("clear-copy-position", id))
-                                .role(Role::Status)
-                                .aria_label(label.clone())
-                                .child(label),
-                        ),
+                        .child(position.child(label)),
                 )
             })
             .child(

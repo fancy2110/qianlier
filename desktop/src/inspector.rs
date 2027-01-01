@@ -5450,10 +5450,30 @@ mod interactions {
         .unwrap();
         *app.owner.state.traffic_store.blocking_lock() = store;
         let (_, id) = stages.unwrap();
+        let check_bounds =
+            |w: &Window, cx: &gpui_kit::App, part: &str, bounds: Bounds<gpui_kit::Pixels>| {
+                let history = &app.view.read(cx).notifications;
+                let (index, _, _, _) = history.clear_copy_for_test(id);
+                let viewport = Bounds::new(point(px(0.), px(0.)), w.viewport_size());
+                let clip = history.history_scroll.bounds().intersect(&viewport);
+                println!("clear-copy index={index} part={part} bounds={bounds:?} clip={clip:?}");
+                assert!(
+                    bounds.size.width > px(0.)
+                        && bounds.size.height > px(0.)
+                        && bounds.left() >= clip.left()
+                        && bounds.right() <= clip.right()
+                        && bounds.top() >= clip.top()
+                        && bounds.bottom() <= clip.bottom(),
+                    "copy {index} {part} clipped: {bounds:?} within {clip:?}"
+                );
+            };
         let click = |cx: &mut TestAppContext, action: &'static str| {
             cx.update_window(app.window, |_, w, cx| {
                 w.render_frame(cx);
                 assert!(w.try_find(("clear-retry", id)).is_none());
+                let target = w.find((action, id));
+                check_bounds(w, cx, action, target.bounds());
+                assert!(target.visible() && target.disabled() != Some(true));
                 w.click((action, id), cx);
             })
             .unwrap();
@@ -5471,11 +5491,16 @@ mod interactions {
                     (index, 33, index as u64, copies[index].0)
                 );
                 let label = format!("副本 {}/33 · 原数据代次 {index}", index + 1);
-                assert!(
-                    gpui_kit::base::test_support::texts(w)
-                        .iter()
-                        .any(|t| t.text() == label.as_str())
-                );
+                let position = ElementId::from(("clear-copy-position", id));
+                let painted: Vec<_> = gpui_kit::base::test_support::texts(w)
+                    .into_iter()
+                    .filter(|text| text.path().contains(&position))
+                    .collect();
+                assert_eq!(painted.len(), 1, "copy {index} position paint count");
+                let text = &painted[0];
+                check_bounds(w, cx, "position", text.bounds());
+                assert!(text.visible() && !text.is_alternative());
+                assert!(text.text() == label.as_str(), "wrong copy {index} position");
             })
             .unwrap();
             click(cx, "clear-locate");
