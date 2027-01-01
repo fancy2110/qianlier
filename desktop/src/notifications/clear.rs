@@ -633,7 +633,10 @@ impl Notifications {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        ClearHistory, ClearNotice, Locale, RecoveryCopy, RefreshRecovery, ReplaceSnapshot,
+        ScopeChanged, SpillRestoreFailed, SpillSnapshotRestored, SpillWithoutSnapshot,
+    };
 
     #[test]
     fn grouped_clear_failures_settle_only_the_matching_dataset() {
