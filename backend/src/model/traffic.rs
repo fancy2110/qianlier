@@ -917,8 +917,8 @@ impl TrafficStore {
     }
 
     /// Enable or disable body spill at runtime (Settings toggle). Enabling
-    /// lazily opens the disk cache; disabling drops the cold tier and clears
-    /// the spilled rows so no on-disk data remains behind.
+    /// lazily opens the disk cache. Disabling drops the cold tier even if
+    /// deleting the spilled rows fails.
     pub fn set_body_spill(&mut self, enabled: bool) {
         #[cfg(feature = "test-support")]
         if enabled && self.spill.is_none() {
@@ -949,7 +949,15 @@ impl TrafficStore {
             }
             self.spill = None;
             self.cold.clear();
-            self.cold_ids.clear();
+            let removed = std::mem::take(&mut self.cold_ids);
+            if !removed.is_empty() {
+                // Invalidate completed reads before releasing the Store lock.
+                // No cell lock spans spill I/O or affects a surviving hot ID.
+                self.bump_candidate_revisions(|id| {
+                    removed.contains(id) && !self.contains_proxy(id)
+                });
+                self.change_revision = self.change_revision.wrapping_add(1);
+            }
         }
     }
 
@@ -1903,7 +1911,7 @@ impl TrafficStore {
         }
     }
 
-    fn bump_all_candidate_revisions(&self) {
+    fn bump_candidate_revisions(&self, affected: impl Fn(&str) -> bool) {
         let cells = {
             let mut revisions = self
                 .candidate_revisions
@@ -1911,15 +1919,13 @@ impl TrafficStore {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             revisions.retain(|_, revision| revision.strong_count() > 0);
             revisions
-                .values()
-                .filter_map(std::sync::Weak::upgrade)
+                .iter()
+                .filter(|(id, _)| affected(id))
+                .filter_map(|(_, revision)| revision.upgrade())
                 .collect::<Vec<_>>()
         };
         for cell in cells {
-            let mut revision = cell
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *revision = revision.wrapping_add(1);
+            self.bump_candidate_revision_cell(Some(cell));
         }
     }
 
@@ -2052,7 +2058,7 @@ impl TrafficStore {
         self.hot_bytes = 0;
         self.cold.clear();
         self.cold_ids.clear();
-        self.bump_all_candidate_revisions();
+        self.bump_candidate_revisions(|_| true);
 
         let (recovery_copy, ticket) = self.finish_clear_copy(copy, false);
         Ok(ClearCommit {
@@ -2318,6 +2324,41 @@ mod tests {
         store.cold_ids.insert(summary.id.clone());
         store.cold.push(summary);
         Ok(store)
+    }
+
+    #[test]
+    fn disabling_spill_invalidates_only_removed_candidates_even_if_delete_fails()
+    -> anyhow::Result<()> {
+        for fail in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let mut store = store_with_clear_fixture(dir.path())?;
+            let scope = store.clear_scope();
+            let (hot, before_hot) = store.track_candidate_revision("clear-hot").unwrap();
+            let (cold, before_cold) = store.track_candidate_revision("clear-cold").unwrap();
+            if fail {
+                store.spill.as_ref().unwrap().inject_clear_failure()?;
+            }
+            store.set_body_spill(false);
+            assert!(scope.same_dataset(store.clear_scope()));
+            assert_eq!(store.change_revision(), scope.change_revision() + 1);
+            assert_eq!(*cold.lock().unwrap(), before_cold + 1);
+            assert!(store.track_candidate_revision("clear-cold").is_none());
+            assert!(store.get_by_id("clear-cold").is_none());
+            assert!(store.get_by_id("clear-hot").is_some());
+            let (current, after_hot) = store.track_candidate_revision("clear-hot").unwrap();
+            assert!(Arc::ptr_eq(&hot, &current));
+            assert_eq!(after_hot, before_hot);
+
+            store.set_body_spill(false);
+            store.set_body_spill(true);
+            assert!(store.clear_scope().spill_enabled());
+            assert!(store.cold_summaries().is_empty());
+            store.set_body_spill(false);
+            assert_eq!(store.change_revision(), scope.change_revision() + 1);
+            assert_eq!(*cold.lock().unwrap(), before_cold + 1);
+            assert_eq!(*hot.lock().unwrap(), before_hot);
+        }
+        Ok(())
     }
 
     #[test]

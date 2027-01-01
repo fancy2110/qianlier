@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Discard pending history results for cold sessions removed when body caching is turned off. Keep surviving hot sessions and their drafts in place.
+
 - Keep notification history within 32 entries during repeated clear failures. Browse and verify each retained copy separately, even after muting the reminder.
 
 - Keep the latest saved notes, tags and 304 history link when saves finish out of order. A failed database commit preserves unsaved edits while refreshing the stored response revision.

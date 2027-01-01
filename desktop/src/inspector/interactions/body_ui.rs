@@ -253,6 +253,78 @@ fn cold_click_error_and_stale_retry_do_not_replace_304(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn disabling_spill_after_initial_history_read_rejects_cold_link(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_cold_link(cx, dir.path(), false);
+    app.click(cx, "Request");
+    app.wait(cx, |s| s.ins.tab == 1 && !s.ins.navigation.loading);
+    let gate = Arc::new(crate::PreviousResponseTestGate::default());
+    app.view
+        .update(cx, |s, _| s.ins.initial_history_gate = Some(gate.clone()));
+    app.click(cx, "Response");
+    app.wait(cx, |_| gate.completion_read_started.load(Ordering::SeqCst));
+    let selected = cx.update(|cx| app.view.read(cx).ins.record.clone().unwrap());
+    // Inject the settings mutation under the real store lock, after matching.
+    app.owner
+        .state
+        .traffic_store
+        .blocking_lock()
+        .set_body_spill(false);
+    gate.completion_read_release.notify_one();
+    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let s = app.view.read(cx);
+        let report = s.ins.history_report.unwrap();
+        assert_eq!((report.initial.cold, report.initial.checked), (1, 1));
+        assert!(report.changed && !report.origin_expired && report.retryable());
+        assert!(s.ins.formatted.previous.is_none());
+        assert!(w.try_find("previous-response").is_none());
+        assert!(w.find("retry-history").visible());
+        assert_eq!(s.ins.selected, "history-304");
+        assert!(Arc::ptr_eq(s.ins.record.as_ref().unwrap(), &selected));
+        assert!(s.ins.current_304.as_ref().unwrap().guard().is_some());
+    })
+    .unwrap();
+    assert_ui_isolated(&app.owner);
+}
+
+#[gpui_kit::test]
+fn disabling_spill_after_click_read_keeps_hot_304_through_recheck(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_cold_link(cx, dir.path(), false);
+    let gate = Arc::new(crate::PreviousResponseTestGate::default());
+    let selected = app.view.update(cx, |s, _| {
+        s.previous_response_test_gate = Some(gate.clone());
+        assert_eq!(s.ins.formatted.previous.as_deref(), Some("history-200"));
+        s.ins.record.clone().unwrap()
+    });
+    app.click(cx, "previous-response");
+    app.wait(cx, |_| gate.started.load(Ordering::SeqCst));
+    gate.release.notify_one();
+    app.wait(cx, |_| gate.completion_read_started.load(Ordering::SeqCst));
+    app.owner
+        .state
+        .traffic_store
+        .blocking_lock()
+        .set_body_spill(false);
+    finish_history_reread(&app, cx, &gate);
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        let counts = s.ins.history_report.unwrap().recheck;
+        assert_eq!((counts.cold, counts.checked, counts.missing), (1, 1, 1));
+        assert_eq!(s.ins.selected, "history-304");
+        assert!(Arc::ptr_eq(s.ins.record.as_ref().unwrap(), &selected));
+        assert!(s.ins.current_304.as_ref().unwrap().guard().is_some());
+        assert!(s.ins.formatted.previous.is_none());
+        assert!(s.ins.back_to_304.is_none());
+    });
+    assert_ui_isolated(&app.owner);
+}
+
+#[gpui_kit::test]
 fn return_304_icon_restores_304_detail(cx: &mut TestAppContext) {
     let app = Harness::new(cx);
     let (old, current) = history_records();
@@ -305,18 +377,25 @@ fn open_history_200(
     old: proxy::TrafficRecord,
     current: &proxy::TrafficRecord,
     instance: Option<proxy::RecordInstance>,
+    cold_origin: Option<&std::path::Path>,
 ) -> Harness {
     let app = Harness::new(cx);
     let old_id = old.id.clone();
     {
         let mut store = app.owner.state.traffic_store.blocking_lock();
+        if let Some(dir) = cold_origin {
+            *store = qianlier::model::traffic::TrafficStore::new_in(dir, false, true);
+            store.ui_test_seed_cold(current).unwrap();
+        }
         store.add_traffic_record(TrafficRecord::Proxy(Box::new(old)));
-        let epoch = store.publication_epoch();
-        store.add_publication(qianlier::model::traffic::TrafficPublication::tracked(
-            TrafficRecord::Proxy(Box::new(current.clone())),
-            instance,
-            &epoch,
-        ));
+        if cold_origin.is_none() {
+            let epoch = store.publication_epoch();
+            store.add_publication(qianlier::model::traffic::TrafficPublication::tracked(
+                TrafficRecord::Proxy(Box::new(current.clone())),
+                instance,
+                &epoch,
+            ));
+        }
         assert_eq!(store.proxy_instance(&current.id), instance);
     }
     app.dispatch(cx, DesktopCommand::Refresh);
@@ -355,7 +434,7 @@ fn empty_decoded_history_keeps_return_to_original_304(cx: &mut TestAppContext) {
     response.body = Some(proxy::BodyRecord::new_binary(encoded, false));
     response.body_omitted = false;
     let instance = Some(proxy::TrafficStorage::new_record_instance().unwrap());
-    let app = open_history_200(cx, old, &current, instance);
+    let app = open_history_200(cx, old, &current, instance, None);
     cx.update_window(app.window, |_, w, cx| {
         w.render_frame(cx);
         w.render_frame(cx);
@@ -390,6 +469,7 @@ enum ReturnRace {
     ReusedId,
     RevisedAfterRead,
     ClearedAfterRead,
+    SpillDisabledAfterRead,
     ReplayAfterRead,
 }
 
@@ -401,7 +481,8 @@ fn check_return_preserves_history(cx: &mut TestAppContext, case: ReturnRace) {
     let old_id = old.id.clone();
     let instance =
         (case == NewInstance).then(|| proxy::TrafficStorage::new_record_instance().unwrap());
-    let app = open_history_200(cx, old, &current, instance);
+    let dir = (case == SpillDisabledAfterRead).then(|| tempfile::tempdir().unwrap());
+    let app = open_history_200(cx, old, &current, instance, dir.as_ref().map(|d| d.path()));
     for (title, tab, value) in [("备注", 7, "unsaved note"), ("标签", 6, "unsaved-tag")] {
         app.choose(cx, "request-more", title);
         app.wait(cx, |s| s.ins.tab == tab);
@@ -493,6 +574,13 @@ fn check_return_preserves_history(cx: &mut TestAppContext, case: ReturnRace) {
             store.clear().unwrap();
             store.add_traffic_record(TrafficRecord::Proxy(Box::new(current.clone())));
         }
+        SpillDisabledAfterRead => {
+            let mut store = store.blocking_lock();
+            assert!(store.contains_proxy(&current.id));
+            store.set_body_spill(false);
+            assert!(!store.contains_proxy(&current.id));
+            assert!(store.contains_proxy(&old_id));
+        }
         ReplayAfterRead => {
             app.click(cx, "replay");
             app.click(cx, "replay-body");
@@ -560,6 +648,11 @@ fn untracked_304_replaced_after_return_read_is_rejected(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn clear_after_return_read_invalidates_304_before_refresh(cx: &mut TestAppContext) {
     check_return_preserves_history(cx, ReturnRace::ClearedAfterRead);
+}
+
+#[gpui_kit::test]
+fn disabling_spill_after_return_read_keeps_hot_200_and_drafts(cx: &mut TestAppContext) {
+    check_return_preserves_history(cx, ReturnRace::SpillDisabledAfterRead);
 }
 
 #[gpui_kit::test]
@@ -2874,7 +2967,13 @@ fn run_annotation_swap_after_second_read(cx: &mut TestAppContext, update: Option
     assert_ne!(current_store_notes.as_deref(), Some(draft_304));
     let before_generation = store.blocking_lock().generation();
     app.click(cx, "Response");
-    app.wait(cx, |s| s.ins.tab == 2);
+    app.wait(cx, |s| {
+        s.ins.tab == 2
+            && s.ins.selected == current_id
+            && !s.ins.navigation.loading
+            && s.ins.history_report.is_some()
+            && s.ins.formatted.previous.as_ref() == Some(&old_id)
+    });
     let (
         tab_before,
         response_selected,
@@ -2887,6 +2986,7 @@ fn run_annotation_swap_after_second_read(cx: &mut TestAppContext, update: Option
             w.render_frame(cx);
             let s = app.view.read(cx);
             let record = s.ins.record.as_ref().and_then(|r| r.as_proxy());
+            assert_ne!(w.find("previous-response").disabled(), Some(true));
             (
                 s.ins.tab,
                 s.ins.selected.clone(),
@@ -3728,7 +3828,13 @@ fn previous_response_roundtrip_keeps_304_unsaved_notes_draft(cx: &mut TestAppCon
     assert_ne!(notes_304_before.as_deref(), Some(draft_304));
     let response_tab_before = cx.update(|cx| app.view.read(cx).ins.tab);
     app.click(cx, "Response");
-    app.wait(cx, |s| s.ins.tab == 2);
+    app.wait(cx, |s| {
+        s.ins.tab == 2
+            && s.ins.selected == current_id
+            && !s.ins.navigation.loading
+            && s.ins.history_report.is_some()
+            && s.ins.formatted.previous.as_ref() == Some(&old_id)
+    });
     let (
         response_selected,
         response_detail,
@@ -3740,6 +3846,7 @@ fn previous_response_roundtrip_keeps_304_unsaved_notes_draft(cx: &mut TestAppCon
             w.render_frame(cx);
             let s = app.view.read(cx);
             let record = s.ins.record.as_ref().and_then(|r| r.as_proxy());
+            assert_ne!(w.find("previous-response").disabled(), Some(true));
             (
                 s.ins.selected.clone(),
                 record.map(|r| r.id.clone()),

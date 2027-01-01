@@ -125,6 +125,9 @@ The link and return path identify the actual records. Evidence names the
 validator type and matching fields without exposing header values. Absent
 application fields do not establish a verified source application.
 The selected 304 retains a Store revision and optional record instance.
+Disabling the body cache advances the Store change revision when it drops
+cold records. Pending reads of those records lose their revision guards.
+Hot records keep their revisions and the dataset generation stays the same.
 Initial lookup, explicit clicks and candidate re-reads are scoped to the
 response tab, detail request, selection, dataset and editor state. A new
 click or opening replay invalidates older operations even after replay closes.
