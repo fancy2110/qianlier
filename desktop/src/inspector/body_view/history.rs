@@ -2,6 +2,19 @@
 use super::*;
 use body::representation::{Headers, values};
 
+#[cfg(test)]
+thread_local! {
+    static COLD_DETAIL_TRACE: std::cell::RefCell<ColdDetailTrace> = std::cell::RefCell::new(ColdDetailTrace::default());
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ColdDetailTrace {
+    attempted_ids: Vec<String>,
+    loaded_ids: Vec<String>,
+    matched_ids: Vec<String>,
+}
+
 fn single<'a>(headers: &'a Headers, name: &'a str) -> Option<&'a str> {
     let mut fields = values(headers, name);
     let first = fields.next()?;
@@ -163,6 +176,16 @@ pub(in crate::inspector) async fn previous(
     }
     let (hot, cold) = {
         let store = backend.state.traffic_store.lock().await;
+        let current_app_id = current.metadata.source_app.as_ref().map(|app| {
+            app.bundle_id
+                .clone()
+                .unwrap_or_else(|| format!("pid:{}", app.pid.unwrap_or(0)))
+        });
+        let current_app_label = current
+            .metadata
+            .source_app
+            .as_ref()
+            .and_then(|app| app.name.clone());
         let cold = store
             .cold_summaries()
             .iter()
@@ -172,6 +195,11 @@ pub(in crate::inspector) async fn previous(
                     && v.url.as_ref() == Some(&current.request.uri)
                     && v.start_time < current.timing.start_time
                     && v.device_id == current.metadata.device_id
+                    // These are existing list projections. A difference proves
+                    // source_app inequality; equality remains only a coarse
+                    // filter because path and other fields may still differ.
+                    && v.app_id == current_app_id
+                    && v.app_label == current_app_label
             })
             .take(4)
             .map(|v| v.id.clone())
@@ -186,11 +214,328 @@ pub(in crate::inspector) async fn previous(
         }
     }
     for id in cold {
-        if let Some(record) = load_record(backend, &id).await
-            && record.as_proxy().is_some_and(|r| matches(current, r))
-        {
+        #[cfg(test)]
+        COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().attempted_ids.push(id.clone()));
+        let Some(record) = load_record(backend, &id).await else {
+            continue;
+        };
+        let Some(record) = record.as_proxy() else {
+            continue;
+        };
+        #[cfg(test)]
+        COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().loaded_ids.push(record.id.clone()));
+        if matches(current, record) {
+            #[cfg(test)]
+            COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().matched_ids.push(record.id.clone()));
             return Some(id);
         }
     }
     None
+}
+
+#[cfg(test)]
+mod cold_history_tests {
+    use super::{COLD_DETAIL_TRACE, ColdDetailTrace, matches, previous};
+    use qianlier::model::traffic::{TrafficRecord, TrafficStore};
+    const CANDIDATE_COUNT: usize = 5;
+    const HOT_LIMIT: usize = 5_000;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Scenario {
+        FirstCandidateMatches,
+        FifthCandidateMatches,
+        NoCandidateMatches,
+        FifthStillOutsideFourAfterDetailRejections,
+    }
+
+    // Rust drops struct fields in declaration order: drop the backend (and
+    // its SQLite connection) before TempDir removes the database directory.
+    struct IsolatedCase {
+        backend: qianlier::Backend,
+        _directory: tempfile::TempDir,
+        current: proxy::TrafficRecord,
+        ordered_candidates: Vec<String>,
+        expected_id: String,
+    }
+
+    fn history_pair() -> (proxy::TrafficRecord, proxy::TrafficRecord) {
+        let mut old = proxy::mock::create_mock_traffic_records().remove(0);
+        old.id = "cold-history-seed".into();
+        old.request.method = "GET".into();
+        old.request.uri = "https://history.example.test/resource?revision=7".into();
+        old.request.scheme = Some("https".into());
+        old.request.host = Some("history.example.test".into());
+        old.request.path = "/resource".into();
+        old.request.query = Some("revision=7".into());
+        old.request.headers.clear();
+        old.request.body = None;
+        old.request.content_length = None;
+        old.metadata.source = proxy::TrafficSource::Proxy;
+        old.metadata.connection_id = Some("cold-history-connection".into());
+        old.metadata.device_id = None;
+        old.metadata.source_app = None;
+        old.metadata.replay_of = None;
+        old.timing.start_time = 1_800_000_000_000;
+        old.timing.end_time = Some(old.timing.start_time + 50);
+
+        let response_body = proxy::BodyRecord::new_text("cold-history-original-body".into(), false);
+        let response = old.response.as_mut().expect("mock response exists");
+        response.status_code = 200;
+        response.headers.clear();
+        response
+            .headers
+            .insert("etag".into(), vec!["\"cold-v7\"".into()]);
+        response.body = Some(response_body.clone());
+        response.body_omitted = false;
+        response.content_length = Some(response_body.size as u64);
+
+        let mut current = old.clone();
+        current.id = "cold-history-current-304".into();
+        current
+            .request
+            .headers
+            .insert("if-none-match".into(), vec!["\"cold-v7\"".into()]);
+        current.timing.start_time = old.timing.start_time + 20_000;
+        current.timing.end_time = Some(current.timing.start_time + 30);
+        let response = current.response.as_mut().expect("mock response exists");
+        response.status_code = 304;
+        response.headers.clear();
+        response
+            .headers
+            .insert("etag".into(), vec!["\"cold-v7\"".into()]);
+        response.body = None;
+        response.body_omitted = false;
+        response.content_length = None;
+
+        (old, current)
+    }
+
+    async fn seeded_case(scenario: Scenario) -> IsolatedCase {
+        let directory = tempfile::Builder::new()
+            .prefix("qianlier-cold-history-")
+            .tempdir_in(std::env::temp_dir())
+            .expect("create isolated cold-history directory");
+        let backend = qianlier::Backend::for_ui_tests();
+        *backend.state.traffic_store.lock().await =
+            TrafficStore::new_in(directory.path(), false, true);
+
+        let (seed, mut current) = history_pair();
+        if !matches!(scenario, Scenario::FirstCandidateMatches) {
+            current.metadata.source_app = Some(proxy::SourceApp {
+                name: Some("cold-history-app".into()),
+                ..proxy::SourceApp::default()
+            });
+        }
+        let expected_id = match scenario {
+            Scenario::FirstCandidateMatches => "cold-history-e",
+            Scenario::FifthCandidateMatches => "cold-history-a",
+            Scenario::NoCandidateMatches => "",
+            Scenario::FifthStillOutsideFourAfterDetailRejections => "cold-history-a",
+        }
+        .to_owned();
+
+        {
+            let mut store = backend.state.traffic_store.lock().await;
+            for index in 0..CANDIDATE_COUNT {
+                let mut candidate = seed.clone();
+                candidate.id = format!("cold-history-{}", (b'a' + index as u8) as char);
+                candidate.request.headers.clear();
+                candidate.timing.start_time += index as u64 * 1_000;
+                candidate.timing.end_time = Some(candidate.timing.start_time + 50);
+                let matches_scenario = match scenario {
+                    Scenario::FirstCandidateMatches => index == CANDIDATE_COUNT - 1,
+                    Scenario::FifthCandidateMatches => index == 0,
+                    Scenario::NoCandidateMatches => false,
+                    Scenario::FifthStillOutsideFourAfterDetailRejections => index == 0,
+                };
+                if matches_scenario {
+                    candidate.metadata.source_app = current.metadata.source_app.clone();
+                } else if scenario == Scenario::FirstCandidateMatches {
+                    candidate
+                        .request
+                        .headers
+                        .insert("x-tenant".into(), vec!["other".into()]);
+                } else if scenario == Scenario::FifthStillOutsideFourAfterDetailRejections {
+                    candidate.metadata.source_app = current.metadata.source_app.clone();
+                    if index != 0 {
+                        candidate
+                            .request
+                            .headers
+                            .insert("x-tenant".into(), vec!["other".into()]);
+                    }
+                } else if !matches_scenario {
+                    candidate.metadata.source_app = Some(proxy::SourceApp {
+                        name: Some("different-recorded-app".into()),
+                        ..proxy::SourceApp::default()
+                    });
+                }
+                store.add_traffic_record(TrafficRecord::Proxy(Box::new(candidate)));
+            }
+
+            // Count retention moves the five 200 candidates to the cold tier;
+            // these later 404s then remain newer but cannot pass the selector's
+            // status coarse filter.
+            for index in 0..(HOT_LIMIT + CANDIDATE_COUNT) {
+                let mut filler = seed.clone();
+                filler.id = format!("cold-history-filler-{index:05}");
+                filler.timing.start_time += 30_000 + index as u64;
+                filler.timing.end_time = Some(filler.timing.start_time + 20);
+                let response = filler.response.as_mut().expect("mock response exists");
+                response.status_code = 404;
+                response.body = None;
+                response.body_omitted = false;
+                response.content_length = None;
+                store.add_traffic_record(TrafficRecord::Proxy(Box::new(filler)));
+            }
+
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(current.clone())));
+        }
+
+        let ordered_candidates = {
+            let store = backend.state.traffic_store.lock().await;
+            assert_eq!(store.hot_len(), HOT_LIMIT);
+            assert!(store.hot_records().iter().any(|record| {
+                record
+                    .as_proxy()
+                    .is_some_and(|record| record.id == current.id)
+            }));
+            assert!(directory.path().join("body_spill.db").is_file());
+            let candidates = store
+                .cold_summaries()
+                .iter()
+                .filter(|summary| {
+                    summary.status_code == Some(200)
+                        && summary.method.as_deref() == Some("GET")
+                        && summary.url.as_ref() == Some(&current.request.uri)
+                        && summary.start_time < current.timing.start_time
+                        && summary.device_id == current.metadata.device_id
+                })
+                .map(|summary| summary.id.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(candidates.len(), CANDIDATE_COUNT);
+            assert_eq!(
+                candidates,
+                (b'a'..=b'e')
+                    .rev()
+                    .map(|id| format!("cold-history-{}", id as char))
+                    .collect::<Vec<_>>()
+            );
+
+            for id in &candidates {
+                let restored = store
+                    .get_by_id(id)
+                    .expect("cold detail is readable from spill");
+                let record = restored.as_proxy().expect("spill restored a proxy record");
+                let body = record
+                    .response
+                    .as_ref()
+                    .and_then(|response| response.body.as_ref())
+                    .expect("cold response body is present");
+                assert!(!body.truncated && body.size > 0);
+                assert_eq!(
+                    record.metadata.connection_id,
+                    current.metadata.connection_id
+                );
+            }
+            candidates
+        };
+
+        IsolatedCase {
+            backend,
+            _directory: directory,
+            current,
+            ordered_candidates,
+            expected_id,
+        }
+    }
+
+    async fn assert_scenario(scenario: Scenario, expected: Option<&str>) {
+        let case = seeded_case(scenario).await;
+        let bodies_and_matches = {
+            let store = case.backend.state.traffic_store.lock().await;
+            case.ordered_candidates
+                .iter()
+                .map(|id| {
+                    let restored = store.get_by_id(id).expect("cold detail remains readable");
+                    let record = restored.as_proxy().expect("cold detail is proxy traffic");
+                    let body = record
+                        .response
+                        .as_ref()
+                        .and_then(|response| response.body.as_ref())
+                        .expect("cold detail has its captured response body");
+                    (id.clone(), body.size, matches(&case.current, record))
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected_matching_id =
+            (!case.expected_id.is_empty()).then_some(case.expected_id.as_str());
+        assert_eq!(
+            bodies_and_matches
+                .iter()
+                .filter(|(_, _, is_match)| *is_match)
+                .map(|(id, _, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            expected_matching_id.into_iter().collect::<Vec<_>>()
+        );
+
+        COLD_DETAIL_TRACE.with(|trace| *trace.borrow_mut() = ColdDetailTrace::default());
+        let selected = previous(&case.backend, &case.current).await;
+        let trace = COLD_DETAIL_TRACE.with(|trace| trace.borrow().clone());
+        let (expected_attempted_ids, expected_loaded_ids, expected_matched_ids) = match scenario {
+            Scenario::FirstCandidateMatches => (
+                vec!["cold-history-e"],
+                vec!["cold-history-e"],
+                vec!["cold-history-e"],
+            ),
+            Scenario::FifthCandidateMatches => (
+                vec!["cold-history-a"],
+                vec!["cold-history-a"],
+                vec!["cold-history-a"],
+            ),
+            Scenario::NoCandidateMatches => (vec![], vec![], vec![]),
+            Scenario::FifthStillOutsideFourAfterDetailRejections => (
+                vec![
+                    "cold-history-e",
+                    "cold-history-d",
+                    "cold-history-c",
+                    "cold-history-b",
+                ],
+                vec![
+                    "cold-history-e",
+                    "cold-history-d",
+                    "cold-history-c",
+                    "cold-history-b",
+                ],
+                vec![],
+            ),
+        };
+        println!(
+            "scenario={scenario:?}; current_hot=true; raw_cold_order={:?}; spill_details=(id,body_bytes,full_match)={bodies_and_matches:?}; selector_attempted_ids={:?}; selector_loaded_ids={:?}; selector_matched_ids={:?}; selected={selected:?}",
+            case.ordered_candidates, trace.attempted_ids, trace.loaded_ids, trace.matched_ids
+        );
+        assert_eq!(trace.attempted_ids, expected_attempted_ids);
+        assert_eq!(trace.loaded_ids, expected_loaded_ids);
+        assert_eq!(trace.matched_ids, expected_matched_ids);
+        assert_eq!(selected.as_deref(), expected);
+    }
+
+    #[tokio::test]
+    async fn cold_history_selects_first_full_match() {
+        assert_scenario(Scenario::FirstCandidateMatches, Some("cold-history-e")).await;
+    }
+
+    #[tokio::test]
+    async fn cold_history_selects_only_full_match_after_four_rejections() {
+        assert_scenario(Scenario::FifthCandidateMatches, Some("cold-history-a")).await;
+    }
+
+    #[tokio::test]
+    async fn cold_history_rejects_when_all_full_matches_fail() {
+        assert_scenario(Scenario::NoCandidateMatches, None).await;
+    }
+
+    #[tokio::test]
+    async fn cold_history_fifth_match_stays_outside_four_after_detail_rejections() {
+        assert_scenario(Scenario::FifthStillOutsideFourAfterDetailRejections, None).await;
+    }
 }

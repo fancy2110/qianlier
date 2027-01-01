@@ -4221,6 +4221,7 @@ mod interactions {
         app.click(cx, "clear");
         app.click(cx, "confirm-clear");
         app.wait(cx, |s| !s.ins.clearing);
+        assert!(!app.events.borrow().contains(&WorkspaceEvent::Cleared));
         let stored = app
             .owner
             .state
@@ -4242,6 +4243,113 @@ mod interactions {
             assert_eq!(view.notes.read(cx).value(), "dirty note");
             assert_eq!(view.tags.read(cx).value(), "dirty tag");
         });
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn failed_snapshot_clear_through_ui_preserves_drafts_then_retries(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let fixture_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/clear-restart");
+        std::fs::create_dir_all(&fixture_root).expect("create owned UI test fixture root");
+        let fixture = tempfile::tempdir_in(&fixture_root).expect("create isolated UI storage");
+        let id = "clear-disk-failure-dirty-annotations".to_owned();
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = id.clone();
+        record.metadata.notes = Some("stored note".into());
+        record.metadata.tags = vec!["stored tag".into()];
+        let instance = proxy::TrafficStorage::new_record_instance().expect("record identity");
+        {
+            let mut store = app.owner.state.traffic_store.blocking_lock();
+            *store = qianlier::model::traffic::TrafficStore::new_in(fixture.path(), true, false);
+            let epoch = store.publication_epoch();
+            store.add_publication(qianlier::model::traffic::TrafficPublication::tracked(
+                TrafficRecord::Proxy(Box::new(record)),
+                Some(instance),
+                &epoch,
+            ));
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| s.ins.selected == id && s.ins.record.is_some());
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).notes.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("dirty note", cx);
+        })
+        .unwrap();
+        app.choose(cx, "request-more", "标签");
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).tags.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("dirty tag", cx);
+        })
+        .unwrap();
+        let dataset = cx.update(|cx| app.view.read(cx).ins.dataset);
+
+        let snapshot = fixture.path().join("session_store.json");
+        let saved_snapshot = fixture.path().join("preserved_session_store.json");
+        assert!(snapshot.is_file(), "seed publication writes real snapshot");
+        std::fs::rename(&snapshot, &saved_snapshot).expect("save isolated snapshot");
+        std::fs::create_dir(&snapshot).expect("make snapshot replacement fail by path type");
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| !s.ins.clearing);
+        assert!(!app.events.borrow().contains(&WorkspaceEvent::Cleared));
+        assert!(app.events.borrow().iter().any(|event| {
+            matches!(event, WorkspaceEvent::Notice(message) if message.contains("clear session snapshot"))
+        }));
+        cx.update_window(app.window, |_, w, cx| {
+            assert!(!w.notifications(cx).is_empty());
+        })
+        .unwrap();
+        {
+            let store = app.owner.state.traffic_store.blocking_lock();
+            assert_eq!(store.proxy_instance(&id), Some(instance));
+            assert!(store.contains_proxy(&id));
+            assert_eq!(store.generation(), 0);
+        }
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert_eq!(view.ins.selected, id);
+            assert_eq!(view.ins.dataset, dataset);
+            assert_eq!(view.notes.read(cx).value(), "dirty note");
+            assert_eq!(view.tags.read(cx).value(), "dirty tag");
+        });
+
+        std::fs::remove_dir(&snapshot).expect("remove synthetic replacement directory");
+        std::fs::rename(&saved_snapshot, &snapshot).expect("restore owned snapshot for retry");
+        app.click(cx, "clear");
+        app.click(cx, "confirm-clear");
+        app.wait(cx, |s| !s.ins.clearing && s.ins.selected.is_empty());
+        assert_eq!(
+            app.events
+                .borrow()
+                .iter()
+                .filter(|event| matches!(event, WorkspaceEvent::Cleared))
+                .count(),
+            1
+        );
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert!(view.ins.selected.is_empty());
+            assert!(view.notes.read(cx).value().is_empty());
+            assert!(view.tags.read(cx).value().is_empty());
+        });
+        {
+            let store = app.owner.state.traffic_store.blocking_lock();
+            assert_eq!(store.proxy_instance(&id), None);
+            assert!(store.generation() > 0);
+        }
+        assert!(
+            qianlier::model::traffic::TrafficStore::new_in(fixture.path(), true, false)
+                .list_records()
+                .is_empty()
+        );
     }
 
     #[gpui_kit::test]
@@ -5069,7 +5177,7 @@ mod interactions {
         assert_eq!(write_check_count(&app, true), 0);
         {
             let mut store = store.blocking_lock();
-            store.clear();
+            store.clear().expect("clear test store");
             store.add_traffic_record(write_check_record("B", "b.invalid", "after-clear-B"));
         }
         release.send(()).unwrap();

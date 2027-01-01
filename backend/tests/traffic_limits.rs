@@ -240,7 +240,7 @@ fn mixed_growth_evicts_in_arrival_order_and_clear_releases_records() -> Result<(
         .iter()
         .map(std::sync::Arc::downgrade)
         .collect();
-    store.clear();
+    store.clear()?;
     assert!(handles.iter().all(|weak| weak.upgrade().is_none()));
     assert!(store.is_empty());
     assert_eq!(store.retained_bytes(), 0);
@@ -427,7 +427,7 @@ fn network_summary_and_selected_decoding_survive_spill_and_clear() -> Result<()>
         1000
     );
     r.timing.network.as_mut().unwrap().finished_stream = true;
-    store.clear();
+    store.clear()?;
     store.add_traffic_record(TrafficRecord::Proxy(r));
     assert!(store.get_by_id("stream").is_none());
     assert!(store.cold_summaries().is_empty());

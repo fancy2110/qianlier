@@ -99,6 +99,26 @@ Independent of full persistence, `DaoSettings.body_spill_enabled` defaults to
   uses the last successfully replaced snapshot. An interruption before
   replacement cannot restore a prefix of the batch. Spill writes remain
   independent of the session snapshot.
+- Clearing traffic is fallible. With full persistence enabled, the store first
+  atomically replaces the session snapshot with an empty snapshot, then clears
+  the temporary body spill in a SQLite transaction, and only then drops the
+  in-memory session and advances its dataset generation. A snapshot write
+  failure leaves memory, spill rows, and active identities available for retry.
+  If spill deletion fails, the store restores the previous session snapshot
+  before returning an error; memory, spill rows, and active identities remain
+  available. The JSON snapshot and SQLite cache cannot be committed atomically
+  together. Before replacing the snapshot with an empty one, the store writes a
+  private same-directory recovery copy. If restoring the snapshot also fails,
+  the command reports both failures, retains that copy and gives its exact
+  `cp -p` recovery command; memory, identities and spill rows remain available
+  for another clear attempt. The copy is removed after a later successful
+  clear. Before a later clear can replace the active snapshot, the store
+  refreshes the recovery copy from the current in-memory session through a
+  synced temporary file and atomic replacement; a refresh failure stops before
+  the active snapshot is changed and keeps the prior recovery copy. The UI
+  does not publish a successful clear event on failure. This
+  protects the current in-process retry path and the old snapshot from this
+  reported failure; it does not provide a cross-file crash transaction.
 - Startup restores only records with complete detail, preventing summary-only sessions from opening an empty inspector.
 
 Capture and VPN records are not persisted by this store.
@@ -135,7 +155,10 @@ environment use the legacy slot comparison.
 
 - Changing the setting updates both `DaoSettings` and the live `TrafficStore`.
 - Disabling persistence stops subsequent writes; it does not implicitly delete an existing file.
-- `clear_traffic` clears the persisted file when full persistence is active.
+- `clear_traffic` returns a storage error instead of reporting success when
+  clearing the full-persistence snapshot or temporary spill cache fails. It
+  does not delete historical proxy-engine SQL rows; those rows are retained by
+  policy and are not a source for the desktop session list or detail view.
 - Changes to the record schema require a compatibility or migration decision and a test.
 - Rewrite, Breakpoint, and Map rules are persisted inside `dao_settings.json` using stable rule IDs and the canonical DTO documented in `ipc-protocol.md`.
 - Legacy rules using `pattern` are migrated to `url_pattern`. Legacy rewrite rules containing only the old placeholder `action` string are retained but disabled because that value did not describe an executable rewrite. Review and replace the action before enabling them.
