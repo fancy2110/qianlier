@@ -156,13 +156,15 @@ a 768-pixel output edge. Rasterizer and codec internals can allocate
 additional scratch space.
 
 Only a selected conditional 304 triggers a history search. It checks
-shared hot records and up to four recent cold summary candidates with
-the same URL and device. Existing source-app ID/name projections eliminate
+shared hot records, then up to four cold candidates in storage order with
+the same URL and device. Only a fifth qualifying summary is inspected to
+report remaining candidates. Missing or unreadable details consume slots. Existing source-app ID/name projections eliminate
 only candidates that cannot match the current source app; missing projected
 values remain conservative when they do not prove a conflict. Cold detail
 reads are sequential and the full matcher remains authoritative. The
-inspector retains only the matched ID and reopens the detail on explicit
-activation. A mismatch visible only in full detail can still place the sole
+inspector retains the matched ID, lookup counts and evidence flags,
+without retaining the historical body. Explicit activation reopens the
+detail and permits one additional read if its revision has changed. A mismatch visible only in full detail can still place the sole
 valid response beyond the four-candidate limit.
 
 ### HAR, replay and connection buffers

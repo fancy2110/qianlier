@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Show which 304 history candidates were checked, skipped or unreadable. Retry a failed lookup in place and review the matched IDs and evidence before returning to the original response.
+
 - Defer 304 history refreshes while editing a replay. A changing earlier response gets one automatic recheck per click before another user action is needed.
 
 - Keep the current replay editor and draft when a delayed “Open original session” action finishes after leaving the overview or opening replay.

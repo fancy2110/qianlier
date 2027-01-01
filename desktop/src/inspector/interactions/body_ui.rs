@@ -52,6 +52,206 @@ fn body_text_contains(body: &proxy::BodyRecord, needle: &str) -> bool {
     matches!(&body.content, proxy::BodyContent::Text(text) if text.contains(needle))
 }
 
+fn open_cold_link(cx: &mut TestAppContext, directory: &std::path::Path, corrupt: bool) -> Harness {
+    let app = Harness::new(cx);
+    let (old, current) = history_records();
+    let mut store = qianlier::model::traffic::TrafficStore::new_in(directory, false, true);
+    store.ui_test_seed_cold(&old).unwrap();
+    if corrupt {
+        store.ui_test_break_cold_detail(&old.id, false).unwrap();
+    }
+    store.add_traffic_record(TrafficRecord::Proxy(Box::new(current.clone())));
+    *app.owner.state.traffic_store.blocking_lock() = store;
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 2);
+    app.click(cx, current.id.clone());
+    app.wait(cx, |s| {
+        s.ins.selected == current.id && s.ins.history_report.is_some_and(|r| r.initial.cold == 1)
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(
+            s.ins.history_report.unwrap().initial.failed,
+            usize::from(corrupt)
+        );
+        assert_eq!(s.ins.formatted.previous.is_some(), !corrupt);
+    });
+    app
+}
+
+fn repaired_history_retry(
+    app: &Harness,
+    cx: &mut TestAppContext,
+) -> Arc<crate::PreviousResponseTestGate> {
+    use std::sync::atomic::Ordering;
+    let gate = Arc::new(crate::PreviousResponseTestGate::default());
+    app.view
+        .update(cx, |s, _| s.ins.initial_history_gate = Some(gate.clone()));
+    let old = history_records().0;
+    app.owner
+        .state
+        .traffic_store
+        .blocking_lock()
+        .add_traffic_record(TrafficRecord::Proxy(Box::new(old)));
+    app.click(cx, "retry-history");
+    app.wait(cx, |_| gate.completion_read_started.load(Ordering::SeqCst));
+    let sequence = cx.update(|cx| app.view.read(cx).ins.history_sequence);
+    app.click(cx, "retry-history");
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.history_sequence, sequence);
+        assert_eq!(s.ins.history_retry, Some(sequence));
+    });
+    gate
+}
+
+#[gpui_kit::test]
+fn cold_error_retries_in_place_only_on_response_and_keeps_focus(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let directory = tempfile::tempdir().unwrap();
+    let app = open_cold_link(cx, directory.path(), true);
+    app.click(cx, "Request");
+    app.wait(cx, |s| s.ins.tab == 1 && !s.ins.navigation.loading);
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("history-scope").is_none());
+        assert!(w.try_find("retry-history").is_none());
+        assert!(w.try_find("previous-response").is_none());
+    })
+    .unwrap();
+    app.choose(cx, "request-more", "标签");
+    super::replay_ui::replace(&app, cx, "edit-tags", "pending-tag");
+    cx.update(|cx| assert_eq!(app.view.read(cx).tags.read(cx).value(), "pending-tag"));
+    app.click(cx, "Response");
+    app.wait(cx, |s| {
+        s.ins.history_report.is_some_and(|r| r.initial.failed == 1)
+    });
+    let before = cx.update(|cx| app.view.read(cx).ins.selection_epoch);
+    let gate = repaired_history_retry(&app, cx);
+    let focus = cx.update(|cx| app.view.read(cx).ins.history_focus.clone().unwrap());
+    cx.update_window(app.window, |_, w, cx| w.focus(&focus, cx))
+        .unwrap();
+    gate.completion_read_release.notify_one();
+    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, "history-304");
+        assert_eq!(s.ins.selection_epoch, before);
+        assert_eq!(s.ins.formatted.previous.as_deref(), Some("history-200"));
+        assert_eq!(s.ins.history_report.unwrap().initial.hot, 1);
+        assert_eq!(s.ins.history_report.unwrap().initial.cold, 0);
+        assert!(w.try_find("retry-history").is_none());
+        assert!(focus.is_focused(w));
+        assert_eq!(
+            w.find("history-target-id").label(),
+            Some("#history-200 · 200")
+        );
+        let evidence = w.find("history-match-evidence");
+        let label = evidence.label().unwrap();
+        assert!(label.contains("ETag") && !label.contains("v3") && !label.contains("://"));
+        assert_eq!(s.tags.read(cx).value(), "pending-tag");
+    })
+    .unwrap();
+    app.click(cx, "previous-response");
+    app.wait(cx, |s| {
+        s.ins.selected == "history-200" && !s.ins.navigation.loading
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let ids = w.find("history-return-ids");
+        let label = ids.label().unwrap();
+        assert!(label.contains("#history-304 · 304") && label.contains("#history-200 · 200"));
+        assert!(w.find("history-evidence").label().unwrap().contains("ETag"));
+        let report = app.view.read(cx).ins.history_report.unwrap();
+        assert_eq!(report.recheck.hot, 1);
+        assert_eq!(report.recheck.checked, 1);
+    })
+    .unwrap();
+    app.click(cx, "return-304");
+    app.wait(cx, |s| {
+        s.ins.selected == "history-304" && s.ins.formatted.previous.is_some()
+    });
+    app.choose(cx, "request-more", "标签");
+    cx.update(|cx| assert_eq!(app.view.read(cx).tags.read(cx).value(), "pending-tag"));
+    assert_ui_isolated(&app.owner);
+}
+
+#[gpui_kit::test]
+fn retry_finishing_during_replay_keeps_failed_lookup_and_editor(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let directory = tempfile::tempdir().unwrap();
+    let app = open_cold_link(cx, directory.path(), true);
+    let gate = repaired_history_retry(&app, cx);
+    app.click(cx, "replay");
+    let editor = cx.update(|cx| app.view.read(cx).ins.replay.clone().unwrap());
+    let url = "https://draft.example.test/retry";
+    let body = "unsent after retry";
+    super::replay_ui::replace(&app, cx, "replay-url", url);
+    app.click(cx, "replay-tab-body");
+    super::replay_ui::replace(&app, cx, "replay-body", body);
+    gate.completion_read_release.notify_one();
+    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, "history-304");
+        assert!(s.ins.replay.as_ref() == Some(&editor));
+        assert_eq!(w.find("replay-url").value(), Some(url));
+        assert_eq!(
+            editor.read(cx).body_for_test(w, cx),
+            (body.to_owned(), true)
+        );
+        assert_eq!(s.ins.history_report.unwrap().initial.failed, 1);
+        assert!(s.ins.formatted.previous.is_none());
+    })
+    .unwrap();
+    app.click(cx, "replay-cancel");
+    app.click(cx, "retry-history");
+    app.wait(cx, |s| s.ins.formatted.previous.is_some());
+    cx.update(|cx| assert!(app.view.read(cx).ins.drafts.get("history-304") == Some(&editor)));
+    assert_ui_isolated(&app.owner);
+}
+
+#[gpui_kit::test]
+fn cold_click_error_and_stale_retry_do_not_replace_304(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let directory = tempfile::tempdir().unwrap();
+    let app = open_cold_link(cx, directory.path(), false);
+    let store = &app.owner.state.traffic_store;
+    store
+        .blocking_lock()
+        .ui_test_break_cold_detail("history-200", false)
+        .unwrap();
+    app.click(cx, "previous-response");
+    app.wait(cx, |s| s.ins.formatted.previous.is_none());
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        let report = s.ins.history_report.unwrap();
+        assert_eq!(report.initial.checked, 1);
+        assert_eq!(report.recheck.cold, 1);
+        assert_eq!(report.recheck.checked, 0);
+        assert_eq!(report.recheck.failed, 1);
+        assert_eq!(s.ins.selected, "history-304");
+    });
+    let gate = repaired_history_retry(&app, cx);
+    store
+        .blocking_lock()
+        .update_notes("history-200", "changed while reading".into())
+        .unwrap();
+    gate.completion_read_release.notify_one();
+    app.wait(cx, |_| gate.callback_completed.load(Ordering::SeqCst));
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.selected, "history-304");
+        assert!(s.ins.history_report.unwrap().changed);
+        assert!(s.ins.formatted.previous.is_none());
+    });
+    app.click(cx, "retry-history");
+    app.wait(cx, |s| s.ins.formatted.previous.is_some());
+    assert_ui_isolated(&app.owner);
+}
+
 #[gpui_kit::test]
 fn return_304_icon_restores_304_detail(cx: &mut TestAppContext) {
     let app = Harness::new(cx);

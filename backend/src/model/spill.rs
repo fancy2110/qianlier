@@ -108,6 +108,20 @@ impl BodySpillStore {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub(super) fn corrupt_test_payload(&self, id: &str) -> std::io::Result<()> {
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| std::io::Error::other("test spill lock"))?;
+        conn.execute(
+            "UPDATE spilled_records SET payload = '{' WHERE id = ?1",
+            rusqlite::params![id],
+        )
+        .map_err(sqlite_io_error)?;
+        Ok(())
+    }
+
     pub fn delete(&self, id: &str) -> std::io::Result<()> {
         let conn = self.connection.lock().expect("spill connection poisoned");
         conn.execute(

@@ -113,6 +113,13 @@ Vary selectors. The request and both responses must agree on a single
 strong ETag or, without If-None-Match, a valid Last-Modified date.
 Missing context, replay, partial transfers, ambiguous validators and
 unverifiable bodies do not qualify. Lookup checks at most four cold details.
+Only the response tab reports lookup scope. Initial attempts and click
+rechecks count hot candidates, cold reads, completed comparisons, missing
+rows and read failures separately. A verified match takes precedence over
+an earlier failed read. Incomplete checks allow an explicit in-place retry.
+The link and return path identify the actual records. Evidence names the
+validator type and matching fields without exposing header values. Absent
+application fields do not establish a verified source application.
 The selected 304 retains a Store revision and optional record instance.
 Initial lookup, explicit clicks and candidate re-reads are scoped to the
 response tab, detail request, selection, dataset and editor state. A new

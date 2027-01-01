@@ -167,19 +167,218 @@ pub(in crate::inspector) fn matches(
         })
 }
 
+const COLD_LIMIT: usize = 4;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(in crate::inspector) struct Counts {
+    pub(in crate::inspector) hot: usize,
+    pub(in crate::inspector) cold: usize,
+    pub(in crate::inspector) checked: usize,
+    pub(in crate::inspector) missing: usize,
+    pub(in crate::inspector) failed: usize,
+}
+
+impl Counts {
+    pub(in crate::inspector) fn add(&mut self, other: Self) {
+        self.hot += other.hot;
+        self.cold += other.cold;
+        self.checked += other.checked;
+        self.missing += other.missing;
+        self.failed += other.failed;
+    }
+
+    pub(super) fn text(self, locale: Locale) -> String {
+        let Self {
+            hot,
+            cold,
+            checked,
+            missing,
+            failed,
+        } = self;
+        locale.text(
+            &format!("Hot {hot} · Cold reads {cold} · Checked {checked} · Missing {missing} · Failed {failed}"),
+            &format!("热记录 {hot} · 冷详情读取 {cold} · 已验配 {checked} · 缺失 {missing} · 读取失败 {failed}"),
+        ).to_owned()
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub(in crate::inspector) struct Report {
+    pub(in crate::inspector) initial: Counts,
+    pub(in crate::inspector) recheck: Counts,
+    pub(in crate::inspector) more: bool,
+    pub(in crate::inspector) changed: bool,
+    pub(in crate::inspector) inapplicable: bool,
+    pub(in crate::inspector) origin_expired: bool,
+}
+
+impl Report {
+    pub(in crate::inspector) fn retryable(self) -> bool {
+        !self.origin_expired
+            && !self.inapplicable
+            && (self.changed
+                || self.initial.failed + self.recheck.failed > 0
+                || self.initial.missing + self.recheck.missing > 0)
+    }
+
+    pub(in crate::inspector) fn text(self, locale: Locale, hit: bool) -> String {
+        if self.origin_expired {
+            return locale
+                .text(
+                    "This 304 changed. Select the current record to verify it.",
+                    "原 304 已变化，请重新选择当前记录核实。",
+                )
+                .into();
+        }
+        if self.inapplicable {
+            return locale
+                .text(
+                    "Request evidence is insufficient for this lookup.",
+                    "本次请求证据不足，无法查找。",
+                )
+                .into();
+        }
+        let outcome = if hit {
+            locale.text("Earlier 200 verified.", "已核实历史 200 响应。")
+        } else if self.initial.failed + self.recheck.failed > 0 {
+            locale.text(
+                "Some details could not be read. No match verified in this check.",
+                "部分详情读取失败，本次未能核实匹配。",
+            )
+        } else if self.changed {
+            locale.text(
+                "Records changed during lookup. Check again.",
+                "查找期间记录已变化，请重新核对。",
+            )
+        } else if self.initial.missing + self.recheck.missing > 0 {
+            locale.text(
+                "A candidate detail is missing. This check was incomplete.",
+                "候选详情缺失，本次核对不完整。",
+            )
+        } else if self.recheck.checked > 0 {
+            locale.text(
+                "The selected response no longer matches.",
+                "所选响应复查时已不匹配。",
+            )
+        } else if self.more {
+            locale.text(
+                "No match in the checked candidates.",
+                "本次已查候选均未匹配。",
+            )
+        } else if self.initial.checked == 0 {
+            locale.text(
+                "No candidates passed this request’s filters.",
+                "本次请求筛选后没有候选。",
+            )
+        } else {
+            locale.text(
+                "All candidates checked for this request failed verification.",
+                "本次筛选的候选均已核对，证据不匹配。",
+            )
+        };
+        let mut parts = vec![outcome.to_owned()];
+        if self.more {
+            parts.push(
+                locale
+                    .text(
+                        "Other candidates in storage order were not checked.",
+                        "按存储顺序仍有候选未查。",
+                    )
+                    .into(),
+            );
+        }
+        parts.push(format!(
+            "{} · {}",
+            locale.text("Lookup", "初查"),
+            self.initial.text(locale)
+        ));
+        if self.recheck != Counts::default() {
+            parts.push(format!(
+                "{} · {}",
+                locale.text("Click recheck", "点击复查"),
+                self.recheck.text(locale)
+            ));
+        }
+        parts.join("\n")
+    }
+}
+
+#[derive(Default)]
+pub(in crate::inspector) struct Lookup {
+    pub(in crate::inspector) hit: Option<HistoryRecord>,
+    pub(in crate::inspector) report: Report,
+    pub(in crate::inspector) revision: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::inspector) struct Evidence {
+    app_recorded: bool,
+    strong_tag: bool,
+}
+
+impl Evidence {
+    // Call only for an already matched pair. Never copy header values,
+    // executable paths, cookies or the request target into the explanation.
+    pub(in crate::inspector) fn verified(current: &proxy::TrafficRecord) -> Self {
+        let app_recorded = current.metadata.source_app.as_ref().is_some_and(|app| {
+            app.name.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || app
+                    .bundle_id
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                || app.pid.is_some()
+        });
+        Self {
+            app_recorded,
+            strong_tag: single(&current.request.headers, "if-none-match").is_some(),
+        }
+    }
+
+    pub(super) fn text(self, locale: Locale) -> String {
+        let app = if self.app_recorded {
+            locale.text("Recorded app fields agree", "已记录的来源应用字段一致")
+        } else {
+            locale.text("Source app unverified", "来源应用未核实")
+        };
+        let validator = if self.strong_tag {
+            locale.text("strong ETag", "强 ETag")
+        } else {
+            "Last-Modified"
+        };
+        format!("{} · {validator} · {app}", locale.text(
+            "GET 200 completed before this request · same connection, target and request headers except validators",
+            "本次请求前完成的 GET 200 · 同一连接、目标与请求头（校验条件除外）"))
+    }
+}
+
 pub(in crate::inspector) async fn previous(
     backend: &Backend,
     current: &proxy::TrafficRecord,
     source: &HistoryRecord,
-) -> Option<HistoryRecord> {
-    if current.id != source.id || !eligible(current) {
-        return None;
+) -> Lookup {
+    let mut result = Lookup::default();
+    if current.id != source.id
+        || !eligible(current)
+        || !current.response.as_ref().is_some_and(|now| {
+            now.status_code == 304
+                && !now.body_omitted
+                && now
+                    .body
+                    .as_ref()
+                    .is_none_or(|body| !body.truncated && body.size == 0)
+                && validator(&current.request.headers, &now.headers, &now.headers)
+        })
+    {
+        result.report.inapplicable = true;
+        return result;
     }
     let (hot, cold) = {
         let store = backend.state.traffic_store.lock().await;
         if !source.current_in(&store) {
-            return None;
+            result.report.changed = true;
+            return result;
         }
+        result.revision = Some(store.change_revision());
         let current_app_id = current.metadata.source_app.as_ref().map(|app| {
             app.bundle_id
                 .clone()
@@ -205,54 +404,105 @@ pub(in crate::inspector) async fn previous(
                     && v.app_id == current_app_id
                     && v.app_label == current_app_label
             })
-            .take(4)
+            .take(COLD_LIMIT + 1)
             .map(|v| v.id.clone())
             .collect::<Vec<_>>();
         (store.hot_records().to_vec(), cold)
     };
-    for record in hot {
-        if let Some(r) = record.as_proxy()
-            && matches(current, r)
-        {
-            // Matching can decompress a body. Recheck the exact hot record
-            // after that work without holding the Store over the decoder.
+    let mut candidates = hot
+        .iter()
+        .filter(|record| {
+            record.as_proxy().is_some_and(|r| {
+                r.request.method == "GET"
+                    && r.request.uri == current.request.uri
+                    && r.response
+                        .as_ref()
+                        .is_some_and(|response| response.status_code == 200)
+                    && r.timing.start_time < current.timing.start_time
+                    && r.metadata.device_id == current.metadata.device_id
+                    && r.metadata.source_app == current.metadata.source_app
+            })
+        })
+        .peekable();
+    while let Some(record) = candidates.next() {
+        let Some(r) = record.as_proxy() else { continue };
+        result.report.initial.hot += 1;
+        result.report.initial.checked += 1;
+        if matches(current, r) {
+            // Matching may decompress data. A replacement or move to cold
+            // while unlocked is inconclusive, not a mismatch. Keep searching.
             let store = backend.state.traffic_store.lock().await;
             if !store
                 .hot_records()
                 .iter()
-                .any(|item| Arc::ptr_eq(item, &record))
+                .any(|item| Arc::ptr_eq(item, record))
             {
-                return None;
+                result.report.changed = true;
+                continue;
             }
-            return HistoryRecord::track(&store, &r.id);
+            result.hit = HistoryRecord::track(&store, &r.id);
+            result.report.more = candidates.peek().is_some() || !cold.is_empty();
+            return result;
         }
     }
-    for id in cold {
-        #[cfg(test)]
-        COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().attempted_ids.push(id.clone()));
+    let total = cold.len();
+    result.report.more = total > COLD_LIMIT;
+    for (index, id) in cold.into_iter().take(COLD_LIMIT).enumerate() {
         let (record, candidate) = {
             let store = backend.state.traffic_store.lock().await;
             if !source.current_in(&store) {
-                return None;
+                result.report.changed = true;
+                result.report.more = true;
+                return result;
             }
             let Some(candidate) = HistoryRecord::track(&store, &id) else {
+                result.report.changed = true;
                 continue;
             };
-            (store.get_by_id(&id), candidate)
+            if store
+                .hot_records()
+                .iter()
+                .any(|r| r.as_proxy().is_some_and(|r| r.id == id))
+            {
+                result.report.changed = true;
+                continue;
+            }
+            result.report.initial.cold += 1;
+            #[cfg(test)]
+            COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().attempted_ids.push(id.clone()));
+            (store.try_get_by_id(&id), candidate)
         };
-        let Some(record) = record else { continue };
-        let Some(record) = record.as_proxy() else {
+        let record = match record {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                result.report.initial.missing += 1;
+                continue;
+            }
+            Err(_) => {
+                result.report.initial.failed += 1;
+                continue;
+            }
+        };
+        let Some(record) = record.as_proxy().filter(|r| r.id == id) else {
+            result.report.initial.failed += 1;
             continue;
         };
         #[cfg(test)]
         COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().loaded_ids.push(record.id.clone()));
-        if record.id == id && matches(current, record) {
+        result.report.initial.checked += 1;
+        if matches(current, record) {
+            if candidate.guard().is_none() {
+                result.report.changed = true;
+                continue;
+            }
             #[cfg(test)]
             COLD_DETAIL_TRACE.with(|trace| trace.borrow_mut().matched_ids.push(record.id.clone()));
-            return Some(candidate);
+            result.hit = Some(candidate);
+            result.report.more = index + 1 < total;
+            break;
         }
     }
-    None
+    result
 }
 
 #[cfg(test)]
@@ -505,9 +755,8 @@ mod cold_history_tests {
             let store = case.backend.state.traffic_store.lock().await;
             super::HistoryRecord::track(&store, &case.current.id).expect("retained 304")
         };
-        let selected = previous(&case.backend, &case.current, &source)
-            .await
-            .map(|hit| hit.id);
+        let result = previous(&case.backend, &case.current, &source).await;
+        let selected = result.hit.map(|hit| hit.id);
         let trace = COLD_DETAIL_TRACE.with(|trace| trace.borrow().clone());
         let (expected_attempted_ids, expected_loaded_ids, expected_matched_ids) = match scenario {
             Scenario::FirstCandidateMatches => (
@@ -541,10 +790,156 @@ mod cold_history_tests {
             "scenario={scenario:?}; current_hot=true; raw_cold_order={:?}; spill_details=(id,body_bytes,full_match)={bodies_and_matches:?}; selector_attempted_ids={:?}; selector_loaded_ids={:?}; selector_matched_ids={:?}; selected={selected:?}",
             case.ordered_candidates, trace.attempted_ids, trace.loaded_ids, trace.matched_ids
         );
+        assert_eq!(result.report.initial.cold, expected_attempted_ids.len());
+        assert_eq!(result.report.initial.checked, expected_loaded_ids.len());
+        assert_eq!(
+            result.report.more,
+            matches!(
+                scenario,
+                Scenario::FirstCandidateMatches
+                    | Scenario::FifthStillOutsideFourAfterDetailRejections
+            )
+        );
         assert_eq!(trace.attempted_ids, expected_attempted_ids);
         assert_eq!(trace.loaded_ids, expected_loaded_ids);
         assert_eq!(trace.matched_ids, expected_matched_ids);
         assert_eq!(selected.as_deref(), expected);
+    }
+
+    async fn probe_cold(
+        count: usize,
+        missing: Option<usize>,
+        failure: Option<usize>,
+        hit: Option<usize>,
+    ) -> super::Lookup {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = qianlier::Backend::for_ui_tests();
+        let (seed, current) = history_pair();
+        assert!(matches(&current, &seed));
+        let mut store = TrafficStore::new_in(directory.path(), false, true);
+        for index in (0..count).rev() {
+            let mut candidate = seed.clone();
+            candidate.id = format!("cold-{index}");
+            if Some(index) != hit {
+                candidate
+                    .request
+                    .headers
+                    .insert("x-tenant".into(), vec!["other".into()]);
+            }
+            store.ui_test_seed_cold(&candidate).unwrap();
+            if Some(index) == missing || Some(index) == failure {
+                store
+                    .ui_test_break_cold_detail(&candidate.id, Some(index) == missing)
+                    .unwrap();
+                match store.try_get_by_id(&candidate.id) {
+                    Ok(None) => assert_eq!(Some(index), missing),
+                    Err(_) => assert_eq!(Some(index), failure),
+                    Ok(Some(_)) => panic!("expected a missing or corrupt detail"),
+                }
+            }
+        }
+        store.add_traffic_record(TrafficRecord::Proxy(Box::new(current.clone())));
+        let source = super::HistoryRecord::track(&store, &current.id).unwrap();
+        *backend.state.traffic_store.lock().await = store;
+        COLD_DETAIL_TRACE.with(|trace| *trace.borrow_mut() = ColdDetailTrace::default());
+        let lookup = previous(&backend, &current, &source).await;
+        let reads = lookup.report.initial.cold;
+        COLD_DETAIL_TRACE.with(|trace| {
+            assert_eq!(
+                trace.borrow().attempted_ids,
+                (0..reads).map(|n| format!("cold-{n}")).collect::<Vec<_>>()
+            );
+        });
+        lookup
+    }
+
+    #[tokio::test]
+    async fn zero_through_five_distinguish_filtered_empty_complete_and_limited() {
+        for count in 0..=5 {
+            let lookup = probe_cold(count, None, None, None).await;
+            let report = lookup.report;
+            assert!(lookup.hit.is_none());
+            assert_eq!(
+                report.initial,
+                super::Counts {
+                    cold: count.min(4),
+                    checked: count.min(4),
+                    ..Default::default()
+                }
+            );
+            assert_eq!(report.more, count > 4);
+            assert!(!report.retryable());
+            let en = report.text(crate::Locale::En, false);
+            let zh = report.text(crate::Locale::ZhCn, false);
+            assert_eq!(en.contains("No candidates"), count == 0);
+            assert_eq!(zh.contains("候选均已核对"), (1..=4).contains(&count));
+            assert_eq!(zh.contains("仍有候选未查"), count > 4);
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_and_corrupt_details_consume_slots_without_reading_fifth_match() {
+        let lookup = probe_cold(5, Some(0), Some(1), Some(4)).await;
+        assert!(lookup.hit.is_none());
+        let report = lookup.report;
+        assert_eq!(
+            report.initial,
+            super::Counts {
+                hot: 0,
+                cold: 4,
+                checked: 2,
+                missing: 1,
+                failed: 1
+            }
+        );
+        assert!(report.more && report.retryable());
+        let text = report.text(crate::Locale::En, false);
+        assert!(text.contains("could not be read") && text.contains("not checked"));
+        let missing = probe_cold(1, Some(0), None, None).await.report;
+        assert!(
+            missing
+                .text(crate::Locale::ZhCn, false)
+                .contains("详情缺失")
+        );
+        assert!(missing.retryable());
+    }
+
+    #[tokio::test]
+    async fn verified_hit_after_corrupt_detail_retains_counts_and_sanitized_evidence() {
+        let lookup = probe_cold(5, None, Some(0), Some(1)).await;
+        assert_eq!(lookup.hit.unwrap().id, "cold-1");
+        let report = lookup.report;
+        assert_eq!(
+            report.initial,
+            super::Counts {
+                hot: 0,
+                cold: 2,
+                checked: 1,
+                missing: 0,
+                failed: 1
+            }
+        );
+        assert!(report.more);
+        assert!(report.text(crate::Locale::ZhCn, true).starts_with("已核实"));
+        let evidence = super::Evidence::verified(&history_pair().1).text(crate::Locale::En);
+        assert!(evidence.contains("ETag") && evidence.contains("Source app unverified"));
+        assert!(!evidence.contains("cold-v7") && !evidence.contains("example.test"));
+    }
+
+    #[tokio::test]
+    async fn missing_validator_is_inapplicable_without_cold_reads() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = qianlier::Backend::for_ui_tests();
+        let (seed, mut current) = history_pair();
+        current.request.headers.clear();
+        let mut store = TrafficStore::new_in(directory.path(), false, true);
+        store.ui_test_seed_cold(&seed).unwrap();
+        store.add_traffic_record(TrafficRecord::Proxy(Box::new(current.clone())));
+        let source = super::HistoryRecord::track(&store, &current.id).unwrap();
+        *backend.state.traffic_store.lock().await = store;
+        let lookup = previous(&backend, &current, &source).await;
+        assert!(lookup.report.inapplicable && lookup.hit.is_none());
+        assert_eq!(lookup.report.initial, super::Counts::default());
     }
 
     #[tokio::test]

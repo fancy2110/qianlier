@@ -1621,20 +1621,51 @@ impl TrafficStore {
     /// Resolve a record by id, paging a cold record back from disk if needed.
     /// The disk lookup is synchronous and bounded to one primary-key read.
     pub fn get_by_id(&self, id: &str) -> Option<TrafficRecord> {
+        self.try_get_by_id(id).unwrap_or_else(|error| {
+            warn!(kind = ?error.kind(), "Failed to read spilled record");
+            None
+        })
+    }
+
+    /// Keep missing rows distinct from failed reads for bounded history searches.
+    pub fn try_get_by_id(&self, id: &str) -> std::io::Result<Option<TrafficRecord>> {
         if let Some(record) = self
             .hot
             .iter()
             .find(|record| record_id(record.as_ref()) == Some(id))
         {
-            return Some(record.as_ref().clone());
+            return Ok(Some(record.as_ref().clone()));
         }
-        let spill = self.spill.as_ref()?;
-        match spill.get(id) {
-            Ok(record) => record,
-            Err(error) => {
-                warn!("Failed to read spilled record {id}: {error}");
-                None
-            }
+        match &self.spill {
+            Some(spill) => spill.get(id),
+            None => Ok(None),
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn ui_test_seed_cold(&mut self, record: &proxy::TrafficRecord) -> std::io::Result<()> {
+        let spill = self
+            .spill
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("missing test spill"))?;
+        let summary = Self::spill_proxy(spill, record, RecordOrigin::Live)?;
+        self.cold_ids.insert(summary.id.clone());
+        self.cold.insert(0, summary);
+        Ok(())
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn ui_test_break_cold_detail(&self, id: &str, remove: bool) -> std::io::Result<()> {
+        let spill = self
+            .spill
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("missing test spill"))?;
+        if remove {
+            spill.delete(id)
+        } else {
+            spill.corrupt_test_payload(id)
         }
     }
 

@@ -396,6 +396,10 @@ pub(super) struct Inspector {
     history_sequence: u64,
     deferred_304_format: bool,
     history_changed: bool,
+    history_report: Option<body_view::history::Report>,
+    history_evidence: Option<body_view::history::Evidence>,
+    history_focus: Option<FocusHandle>,
+    history_retry: Option<u64>,
     #[cfg(test)]
     initial_history_gate: Option<Arc<PreviousResponseTestGate>>,
     #[cfg(test)]
@@ -948,6 +952,10 @@ impl Inspector {
         self.current_304 = None;
         self.deferred_304_format = false;
         self.history_changed = false;
+        self.history_report = None;
+        self.history_evidence = None;
+        self.history_retry = None;
+        self.history_focus = None;
         self.back_to_304 = None;
         self.headers_open = false;
         self.show_find = false;
@@ -1871,6 +1879,106 @@ impl Workspace {
                 .is_some_and(|r| self.ins.accepts_detail(&r.id, operation.request))
     }
 
+    fn install_history_lookup(
+        &mut self,
+        source: Option<&HistoryRecord>,
+        result: Option<body_view::history::Lookup>,
+    ) {
+        let Some(mut result) = result else {
+            self.ins.history_report = Some(body_view::history::Report {
+                inapplicable: true,
+                ..Default::default()
+            });
+            return;
+        };
+        // A miss cannot be made conclusive if membership changed while searching.
+        // Never take the store lock while holding per-record revision guards.
+        if result.hit.is_none()
+            && let Some(revision) = result.revision
+            && !self
+                .backend
+                .state
+                .traffic_store
+                .try_lock()
+                .is_ok_and(|store| store.change_revision() == revision)
+        {
+            result.report.changed = true;
+        }
+        let origin_guard = source.and_then(HistoryRecord::guard);
+        let candidate_guard = result.hit.as_ref().and_then(HistoryRecord::guard);
+        if origin_guard.is_none() {
+            result.report.origin_expired = true;
+        } else if result.hit.is_some() && candidate_guard.is_none() {
+            result.report.changed = true;
+        } else if let Some(hit) = &result.hit {
+            self.ins.formatted.previous = Some(hit.id.clone());
+            self.ins.history_evidence = self
+                .ins
+                .record
+                .as_deref()
+                .and_then(TrafficRecord::as_proxy)
+                .map(body_view::history::Evidence::verified);
+        }
+        self.ins.history_report = Some(result.report);
+    }
+
+    fn retry_history(&mut self, request: u64, sequence: u64, w: &Window, cx: &mut Cx) {
+        if self.ins.request != request
+            || self.ins.history_sequence != sequence
+            || self.ins.history_retry == Some(sequence)
+            || self.ins.formatted.previous.is_some()
+            || !self
+                .ins
+                .history_report
+                .is_some_and(|report| report.retryable())
+        {
+            return;
+        }
+        let Some(source) = self.ins.current_304.clone() else {
+            return;
+        };
+        self.ins.history_sequence = sequence.wrapping_add(1);
+        let Some(operation) = self.history_operation(304) else {
+            return;
+        };
+        self.ins.history_retry = Some(operation.sequence);
+        cx.notify();
+        let record = operation.record.clone();
+        let backend = self.backend.clone();
+        let origin = source.clone();
+        #[cfg(test)]
+        let completion = self.ins.initial_history_gate.take();
+        #[cfg(test)]
+        let gate = completion.clone();
+        self.run(
+            w,
+            cx,
+            async move {
+                let lookup = if let Some(current) = record.as_proxy() {
+                    Some(body_view::history::previous(&backend, current, &origin).await)
+                } else {
+                    None
+                };
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    gate.completion_read_started
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    gate.completion_read_release.notified().await;
+                }
+                Ok(lookup)
+            },
+            move |s, lookup, _, _| {
+                #[cfg(test)]
+                let _completion = completion.map(PreviousResponseCompletion);
+                if !s.accepts_history(&operation) {
+                    return;
+                }
+                s.ins.history_retry = None;
+                s.install_history_lookup(Some(&source), lookup);
+            },
+        );
+    }
+
     fn open_previous_response(
         &mut self,
         id: String,
@@ -1900,6 +2008,9 @@ impl Workspace {
             return;
         }
         self.ins.history_changed = false;
+        if let Some(report) = &mut self.ins.history_report {
+            report.recheck = Default::default();
+        }
         self.read_previous_response(id, source, operation, false, w, cx);
     }
 
@@ -1930,18 +2041,37 @@ impl Workspace {
                         .store(true, std::sync::atomic::Ordering::SeqCst);
                     gate.release.notified().await;
                 }
+                let mut counts = body_view::history::Counts::default();
                 let (actual_dataset, valid_source, record, candidate) = {
                     let store = backend.state.traffic_store.lock().await;
                     let valid_source = origin.current_in(&store);
                     let candidate = HistoryRecord::track(&store, &load_id);
-                    let record = candidate.as_ref().filter(|_| valid_source).and_then(|_| {
-                        store
-                            .hot_records()
-                            .iter()
-                            .find(|record| record.as_proxy().is_some_and(|r| r.id == load_id))
-                            .cloned()
-                            .or_else(|| store.get_by_id(&load_id).map(Arc::new))
-                    });
+                    let record = if !valid_source {
+                        None
+                    } else if candidate.is_none() {
+                        counts.missing += 1;
+                        None
+                    } else if let Some(hot) = store
+                        .hot_records()
+                        .iter()
+                        .find(|record| record.as_proxy().is_some_and(|r| r.id == load_id))
+                    {
+                        counts.hot += 1;
+                        Some(hot.clone())
+                    } else {
+                        counts.cold += 1;
+                        match store.try_get_by_id(&load_id) {
+                            Ok(Some(record)) => Some(Arc::new(record)),
+                            Ok(None) => {
+                                counts.missing += 1;
+                                None
+                            }
+                            Err(_) => {
+                                counts.failed += 1;
+                                None
+                            }
+                        }
+                    };
                     (store.generation(), valid_source, record, candidate)
                 };
                 #[cfg(test)]
@@ -1953,16 +2083,19 @@ impl Workspace {
                     gate.completion_read_release.notified().await;
                 }
                 let record = record.filter(|candidate| {
-                    current
-                        .as_proxy()
-                        .zip(candidate.as_proxy())
-                        .is_some_and(|(now, previous)| {
-                            previous.id == load_id && body_view::history::matches(now, previous)
-                        })
+                    if let Some((now, previous)) = current.as_proxy().zip(candidate.as_proxy())
+                        && previous.id == load_id
+                    {
+                        counts.checked += 1;
+                        body_view::history::matches(now, previous)
+                    } else {
+                        counts.failed += 1;
+                        false
+                    }
                 });
-                Ok((actual_dataset, valid_source, record, candidate))
+                Ok((actual_dataset, valid_source, record, candidate, counts))
             },
-            move |s, (actual_dataset, valid_source, record, candidate), w, cx| {
+            move |s, (actual_dataset, valid_source, record, candidate, counts), w, cx| {
                 #[cfg(test)]
                 let _completion = completion_gate.map(|gate| {
                     gate.callback_ran
@@ -1975,6 +2108,9 @@ impl Workspace {
                 {
                     return;
                 }
+                if let Some(report) = &mut s.ins.history_report {
+                    report.recheck.add(counts);
+                }
                 // Missing IDs have no revision cell. Recheck membership before
                 // removing an action, without waiting on storage on the UI thread.
                 let Some(candidate) = candidate else {
@@ -1984,6 +2120,8 @@ impl Workspace {
                     };
                     if source.current_in(&store) && !store.contains_proxy(&id) {
                         s.ins.formatted.previous = None;
+                    } else {
+                        s.ins.history_changed = true;
                     }
                     return;
                 };
@@ -2006,7 +2144,14 @@ impl Workspace {
                     s.ins.formatted.previous = None;
                     return;
                 };
+                let report = s.ins.history_report.take();
+                let evidence = operation
+                    .record
+                    .as_proxy()
+                    .map(body_view::history::Evidence::verified);
                 let request = s.ins.begin_detail(id.clone());
+                s.ins.history_report = report;
+                s.ins.history_evidence = evidence;
                 s.ins.annotation_instance = candidate.instance;
                 s.ins.back_to_304 = Some(source.clone());
                 s.ins.record = Some(record.clone());
@@ -2264,6 +2409,11 @@ impl Workspace {
         }
         self.ins.deferred_304_format = false;
         self.ins.history_changed = false;
+        self.ins.history_retry = None;
+        if self.ins.back_to_304.is_none() {
+            self.ins.history_report = None;
+            self.ins.history_evidence = None;
+        }
         let (tab, mode, path, page) = (
             self.ins.tab,
             self.ins.mode,
@@ -2320,6 +2470,11 @@ impl Workspace {
         let system = cx.text_system().clone();
         let backend = self.backend.clone();
         let history = self.history_operation(304);
+        if history.is_some() {
+            self.ins
+                .history_focus
+                .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
         let source_304 = self.ins.current_304.clone().filter(|source| {
             history.is_some()
                 && source.dataset == self.ins.dataset
@@ -2346,7 +2501,8 @@ impl Workspace {
                             view =
                                 body_view::preview(r, tab == 1, mode, &path, &query, page, locale);
                             if let Some(origin) = &lookup {
-                                previous = body_view::history::previous(&backend, r, origin).await;
+                                previous =
+                                    Some(body_view::history::previous(&backend, r, origin).await);
                                 #[cfg(test)]
                                 if let Some(gate) = lookup_gate {
                                     gate.completion_read_started
@@ -2413,7 +2569,7 @@ impl Workspace {
                 });
                 Ok((view, lines, layout, previous))
             },
-            move |s, (mut view, lines, layout, previous), _, _| {
+            move |s, (view, lines, layout, previous), _, _| {
                 #[cfg(test)]
                 let _completion = initial_gate.map(PreviousResponseCompletion);
                 if s.ins.request != request
@@ -2421,14 +2577,12 @@ impl Workspace {
                 {
                     return;
                 }
-                let origin_guard = source_304.as_ref().and_then(HistoryRecord::guard);
-                let hit_guard = previous.as_ref().and_then(HistoryRecord::guard);
-                if origin_guard.is_some() && hit_guard.is_some() {
-                    view.previous = previous.as_ref().map(|hit| hit.id.clone());
-                }
                 s.ins.navigation.loading = false;
                 s.ins.navigation.source = layout;
                 s.ins.install_body(request, view, lines, target);
+                if history.is_some() {
+                    s.install_history_lookup(source_304.as_ref(), previous);
+                }
             },
         );
     }
