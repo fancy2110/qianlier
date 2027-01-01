@@ -113,44 +113,56 @@ fn delete_windows_file(file: &std::fs::File) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-#[repr(C)]
-struct WindowsRenameInfo {
-    replace_if_exists: u8,
-    root_directory: windows_sys::Win32::Foundation::HANDLE,
-    file_name_length: u32,
-    file_name: [u16; 12],
-}
-
-#[cfg(windows)]
-fn rename_windows_file_into_directory(
-    file: &std::fs::File,
-    directory: &std::fs::File,
-    destination: &str,
-) -> std::io::Result<()> {
+fn rename_windows_registry(file: &std::fs::File, directory: &std::fs::File) -> std::io::Result<()> {
+    use std::mem::{offset_of, size_of_val};
     use std::os::windows::io::AsRawHandle;
-    let name: Vec<u16> = destination.encode_utf16().collect();
-    if name.len() > 12 {
-        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
-    }
-    let mut info = WindowsRenameInfo {
-        replace_if_exists: 1,
-        root_directory: directory.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
-        file_name_length: (name.len() * std::mem::size_of::<u16>()) as u32,
-        file_name: [0; 12],
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_RENAME_INFORMATION, FILE_RENAME_INFORMATION_0, FileRenameInformation,
+        NtSetInformationFile,
     };
-    info.file_name[..name.len()].copy_from_slice(&name);
-    // SAFETY: `file` has DELETE access, `directory` is a live directory handle, and the
-    // variable-length FILE_RENAME_INFO buffer has a fixed UTF-16 payload within its bounds.
-    let ok = unsafe {
-        windows_sys::Win32::Storage::FileSystem::SetFileInformationByHandle(
-            file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
-            windows_sys::Win32::Storage::FileSystem::FileRenameInfo,
-            (&info as *const WindowsRenameInfo).cast(),
-            std::mem::size_of::<WindowsRenameInfo>() as u32,
+    use windows_sys::Win32::Foundation::{HANDLE, RtlNtStatusToDosError};
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    // FILE_RENAME_INFORMATION with its trailing WCHAR array sized for the fixed leaf.
+    #[repr(C)]
+    struct RegistryRename {
+        options: FILE_RENAME_INFORMATION_0,
+        root_directory: HANDLE,
+        file_name_length: u32,
+        file_name: [u16; 12],
+    }
+    const {
+        assert!(
+            offset_of!(RegistryRename, file_name) == offset_of!(FILE_RENAME_INFORMATION, FileName)
+        );
+    }
+    let file_name = b"devices.json".map(u16::from);
+    let info = RegistryRename {
+        options: FILE_RENAME_INFORMATION_0 {
+            ReplaceIfExists: true,
+        },
+        root_directory: directory.as_raw_handle(),
+        file_name_length: size_of_val(&file_name) as u32,
+        file_name,
+    };
+    let mut io_status = IO_STATUS_BLOCK::default();
+    // SetFileInformationByHandle can expand the leaf against the process CWD while
+    // retaining RootDirectory, an invalid pair. Pass the relative name directly to NT.
+    // SAFETY: Both handles stay open. The source is synchronous with DELETE access,
+    // and the counted name and writable status block live through the call.
+    let status = unsafe {
+        NtSetInformationFile(
+            file.as_raw_handle(),
+            &mut io_status,
+            (&raw const info).cast(),
+            size_of_val(&info) as u32,
+            FileRenameInformation,
         )
     };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error());
+    if status < 0 {
+        // SAFETY: The conversion accepts the NTSTATUS returned by NtSetInformationFile.
+        let code = unsafe { RtlNtStatusToDosError(status) };
+        return Err(std::io::Error::from_raw_os_error(code as i32));
     }
     Ok(())
 }
@@ -421,7 +433,7 @@ impl TestDeviceDataDir {
             .map_err(std::io::Error::from)?;
             #[cfg(windows)]
             {
-                rename_windows_file_into_directory(&file, &self.0.directory, "devices.json")?;
+                rename_windows_registry(&file, &self.0.directory)?;
             }
             let mut owned = self
                 .0
@@ -444,7 +456,7 @@ impl TestDeviceDataDir {
 
 #[cfg(all(test, windows))]
 mod windows_tests {
-    use super::TestDeviceDataDir;
+    use super::{TestDeviceDataDir, windows_file_identity};
     use std::io::Read;
     use std::os::windows::fs::OpenOptionsExt;
 
@@ -455,22 +467,28 @@ mod windows_tests {
             .replace_registry(directory.path(), b"old-registry")
             .expect("initial registry write");
 
+        let fixture_path = directory.path().to_owned();
+        let registry = fixture_path.join("devices.json");
         let locked_destination = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(0x1 | 0x2)
             .custom_flags(0x0020_0000)
-            .open(directory.path().join("devices.json"))
+            .open(&registry)
             .expect("hold existing registry without delete sharing");
-        assert!(
-            directory
-                .replace_registry(directory.path(), b"new-registry")
-                .is_err()
-        );
+        let original_id = windows_file_identity(&locked_destination).expect("original identity");
+        let error = directory
+            .replace_registry(directory.path(), b"new-registry")
+            .expect_err("locked destination prevents replacement");
+        assert_ne!(error.kind(), std::io::ErrorKind::InvalidInput);
         drop(locked_destination);
 
         let mut old = directory
             .open_registry(directory.path())
             .expect("old registry remains openable");
+        assert_eq!(
+            windows_file_identity(&old).expect("old identity"),
+            original_id
+        );
         let mut contents = Vec::new();
         old.read_to_end(&mut contents).expect("read old registry");
         assert_eq!(contents, b"old-registry");
@@ -482,6 +500,10 @@ mod windows_tests {
         let mut current = directory
             .open_registry(directory.path())
             .expect("replacement registry reopens");
+        assert_ne!(
+            windows_file_identity(&current).expect("new identity"),
+            original_id
+        );
         contents.clear();
         current
             .read_to_end(&mut contents)
@@ -491,7 +513,6 @@ mod windows_tests {
 
         let sentinel = directory.path().join("external-sentinel");
         std::fs::write(&sentinel, b"preserve-me").expect("create external sentinel");
-        let registry = directory.path().join("devices.json");
         let replaced_registry = directory.path().join("registry-owned-file");
         std::fs::rename(&registry, &replaced_registry).expect("move owned registry aside");
         std::fs::write(&registry, b"external-registry-sentinel")
@@ -499,6 +520,10 @@ mod windows_tests {
         let moved = directory.path().with_extension("moved");
         assert!(std::fs::rename(directory.path(), &moved).is_err());
         drop(directory);
+        for entry in std::fs::read_dir(fixture_path).expect("inspect fixture cleanup") {
+            let name = entry.expect("read fixture entry").file_name();
+            assert!(!name.to_string_lossy().starts_with(".devices-"), "{name:?}");
+        }
         assert_eq!(
             std::fs::read(sentinel).expect("sentinel remains"),
             b"preserve-me"

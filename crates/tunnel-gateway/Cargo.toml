@@ -39,7 +39,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Stora
 path = "src/lib.rs"
 
 [features]
-test-support = []
+test-support = ["windows-sys/Wdk_Storage_FileSystem", "windows-sys/Win32_System_IO"]
 
 [lints]
 workspace = true
