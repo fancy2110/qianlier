@@ -1666,13 +1666,15 @@ impl Workspace {
                 removed,
                 total,
                 preview,
-                mut rows,
+                rows,
                 expired,
                 threads,
                 latest,
             ),
                   w,
                   cx| {
+                #[cfg(test)]
+                let mut rows = rows;
                 #[cfg(test)]
                 if let Some(mut evidence) = rows.stage_evidence.take() {
                     evidence.callback_order = s.ins.refresh_stage_evidence.len() + 1;
