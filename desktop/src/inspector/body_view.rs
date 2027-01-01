@@ -7,6 +7,19 @@ use ui::{Glyph, icon_button, unit};
 
 pub(super) mod graphql;
 
+fn history_status(id: &'static str, label: String) -> AnyElement {
+    let line = div()
+        .id(id)
+        .max_w_full()
+        .role(Role::Status)
+        .aria_label(label.clone())
+        .text_xs()
+        .child(label);
+    #[cfg(test)]
+    let line = line.test_support();
+    line.into_any_element()
+}
+
 fn size_label(body: &proxy::BodyRecord, captured: usize, locale: Locale) -> String {
     let truncated = body.truncated || body.size > captured;
     if !truncated {
@@ -918,6 +931,73 @@ impl Workspace {
                     .child(self.t("Loading…", "正在加载…")),
             );
         }
+        if self.ins.tab == 2
+            && let Some(original) = self.ins.back_to_304.as_ref()
+        {
+            let pair = format!(
+                "{} · #{} · 200\n{} · #{} · 304",
+                self.t("Earlier body", "历史正文"),
+                self.ins.selected,
+                self.t("Back to", "返回"),
+                original.id
+            );
+            let evidence = self.ins.history_evidence.map(|e| e.text(self.locale()));
+            let recheck = self.ins.history_report.map(|report| {
+                format!(
+                    "{} · {}",
+                    self.t("Click recheck", "点击复查"),
+                    report.recheck.text(self.locale())
+                )
+            });
+            let request = self.ins.request;
+            let epoch = self.ins.selection_epoch;
+            let captured_at = self
+                .ins
+                .record
+                .as_ref()
+                .and_then(|r| r.as_proxy())
+                .map(|r| r.timing.start_time)
+                // HTTP dates are defined through year 9999. Imports may carry invalid timestamps.
+                .filter(|ms| (1..253_402_300_800_000).contains(ms))
+                .and_then(|ms| std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
+                .map(httpdate::fmt_http_date);
+            pane = pane.child(
+                h_flex()
+                    .flex_shrink_0()
+                    .px_2()
+                    .gap_2()
+                    .flex_wrap()
+                    .items_center()
+                    .child(
+                        icon_button(
+                            "return-304",
+                            Glyph::ArrowLeft,
+                            self.t("Back to 304", "返回 304"),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if epoch == s.ins.selection_epoch && request == s.ins.request {
+                                s.return_to_304(w, cx);
+                            }
+                        })),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .child(history_status("history-return-ids", pair))
+                            .when_some(evidence, |v, text| {
+                                v.child(history_status("history-evidence", text))
+                            })
+                            .when_some(recheck, |v, text| {
+                                v.child(history_status("history-recheck", text))
+                            })
+                            .when_some(captured_at, |v, date| {
+                                v.child(div().text_color(cx.theme().muted_foreground).child(date))
+                            }),
+                    ),
+            );
+        }
         if let Some((title, description)) = self.ins.formatted.notice {
             let mut note = v_flex()
                 .p_3()
@@ -925,43 +1005,115 @@ impl Workspace {
                 .items_start()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(div().w_full().child(description));
-            if let Some(id) = self.ins.formatted.previous.clone() {
-                let generation = self.ins.request;
-                note = note.child(
-                    Button::new("previous-response")
-                        .small()
-                        .outline()
-                        .label(self.t("View earlier 200 response", "查看历史 200 响应"))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            if s.ins.request != generation {
-                                return;
-                            }
-                            s.open_previous_response(id.clone(), generation, w, cx);
-                        })),
-                );
-            } else if self
-                .ins
-                .record
-                .as_ref()
-                .and_then(|r| r.as_proxy())
-                .and_then(|r| r.response.as_ref())
-                .is_some_and(|r| r.status_code == 304)
+            if self.ins.tab == 2
+                && let Some(report) = self.ins.history_report
+                && self
+                    .ins
+                    .record
+                    .as_deref()
+                    .and_then(TrafficRecord::as_proxy)
+                    .and_then(|r| r.response.as_ref())
+                    .is_some_and(|r| r.status_code == 304)
             {
-                let hint_text = self.t(
-                    "No verified earlier response. Disable browser caching and reload to capture the body.",
-                    "未找到可确认的历史响应。可禁用浏览器缓存后重新加载，以采集正文。",
-                );
-                let hint = div()
+                let request = self.ins.request;
+                let sequence = self.ins.history_sequence;
+                let focus = self.ins.history_focus.as_ref();
+                let retrying = self.ins.history_retry == Some(sequence);
+                let linked = self.ins.formatted.previous.is_some();
+                if let Some(id) = self.ins.formatted.previous.clone() {
+                    let target = format!("#{id} · 200");
+                    let label = if self.ins.history_changed {
+                        self.t(
+                            "Candidate changed or busy · check again",
+                            "候选已变化或正忙，重新核对",
+                        )
+                    } else {
+                        self.t("View earlier 200 response", "查看历史 200 响应")
+                    };
+                    note = note.child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(
+                                Button::new("previous-response")
+                                    .small()
+                                    .outline()
+                                    .label(label)
+                                    .when_some(focus, |button, focus| button.track_focus(focus))
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.open_previous_response(id.clone(), request, w, cx);
+                                    })),
+                            )
+                            .child(history_status("history-target-id", target)),
+                    );
+                    if !self.ins.history_changed
+                        && let Some(evidence) = self.ins.history_evidence
+                    {
+                        note = note.child(history_status(
+                            "history-match-evidence",
+                            evidence.text(self.locale()),
+                        ));
+                    }
+                } else if report.recheck != history::Counts::default() && report.recheck.failed == 0
+                {
+                    // Retain the existing capture advice for a disappeared or mismatched link.
+                    let hint_text = self.t(
+                        "No verified earlier response. Disable browser caching and reload to capture the body.",
+                        "未找到可确认的历史响应。可禁用浏览器缓存后重新加载，以采集正文。",
+                    );
+                    let hint = div()
+                        .id("previous-response-recovery-hint")
+                        .role(Role::Status)
+                        .aria_label(hint_text)
+                        .w_full()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(hint_text);
+                    #[cfg(test)]
+                    let hint = hint.test_support().test_text(hint_text);
+                    note = note.child(hint);
+                }
+                let retry = !linked && report.retryable();
+                let status = if retrying {
+                    self.t("Checking stored responses…", "正在核对已存响应…")
+                        .to_owned()
+                } else if self.ins.history_changed {
+                    let mut changed = report;
+                    changed.changed = true;
+                    changed.text(self.locale(), false)
+                } else {
+                    report.text(self.locale(), linked)
+                };
+                let status_row = div()
+                    .id("history-scope")
+                    .role(Role::Status)
+                    .aria_label(status.clone())
                     .w_full()
+                    .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(hint_text);
+                    .when_some(focus.filter(|_| !linked && !retry), |row, focus| {
+                        row.track_focus(focus).focus(|v| v.bg(cx.theme().accent))
+                    })
+                    .child(status);
                 #[cfg(test)]
-                let hint = hint
-                    .id("previous-response-recovery-hint")
-                    .aria_label(hint_text)
-                    .test_support()
-                    .test_text(hint_text);
-                note = note.child(hint);
+                let status_row = status_row.test_support();
+                note = note.child(status_row);
+                if retry {
+                    note = note.child(
+                        Button::new("retry-history")
+                            .small()
+                            .outline()
+                            .label(if retrying {
+                                self.t("Checking…", "正在核对…")
+                            } else {
+                                self.t("Retry lookup", "重试查找")
+                            })
+                            .when_some(focus, |button, focus| button.track_focus(focus))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.retry_history(request, sequence, w, cx)
+                            })),
+                    );
+                }
             }
             let detail_scroll_area = note
                 .flex_1()
@@ -979,47 +1131,6 @@ impl Workspace {
                 .vertical_scrollbar(&self.ins.response_scroll);
             pane = pane.child(detail_scroll);
             return frame.child(pane).into_any_element();
-        }
-        if self.ins.tab == 2
-            && let Some(id) = self.ins.back_to_304.clone()
-        {
-            let epoch = self.ins.selection_epoch;
-            let captured_at = self
-                .ins
-                .record
-                .as_ref()
-                .and_then(|r| r.as_proxy())
-                .map(|r| r.timing.start_time)
-                // HTTP dates are defined through year 9999. Imports may carry invalid timestamps.
-                .filter(|ms| (1..253_402_300_800_000).contains(ms))
-                .and_then(|ms| std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
-                .map(httpdate::fmt_http_date);
-            pane = pane.child(
-                h_flex()
-                    .px_2()
-                    .gap_2()
-                    .flex_wrap()
-                    .items_center()
-                    .child(
-                        icon_button(
-                            "return-304",
-                            Glyph::ArrowLeft,
-                            self.t("Back to 304", "返回 304"),
-                        )
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            if epoch == s.ins.selection_epoch {
-                                s.open_detail(id.clone(), false, w, cx);
-                            }
-                        })),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(self.t("Earlier 200", "历史 200"))
-                            .when_some(captured_at, |v, date| v.child(format!(" · {date}"))),
-                    ),
-            );
         }
         if self.ins.formatted.offer_hex {
             let request = self.ins.request;

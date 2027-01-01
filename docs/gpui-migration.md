@@ -100,8 +100,10 @@ The shared event layer observes service state, notices, dropped records and
 breakpoint broadcasts. Respond by hit ID. The global editor accepts a
 serialized BreakpointMessage, forward or abort. Host notifications can listen
 for the ID without copying message bodies. The traffic watch coalesces bursts.
-UI clear uses `Backend::clear_traffic`, invalidates list and detail generations,
-clears selection and actively refreshes. Filtering does not evict a selection.
+UI clear captures the shared store scope when the dialog opens and calls
+`Backend::clear_traffic_if_unchanged`. A scope change requires confirmation
+again. Only a commit invalidates list and detail generations, clears selection
+and actively refreshes the cleared projection. Filtering does not evict a selection.
 Replay navigation uses the unfiltered summary index. Selecting a child reads
 only that child. Compare loads the original on demand and retains only the
 difference for that selection. After an explicit send, or when stepping

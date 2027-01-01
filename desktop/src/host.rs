@@ -32,11 +32,17 @@ pub enum DesktopCommand {
 pub enum WorkspaceEvent {
     Navigated(Route),
     LocaleChanged(Locale),
-    SettingsSaved { restart_required: bool },
+    SettingsSaved {
+        restart_required: bool,
+    },
     ServiceChanged(String),
-    Breakpoint { id: String },
+    Breakpoint {
+        id: String,
+    },
     Notice(String),
     Dropped(u64),
+    /// Stage, generation and recovery status with an optional opaque copy ticket.
+    ClearFinished(qianlier::model::traffic::ClearResult),
     Cleared,
     HarExported(std::path::PathBuf),
 }

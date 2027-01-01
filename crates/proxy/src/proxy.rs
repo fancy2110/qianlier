@@ -294,6 +294,60 @@ where
     }
 }
 
+fn spawn_storage_receiver(
+    mut original_receiver: mpsc::UnboundedReceiver<StampedTrafficRecord>,
+    storage: Arc<TrafficStorage>,
+    dataset_epoch: Arc<std::sync::atomic::AtomicU64>,
+) -> (
+    mpsc::UnboundedReceiver<StoredTrafficRecord>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let worker = tokio::spawn(async move {
+        let mut instances = std::collections::HashMap::new();
+        let mut instance_generation = None;
+        while let Some(record) = original_receiver.recv().await {
+            let stored = persist_proxy_record(
+                &storage,
+                &mut instances,
+                &mut instance_generation,
+                record,
+                &dataset_epoch,
+            )
+            .await;
+            let finished_stream = stored
+                .record
+                .timing
+                .network
+                .as_ref()
+                .is_some_and(|timing| timing.finished_stream);
+            let id = stored.record.id.clone();
+            if sender.send(stored).is_err() {
+                break;
+            }
+            if finished_stream {
+                instances.remove(&id);
+            }
+        }
+    });
+    (receiver, worker)
+}
+
+/// Test-support entry into the same storage receiver task used by
+/// `run_with_identity`, without binding a proxy listener.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn spawn_storage_receiver_for_tests(
+    input: mpsc::UnboundedReceiver<StampedTrafficRecord>,
+    storage: Arc<TrafficStorage>,
+    dataset_epoch: Arc<std::sync::atomic::AtomicU64>,
+) -> (
+    mpsc::UnboundedReceiver<StoredTrafficRecord>,
+    tokio::task::JoinHandle<()>,
+) {
+    spawn_storage_receiver(input, storage, dataset_epoch)
+}
+
 pub struct ProxyRuntime {
     server: ProxyServer,
     storage: Arc<TrafficStorage>,
@@ -397,40 +451,8 @@ impl ProxyRuntime {
 
         let storage = self.storage.clone();
         let dataset_epoch = self.dataset_epoch.clone();
-        let storage_receiver = {
-            let (sender, receiver) = mpsc::unbounded_channel();
-
-            let mut original_receiver = traffic_receiver;
-            tokio::spawn(async move {
-                let mut instances = std::collections::HashMap::new();
-                let mut instance_generation = None;
-                while let Some(record) = original_receiver.recv().await {
-                    let stored = persist_proxy_record(
-                        &storage,
-                        &mut instances,
-                        &mut instance_generation,
-                        record,
-                        &dataset_epoch,
-                    )
-                    .await;
-                    let finished_stream = stored
-                        .record
-                        .timing
-                        .network
-                        .as_ref()
-                        .is_some_and(|timing| timing.finished_stream);
-                    let id = stored.record.id.clone();
-                    if sender.send(stored).is_err() {
-                        break;
-                    }
-                    if finished_stream {
-                        instances.remove(&id);
-                    }
-                }
-            });
-
-            receiver
-        };
+        let (storage_receiver, _storage_worker) =
+            spawn_storage_receiver(traffic_receiver, storage, dataset_epoch);
 
         info!("Inner server started");
         Ok((storage_receiver, notice_receiver))
@@ -556,8 +578,10 @@ mod tests {
         old_storage
             .clear_dataset(|| async {
                 dataset_epoch.store(42, std::sync::atomic::Ordering::Release);
+                Ok::<(), ()>(())
             })
-            .await;
+            .await
+            .expect("clear dataset gate");
         let mut new_runtime = HashMap::new();
         let mut record_b = record_a;
         record_b.request.path = "/replacement".to_owned();
@@ -730,8 +754,10 @@ mod tests {
             storage
                 .clear_dataset(|| async {
                     dataset_epoch.store(701, std::sync::atomic::Ordering::Release);
+                    Ok::<(), ()>(())
                 })
-                .await;
+                .await
+                .expect("clear dataset gate");
             let b = b.await;
             let b_instance = b.instance.expect("new generation B identity");
 
@@ -821,8 +847,10 @@ mod tests {
                 clear_storage
                     .clear_dataset(|| async {
                         clear_epoch.store(811, std::sync::atomic::Ordering::Release);
+                        Ok::<(), ()>(())
                     })
-                    .await;
+                    .await
+                    .expect("clear dataset gate");
                 let _ = clear_tx.send(());
             });
             tokio::task::yield_now().await;

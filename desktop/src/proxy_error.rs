@@ -153,7 +153,7 @@ impl Workspace {
                         })),
                 )
             }
-            Fault::Event => return None,
+            Fault::Clear | Fault::Event => return None,
         };
         Some(actions)
     }

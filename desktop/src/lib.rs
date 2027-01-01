@@ -300,6 +300,7 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(bar)
+            .children(self.clear_reminder(cx))
             .child(
                 h_flex()
                     .flex_1()

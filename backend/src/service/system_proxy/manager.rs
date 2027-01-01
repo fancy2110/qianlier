@@ -26,6 +26,11 @@ pub struct SystemProxyManager {
 }
 
 impl SystemProxyManager {
+    #[cfg(test)]
+    pub(crate) fn for_clear_command_test() -> Self {
+        Self::with_backend(Box::new(NetworkSetupBackend::new()), false, PathBuf::new())
+    }
+
     pub fn new() -> Self {
         Self::with_backend(
             Box::new(NetworkSetupBackend::new()),

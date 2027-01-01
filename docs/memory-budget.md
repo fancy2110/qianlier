@@ -107,7 +107,9 @@ Defaults:
 
 Body spill is controlled by the `body_spill_enabled` setting (default on) and
 is independent of the opt-in engine persistence (`storage_enabled &&
-full_persistence`). Disabling it clears both the cold tier and the disk rows.
+full_persistence`). Disabling it drops the cold index and invalidates pending
+history reads for removed records even if deleting the disk rows fails.
+Surviving hot records keep their revisions.
 
 For buffered HTTP bodies, `BodyRecord::from_bytes` retains up to the capture
 limit, marks a shorter capture as truncated and records the original byte
@@ -156,9 +158,16 @@ a 768-pixel output edge. Rasterizer and codec internals can allocate
 additional scratch space.
 
 Only a selected conditional 304 triggers a history search. It checks
-shared hot records and up to four recent cold summary candidates with
-the same URL and device. Cold detail reads are sequential. The inspector
-retains only the matched ID and reopens the detail on explicit activation.
+shared hot records, then up to four cold candidates in storage order with
+the same URL and device. Only a fifth qualifying summary is inspected to
+report remaining candidates. Missing or unreadable details consume slots. Existing source-app ID/name projections eliminate
+only candidates that cannot match the current source app; missing projected
+values remain conservative when they do not prove a conflict. Cold detail
+reads are sequential and the full matcher remains authoritative. The
+inspector retains the matched ID, lookup counts and evidence flags,
+without retaining the historical body. Explicit activation reopens the
+detail and permits one additional read if its revision has changed. A mismatch visible only in full detail can still place the sole
+valid response beyond the four-candidate limit.
 
 ### HAR, replay and connection buffers
 
@@ -225,8 +234,9 @@ invalidates both pending refresh and detail work.
 
 - The body spill cache (`body_spill.db`) is a **session-level disk cache**, not
   a durable capture log: it extends the browsable history past the hot window
-  while keeping resident memory bounded. It is pruned by age/count and cleared
-  on `clear_traffic` or when the setting is turned off.
+  while keeping resident memory bounded. It is pruned by age/count. An
+  explicit clear requires deletion to commit while the cache is enabled.
+  Turning the setting off attempts deletion and can leave rows on disk.
 - Engine disk capture (`storage_enabled && full_persistence`) uses the separate
   SQLite store and is opt-in/off by default. These two disk paths must not be
   conflated.
