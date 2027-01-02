@@ -1,4 +1,5 @@
 // Tree buckets, folding and selection through the native Workspace harness.
+use super::super::list::host_title_for_width;
 use super::*;
 
 fn failed_connect(id: &str, start: u64) -> TrafficRecord {
@@ -562,12 +563,12 @@ fn group_different_525_526_1220x790_english(cx: &mut TestAppContext) {
     run_tls_group_case(cx, 1220., 790., "different-1220", [Some(525), Some(526)]);
 }
 
-fn failed_connect_for_host(id: &str, host: &str, start: u64) -> TrafficRecord {
+fn failed_connect_for_host(id: &str, host: &str, port: u16, start: u64) -> TrafficRecord {
     let TrafficRecord::Proxy(mut record) = failed_connect(id, start) else {
         unreachable!("the synthetic helper constructs proxy rows")
     };
     record.request.host = Some(host.to_owned());
-    record.request.uri = format!("https://{host}:443");
+    record.request.uri = format!("https://{host}:{port}");
     record.request.path.clear();
     TrafficRecord::Proxy(record)
 }
@@ -593,21 +594,24 @@ fn selected_proxy_identity(cx: &mut TestAppContext, app: &Harness) -> (String, S
 fn exercise_long_host_title_identity(cx: &mut TestAppContext, width: f32, height: f32) {
     let alpha = "shared-very-long-prefix-alpha.example.test";
     let beta = "shared-very-long-prefix-beta.example.test";
+    let short = "short.example.test";
     let app = Harness::sized(cx, width, height);
     let store = &app.owner.state.traffic_store;
-    for (id, host, start) in [
-        ("title-alpha-first", alpha, 200),
-        ("title-alpha-second", alpha, 201),
-        ("title-beta-first", beta, 100),
-        ("title-beta-second", beta, 101),
+    for (id, host, port, start) in [
+        ("title-alpha-first", alpha, 443, 200),
+        ("title-alpha-second", alpha, 443, 201),
+        ("title-beta-first", beta, 443, 100),
+        ("title-beta-second", beta, 443, 101),
+        ("title-short-first", short, 8443, 300),
+        ("title-short-second", short, 8443, 301),
     ] {
         store
             .blocking_lock()
-            .add_traffic_record(failed_connect_for_host(id, host, start));
+            .add_traffic_record(failed_connect_for_host(id, host, port, start));
     }
     app.dispatch(cx, DesktopCommand::Refresh);
     app.wait(cx, |state| {
-        state.ins.rows.iter().filter(|row| row.is_entity()).count() == 4
+        state.ins.rows.iter().filter(|row| row.is_entity()).count() == 6
     });
     let tree_enabled = cx.update(|cx| app.view.read(cx).ins.tree);
     if !tree_enabled {
@@ -615,11 +619,38 @@ fn exercise_long_host_title_identity(cx: &mut TestAppContext, width: f32, height
     }
     app.wait(cx, |state| {
         state.ins.tree
-            && state.ins.rows.len() == 4
-            && state.ins.rows.iter().filter(|row| row.depth == 0).count() == 2
+            && state.ins.rows.len() == 6
+            && state.ins.rows.iter().filter(|row| row.depth == 0).count() == 3
     });
 
-    let buckets = cx.update(|cx| {
+    let host_groups = cx.update(|cx| {
+        app.view
+            .read(cx)
+            .ins
+            .rows
+            .iter()
+            .filter(|row| row.depth == 0 && row.record_type == "Group")
+            .filter_map(|row| {
+                row.host.as_deref().map(|host| {
+                    (
+                        host.to_owned(),
+                        (
+                            row.id.clone(),
+                            row.display_title
+                                .clone()
+                                .expect("host groups carry display title candidates"),
+                        ),
+                    )
+                })
+            })
+            .collect::<std::collections::HashMap<_, _>>()
+    });
+    assert_eq!(host_groups.len(), 3);
+    assert!(host_groups.contains_key(alpha));
+    assert!(host_groups.contains_key(beta));
+    assert!(host_groups.contains_key(short));
+
+    let tunnel_buckets = cx.update(|cx| {
         app.view
             .read(cx)
             .ins
@@ -633,24 +664,57 @@ fn exercise_long_host_title_identity(cx: &mut TestAppContext, width: f32, height
             })
             .collect::<std::collections::HashMap<_, _>>()
     });
-    assert_eq!(buckets.len(), 2);
-    assert!(buckets.contains_key(alpha));
-    assert!(buckets.contains_key(beta));
+    assert_eq!(tunnel_buckets.len(), 3);
+    assert!(tunnel_buckets.contains_key(alpha));
+    assert!(tunnel_buckets.contains_key(beta));
+    assert!(tunnel_buckets.contains_key(short));
 
     cx.update_window(app.window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.find("traffic-list").bounds().size.width <= px(320.));
-        for host in [alpha, beta] {
-            let row = window.find(format!("group-{host}"));
+        let list_bounds = window.find("traffic-list").bounds();
+        let mut displayed = std::collections::HashMap::new();
+        for host in [alpha, beta, short] {
+            let (group_id, candidates) = &host_groups[host];
+            let row = window.find(group_id.clone());
+            let title = window.find(format!("group-title-{group_id}"));
+            assert!(row.visible(), "host row is visible: {host}");
+            assert!(title.visible(), "host title is visible: {host}");
             assert!(row.label().is_some_and(|label| label.contains(host)));
-            assert!(row.bounds().right() <= window.find("traffic-list").bounds().right());
+            assert!(row.bounds().right() <= list_bounds.right());
+            assert!(title.bounds().size.width > px(0.));
+            assert!(title.bounds().right() <= row.bounds().right());
+            let title_text = host_title_for_width(candidates, title.bounds().size.width, window);
+            let distinguishing_fragment = if host == alpha {
+                "alpha"
+            } else if host == beta {
+                "beta"
+            } else {
+                "short"
+            };
+            assert!(
+                title_text.contains(distinguishing_fragment),
+                "visible title keeps the real distinguishing host fragment: {title_text}"
+            );
+            displayed.insert(host, title_text);
         }
+        assert_ne!(displayed[alpha], displayed[beta]);
+        assert_eq!(displayed[short], short);
+    })
+    .unwrap();
+
+    let port_bucket = tunnel_buckets[short].clone();
+    cx.update_window(app.window, |_, window, cx| {
+        window.render_frame(cx);
+        let row = window.find(port_bucket.clone());
+        assert!(row.visible());
+        assert!(row.label().is_some_and(|label| label.contains(":8443")));
+        assert!(row.bounds().right() <= window.find("traffic-list").bounds().right());
     })
     .unwrap();
 
     for (host, bucket) in [
-        (alpha, buckets[alpha].clone()),
-        (beta, buckets[beta].clone()),
+        (alpha, tunnel_buckets[alpha].clone()),
+        (beta, tunnel_buckets[beta].clone()),
     ] {
         app.click(cx, bucket);
         app.wait(cx, |state| {

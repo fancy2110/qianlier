@@ -1055,7 +1055,7 @@ impl Workspace {
                     container_query(move |size, window, _cx| {
                         let rendered = host_title_for_width(&candidates, size.width, window);
                         let tooltip_host = full_host.clone();
-                        div()
+                        let title = div()
                             .id(title_id.clone())
                             .size_full()
                             .min_w_0()
@@ -1066,7 +1066,10 @@ impl Workspace {
                             .tooltip(move |w, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(tooltip_host.clone())
                                     .build(w, cx)
-                            })
+                            });
+                        #[cfg(test)]
+                        let title = title.test_support();
+                        title
                     })
                     .flex_1()
                     .min_w_0()
