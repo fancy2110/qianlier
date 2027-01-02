@@ -1166,9 +1166,7 @@ impl Inspector {
     }
 
     pub(super) fn activate_route_context(&mut self, route: Route, dataset: u64) -> Option<String> {
-        let Some(index) = Self::route_context_index(route) else {
-            return None;
-        };
+        let index = Self::route_context_index(route)?;
         let Some(context) = self.route_contexts[index]
             .as_ref()
             .filter(|context| context.route == route && context.dataset == dataset)
