@@ -1,0 +1,4 @@
+interface:
+  display_name: "Qianlier GPUI Rust"
+  short_description: "Build and review native GPUI views and Rust services."
+  default_prompt: "Use $qianlier-gpui-rust to trace and update this Qianlier desktop interaction in its owning view or backend service."
