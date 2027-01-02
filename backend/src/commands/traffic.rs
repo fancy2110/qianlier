@@ -984,6 +984,79 @@ mod annotation_identity_tests {
         assert!(reopened.get_by_id(id).is_none());
     }
 
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn successful_clear_restart_keeps_proxy_history_without_restoring_sessions() {
+        let dir = tempfile::tempdir().expect("isolated clear/restart fixture");
+        let state = clear_test_state(dir.path(), true, false);
+        let id = "clear-restart-historical-proxy-row";
+        let storage = std::sync::Arc::new(
+            proxy::TrafficStorage::new(proxy::StorageConfig {
+                enabled: true,
+                storage_path: dir.path().to_owned(),
+                retention_days: 7,
+                max_records: 16,
+            })
+            .await
+            .expect("open isolated file-backed SQLite storage"),
+        );
+        let instance = proxy::TrafficStorage::new_record_instance().expect("record identity");
+        let history_record = match record(id, "/historical") {
+            StoreRecord::Proxy(record) => *record,
+            _ => panic!("proxy fixture must contain a proxy record"),
+        };
+        assert!(
+            storage
+                .reserve_record_instance(id, instance)
+                .await
+                .expect("reserve historical record identity")
+        );
+        storage
+            .save_with_instance(&history_record, instance)
+            .await
+            .expect("write historical proxy SQL row");
+        {
+            let mut service = state.service.lock().await;
+            service.set_proxy_storage_for_tests(Some(storage.clone()));
+        }
+        {
+            let mut store = state.traffic_store.lock().await;
+            let epoch = store.publication_epoch();
+            store.add_publication(TrafficPublication::tracked(
+                StoreRecord::Proxy(Box::new(history_record.clone())),
+                Some(instance),
+                &epoch,
+            ));
+        }
+
+        let clear = clear_traffic_result(&state).await;
+        assert!(clear.is_ok(), "ordinary clear should commit: {clear:?}");
+        assert!(state.traffic_store.lock().await.is_empty());
+        let database_path = dir.path().join("proxy_traffic.db");
+        assert!(database_path.is_file(), "historical proxy database remains");
+
+        drop(state);
+        drop(storage);
+        let reopened_sessions = TrafficStore::new_in(dir.path(), true, false);
+        assert!(reopened_sessions.is_empty());
+        assert!(reopened_sessions.get_by_id(id).is_none());
+        let reopened_history = proxy::TrafficStorage::new(proxy::StorageConfig {
+            enabled: true,
+            storage_path: dir.path().to_owned(),
+            retention_days: 7,
+            max_records: 16,
+        })
+        .await
+        .expect("reopen isolated file-backed SQLite storage");
+        assert_eq!(reopened_history.count().await.expect("count history"), 1);
+        let retained = reopened_history
+            .get(id)
+            .await
+            .expect("read historical proxy row")
+            .expect("historical proxy row remains after clear and restart");
+        assert_eq!(retained.request.path, "/historical");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn clear_restart_snapshot_write_failure_preserves_state_and_retries() {
