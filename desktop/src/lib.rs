@@ -434,17 +434,35 @@ impl Workspace {
             self.show_notifications(false, w, cx);
         }
         if self.route != ix {
-            if self.route == Route::Proxy
-                && ix != Route::Capture
-                && !self.stash_annotation_drafts(cx)
-            {
+            let leaving = self.route;
+            if leaving == Route::Proxy && !self.stash_annotation_drafts(cx) {
                 return;
             }
-            if self.route == Route::Proxy
-                && ix == Route::Capture
-                && !self.stash_annotation_drafts(cx)
-            {
-                return;
+            if matches!(leaving, Route::Proxy | Route::Capture) {
+                let focus = if self.query.focus_handle(cx).is_focused(w) {
+                    inspector::RouteFocus::Query
+                } else if self.notes.focus_handle(cx).is_focused(w) {
+                    inspector::RouteFocus::Notes
+                } else if self.tags.focus_handle(cx).is_focused(w) {
+                    inspector::RouteFocus::Tags
+                } else if self.list_focus.is_focused(w) {
+                    inspector::RouteFocus::List
+                } else {
+                    inspector::RouteFocus::Route
+                };
+                let focus = if w.has_focused_input(cx)
+                    && !(self.query.focus_handle(cx).is_focused(w)
+                        && matches!(ix, Route::Proxy | Route::Capture))
+                {
+                    inspector::RouteFocus::Route
+                } else {
+                    focus
+                };
+                self.ins.save_route_context(
+                    leaving,
+                    self.query.read(cx).value().to_string(),
+                    focus,
+                );
             }
             // An unmounted search input cannot forward Tab to the new route.
             if w.has_focused_input(cx)
@@ -454,13 +472,16 @@ impl Workspace {
                 w.focus(&self.menu_focus.active_route, cx);
             }
             self.dismiss_pickers();
-            if self.route == Route::Proxy && ix != Route::Capture {
-                self.ins.leave_proxy_route();
-            } else {
-                self.ins.reset();
-                if ix == Route::Capture {
-                    self.ins.discard_route_return();
-                }
+            self.ins.reset();
+            if matches!(ix, Route::Proxy | Route::Capture) {
+                let dataset = self.ins.dataset();
+                let query = self.ins.activate_route_context(ix, dataset);
+                self.query.update(cx, |input, cx| {
+                    let value = query.unwrap_or_default();
+                    if input.value().as_ref() != value {
+                        input.set_value(value, w, cx);
+                    }
+                });
             }
         }
         self.route = ix;

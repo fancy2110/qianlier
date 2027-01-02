@@ -13,12 +13,12 @@ use qianlier::{
     commands::capture::{self, SYSTEM_EXTENSION_DEVICE},
     model::traffic::RawTraffic,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 mod detail;
-pub(crate) use detail::details;
+pub(crate) use detail::{details, details_with_cursor};
 // Keep the shared Inspector's renderer signature checked on standalone builds.
-const _: fn(Arc<TrafficRecord>, u64, Locale) -> AnyElement = details;
+const _: fn(Arc<TrafficRecord>, u64, u64, Locale) -> AnyElement = details;
 #[cfg(test)]
 mod tests;
 
@@ -64,6 +64,7 @@ struct Controls {
 pub(crate) struct State {
     controls: Option<Controls>,
     loading: bool,
+    packet_cursor: RefCell<Option<detail::PacketCursor>>,
     // Includes authorization and delivery of the resulting service events.
     starting: Cell<bool>,
     error: Option<String>,
@@ -106,6 +107,29 @@ fn busy(status: &str) -> bool {
 }
 
 impl State {
+    pub(crate) fn packet_cursor(
+        &self,
+        dataset: u64,
+        id: &str,
+        epoch: u64,
+        cx: &mut Cx,
+    ) -> detail::PacketCursor {
+        let mut stored = self.packet_cursor.borrow_mut();
+        if let Some(cursor) = stored
+            .as_ref()
+            .filter(|cursor| cursor.matches(dataset, id, epoch))
+        {
+            return cursor.clone();
+        }
+        let cursor = detail::PacketCursor::new(dataset, id, epoch, detail::create_cursor(cx));
+        *stored = Some(cursor.clone());
+        cursor
+    }
+
+    pub(crate) fn clear_packet_cursor(&self) {
+        *self.packet_cursor.borrow_mut() = None;
+    }
+
     #[cfg(test)]
     pub(crate) fn hold_enumeration(&mut self) {
         self.loading = true;
@@ -196,7 +220,7 @@ impl State {
                 state.real_source_attempts += 1;
             }
             (
-                state.synthetic_interfaces.take(),
+                state.synthetic_interfaces.clone(),
                 state.synthetic_source_required,
             )
         };
