@@ -78,8 +78,20 @@ The workspace publishes errors as persistent GPUI Kit notifications in
 Root's top-right overlay. A new card leaves input focus and workspace
 geometry intact. Click a card or open the title bar bell with a click,
 Enter or Space to review causes and available recovery actions. Escape
-returns keyboard focus to the bell. Field validation stays beside the field
-and dangerous actions still require confirmation.
+closes history and returns keyboard focus to the bell, including when
+the bell still owns focus or a failure is active. Closing history preserves
+unread state, active failures and recovery actions. Menus, dialogs and
+focused editors handle their own Escape first, including text composition.
+Field validation stays beside the field and dangerous actions still
+require confirmation.
+
+From a load report opened through history, Escape and Back to notifications
+return to the original entry by ID and report generation. Focus its View
+report button while the report is available. After expiry, disable that
+button, explain how to get a new report and focus the entry title. If the
+entry was evicted, focus the history heading. Fall back to the bell only
+when no history remains. A changed selection, dataset or route cancels
+the return so the new context keeps focus.
 
 Each card keeps a 32 pt dismiss button visible. Tab to it and press Space,
 Enter or Escape to collapse the card and return focus to the bell. Register
@@ -155,6 +167,13 @@ application shortcuts. The modifier is Command on macOS and Control on
 other desktop platforms. The ten keys L, S, Return, period, 1, 2, F, T, K
 and R clear sessions, export HAR, start, stop, navigate to Proxy, navigate to
 Capture, focus search, toggle tree/list, clear search and replay respectively.
+
+View → Toggle Tree/List applies to Proxy sessions, including an empty list.
+Capture, API stats, DNS lookup and Load test have no Proxy sessions list.
+In these views and other destinations, disable the item, explain its scope
+in the current language and remove the T shortcut before rebuilding the menu.
+Returning to sessions restores one binding. Each invocation changes only the
+list layout. The command respects dialogs, the replay editor and marked text.
 
 Bind shortcuts before installing the menu bar. On macOS, after each rebuild
 the host replaces a literal `enter` on the localized Capture → Start item

@@ -3213,7 +3213,7 @@ impl Workspace {
     }
 
     pub(super) fn toggle_tree(&mut self, w: &mut Window, cx: &mut Cx) {
-        if self.route == Route::Proxy {
+        if self.can_toggle_tree() {
             self.ins.tree = !self.ins.tree;
             self.reveal_after_switch();
             self.refresh(w, cx);
@@ -5923,15 +5923,18 @@ mod interactions {
             assert!(w.find("proxy-retry").visible());
             w.press("escape", cx);
             w.render_frame(cx);
-            assert!(
-                app.view.read(cx).notifications.open,
-                "the active failure must keep notification history available"
-            );
-            assert_eq!(w.find("notifications").focused(), Some(true));
-            w.click("notifications", cx);
-            w.render_frame(cx);
             assert!(!app.view.read(cx).notifications.open);
+            assert_eq!(w.find("notifications").focused(), Some(true));
+            assert!(
+                w.find("notifications")
+                    .label()
+                    .unwrap()
+                    .contains(&format!("端口 {https} 已被占用"))
+            );
             w.press("enter", cx);
+            w.render_frame(cx);
+            assert!(app.view.read(cx).notifications.open);
+            assert!(w.find("proxy-retry").visible());
             drop(owner);
             w.click("proxy-retry", cx);
             assert!(

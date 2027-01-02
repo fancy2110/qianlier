@@ -47,6 +47,14 @@ impl NetworkTool {
         }
     }
 }
+struct ReportOrigin {
+    entry_id: usize,
+    generation: u64,
+    dataset: u64,
+    selection_epoch: u64,
+    focus: FocusHandle,
+}
+
 #[derive(Default)]
 pub(super) struct Tools {
     panel: Panel,
@@ -61,7 +69,7 @@ pub(super) struct Tools {
     stop_focus: Option<FocusHandle>,
     review_focus: Option<FocusHandle>,
     report_focus: Option<FocusHandle>,
-    report_return: Option<(usize, u64, FocusHandle)>,
+    report_return: Option<ReportOrigin>,
     lookup: Option<diag::Lookup>,
     target: Option<diag::Target>,
     steps: bool,
@@ -150,10 +158,13 @@ impl Workspace {
 
     pub(crate) fn has_load_report(&self, generation: u64) -> bool {
         let t = &self.ins.tools;
-        t.panel == Panel::Load
+        self.network_tool_active(NetworkTool::Load)
             && t.generation == generation
             && t.progress.is_some()
             && t.run.is_none()
+            && t.report_return.as_ref().is_none_or(|origin| {
+                origin.generation != generation || self.can_return_from_load_report()
+            })
     }
     pub(crate) fn focus_load_report(
         &mut self,
@@ -164,9 +175,18 @@ impl Workspace {
         cx: &mut Cx,
     ) {
         if self.has_load_report(generation)
+            && self
+                .notifications
+                .has_load_report_entry(entry_id, generation)
             && let Some(handle) = self.ins.tools.report_focus.clone()
         {
-            self.ins.tools.report_return = Some((entry_id, generation, return_focus));
+            self.ins.tools.report_return = Some(ReportOrigin {
+                entry_id,
+                generation,
+                dataset: self.ins.dataset,
+                selection_epoch: self.ins.selection_epoch,
+                focus: return_focus,
+            });
             // Move focus outside the Popover before it observes the close. Its
             // normal restoration then leaves the report reading position alone.
             w.focus(&handle, cx);
@@ -175,37 +195,46 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn return_from_load_report(&mut self, w: &mut Window, cx: &mut Cx) {
-        let Some(destination) = self.ins.tools.report_return.take() else {
+    fn can_return_from_load_report(&self) -> bool {
+        self.network_tool_active(NetworkTool::Load)
+            && self.ins.tools.report_return.as_ref().is_some_and(|origin| {
+                origin.dataset == self.ins.dataset
+                    && origin.selection_epoch == self.ins.selection_epoch
+            })
+    }
+
+    fn return_from_load_report(&mut self, w: &mut Window, cx: &mut Cx) {
+        if !self.can_return_from_load_report()
+            || self.notifications.open
+            || w.has_active_dialog(cx)
+            || self.inspector_modal()
+            || self.system_confirming()
+        {
+            return;
+        }
+        let Some(origin) = self.ins.tools.report_return.take() else {
             return;
         };
-        let (id, return_generation, handle) = destination;
-        let Some(target) = (self.has_load_report(return_generation)
-            && self
-                .notifications
-                .has_load_report_entry(id, return_generation))
-        .then_some(handle) else {
-            let bell = self.menu_focus.notifications.clone();
-            w.focus(&bell, cx);
+        cx.stop_propagation();
+        if self.notifications.is_empty() {
             self.notifications.focus_on_open = None;
             self.notifications.open = false;
-            cx.notify();
-            return;
-        };
-        let bell = self.menu_focus.notifications.clone();
-        w.focus(&bell, cx);
-        self.notifications.open = true;
-        self.notifications.focus_on_open = Some(target.clone());
-        if let Some(index) = self
-            .notifications
-            .load_report_entry_index(id, return_generation)
-        {
-            // Record the current ID's position before the conditional popover
-            // mounts. GPUI applies this index against the next actual scroll
-            // layout, including rows inserted while history was closed.
-            self.notifications
-                .history_scroll
-                .scroll_to_top_of_item(index);
+            w.focus(&self.menu_focus.notifications, cx);
+        } else {
+            // The entry survives report expiry. Its focus handle moves from
+            // the live action to the title, never to a different generation.
+            let index = self
+                .notifications
+                .load_report_entry_index(origin.entry_id, origin.generation);
+            self.notifications.open = true;
+            self.notifications.focus_on_open = Some(if let Some(index) = index {
+                self.notifications
+                    .history_scroll
+                    .scroll_to_top_of_item(index);
+                origin.focus
+            } else {
+                self.menu_focus.notification_heading.clone()
+            });
         }
         cx.notify();
     }
@@ -865,10 +894,6 @@ impl Workspace {
         let summary = summary.id("load-report-summary");
         #[cfg(test)]
         let summary = summary.test_support();
-        let return_focus = tools
-            .report_return
-            .as_ref()
-            .map(|(_, _, handle)| handle.clone());
         let heading = div().id("load-report-heading");
         #[cfg(test)]
         let heading = heading.test_support();
@@ -885,10 +910,9 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.t("Completed report", "已完成报告")),
             )
-            .when_some(return_focus.as_ref(), |header, handle| {
+            .when(self.can_return_from_load_report(), |header| {
                 header.child(
                     Button::new("load-report-return")
-                        .track_focus(handle)
                         .small()
                         .outline()
                         .label(self.t("Back to notifications", "返回通知记录"))
@@ -898,7 +922,7 @@ impl Workspace {
         let view = v_flex()
             .id("load-report-reading")
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
-                if event.keystroke.key == "escape" && !w.has_active_dialog(cx) {
+                if event.keystroke.key == "escape" && !w.has_focused_input(cx) {
                     s.return_from_load_report(w, cx);
                 }
             }))

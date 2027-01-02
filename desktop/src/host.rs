@@ -78,15 +78,20 @@ impl Workspace {
     pub fn settings(&self) -> &DaoSettings {
         &self.settings
     }
+    /// An empty Proxy sessions list still has a layout. Network tools replace it.
+    pub fn can_toggle_tree(&self) -> bool {
+        self.route == Route::Proxy
+            && !self.in_network_tool()
+            && !self.inspector_modal()
+            && !self.system_confirming()
+    }
     pub fn dispatch(&mut self, action: DesktopCommand, w: &mut Window, cx: &mut Context<Self>) {
         if self.inspector_modal() || w.has_active_dialog(cx) || self.system_confirming() {
             return;
         }
         if self.in_network_tool() {
             match action {
-                DesktopCommand::ReplaySelected
-                | DesktopCommand::FindBody
-                | DesktopCommand::ToggleTree => return,
+                DesktopCommand::ReplaySelected | DesktopCommand::FindBody => return,
                 DesktopCommand::Search if self.network_search(w, cx) => return,
                 _ => {}
             }

@@ -328,10 +328,16 @@ fn run_button_keeps_geometry_and_action_during_late_completion(cx: &mut TestAppC
                 view.read(cx).notifications.open
             );
             w.press("escape", cx);
+            w.render_frame(cx);
+            assert!(!view.read(cx).notifications.open);
             assert_eq!(w.find("notifications").focused(), Some(true));
             assert_eq!(frames(w), expected);
-            assert!(view.read(cx).notifications.open);
+            assert!(w.find("notifications").label().unwrap().contains("未恢复"));
             w.click("notifications", cx);
+            w.render_frame(cx);
+            assert!(view.read(cx).notifications.open);
+            assert!(w.find("proxy-retry").visible());
+            w.press("escape", cx);
             w.render_frame(cx);
             assert!(!view.read(cx).notifications.open);
             view.update(cx, |s, cx| {
@@ -362,7 +368,10 @@ fn run_button_keeps_geometry_and_action_during_late_completion(cx: &mut TestAppC
                     .visible()
             );
             w.press("escape", cx);
+            w.render_frame(cx);
+            assert!(!view.read(cx).notifications.open);
             assert_eq!(w.find("notifications").focused(), Some(true));
+            assert!(w.find("notifications").label().unwrap().contains("58035"));
             assert_eq!(frames(w), expected);
         })
         .unwrap();

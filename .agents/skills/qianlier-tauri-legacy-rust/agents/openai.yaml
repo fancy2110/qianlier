@@ -1,0 +1,4 @@
+interface:
+  display_name: "Qianlier Tauri Rust (Legacy)"
+  short_description: "Maintain the legacy Tauri host under src-tauri/ only."
+  default_prompt: "Use $qianlier-tauri-legacy-rust to review this legacy src-tauri/ host change."

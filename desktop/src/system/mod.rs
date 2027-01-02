@@ -67,6 +67,7 @@ impl System {
             self.export.is_some(),
         );
         state.replay = workspace.replaying();
+        state.toggle_tree = workspace.can_toggle_tree();
         state
     }
 }
@@ -82,11 +83,11 @@ fn sync(cx: &mut App) {
     if system.menu == Some(state) {
         return;
     }
-    state.set_menus(cx);
     #[cfg(target_os = "macos")]
     if let Some(tray) = &system.tray {
         tray.sync(state);
     }
+    state.set_menus(cx);
     cx.global_mut::<System>().menu = Some(state);
 }
 
@@ -185,10 +186,14 @@ fn perform(intent: Intent, source: Source, cx: &mut App) {
         Intent::Dispatch(command) => {
             if window
                 .update(cx, |_, w, cx| {
-                    // AppKit can match Command-Return before the input client
+                    // AppKit can match an equivalent before the input client
                     // gets the key. Leave marked text with its focused owner.
                     if matches!(source, Source::App)
-                        && command == qianlier_desktop::DesktopCommand::Start
+                        && matches!(
+                            command,
+                            qianlier_desktop::DesktopCommand::Start
+                                | qianlier_desktop::DesktopCommand::ToggleTree
+                        )
                         && menu::is_composing(w, cx)
                     {
                         return;
