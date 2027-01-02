@@ -45,6 +45,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 - Restore the selected Proxy session, detail tab, and list and body scroll positions after visiting another route when the same traffic dataset is still active. Looking up a replay's original session now keeps the child selected and reports a recoverable error when the source has expired.
 
+- Keep Proxy and Capture contexts independently across route changes in the same traffic dataset. Restore their selected record, query and filters, list and packet detail position, drafts, and visible focus; discard saved contexts when the dataset generation changes.
+
 - Defer session snapshot persistence for tracked annotation saves until the engine SQLite transaction commits, so a failed commit cannot leave transient notes or tags in the restored session.
 
 - Track note and tag editor changes by dataset and record instance as they happen, so a late save receipt cannot displace a new same-ID record's unsaved edits after clearing traffic.

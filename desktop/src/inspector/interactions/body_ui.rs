@@ -372,6 +372,89 @@ fn return_304_icon_restores_304_detail(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn cold_verified_history_opens_and_returns_to_current_304(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Harness::new(cx);
+    let (mut valid, mut current) = history_records();
+    valid.id = "history-cold-verified".into();
+    let matching_app = proxy::SourceApp {
+        name: Some("recorded-client".into()),
+        ..proxy::SourceApp::default()
+    };
+    valid.metadata.source_app = Some(matching_app.clone());
+    current.metadata.source_app = Some(matching_app.clone());
+
+    let mut store = qianlier::model::traffic::TrafficStore::new_in(directory.path(), false, true);
+    // Four same-target records conflict on source app; the final one is exact.
+    for index in 0..4 {
+        let mut rejected = valid.clone();
+        rejected.id = format!("history-cold-rejected-{index}");
+        rejected.metadata.source_app = Some(proxy::SourceApp {
+            name: Some(format!("different-client-{index}")),
+            ..proxy::SourceApp::default()
+        });
+        store.ui_test_seed_cold(&rejected).unwrap();
+    }
+    store.ui_test_seed_cold(&valid).unwrap();
+    store.add_traffic_record(TrafficRecord::Proxy(Box::new(current.clone())));
+    assert_eq!(store.cold_summaries().len(), 5);
+    *app.owner.state.traffic_store.blocking_lock() = store;
+
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 6);
+    app.click(cx, current.id.clone());
+    app.wait(cx, |s| {
+        s.ins.selected == current.id && s.ins.history_report.is_some_and(|r| r.initial.checked == 1)
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        let report = s.ins.history_report.unwrap();
+        assert_eq!(report.initial.hot, 0);
+        assert_eq!(report.initial.cold, 1);
+        assert_eq!(report.initial.checked, 1);
+        assert!(!report.more);
+        assert_eq!(s.ins.formatted.previous.as_deref(), Some(valid.id.as_str()));
+    });
+
+    app.click(cx, "previous-response");
+    app.wait(cx, |s| {
+        s.ins.selected == valid.id
+            && s.ins
+                .back_to_304
+                .as_ref()
+                .is_some_and(|origin| origin.id == current.id)
+            && !s.ins.navigation.loading
+    });
+    app.click(cx, "return-304");
+    app.wait(cx, |s| {
+        s.ins.selected == current.id
+            && s.ins.back_to_304.is_none()
+            && s.ins
+                .record
+                .as_ref()
+                .and_then(|record| record.as_proxy())
+                .is_some_and(|record| {
+                    record.id == current.id
+                        && record
+                            .response
+                            .as_ref()
+                            .is_some_and(|response| response.status_code == 304)
+                })
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.ins.tab, 2);
+        assert!(
+            s.ins
+                .current_304
+                .as_ref()
+                .is_some_and(|source| source.id == current.id)
+        );
+    });
+    assert_ui_isolated(&app.owner);
+}
+
 fn open_history_200(
     cx: &mut TestAppContext,
     old: proxy::TrafficRecord,

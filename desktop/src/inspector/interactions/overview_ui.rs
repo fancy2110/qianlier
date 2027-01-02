@@ -16,6 +16,21 @@ fn add_record(app: &Harness, record: TrafficRecord) {
         .add_traffic_record(record);
 }
 
+fn capture_record(destination: &str, value: u8) -> TrafficRecord {
+    TrafficRecord::Capture(qianlier::model::traffic::RawTraffic {
+        timestamp: i64::from(value),
+        source: "local".into(),
+        destination: destination.into(),
+        protocol: "UDP".into(),
+        size: 16,
+        metadata: Default::default(),
+        raw_bytes: vec![value; 16],
+        captured_length: 16,
+        truncated: false,
+        layers: vec![],
+    })
+}
+
 fn route_stage_log(stage: &str, details: impl std::fmt::Display) {
     use std::io::Write;
     if let Some(path) = std::env::var_os("QIANLIER_ROUTE_STAGE_LOG") {
@@ -80,6 +95,200 @@ fn returning_from_settings_restores_proxy_selection_and_tab(cx: &mut TestAppCont
     cx.update_window(app.window, |_, w, cx| {
         w.render_frame(cx);
         assert_eq!(w.find("Proxy").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn capture_round_trip_preserves_proxy_context(cx: &mut TestAppContext) {
+    let app = Harness::new(cx);
+    for (key, id) in [
+        ("http-json-200", "capture-context-a"),
+        ("connect-passthrough", "capture-context-b"),
+        ("http-json-200", "capture-context-c"),
+    ] {
+        add_record(&app, fixture_record(key, id));
+    }
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.rows.len() == 3);
+    app.click(cx, "capture-context-b");
+    app.wait(cx, |s| {
+        s.ins.selected == "capture-context-b" && s.ins.record.is_some()
+    });
+    app.click(cx, "Timing");
+    app.wait(cx, |s| s.ins.tab == 3);
+    cx.update_window(app.window, |_, w, cx| {
+        w.click("traffic-query", cx);
+        w.input("proxy-context-no-match", cx);
+        app.view.read(cx).notes.clone().update(cx, |n, cx| {
+            n.set_value("proxy context note", w, cx);
+        });
+        app.view.read(cx).tags.clone().update(cx, |t, cx| {
+            t.set_value("proxy, context", w, cx);
+        });
+    })
+    .unwrap();
+    app.wait(cx, |s| s.ins.rows.is_empty() && s.ins.record.is_some());
+    cx.update(|cx| {
+        app.view.update(cx, |s, _| {
+            s.ins.filters.favorites_only = true;
+            s.ins.filters.favorites = Arc::new(["capture-context-b".to_owned()].into());
+        });
+    });
+    let (list_scroll, detail_scroll) = cx.update(|cx| {
+        let s = app.view.read(cx);
+        (s.ins.scroll.clone(), s.ins.navigation.scroll.clone())
+    });
+    cx.update(|cx| {
+        app.view.update(cx, |s, _| {
+            s.pages.capture.use_synthetic_interfaces(&[]);
+        });
+    });
+    app.click(cx, "Capture");
+    app.wait(cx, |s| {
+        s.route == Route::Capture && s.pages.capture.test_load_succeeded()
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(s.ins.selected.is_empty());
+        assert!(s.ins.record.is_none());
+        assert!(s.query.read(cx).value().is_empty());
+        assert!(!s.ins.filters.favorites_only);
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.click("traffic-query", cx);
+        w.input("capture-route-query", cx);
+    })
+    .unwrap();
+    app.wait(cx, |s| s.ins.rows.is_empty());
+    cx.update(|cx| {
+        assert_eq!(
+            app.view.read(cx).query.read(cx).value(),
+            "capture-route-query"
+        );
+    });
+
+    app.click(cx, "Proxy");
+    app.wait(cx, |s| {
+        s.route == Route::Proxy
+            && s.ins.selected == "capture-context-b"
+            && s.ins.record.is_some()
+            && s.ins.tab == 3
+            && s.ins.rows.is_empty()
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert_eq!(s.query.read(cx).value(), "proxy-context-no-match");
+        assert!(s.ins.filters.favorites_only);
+        assert!(s.ins.filters.favorites.contains("capture-context-b"));
+        assert!(std::rc::Rc::ptr_eq(&list_scroll.0, &s.ins.scroll.0));
+        assert!(std::rc::Rc::ptr_eq(
+            &detail_scroll.0,
+            &s.ins.navigation.scroll.0
+        ));
+        assert_eq!(s.notes.read(cx).value(), "proxy context note");
+        assert_eq!(s.tags.read(cx).value(), "proxy, context");
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("traffic-query").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn capture_context_restores_packet_selection_query_and_byte_position(cx: &mut TestAppContext) {
+    let app = Harness::new(cx);
+    for value in 0..32u8 {
+        add_record(
+            &app,
+            capture_record("capture-context-needle.example", value),
+        );
+    }
+    app.dispatch(cx, DesktopCommand::Refresh);
+    app.wait(cx, |s| s.ins.scope_ready);
+    cx.update(|cx| {
+        app.view.update(cx, |s, _| {
+            s.pages.capture.use_synthetic_interfaces(&[]);
+        });
+    });
+    app.click(cx, "Capture");
+    app.wait(cx, |s| {
+        s.route == Route::Capture && s.pages.capture.test_load_succeeded() && s.ins.rows.len() == 32
+    });
+    let selected = cx.update(|cx| {
+        let view = app.view.read(cx);
+        view.ins.rows[15].id.clone()
+    });
+    cx.update(|cx| {
+        app.view.update(cx, |s, _| {
+            s.ins
+                .scroll
+                .scroll_to_item(15, gpui_kit::ScrollStrategy::Top);
+        });
+    });
+    cx.update_window(app.window, |_, w, cx| w.render_frame(cx))
+        .unwrap();
+    app.click(cx, selected.clone());
+    app.wait(cx, |s| {
+        s.ins.selected == selected
+            && matches!(s.ins.record.as_deref(), Some(TrafficRecord::Capture(_)))
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.click(("hex", 5usize), cx);
+        assert_eq!(w.find(("hex", 5usize)).checked(), Some(true));
+    })
+    .unwrap();
+    cx.update_window(app.window, |_, w, cx| {
+        w.click("traffic-query", cx);
+        w.input("capture-context-needle", cx);
+    })
+    .unwrap();
+    app.wait(cx, |s| s.ins.rows.len() == 32 && s.ins.selected == selected);
+    cx.update(|cx| {
+        app.view.update(cx, |s, _| {
+            s.ins.filters.oldest_first = true;
+            s.ins
+                .scroll
+                .scroll_to_item(15, gpui_kit::ScrollStrategy::Top);
+        });
+    });
+    let (list_scroll, detail_scroll) = cx.update(|cx| {
+        let s = app.view.read(cx);
+        (s.ins.scroll.clone(), s.ins.navigation.scroll.clone())
+    });
+    let visible_before = cx
+        .update_window(app.window, |_, w, cx| {
+            w.render_frame(cx);
+            vec![w.find(SharedString::from(selected.clone())).visible()]
+        })
+        .unwrap();
+
+    app.click(cx, "Settings");
+    app.wait(cx, |s| s.route == Route::Settings);
+    app.click(cx, "Capture");
+    app.wait(cx, |s| {
+        s.route == Route::Capture
+            && s.ins.selected == selected
+            && matches!(s.ins.record.as_deref(), Some(TrafficRecord::Capture(_)))
+    });
+    cx.update(|cx| {
+        let s = app.view.read(cx);
+        assert!(s.pages.capture.test_load_succeeded());
+        assert_eq!(s.query.read(cx).value(), "capture-context-needle");
+        assert!(s.ins.filters.oldest_first);
+        assert!(std::rc::Rc::ptr_eq(&list_scroll.0, &s.ins.scroll.0));
+        assert!(std::rc::Rc::ptr_eq(
+            &detail_scroll.0,
+            &s.ins.navigation.scroll.0
+        ));
+    });
+    cx.update_window(app.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find(("hex", 5usize)).checked(), Some(true));
+        assert_eq!(w.find("Capture").focused(), Some(true));
+        let visible_after = vec![w.find(SharedString::from(selected.clone())).visible()];
+        assert_eq!(visible_after, visible_before);
     })
     .unwrap();
 }

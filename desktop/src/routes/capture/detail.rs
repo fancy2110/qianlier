@@ -6,11 +6,33 @@ use std::{collections::HashSet, ops::Range};
 
 /// Inspector has already checked the selected ID and the detail generation.
 /// Share its one record and discard the interaction state when that generation changes.
-pub(crate) fn details(record: Arc<TrafficRecord>, request: u64, locale: Locale) -> AnyElement {
+pub(crate) fn details(
+    record: Arc<TrafficRecord>,
+    dataset: u64,
+    cursor_epoch: u64,
+    locale: Locale,
+) -> AnyElement {
     Packet {
         record,
-        request,
+        dataset,
+        cursor_epoch,
         locale,
+        cursor: None,
+    }
+    .into_any_element()
+}
+
+pub(crate) fn details_with_cursor(
+    record: Arc<TrafficRecord>,
+    cursor: PacketCursor,
+    locale: Locale,
+) -> AnyElement {
+    Packet {
+        record,
+        dataset: cursor.dataset,
+        cursor_epoch: cursor.epoch,
+        locale,
+        cursor: Some(cursor),
     }
     .into_any_element()
 }
@@ -18,8 +40,10 @@ pub(crate) fn details(record: Arc<TrafficRecord>, request: u64, locale: Locale) 
 #[derive(IntoElement)]
 struct Packet {
     record: Arc<TrafficRecord>,
-    request: u64,
+    dataset: u64,
+    cursor_epoch: u64,
     locale: Locale,
+    cursor: Option<PacketCursor>,
 }
 
 // Protocol layers and fields have immutable positions within a single packet.
@@ -59,7 +83,7 @@ impl Node {
     }
 }
 
-struct Cursor {
+pub(super) struct Cursor {
     tree_focus: FocusHandle,
     byte_focus: FocusHandle,
     offset: Option<usize>,
@@ -69,6 +93,33 @@ struct Cursor {
     highlight: Range<usize>,
     tree: UniformListScrollHandle,
     bytes: UniformListScrollHandle,
+}
+
+#[derive(Clone)]
+pub(crate) struct PacketCursor {
+    dataset: u64,
+    id: String,
+    epoch: u64,
+    cursor: Entity<Cursor>,
+}
+
+impl PacketCursor {
+    pub(super) fn new(dataset: u64, id: &str, epoch: u64, cursor: Entity<Cursor>) -> Self {
+        Self {
+            dataset,
+            id: id.to_owned(),
+            epoch,
+            cursor,
+        }
+    }
+
+    pub(super) fn matches(&self, dataset: u64, id: &str, epoch: u64) -> bool {
+        self.dataset == dataset && self.id == id && self.epoch == epoch
+    }
+}
+
+pub(super) fn create_cursor(cx: &mut Cx) -> Entity<Cursor> {
+    cx.new(|cx| Cursor::new(cx))
 }
 
 impl Cursor {
@@ -671,9 +722,19 @@ impl RenderOnce for Packet {
         let TrafficRecord::Capture(raw) = self.record.as_ref() else {
             return div().into_any_element();
         };
-        let cursor = w.use_keyed_state(("packet", self.request as usize), cx, |_, cx| {
-            Cursor::new(cx)
-        });
+        let cursor = if let Some(cursor) = self.cursor.as_ref() {
+            cursor.cursor.clone()
+        } else {
+            let record_key = qianlier::model::traffic::record_id(self.record.as_ref())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("cursor:{}", self.cursor_epoch));
+            let dataset_key = gpui_kit::ElementId::from(("packet", self.dataset));
+            let cursor_key = gpui_kit::ElementId::from((
+                dataset_key,
+                format!("{}:{record_key}", self.cursor_epoch),
+            ));
+            w.use_keyed_state((cursor_key, record_key), cx, |_, cx| Cursor::new(cx))
+        };
         let split = w.use_keyed_state("packet-columns", cx, |_, _| ResizableState::default());
         let rem = w.rem_size();
         let stacked = w.viewport_size().width < rem * 45. && w.viewport_size().height >= rem * 18.;

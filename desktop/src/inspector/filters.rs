@@ -106,6 +106,14 @@ pub(super) struct Filters {
 }
 
 impl Filters {
+    pub(super) fn reset_route(&mut self) {
+        let favorites = self.favorites.clone();
+        *self = Self {
+            favorites,
+            ..Default::default()
+        };
+    }
+
     pub(super) fn active(&self) -> bool {
         !self.conditions.empty() || !self.origins.is_empty()
     }

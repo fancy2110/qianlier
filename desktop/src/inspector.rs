@@ -438,8 +438,10 @@ pub(super) struct Inspector {
     current_304: Option<HistoryRecord>,
     back_to_304: Option<HistoryRecord>,
     request: u64,
+    packet_cursor_epoch: u64,
     lines: Vec<SharedString>,
-    route_return: Option<RouteReturn>,
+    route_contexts: [Option<RouteReturn>; 2],
+    route_restore_pending: Option<Route>,
     route_drafts: Option<RouteDrafts>,
     annotation_feedback: [Option<String>; 2],
     annotation_suppressed: bool,
@@ -465,21 +467,41 @@ pub(super) struct Inspector {
     fail_clear_before_command_once: bool,
 }
 
-/// Bounded navigation state kept while the proxy view is unmounted. It holds
-/// only identity and a scroll handle, never a TrafficRecord or body bytes.
+/// One bounded route context per traffic view. It holds identity, filter state
+/// and scroll handles, never a TrafficRecord or body bytes.
 struct RouteReturn {
+    route: Route,
     dataset: u64,
     selected: String,
     annotation_instance: Option<proxy::RecordInstance>,
     tab: usize,
+    tree: bool,
+    groups: tree::Tree,
+    filters: Filters,
+    query: String,
     scroll: UniformListScrollHandle,
     detail_scroll: UniformListScrollHandle,
+    show_details: bool,
+    packet_expanded: bool,
+    packet_cursor_epoch: u64,
+    focus: RouteFocus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RouteFocus {
+    Query,
+    List,
+    Notes,
+    Tags,
+    Route,
 }
 
 struct RestoredRoute {
     selected: String,
     annotation_instance: Option<proxy::RecordInstance>,
     detail_scroll: UniformListScrollHandle,
+    packet_cursor_epoch: u64,
+    focus: RouteFocus,
 }
 
 struct RouteDrafts {
@@ -488,6 +510,7 @@ struct RouteDrafts {
     selected: String,
     annotation_instance: Option<proxy::RecordInstance>,
     selection_epoch: u64,
+    focus: RouteFocus,
 }
 
 #[cfg(test)]
@@ -987,6 +1010,10 @@ impl AnnotationSnapshot {
 }
 
 impl Inspector {
+    pub(super) fn dataset(&self) -> u64 {
+        self.dataset
+    }
+
     pub(super) fn selected_id(&self) -> &str {
         &self.selected
     }
@@ -1044,6 +1071,7 @@ impl Inspector {
         self.pending_action = None;
         self.reconcile_favorite = false;
         self.request += 1;
+        self.packet_cursor_epoch = self.request;
         self.lines.clear();
         self.formatted = body::Page::default();
         self.navigation = Default::default();
@@ -1056,6 +1084,7 @@ impl Inspector {
     }
     pub(super) fn reset(&mut self) {
         self.revision += 1;
+        self.route_restore_pending = None;
         self.tools.reset();
         self.rows.clear();
         self.export_ids.clear();
@@ -1080,36 +1109,153 @@ impl Inspector {
         self.begin_detail(String::new());
     }
 
-    pub(super) fn leave_proxy_route(&mut self) {
-        if !self.selected.is_empty() {
-            self.route_return = Some(RouteReturn {
-                dataset: self.dataset,
-                selected: self.selected.clone(),
-                annotation_instance: self.annotation_instance,
-                tab: self.tab,
-                scroll: self.scroll.clone(),
-                detail_scroll: self.navigation.scroll.clone(),
-            });
+    fn route_context_index(route: Route) -> Option<usize> {
+        match route {
+            Route::Proxy => Some(0),
+            Route::Capture => Some(1),
+            _ => None,
         }
-        self.reset();
     }
 
-    fn take_route_return(&mut self, dataset: u64) -> Option<Option<RestoredRoute>> {
-        let context = self.route_return.take()?;
-        if context.dataset != dataset {
+    pub(super) fn save_route_context(&mut self, route: Route, query: String, focus: RouteFocus) {
+        let Some(index) = Self::route_context_index(route) else {
+            return;
+        };
+        let mut filters = self.filters.clone();
+        filters.open = false;
+        let groups = self.groups.clone();
+        let scroll = self.scroll.clone();
+        let detail_scroll = self.navigation.scroll.clone();
+        if self.route_restore_pending == Some(route)
+            && let Some(context) = self.route_contexts[index]
+                .as_mut()
+                .filter(|context| context.dataset == self.dataset)
+        {
+            // A quick switch can leave before the pending detail lookup
+            // returns. Keep its saved identity while recording newer view
+            // state and shared scroll handles.
+            context.query = query;
+            context.filters = filters;
+            context.groups = groups;
+            context.tree = self.tree;
+            context.tab = self.tab;
+            context.scroll = scroll;
+            context.detail_scroll = detail_scroll;
+            context.show_details = self.show_details;
+            context.packet_expanded = self.packet_expanded;
+            context.focus = focus;
+            return;
+        }
+        self.route_contexts[index] = Some(RouteReturn {
+            route,
+            dataset: self.dataset,
+            selected: self.selected.clone(),
+            annotation_instance: self.annotation_instance,
+            tab: self.tab,
+            tree: self.tree,
+            groups,
+            filters,
+            query,
+            scroll,
+            detail_scroll,
+            show_details: self.show_details,
+            packet_expanded: self.packet_expanded,
+            packet_cursor_epoch: self.packet_cursor_epoch,
+            focus,
+        });
+    }
+
+    pub(super) fn activate_route_context(&mut self, route: Route, dataset: u64) -> Option<String> {
+        let index = Self::route_context_index(route)?;
+        let Some(context) = self.route_contexts[index]
+            .as_ref()
+            .filter(|context| context.route == route && context.dataset == dataset)
+        else {
+            self.route_contexts[index] = None;
+            self.reset_route_view(route);
+            return None;
+        };
+        self.filters = context.filters.clone();
+        self.groups = context.groups.clone();
+        self.tree = context.tree;
+        self.tab = context.tab;
+        self.scroll = context.scroll.clone();
+        self.navigation.scroll = context.detail_scroll.clone();
+        self.show_details = context.show_details;
+        self.packet_expanded = context.packet_expanded;
+        self.packet_cursor_epoch = context.packet_cursor_epoch;
+        self.route_restore_pending = Some(route);
+        Some(context.query.clone())
+    }
+
+    fn reset_route_view(&mut self, route: Route) {
+        self.filters.reset_route();
+        self.groups.reset_data();
+        self.scroll = Default::default();
+        self.navigation.scroll = Default::default();
+        self.tab = if route == Route::Proxy { 2 } else { 0 };
+        self.show_details = false;
+        self.packet_expanded = false;
+        self.route_restore_pending = None;
+    }
+
+    fn take_route_return(&mut self, route: Route, dataset: u64) -> Option<Option<RestoredRoute>> {
+        if self.route_restore_pending != Some(route) {
+            return None;
+        }
+        let Some(index) = Self::route_context_index(route) else {
+            self.route_restore_pending = None;
+            return Some(None);
+        };
+        let Some(context) = self.route_contexts[index].take() else {
+            self.route_restore_pending = None;
+            return Some(None);
+        };
+        self.route_restore_pending = None;
+        if context.route != route || context.dataset != dataset {
             return Some(None);
         }
         self.tab = context.tab;
+        self.tree = context.tree;
+        self.groups = context.groups;
+        self.filters = context.filters;
         self.scroll = context.scroll;
+        self.navigation.scroll = context.detail_scroll.clone();
+        self.packet_cursor_epoch = context.packet_cursor_epoch;
         Some(Some(RestoredRoute {
             selected: context.selected,
             annotation_instance: context.annotation_instance,
             detail_scroll: context.detail_scroll,
+            packet_cursor_epoch: context.packet_cursor_epoch,
+            focus: context.focus,
         }))
     }
 
-    pub(super) fn discard_route_return(&mut self) {
-        self.route_return = None;
+    fn discard_route_contexts_except(&mut self, dataset: u64) {
+        for context in &mut self.route_contexts {
+            if context
+                .as_ref()
+                .is_some_and(|context| context.dataset != dataset)
+            {
+                *context = None;
+            }
+        }
+        if self.route_restore_pending.is_some_and(|route| {
+            Self::route_context_index(route)
+                .and_then(|index| self.route_contexts[index].as_ref())
+                .is_none()
+        }) {
+            self.route_restore_pending = None;
+        }
+    }
+
+    fn cancel_route_restore(&mut self, route: Route) {
+        if self.route_restore_pending == Some(route) {
+            if let Some(index) = Self::route_context_index(route) {
+                self.route_contexts[index] = None;
+            }
+            self.route_restore_pending = None;
+        }
     }
     fn apply_rows(&mut self, revision: u64, projection: Projection, expired: Option<String>) {
         if revision != self.revision {
@@ -1498,9 +1644,13 @@ impl Workspace {
                     Ok(commit) => {
                         s.ins.dataset = commit.generation();
                         s.ins.annotation_drafts.retain_dataset(commit.generation());
+                        s.ins.discard_route_contexts_except(commit.generation());
+                        s.pages.capture.clear_packet_cursor();
                         s.ins.drafts.clear();
                         s.ins.reset();
+                        s.ins.reset_route_view(s.route);
                         s.ins.library.clear_selection();
+                        s.query.update(cx, |q, cx| q.set_value("", w, cx));
                         s.notes.update(cx, |n, cx| n.set_value("", w, cx));
                         s.tags.update(cx, |n, cx| n.set_value("", w, cx));
                         s.refresh(w, cx);
@@ -1509,6 +1659,27 @@ impl Workspace {
                 }
             },
         );
+    }
+
+    fn restore_route_focus(
+        &mut self,
+        focus: RouteFocus,
+        detail_ready: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.menu_focus.active_route.is_focused(w) {
+            return;
+        }
+        match focus {
+            RouteFocus::Query => w.focus(&self.query.focus_handle(cx), cx),
+            RouteFocus::List => w.focus(&self.list_focus, cx),
+            RouteFocus::Notes if detail_ready => w.focus(&self.notes.focus_handle(cx), cx),
+            RouteFocus::Tags if detail_ready => w.focus(&self.tags.focus_handle(cx), cx),
+            RouteFocus::Notes | RouteFocus::Tags | RouteFocus::Route => {
+                w.focus(&self.menu_focus.active_route, cx)
+            }
+        }
     }
 
     pub(super) fn refresh(&mut self, w: &Window, cx: &Cx) {
@@ -1520,6 +1691,7 @@ impl Workspace {
         let query_snapshot = query.clone();
         self.ins.scope_ready = false;
         let b = self.backend.clone();
+        let route = self.route;
         let capture = self.route == Route::Capture;
         let tree = self.ins.tree;
         let mut groups = self.ins.groups.clone();
@@ -1712,15 +1884,28 @@ impl Workspace {
                     evidence.callback_accepted = revision == s.ins.revision;
                     s.ins.refresh_stage_evidence.push(evidence);
                 }
-                if revision != s.ins.revision {
+                if revision != s.ins.revision || s.route != route {
                     return;
                 }
+                let restore_was_pending = s.ins.route_restore_pending == Some(route);
+                let restore_context_matches = restore_was_pending
+                    && Inspector::route_context_index(route)
+                        .and_then(|index| s.ins.route_contexts[index].as_ref())
+                        .is_some_and(|context| context.dataset == dataset);
                 if s.ins.dataset != dataset {
                     s.ins.dataset = dataset;
                     s.ins.annotation_drafts.retain_dataset(dataset);
                     s.ins.tools.reset();
                     s.ins.drafts.clear();
+                    s.pages.capture.clear_packet_cursor();
                     s.ins.begin_detail(String::new());
+                    s.ins.discard_route_contexts_except(dataset);
+                    if !restore_context_matches {
+                        s.ins.reset_route_view(route);
+                        s.query.update(cx, |input, cx| input.set_value("", w, cx));
+                        s.refresh(w, cx);
+                        return;
+                    }
                 }
                 s.ins.source_revision = source_revision;
                 s.ins.store_revision = store_revision;
@@ -1730,20 +1915,32 @@ impl Workspace {
                 s.ins.threads = threads;
                 let expired = expired.filter(|_| s.ins.selection_epoch == epoch);
                 s.ins.apply_rows(revision, rows, expired);
-                if s.route == Route::Proxy
-                    && let Some(target) = s.ins.take_route_return(dataset)
-                {
+                if let Some(target) = s.ins.take_route_return(route, dataset) {
                     if let Some(target) = target {
-                        let selected = target.selected;
-                        s.open_detail(selected.clone(), false, w, cx);
-                        s.ins.route_drafts = Some(RouteDrafts {
-                            dataset,
-                            request: s.ins.request,
-                            selected,
-                            annotation_instance: target.annotation_instance,
-                            selection_epoch: s.ins.selection_epoch,
-                        });
-                        s.ins.navigation.scroll = target.detail_scroll;
+                        if !target.selected.is_empty() {
+                            let selected = target.selected;
+                            let packet_cursor_epoch = target.packet_cursor_epoch;
+                            s.open_detail(selected.clone(), false, w, cx);
+                            s.ins.packet_cursor_epoch = packet_cursor_epoch;
+                            s.ins.navigation.scroll = target.detail_scroll;
+                            if route == Route::Proxy {
+                                s.ins.route_drafts = Some(RouteDrafts {
+                                    dataset,
+                                    request: s.ins.request,
+                                    selected,
+                                    annotation_instance: target.annotation_instance,
+                                    selection_epoch: s.ins.selection_epoch,
+                                    focus: target.focus,
+                                });
+                                if !matches!(target.focus, RouteFocus::Notes | RouteFocus::Tags) {
+                                    s.restore_route_focus(target.focus, false, w, cx);
+                                }
+                            } else {
+                                s.restore_route_focus(target.focus, false, w, cx);
+                            }
+                        } else {
+                            s.restore_route_focus(target.focus, false, w, cx);
+                        }
                     } else {
                         s.alert(
                             s.t(
@@ -2377,6 +2574,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
+        self.ins.cancel_route_restore(self.route);
         if self.route == Route::Proxy {
             if let Some(ix) = self
                 .ins
@@ -2454,6 +2652,9 @@ impl Workspace {
                 }
                 let Some(r) = r else {
                     s.ins.begin_detail(String::new());
+                    if s.route == Route::Capture {
+                        s.pages.capture.clear_packet_cursor();
+                    }
                     s.notes.update(cx, |n, cx| n.set_value("", w, cx));
                     s.tags.update(cx, |n, cx| n.set_value("", w, cx));
                     s.alert(s.t("Session expired", "记录已过期"), w, cx);
@@ -2461,19 +2662,23 @@ impl Workspace {
                 };
                 s.ins.annotation_instance = instance;
                 s.ins.current_304 = current_304;
-                if let Some(r) = r.as_proxy() {
+                let route_focus = if let Some(r) = r.as_proxy() {
                     s.find.update(cx, |q, cx| q.set_value("", w, cx));
-                    let restoring_drafts = s.ins.route_drafts.take().is_some_and(|draft| {
-                        draft.dataset == s.ins.dataset
+                    let route_focus = s.ins.route_drafts.take().and_then(|draft| {
+                        (draft.dataset == s.ins.dataset
                             && draft.request == request
                             && draft.selected == id
                             && draft.annotation_instance == instance
-                            && draft.selection_epoch == s.ins.selection_epoch
+                            && draft.selection_epoch == s.ins.selection_epoch)
+                            .then_some(draft.focus)
                     });
-                    if !restoring_drafts {
+                    if route_focus.is_none() {
                         s.restore_annotation_drafts(&id, instance, r, w, cx);
                     }
-                }
+                    route_focus
+                } else {
+                    None
+                };
                 s.ins.show_difference = difference.is_some();
                 s.ins.difference = difference;
                 let pending = r.as_proxy().is_some_and(pending_relay);
@@ -2496,6 +2701,9 @@ impl Workspace {
                     if let Some(action) = s.ins.pending_action.take() {
                         s.run_row_action(action, w, cx);
                     }
+                }
+                if let Some(focus) = route_focus {
+                    s.restore_route_focus(focus, true, w, cx);
                 }
             },
         );
@@ -3693,7 +3901,13 @@ impl Workspace {
             && !self.ins.selected.is_empty()
             && matches!(record.as_ref(), TrafficRecord::Capture(_))
         {
-            return routes::capture::details(Arc::clone(record), self.ins.request, self.locale());
+            let cursor = self.pages.capture.packet_cursor(
+                self.ins.dataset,
+                &self.ins.selected,
+                self.ins.packet_cursor_epoch,
+                cx,
+            );
+            return routes::capture::details_with_cursor(Arc::clone(record), cursor, self.locale());
         }
         let mut pane = v_flex().size_full().min_w_0().overflow_hidden();
         if let Some(r) = record.as_proxy() {
@@ -4343,7 +4557,9 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::filters::Filters;
-    use super::{Inspector, Projection, Row, TrafficRecord, hot_summary, project};
+    use super::{
+        Inspector, Projection, Route, RouteFocus, Row, TrafficRecord, hot_summary, project,
+    };
 
     #[test]
     fn detail_header_uses_neutral_proxy_origin_without_native_failure_evidence() {
@@ -4552,14 +4768,34 @@ mod tests {
         assert!(state.accepts_detail("a", last));
     }
     #[test]
-    fn route_return_is_discarded_when_dataset_generation_changes() {
+    fn route_context_is_discarded_when_dataset_generation_changes() {
         let mut state = Inspector::proxy();
         state.dataset = 7;
         state.selected = "route-return-source".into();
-        state.leave_proxy_route();
+        state.save_route_context(Route::Proxy, "route query".into(), RouteFocus::Route);
 
-        assert!(matches!(state.take_route_return(8), Some(None)));
-        assert!(state.take_route_return(7).is_none());
+        assert!(state.activate_route_context(Route::Proxy, 8).is_none());
+        assert!(state.route_contexts[0].is_none());
+    }
+
+    #[test]
+    fn pending_route_context_keeps_identity_across_a_fast_switch() {
+        let mut state = Inspector::proxy();
+        state.dataset = 7;
+        state.selected = "route-return-source".into();
+        state.save_route_context(Route::Proxy, "before".into(), RouteFocus::Route);
+        assert_eq!(
+            state.activate_route_context(Route::Proxy, 7).as_deref(),
+            Some("before")
+        );
+
+        state.selected.clear();
+        state.save_route_context(Route::Proxy, "after".into(), RouteFocus::Query);
+
+        let context = state.route_contexts[0].as_ref().expect("saved context");
+        assert_eq!(context.selected, "route-return-source");
+        assert_eq!(context.query, "after");
+        assert_eq!(context.focus, RouteFocus::Query);
     }
     #[test]
     fn clear_rejects_pending_rows_detail_and_body() {
@@ -4668,7 +4904,7 @@ mod tests {
 }
 #[cfg(test)]
 mod interactions {
-    use super::{DetailLoadGate, Inspector, RouteDrafts, TrafficRecord, Workspace};
+    use super::{DetailLoadGate, Inspector, RouteDrafts, RouteFocus, TrafficRecord, Workspace};
     use crate::{DesktopCommand, Route, WorkspaceEvent, mount};
     use gpui_kit::{
         AnyWindowHandle, AppContext, Bounds, ElementId, Entity, Focusable, SharedString,
@@ -7626,6 +7862,381 @@ mod interactions {
     }
 
     #[gpui_kit::test]
+    fn same_host_a_b_a_switches_keep_unsaved_fields_and_explicit_clear_is_scoped(
+        cx: &mut TestAppContext,
+    ) {
+        let app = Harness::new(cx);
+        let host = "draft-same-host.invalid";
+        let mut record_a = proxy::mock::create_mock_traffic_records().remove(0);
+        let mut record_b = proxy::mock::create_mock_traffic_records().remove(0);
+        record_a.id = "draft-same-host-a".into();
+        record_a.request.host = Some(host.into());
+        record_a.request.uri = format!("https://{host}/a");
+        record_a.metadata.notes = Some("stored note A".into());
+        record_a.metadata.tags = vec!["stored tag A".into()];
+        record_b.id = "draft-same-host-b".into();
+        record_b.request.host = Some(host.into());
+        record_b.request.uri = format!("https://{host}/b");
+        record_b.metadata.notes = Some("stored note B".into());
+        record_b.metadata.tags = vec!["stored tag B".into()];
+        let id_a = record_a.id.clone();
+        let id_b = record_b.id.clone();
+        {
+            let mut store = app.owner.state.traffic_store.blocking_lock();
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(record_a)));
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(record_b)));
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| {
+            s.ins.rows.iter().any(|row| row.id == id_a)
+                && s.ins.rows.iter().any(|row| row.id == id_b)
+        });
+
+        app.click(cx, id_a.clone());
+        app.wait(cx, |s| s.ins.selected == id_a && s.ins.record.is_some());
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .notes
+                .clone()
+                .update(cx, |notes, cx| notes.set_value("draft note A", w, cx));
+        })
+        .unwrap();
+        app.choose(cx, "request-more", "标签");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .tags
+                .clone()
+                .update(cx, |tags, cx| tags.set_value("draft tag A", w, cx));
+        })
+        .unwrap();
+
+        app.click(cx, id_b.clone());
+        app.wait(cx, |s| s.ins.selected == id_b && s.ins.record.is_some());
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert_eq!(view.notes.read(cx).value(), "stored note B");
+            assert_eq!(view.tags.read(cx).value(), "stored tag B");
+        });
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .notes
+                .clone()
+                .update(cx, |notes, cx| notes.set_value("draft note B", w, cx));
+        })
+        .unwrap();
+        app.choose(cx, "request-more", "标签");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .tags
+                .clone()
+                .update(cx, |tags, cx| tags.set_value("draft tag B", w, cx));
+        })
+        .unwrap();
+
+        for next in [&id_a, &id_b, &id_a] {
+            app.click(cx, next.to_owned());
+            app.wait(cx, |s| {
+                s.ins.selected.as_str() == next.as_str() && s.ins.record.is_some()
+            });
+            cx.update(|cx| {
+                let view = app.view.read(cx);
+                let (note, tag) = if next == &id_a {
+                    ("draft note A", "draft tag A")
+                } else {
+                    ("draft note B", "draft tag B")
+                };
+                assert_eq!(view.notes.read(cx).value(), note);
+                assert_eq!(view.tags.read(cx).value(), tag);
+            });
+        }
+
+        let before_clear_a = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id_a)
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .map(|proxy| (proxy.metadata.notes.clone(), proxy.metadata.tags.clone()))
+            });
+        assert_eq!(
+            before_clear_a,
+            Some((Some("stored note A".into()), vec!["stored tag A".into()]))
+        );
+        let before_clear_b = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id_b)
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .map(|proxy| (proxy.metadata.notes.clone(), proxy.metadata.tags.clone()))
+            });
+        assert_eq!(
+            before_clear_b,
+            Some((Some("stored note B".into()), vec!["stored tag B".into()]))
+        );
+
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .notes
+                .clone()
+                .update(cx, |notes, cx| notes.set_value("", w, cx));
+        })
+        .unwrap();
+        app.click(cx, "save");
+        app.wait(cx, |s| {
+            s.ins
+                .record
+                .as_deref()
+                .and_then(TrafficRecord::as_proxy)
+                .is_some_and(|record| record.id == id_a && record.metadata.notes.is_none())
+        });
+        app.choose(cx, "request-more", "标签");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .tags
+                .clone()
+                .update(cx, |tags, cx| tags.set_value("", w, cx));
+        })
+        .unwrap();
+        app.click(cx, "save");
+        app.wait(cx, |s| {
+            s.ins
+                .record
+                .as_deref()
+                .and_then(TrafficRecord::as_proxy)
+                .is_some_and(|record| record.id == id_a && record.metadata.tags.is_empty())
+        });
+
+        let stored_a = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id_a)
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .map(|proxy| (proxy.metadata.notes.clone(), proxy.metadata.tags.clone()))
+            });
+        let stored_b = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id_b)
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .map(|proxy| (proxy.metadata.notes.clone(), proxy.metadata.tags.clone()))
+            });
+        assert_eq!(stored_a, Some((None, Vec::new())));
+        assert_eq!(
+            stored_b,
+            Some((Some("stored note B".into()), vec!["stored tag B".into()]))
+        );
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert_eq!(view.ins.selected, id_a);
+            assert_eq!(view.notes.read(cx).value(), "");
+            assert_eq!(view.tags.read(cx).value(), "");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn newer_note_edit_during_save_is_not_marked_saved_by_older_receipt(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let id = "edit-during-note-save".to_owned();
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = id.clone();
+        record.metadata.notes = Some("stored note".into());
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| s.ins.selected == id && s.ins.record.is_some());
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .notes
+                .clone()
+                .update(cx, |notes, cx| notes.set_value("version one", w, cx));
+        })
+        .unwrap();
+
+        let pause = super::annotation_drafts::ReceiptPause::default();
+        let (dataset, instance) = cx.update(|cx| {
+            let view = app.view.read(cx);
+            (view.ins.dataset, view.ins.annotation_instance)
+        });
+        app.view.update(cx, |view, _| {
+            view.ins.annotation_receipt_pauses.insert(
+                (
+                    dataset,
+                    id.clone(),
+                    instance,
+                    super::annotation_drafts::Field::Notes,
+                ),
+                pause.clone(),
+            );
+        });
+        app.click(cx, "save");
+        app.wait(cx, |_| pause.reached());
+        let stored_after_first_save = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id)
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .and_then(|proxy| proxy.metadata.notes.clone())
+            });
+        assert_eq!(stored_after_first_save.as_deref(), Some("version one"));
+
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).notes.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("version two", cx);
+        })
+        .unwrap();
+        app.wait(cx, |s| {
+            s.ins
+                .annotation_drafts
+                .get(
+                    dataset,
+                    &id,
+                    instance,
+                    super::annotation_drafts::Field::Notes,
+                )
+                .is_some_and(|draft| draft.text == "version two")
+        });
+        let newer_revision = cx.update(|cx| {
+            let view = app.view.read(cx);
+            view.ins
+                .annotation_drafts
+                .get(
+                    dataset,
+                    &id,
+                    instance,
+                    super::annotation_drafts::Field::Notes,
+                )
+                .expect("new edit remains a draft")
+                .revision
+        });
+
+        pause.release();
+        app.wait(cx, |s| {
+            !s.ins.annotation_drafts.is_in_flight(
+                dataset,
+                &id,
+                instance,
+                super::annotation_drafts::Field::Notes,
+            )
+        });
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            let draft = view
+                .ins
+                .annotation_drafts
+                .get(
+                    dataset,
+                    &id,
+                    instance,
+                    super::annotation_drafts::Field::Notes,
+                )
+                .expect("older receipt must retain the newer edit");
+            assert_eq!(draft.text, "version two");
+            assert_eq!(draft.revision, newer_revision);
+            assert_eq!(
+                view.ins
+                    .annotation_drafts
+                    .status(
+                        dataset,
+                        &id,
+                        instance,
+                        super::annotation_drafts::Field::Notes,
+                    )
+                    .map(|(_, chinese)| chinese),
+                Some("有未保存的更改")
+            );
+            assert_eq!(view.notes.read(cx).value(), "version two");
+            assert_eq!(
+                view.ins.annotation_feedback
+                    [super::annotation_drafts::AnnotationDrafts::field_index(
+                        super::annotation_drafts::Field::Notes
+                    )],
+                None
+            );
+        });
+        let stored_after_older_receipt = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id)
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .and_then(|proxy| proxy.metadata.notes.clone())
+            });
+        assert_eq!(stored_after_older_receipt.as_deref(), Some("version one"));
+
+        app.click(cx, "save");
+        app.wait(cx, |s| {
+            s.ins
+                .record
+                .as_deref()
+                .and_then(TrafficRecord::as_proxy)
+                .is_some_and(|record| {
+                    record.id == id && record.metadata.notes.as_deref() == Some("version two")
+                })
+                && s.ins
+                    .annotation_drafts
+                    .get(
+                        dataset,
+                        &id,
+                        instance,
+                        super::annotation_drafts::Field::Notes,
+                    )
+                    .is_none()
+        });
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert_eq!(view.notes.read(cx).value(), "version two");
+            assert_eq!(
+                view.ins.annotation_feedback
+                    [super::annotation_drafts::AnnotationDrafts::field_index(
+                        super::annotation_drafts::Field::Notes
+                    )]
+                .as_deref(),
+                Some("已保存")
+            );
+        });
+    }
+
+    #[gpui_kit::test]
     fn explicit_tag_save_commit_failure_keeps_draft_error_and_same_record_retry(
         cx: &mut TestAppContext,
     ) {
@@ -9839,6 +10450,7 @@ mod interactions {
             selected: "draft-a".to_owned(),
             annotation_instance: None,
             selection_epoch: state.selection_epoch,
+            focus: RouteFocus::Route,
         });
 
         state.begin_detail("record-b".to_owned());

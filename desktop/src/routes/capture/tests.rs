@@ -383,7 +383,7 @@ struct DetailHost {
 }
 impl Render for DetailHost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        details(self.record.clone(), self.request, Locale::En)
+        details(self.record.clone(), 0, self.request, Locale::En)
     }
 }
 
