@@ -1,6 +1,7 @@
 use super::*;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::toolbar::Toolbar;
+use std::{cell::Cell, rc::Rc};
 
 pub(super) struct Editor {
     original: Rule,
@@ -28,17 +29,30 @@ pub(super) fn field(
     input: &Entity<InputState>,
     busy: bool,
 ) -> Div {
+    labeled_field(label, field_input(cx, id, label, input, busy))
+}
+
+fn field_input(
+    cx: &App,
+    id: &'static str,
+    label: &'static str,
+    input: &Entity<InputState>,
+    busy: bool,
+) -> Input {
+    crate::ui::field(input, 31., cx)
+        .small()
+        .id(id)
+        .aria_label(label)
+        .disabled(busy)
+}
+
+fn labeled_field(label: &'static str, control: impl IntoElement) -> Div {
     use gpui_kit::component::form::{field, v_form};
     div().flex_1().min_w_32().child(
-        v_form().small().label_text_size(rems(0.75)).child(
-            field().label(label).child(
-                crate::ui::field(input, 31., cx)
-                    .small()
-                    .id(id)
-                    .aria_label(label)
-                    .disabled(busy),
-            ),
-        ),
+        v_form()
+            .small()
+            .label_text_size(rems(0.75))
+            .child(field().label(label).child(control)),
     )
 }
 
@@ -398,7 +412,7 @@ impl Editor {
                         )),
                 );
                 for action in &self.actions {
-                    fields = fields.child(action.render(l, busy, cx));
+                    fields = fields.child(action.render(l, busy, &self.scroll, cx));
                 }
             }
             _ => {
@@ -486,6 +500,7 @@ struct ActionFields {
     kind: Action,
     key: Entity<InputState>,
     value: Entity<InputState>,
+    value_focused: Rc<Cell<bool>>,
     body: Option<Entity<TextareaState>>,
 }
 
@@ -515,6 +530,7 @@ impl ActionFields {
             kind,
             key: input(key, w, cx),
             value: input(if body.is_some() { "" } else { value }, w, cx),
+            value_focused: Rc::default(),
             body,
         }
     }
@@ -545,7 +561,38 @@ impl ActionFields {
             Action::RemoveQuery => RewriteAction::RemoveQuery { key },
         })
     }
-    fn render(&self, l: Locale, busy: bool, cx: &mut Cx) -> impl IntoElement {
+    fn value_field(&self, l: Locale, busy: bool, scroll: &ScrollHandle, cx: &App) -> Div {
+        let label = l.text("Value", "值");
+        let input = field_input(cx, "action-value", label, &self.value, busy);
+        let focus = self.value.focus_handle(cx);
+        let was_focused = self.value_focused.clone();
+        let scroll = scroll.clone();
+        let control = div()
+            .w_full()
+            .child(input)
+            .on_children_prepainted(move |children, w, cx| {
+                let focused = focus.is_focused(w);
+                // Adding an action already scrolls to the bottom. Only reveal on a
+                // new keyboard focus, leaving typing and subsequent wheel scrolls alone.
+                if !was_focused.replace(focused)
+                    && focused
+                    && focus.is_rendered(w)
+                    && w.last_input_was_keyboard()
+                    && let [input] = children.as_slice()
+                {
+                    reveal_value(*input, &scroll, w, cx);
+                }
+            });
+        labeled_field(label, control)
+    }
+
+    fn render(
+        &self,
+        l: Locale,
+        busy: bool,
+        scroll: &ScrollHandle,
+        cx: &mut Cx,
+    ) -> impl IntoElement {
         let id = self.key.entity_id();
         let mut row = h_flex().items_end().flex_wrap().gap_2();
         if matches!(
@@ -573,13 +620,7 @@ impl ActionFields {
                 ),
             );
         } else if !matches!(self.kind, Action::RemoveHeader | Action::RemoveQuery) {
-            row = row.child(field(
-                cx,
-                "action-value",
-                l.text("Value", "值"),
-                &self.value,
-                busy,
-            ));
+            row = row.child(self.value_field(l, busy, scroll, cx));
         }
         section(cx)
             .id(("rewrite-action", id))
@@ -595,5 +636,35 @@ impl ActionFields {
                 ),
             )
             .child(row)
+    }
+}
+
+fn reveal_value(input: Bounds<Pixels>, scroll: &ScrollHandle, w: &mut Window, cx: &App) {
+    // Kit 1.1 reveals the input box on Tab, excluding its external FOCUS_RING_WIDTH.
+    let target = if cx.theme().focus_ring {
+        input.dilate(px(3.))
+    } else {
+        input
+    };
+    // The workspace clips the route above the fixed service footer.
+    let viewport = scroll
+        .bounds()
+        .intersect(&w.content_mask().bounds)
+        .intersect(&w.fully_visible_bounds());
+    if viewport.size.height < target.size.height {
+        return;
+    }
+    let delta = if target.top() < viewport.top() {
+        viewport.top() - target.top()
+    } else if target.bottom() > viewport.bottom() {
+        viewport.bottom() - target.bottom()
+    } else {
+        return;
+    };
+    let offset = scroll.offset();
+    let next = (offset.y + delta).clamp(-scroll.max_offset().y, px(0.));
+    if next != offset.y {
+        scroll.set_offset(point(offset.x, next));
+        w.request_animation_frame();
     }
 }

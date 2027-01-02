@@ -10,6 +10,8 @@ use gpui_kit::component::{
     popover::Popover,
     scroll::ScrollableElement,
 };
+#[cfg(test)]
+use gpui_kit::test::TestSupportExt;
 use std::cell::Cell;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Instant;
@@ -883,6 +885,16 @@ impl Workspace {
             .unwrap_or_default();
         let trigger = ui::icon_button("notifications", ui::Glyph::Bell, label)
             .track_focus(&self.menu_focus.notifications)
+            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape"
+                    && s.notifications.open
+                    && w.focused(cx).as_ref() == Some(&s.menu_focus.notifications)
+                    && !w.has_active_dialog(cx)
+                {
+                    s.show_notifications(false, w, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .when(active.is_some(), |b| {
                 b.text_color(cx.theme().danger)
                     .bg(ui::palette(cx).danger_surface)
@@ -911,6 +923,9 @@ impl Workspace {
                         || system.is_some_and(|latest| latest.id == e.id);
                     self.notification_row(e, actions, cx)
                 });
+                let heading = div().id("notification-history-heading");
+                #[cfg(test)]
+                let heading = heading.test_support();
                 let notification_rows = v_flex().id("notification-content");
                 let notification_scroll = notification_rows
                     .track_scroll(&state.history_scroll)
@@ -936,7 +951,11 @@ impl Workspace {
                             .py_2()
                             .justify_between()
                             .child(
-                                div()
+                                heading
+                                    .role(Role::Heading)
+                                    .aria_label(title)
+                                    .track_focus(&self.menu_focus.notification_heading)
+                                    .focus_visible(|d| d.border_1().border_color(cx.theme().ring))
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title),
@@ -975,6 +994,14 @@ impl Workspace {
     fn notification_row(&self, entry: &Entry, actions: bool, cx: &Cx) -> Div {
         let issue = &entry.issue;
         let summary = issue.title(self.chinese, entry.count);
+        let report = issue
+            .load
+            .filter(|_| actions)
+            .zip(entry.report_focus.as_ref());
+        let expired = report.is_some_and(|(generation, _)| !self.has_load_report(generation));
+        let heading = div().id(("notification-title", entry.id));
+        #[cfg(test)]
+        let heading = heading.test_support();
         let detail = issue.detail_text(self.chinese);
         let recovery = issue.recovery[usize::from(self.chinese)];
         let (symbol, tint, status) = if entry.recovered {
@@ -1015,7 +1042,18 @@ impl Workspace {
                     .items_start()
                     .child(ui::icon(symbol).mt_0p5().text_color(tint))
                     .child(
-                        div()
+                        heading
+                            .when_some(
+                                entry.report_focus.as_ref().filter(|_| expired),
+                                |h, focus| {
+                                    h.role(Role::Heading)
+                                        .aria_label(summary.clone())
+                                        .track_focus(focus)
+                                        .focus_visible(|d| {
+                                            d.border_1().border_color(cx.theme().ring)
+                                        })
+                                },
+                            )
                             .flex_1()
                             .min_w_0()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -1028,35 +1066,36 @@ impl Workspace {
             .when_some(issue.clear, |v, clear| {
                 v.child(self.clear_details(entry, clear, cx))
             })
-            .when_some(issue.load.filter(|_| actions), |v, generation| {
-                let live = self.has_load_report(generation);
-                if let Some(return_focus) = entry.report_focus.as_ref() {
-                    let entry_id = entry.id;
-                    let focus_for_click = return_focus.clone();
-                    v.child(
-                        Button::new(("load-report", entry_id))
-                            .track_focus(return_focus)
-                            .small()
-                            .outline()
-                            .disabled(!live)
-                            .label(if live {
-                                self.t("View report", "查看报告")
-                            } else {
-                                self.t("Report expired", "报告已过期")
-                            })
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                s.focus_load_report(
-                                    generation,
-                                    entry_id,
-                                    focus_for_click.clone(),
-                                    w,
-                                    cx,
-                                )
-                            })),
-                    )
-                } else {
-                    v
-                }
+            .when_some(report, |v, (generation, return_focus)| {
+                let entry_id = entry.id;
+                v.when(expired, |v| {
+                    let message = self.t(
+                        "This report has expired. Run the load test again for a new report.",
+                        "报告已过期。需要新报告时，请重新运行压测。",
+                    );
+                    let note = div()
+                        .id(("load-report-expired", entry_id))
+                        .role(Role::Status)
+                        .aria_label(message);
+                    #[cfg(test)]
+                    let message = gpui_kit::base::TestTextExt::test_text(message, message);
+                    v.child(note.child(message))
+                })
+                .child(
+                    Button::new(("load-report", entry_id))
+                        .small()
+                        .outline()
+                        .label(self.t("View report", "查看报告"))
+                        .disabled(expired)
+                        .when(!expired, |button| {
+                            let focus = return_focus.clone();
+                            button.track_focus(return_focus).on_click(cx.listener(
+                                move |s, _, w, cx| {
+                                    s.focus_load_report(generation, entry_id, focus.clone(), w, cx)
+                                },
+                            ))
+                        }),
+                )
             })
             .when(!detail.is_empty(), |v| v.child(div().child(detail)))
             .when(!entry.recovered, |v| {
@@ -1157,6 +1196,10 @@ pub(super) fn safe_reason(error: &str) -> String {
 }
 
 impl Notifications {
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     #[cfg(test)]
     pub(super) fn load_report_entry_id_for_test(&self, generation: u64) -> Option<usize> {
         self.entries

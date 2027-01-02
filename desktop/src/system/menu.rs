@@ -13,6 +13,7 @@ pub(super) enum Intent {
 use Command::*;
 use Intent::*;
 
+const TREE_SHORTCUT: &str = "secondary-t";
 const BINDINGS: [(&str, Command); 11] = [
     ("secondary-l", Clear),
     ("secondary-s", ExportHar),
@@ -22,25 +23,51 @@ const BINDINGS: [(&str, Command); 11] = [
     ("secondary-2", Navigate(Route::Capture)),
     ("secondary-f", Search),
     ("secondary-shift-f", FindBody),
-    ("secondary-t", ToggleTree),
+    (TREE_SHORTCUT, ToggleTree),
     ("secondary-k", ClearSearch),
     ("secondary-r", ReplaySelected),
 ];
 
+fn binding(key: &str, cmd: Command, cx: &App) -> Option<KeyBinding> {
+    match KeyBinding::load(key, Box::new(Dispatch(cmd)), None, false, None, cx) {
+        Ok(binding) => Some(binding),
+        Err(_) => {
+            eprintln!("Invalid desktop shortcut {key}");
+            None
+        }
+    }
+}
+
 pub(super) fn bind(cx: &mut App) {
     let bindings = BINDINGS
         .into_iter()
-        .filter_map(|(key, cmd)| {
-            match KeyBinding::load(key, Box::new(Dispatch(cmd)), None, false, None, cx) {
-                Ok(binding) => Some(binding),
-                Err(_) => {
-                    eprintln!("Invalid desktop shortcut {key}");
-                    None
-                }
-            }
-        })
+        .filter_map(|(key, cmd)| binding(key, cmd, cx))
         .collect::<Vec<_>>();
     cx.bind_keys(bindings);
+}
+
+fn sync_tree_shortcut(enabled: bool, cx: &mut App) {
+    let keys = cx.key_bindings();
+    let action = Dispatch(ToggleTree);
+    if keys.borrow().bindings_for_action(&action).next().is_some() == enabled {
+        return;
+    }
+    if enabled {
+        if let Some(shortcut) = binding(TREE_SHORTCUT, ToggleTree, cx) {
+            cx.bind_keys([shortcut]);
+        }
+    } else {
+        // GPUI 0.3 has no single-binding removal. Preserve every other binding
+        // in order, including input contexts, before AppKit reads the keymap.
+        let remaining = keys
+            .borrow()
+            .bindings()
+            .filter(|key| !key.action().partial_eq(&action))
+            .cloned()
+            .collect::<Vec<_>>();
+        cx.clear_key_bindings();
+        cx.bind_keys(remaining);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,6 +76,7 @@ pub(super) struct State {
     pub(super) route: Route,
     pub(super) start: bool,
     pub(super) replay: bool,
+    pub(super) toggle_tree: bool,
     pub(super) stop: bool,
     pub(super) exported: bool,
 }
@@ -65,6 +93,7 @@ impl State {
             locale,
             route,
             replay: false,
+            toggle_tree: route == Route::Proxy,
             start: can_toggle && (status == "Idle" || status.starts_with("Failed")),
             stop: can_toggle && status == "Running",
             exported,
@@ -76,12 +105,14 @@ impl State {
             Dispatch(Start) => self.start,
             Dispatch(Stop) => self.stop,
             Dispatch(FindBody) => self.route == Route::Proxy,
+            Dispatch(ToggleTree) => self.toggle_tree,
             RevealExport => self.exported,
             _ => true,
         }
     }
 
-    pub(super) fn set_menus(self, cx: &App) {
+    pub(super) fn set_menus(self, cx: &mut App) {
+        sync_tree_shortcut(self.toggle_tree, cx);
         let t = |en, zh| self.locale.text(en, zh);
         let file = t("File", "文件");
         let capture = t("Capture", "抓包");
@@ -138,7 +169,15 @@ impl State {
             Menu::new(view).items([
                 item("Search", "搜索", Search),
                 item("Find in Body", "查找正文", FindBody),
-                item("Toggle Tree/List", "切换树形与列表", ToggleTree),
+                if self.toggle_tree {
+                    item("Toggle Tree/List", "切换树形与列表", ToggleTree)
+                } else {
+                    item(
+                        "Toggle Tree/List (Proxy sessions only)",
+                        "切换树形与列表（仅限代理会话列表）",
+                        ToggleTree,
+                    )
+                },
                 item("Clear Search", "清空搜索", ClearSearch),
                 item("Replay Selected", "重放所选请求", ReplaySelected),
             ]),

@@ -5,6 +5,12 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Disable View → Toggle Tree/List and its shortcut outside the Proxy sessions list. The menu explains where to use it.
+
+- Keep rewrite action values and their focus rings fully visible when using Tab or Shift+Tab. The form scrolls only as far as needed.
+
+- Return from an expired load report to its notification title, or to the history heading if the entry was removed. Escape closes history and returns to the bell without clearing active failures.
+
 - Discard pending history results for cold sessions removed when body caching is turned off. Keep surviving hot sessions and their drafts in place.
 
 - Keep notification history within 32 entries during repeated clear failures. Browse and verify each retained copy separately, even after muting the reminder.
