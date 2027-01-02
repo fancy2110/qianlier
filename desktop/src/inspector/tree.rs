@@ -5,12 +5,13 @@
 //! constructors feed grouping, ancestor lookup, folding cleanup, keyboard
 //! navigation and reveal so a key can never collide across kinds or depend on
 //! display order, counts, timestamps or the first member ID.
-use super::Row;
+use super::{HostTitleCandidates, Row};
 use qianlier::model::status::{StatusClass, StatusKind};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum GroupKey {
@@ -317,11 +318,130 @@ impl Tree {
         if !pinned {
             groups.sort_by(|a, b| a.0.cmp(&b.0));
         }
+        let host_titles =
+            Self::host_display_title_candidates(groups.iter().map(|(host, _)| host.as_str()));
         let mut out = Vec::new();
         for (host, rows) in groups {
             self.branch(&host, "", rows, 0, favorites, &mut out);
         }
+        for row in out
+            .iter_mut()
+            .filter(|row| row.depth == 0 && matches!(row.group.as_ref(), Some(GroupKey::Host(_))))
+        {
+            if let Some(host) = row.host.as_deref() {
+                row.display_title = host_titles.get(host).cloned();
+            }
+        }
         out
+    }
+
+    // Build width-shaped literal snippets once for the already projected host
+    // siblings. Only this display metadata changes; grouping still uses the
+    // canonical host key carried by the row and its GroupKey.
+    fn host_display_title_candidates<'a>(
+        hosts: impl IntoIterator<Item = &'a str>,
+    ) -> HashMap<String, HostTitleCandidates> {
+        let mut hosts = hosts.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        hosts.sort();
+        hosts.dedup();
+        let literal_pools = hosts
+            .iter()
+            .map(|host| Self::host_literal_candidates(host))
+            .collect::<Vec<_>>();
+        let mut literal_counts = HashMap::<String, usize>::new();
+        for pool in &literal_pools {
+            for candidate in pool {
+                *literal_counts.entry(candidate.clone()).or_default() += 1;
+            }
+        }
+        hosts
+            .iter()
+            .zip(literal_pools)
+            .map(|(host, pool)| {
+                let literal = pool
+                    .into_iter()
+                    .filter(|candidate| literal_counts.get(candidate) == Some(&1))
+                    .collect();
+                (host.clone(), HostTitleCandidates { literal })
+            })
+            .collect()
+    }
+
+    fn host_literal_candidates(host: &str) -> Vec<String> {
+        const EDGE_LIMIT: usize = 24;
+        const COMBINED_EDGE_LIMIT: usize = 12;
+        const LABEL_FRAGMENT_LIMIT: usize = 12;
+
+        let graphemes = host.graphemes(true).collect::<Vec<_>>();
+        let mut candidates = HashSet::from([host.to_owned()]);
+        for width in 1..=EDGE_LIMIT.min(graphemes.len().saturating_sub(1)) {
+            candidates.insert(format!("{}…", graphemes[..width].concat()));
+            candidates.insert(format!(
+                "…{}",
+                graphemes[graphemes.len() - width..].concat()
+            ));
+        }
+        let max_edge = COMBINED_EDGE_LIMIT.min(graphemes.len().saturating_sub(2));
+        for prefix in 1..=max_edge {
+            for suffix in 1..=max_edge.min(graphemes.len() - prefix - 1) {
+                candidates.insert(format!(
+                    "{}…{}",
+                    graphemes[..prefix].concat(),
+                    graphemes[graphemes.len() - suffix..].concat()
+                ));
+            }
+        }
+
+        // Include short literal windows inside each hostname label so a
+        // middle-only sibling difference can remain visible in a narrow title
+        // slot. Half-window steps keep this bounded while covering long labels.
+        {
+            let mut add_window = |start: usize, end: usize| {
+                let mut candidate = String::new();
+                if start > 0 {
+                    candidate.push('…');
+                }
+                candidate.push_str(&graphemes[start..end].concat());
+                if end < graphemes.len() {
+                    candidate.push('…');
+                }
+                candidates.insert(candidate);
+            };
+            let mut label_start = 0;
+            for label in host.split('.') {
+                let label_graphemes = label.graphemes(true).count();
+                let label_end = label_start + label_graphemes;
+                for width in 1..=LABEL_FRAGMENT_LIMIT.min(label_graphemes) {
+                    add_window(label_start, label_start + width);
+                    add_window(label_end - width, label_end);
+                }
+                if label_graphemes > 0 {
+                    let window_width = LABEL_FRAGMENT_LIMIT.min(label_graphemes);
+                    let last_start = label_end - window_width;
+                    let step = (window_width / 2).max(1);
+                    for start in (label_start..=last_start).step_by(step) {
+                        add_window(start, start + window_width);
+                    }
+                    add_window(last_start, label_end);
+                }
+                label_start = label_end.saturating_add(1);
+            }
+        }
+
+        let mut fragments = candidates
+            .into_iter()
+            .filter(|candidate| candidate != host)
+            .collect::<Vec<_>>();
+        fragments.sort_by(|left, right| {
+            left.graphemes(true)
+                .count()
+                .cmp(&right.graphemes(true).count())
+                .then_with(|| left.cmp(right))
+        });
+        let mut ordered = Vec::with_capacity(fragments.len() + 1);
+        ordered.push(host.to_owned());
+        ordered.extend(fragments);
+        ordered
     }
 
     fn branch(
@@ -662,4 +782,112 @@ pub(super) fn directories(row: &Row) -> impl Iterator<Item = &str> {
         .take(5)
         .take_while(move |(i, _)| *i <= 512 && !path[..*i].ends_with('/'))
         .map(move |(i, _)| &path[..i])
+}
+
+#[cfg(test)]
+mod host_display_title_tests {
+    use super::Tree;
+
+    fn assert_literal_distinguishers(hosts: &[&str], fragments: &[&str]) {
+        let titles = Tree::host_display_title_candidates(hosts.iter().copied());
+        for (host, fragment) in hosts.iter().zip(fragments) {
+            let candidates = &titles[*host].literal;
+            assert_eq!(candidates.first().map(String::as_str), Some(*host));
+            assert!(
+                candidates.iter().any(|candidate| {
+                    candidate.contains('…')
+                        && candidate.contains(*fragment)
+                        && candidate.chars().count() <= 16
+                }),
+                "{host:?} has no compact, unique ellipsized literal fragment containing {fragment:?}: {candidates:?}"
+            );
+            for other in hosts.iter().filter(|other| *other != host) {
+                assert!(
+                    candidates
+                        .iter()
+                        .all(|candidate| !titles[*other].literal.contains(candidate)),
+                    "{host:?} and {other:?} share a visible title candidate"
+                );
+            }
+            assert!(
+                !candidates
+                    .iter()
+                    .any(|candidate| candidate.starts_with('#'))
+            );
+        }
+    }
+
+    #[test]
+    fn host_titles_keep_literal_fragments_for_prefix_suffix_and_middle_differences() {
+        assert_literal_distinguishers(
+            &[
+                "shared-very-long-prefix-alpha.example.test",
+                "shared-very-long-prefix-beta.example.test",
+            ],
+            &["alpha", "beta"],
+        );
+        assert_literal_distinguishers(
+            &[
+                "alpha.shared-middle-and-long-suffix.example.test",
+                "beta.shared-middle-and-long-suffix.example.test",
+            ],
+            &["alpha", "beta"],
+        );
+        assert_literal_distinguishers(
+            &[
+                "api.internal.node-7.shared-and-long.example.test",
+                "api.internal.node-8.shared-and-long.example.test",
+            ],
+            &["node-7", "node-8"],
+        );
+    }
+
+    #[test]
+    fn host_titles_keep_short_names_full_and_grapheme_safe() {
+        let short = Tree::host_display_title_candidates(["short.test"]);
+        assert_eq!(short["short.test"].literal.first().unwrap(), "short.test");
+
+        let single_long = "one-extremely-long-label-with-no-dns-suffix";
+        let single = Tree::host_display_title_candidates([single_long]);
+        assert_eq!(single[single_long].literal.first().unwrap(), single_long);
+
+        let idn = Tree::host_display_title_candidates([
+            "bücher.example.test",
+            "xn--bcher-kva.example.test",
+        ]);
+        assert!(
+            idn["bücher.example.test"]
+                .literal
+                .contains(&"bücher.example.test".to_owned())
+        );
+        assert!(
+            idn["xn--bcher-kva.example.test"]
+                .literal
+                .contains(&"xn--bcher-kva.example.test".to_owned())
+        );
+
+        let grapheme = "e\u{301}x-long.example.test";
+        let unicode = Tree::host_display_title_candidates([grapheme]);
+        for candidate in &unicode[grapheme].literal {
+            assert!(!candidate.starts_with('\u{301}'));
+        }
+        let ipv6 = Tree::host_display_title_candidates(["[2001:db8::1]"]);
+        assert_eq!(
+            ipv6["[2001:db8::1]"].literal.first().unwrap(),
+            "[2001:db8::1]"
+        );
+    }
+
+    #[test]
+    fn unrelated_host_does_not_change_existing_title_candidates() {
+        let hosts = [
+            "shared-very-long-prefix-alpha.example.test",
+            "shared-very-long-prefix-beta.example.test",
+        ];
+        let before = Tree::host_display_title_candidates(hosts);
+        let after = Tree::host_display_title_candidates([hosts[0], hosts[1], "qqq.qqq"]);
+        for host in hosts {
+            assert_eq!(before[host].literal, after[host].literal);
+        }
+    }
 }

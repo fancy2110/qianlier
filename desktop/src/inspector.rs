@@ -26,6 +26,11 @@ mod body_view;
 #[cfg(test)]
 mod tree_projection_tests;
 
+#[derive(Clone, Debug, Default)]
+pub(super) struct HostTitleCandidates {
+    pub(super) literal: Vec<String>,
+}
+
 #[cfg(test)]
 struct ObservedSslNotification<'a> {
     message: &'static str,
@@ -58,6 +63,7 @@ struct Row {
     record_type: String,
     method: Option<String>,
     title: String,
+    display_title: Option<HostTitleCandidates>,
     url: Option<String>,
     path: Option<String>,
     status_code: Option<u16>,

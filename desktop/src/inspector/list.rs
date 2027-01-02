@@ -14,6 +14,52 @@ const ROW_TAIL_MAX: f32 = 112.;
 const ROW_META_WIDTH: f32 = 96.;
 const ROW_META_COMPACT_WIDTH: f32 = 48.;
 
+fn shaped_host_title_width(title: &str, window: &Window) -> Pixels {
+    let mut style = window.text_style();
+    style.font_size = unit(13.).into();
+    style.font_weight = FontWeight::SEMIBOLD;
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let run = style.to_run(title.len());
+    window
+        .text_system()
+        .shape_line(title.to_owned().into(), font_size, &[run], None)
+        .width()
+}
+
+pub(super) fn host_title_for_width(
+    candidates: &HostTitleCandidates,
+    available: Pixels,
+    window: &Window,
+) -> String {
+    let mut literal_choice = None::<(String, Pixels)>;
+    for (index, candidate) in candidates.literal.iter().enumerate() {
+        let advance = shaped_host_title_width(candidate, window);
+        if index == 0 && advance <= available {
+            return candidate.clone();
+        }
+        if index > 0 && advance <= available {
+            match literal_choice.as_ref() {
+                Some((_, current)) if advance <= *current => {}
+                _ => literal_choice = Some((candidate.clone(), advance)),
+            }
+        }
+    }
+    if let Some((title, _)) = literal_choice {
+        return title;
+    }
+    let mut shortest = None::<(String, Pixels)>;
+    for candidate in &candidates.literal {
+        let advance = shaped_host_title_width(candidate, window);
+        match shortest.as_ref() {
+            Some((_, current)) if advance >= *current => {}
+            _ => shortest = Some((candidate.clone(), advance)),
+        }
+    }
+    shortest
+        .map(|(title, _)| title)
+        .unwrap_or_else(|| "…".to_owned())
+}
+
 fn row_indent(depth: usize) -> f32 {
     ROW_INSET_LEFT + ROW_INSET_STEP * depth as f32
 }
@@ -477,6 +523,12 @@ fn group_a11y(row: &Row, locale: Locale, closed: bool) -> String {
 fn group_display_title(row: &Row, parent_visible: bool) -> String {
     if parent_visible && let Some(GroupKey::Tunnel(key)) = row.group_key() {
         format!(":{}", key.port)
+    } else if row.depth == 0 && matches!(row.group_key(), Some(GroupKey::Host(_))) {
+        row.display_title
+            .as_ref()
+            .and_then(|candidates| candidates.literal.first())
+            .cloned()
+            .unwrap_or_else(|| row.title.clone())
     } else {
         row.title.clone()
     }
@@ -994,17 +1046,45 @@ impl Workspace {
                 let common_code = group_status_code(r);
                 let failure_label = tunnel_failure_label(r, locale);
                 let group_key = r.group_key().cloned();
-                let title = div()
-                    .truncate()
-                    .when(r.depth == 0, |d| {
-                        d.font_weight(FontWeight::SEMIBOLD).text_size(unit(13.))
-                    })
-                    .when(r.depth > 0, |d| {
-                        d.font_family(cx.theme().mono_font_family.clone())
+                let title = if r.depth == 0
+                    && matches!(r.group_key(), Some(GroupKey::Host(_)))
+                    && let Some(candidates) = r.display_title.clone()
+                {
+                    let full_host = r.title.clone();
+                    let title_id = format!("group-title-{}", r.id);
+                    container_query(move |size, window, _cx| {
+                        let rendered = host_title_for_width(&candidates, size.width, window);
+                        let tooltip_host = full_host.clone();
+                        div()
+                            .id(title_id.clone())
+                            .size_full()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(unit(13.))
+                            .child(rendered)
+                            .tooltip(move |w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tooltip_host.clone())
+                                    .build(w, cx)
+                            })
                     })
                     .flex_1()
                     .min_w_0()
-                    .child(display_title);
+                    .into_any_element()
+                } else {
+                    div()
+                        .truncate()
+                        .when(r.depth == 0, |d| {
+                            d.font_weight(FontWeight::SEMIBOLD).text_size(unit(13.))
+                        })
+                        .when(r.depth > 0, |d| {
+                            d.font_family(cx.theme().mono_font_family.clone())
+                        })
+                        .flex_1()
+                        .min_w_0()
+                        .child(display_title)
+                        .into_any_element()
+                };
                 row = row
                     .tab_stop(true)
                     .aria_expanded(!closed)
@@ -2178,9 +2258,9 @@ mod authority_tests {
 #[cfg(test)]
 mod layout_tests {
     use super::{
-        MetaFit, Row, RowFlags, ancestors_visible, assign_target_context, group_a11y,
-        group_display_title, group_status_code, meta_parts, meta_text, row_fit, row_meta,
-        split_path_tail, target_display, tunnel_failure_label,
+        HostTitleCandidates, MetaFit, Row, RowFlags, ancestors_visible, assign_target_context,
+        group_a11y, group_display_title, group_status_code, meta_parts, meta_text, row_fit,
+        row_meta, split_path_tail, target_display, tunnel_failure_label,
     };
     use crate::Locale;
     use crate::inspector::tree::{GroupKey, TunnelBucketInfo, TunnelKey, TunnelSource};
@@ -2212,6 +2292,28 @@ mod layout_tests {
             count: 1,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn host_title_shortening_keeps_the_canonical_accessible_name() {
+        let host = "shared-very-long-prefix-alpha.example.test";
+        let row = Row {
+            id: format!("group-{host}"),
+            record_type: "Group".into(),
+            group: Some(GroupKey::Host(host.into())),
+            title: host.into(),
+            display_title: Some(HostTitleCandidates {
+                literal: vec![host.into(), "…alpha.example.test".into()],
+            }),
+            host: Some(host.into()),
+            depth: 0,
+            count: 2,
+            ..Default::default()
+        };
+
+        assert_eq!(group_display_title(&row, false), host);
+        assert!(group_a11y(&row, Locale::En, false).contains(host));
+        assert!(group_a11y(&row, Locale::ZhCn, false).contains(host));
     }
 
     #[test]
