@@ -202,4 +202,54 @@ mod tests {
             .unwrap();
         }
     }
+
+    #[gpui_kit::test]
+    fn saved_english_keeps_traffic_filter_locale_in_sync(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("appearance.json");
+        std::fs::write(&path, r#"{"english":true}"#).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let backend = rt.block_on(async { Arc::new(Backend::for_ui_tests()) });
+        cx.update(gpui_kit::init);
+
+        let handle = cx.open_window(size(px(1220.), px(790.)), |w, cx| {
+            let view = mount(
+                backend.clone(),
+                rt.handle().clone(),
+                Default::default(),
+                w,
+                cx,
+            );
+            view.update(cx, |s, cx| s.load_appearance(path.clone(), w, cx));
+            Root::new(view, w, cx)
+        });
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let query = w.find("traffic-query");
+            assert_eq!(query.label(), Some("Filter traffic"));
+            assert_eq!(query.placeholder(), Some("Host, path, status or #tag"));
+            assert_eq!(query.value(), Some(""));
+
+            w.click("traffic-query", cx);
+            w.input("status:200", cx);
+            w.click("locale", cx);
+            let query = w.find("traffic-query");
+            assert_eq!(query.label(), Some("筛选流量"));
+            assert_eq!(query.placeholder(), Some("主机、路径、状态或 #标签"));
+            assert_eq!(query.value(), Some("status:200"));
+            assert_eq!(query.focused(), Some(true));
+
+            w.click("locale", cx);
+            let query = w.find("traffic-query");
+            assert_eq!(query.label(), Some("Filter traffic"));
+            assert_eq!(query.placeholder(), Some("Host, path, status or #tag"));
+            assert_eq!(query.value(), Some("status:200"));
+            assert_eq!(query.focused(), Some(true));
+            w.remove_window();
+        })
+        .unwrap();
+    }
 }

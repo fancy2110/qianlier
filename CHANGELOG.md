@@ -5,6 +5,8 @@ All notable changes to Qianlier are documented here. Format follows
 
 ## [Unreleased]
 
+- Shape long host titles to preserve same-level identifying fragments while keeping the canonical host available for accessibility, hover, selection and details.
+
 - Disable View → Toggle Tree/List and its shortcut outside the Proxy sessions list. The menu explains where to use it.
 
 - Keep rewrite action values and their focus rings fully visible when using Tab or Shift+Tab. The form scrolls only as far as needed.
