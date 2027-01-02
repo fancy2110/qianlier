@@ -7626,6 +7626,381 @@ mod interactions {
     }
 
     #[gpui_kit::test]
+    fn same_host_a_b_a_switches_keep_unsaved_fields_and_explicit_clear_is_scoped(
+        cx: &mut TestAppContext,
+    ) {
+        let app = Harness::new(cx);
+        let host = "draft-same-host.invalid";
+        let mut record_a = proxy::mock::create_mock_traffic_records().remove(0);
+        let mut record_b = proxy::mock::create_mock_traffic_records().remove(0);
+        record_a.id = "draft-same-host-a".into();
+        record_a.request.host = Some(host.into());
+        record_a.request.uri = format!("https://{host}/a");
+        record_a.metadata.notes = Some("stored note A".into());
+        record_a.metadata.tags = vec!["stored tag A".into()];
+        record_b.id = "draft-same-host-b".into();
+        record_b.request.host = Some(host.into());
+        record_b.request.uri = format!("https://{host}/b");
+        record_b.metadata.notes = Some("stored note B".into());
+        record_b.metadata.tags = vec!["stored tag B".into()];
+        let id_a = record_a.id.clone();
+        let id_b = record_b.id.clone();
+        {
+            let mut store = app.owner.state.traffic_store.blocking_lock();
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(record_a)));
+            store.add_traffic_record(TrafficRecord::Proxy(Box::new(record_b)));
+        }
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| {
+            s.ins.rows.iter().any(|row| row.id == id_a)
+                && s.ins.rows.iter().any(|row| row.id == id_b)
+        });
+
+        app.click(cx, id_a.clone());
+        app.wait(cx, |s| s.ins.selected == id_a && s.ins.record.is_some());
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .notes
+                .clone()
+                .update(cx, |notes, cx| notes.set_value("draft note A", w, cx));
+        })
+        .unwrap();
+        app.choose(cx, "request-more", "标签");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .tags
+                .clone()
+                .update(cx, |tags, cx| tags.set_value("draft tag A", w, cx));
+        })
+        .unwrap();
+
+        app.click(cx, id_b.clone());
+        app.wait(cx, |s| s.ins.selected == id_b && s.ins.record.is_some());
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert_eq!(view.notes.read(cx).value(), "stored note B");
+            assert_eq!(view.tags.read(cx).value(), "stored tag B");
+        });
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .notes
+                .clone()
+                .update(cx, |notes, cx| notes.set_value("draft note B", w, cx));
+        })
+        .unwrap();
+        app.choose(cx, "request-more", "标签");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .tags
+                .clone()
+                .update(cx, |tags, cx| tags.set_value("draft tag B", w, cx));
+        })
+        .unwrap();
+
+        for next in [&id_a, &id_b, &id_a] {
+            app.click(cx, next.to_owned());
+            app.wait(cx, |s| {
+                s.ins.selected.as_str() == next.as_str() && s.ins.record.is_some()
+            });
+            cx.update(|cx| {
+                let view = app.view.read(cx);
+                let (note, tag) = if next == &id_a {
+                    ("draft note A", "draft tag A")
+                } else {
+                    ("draft note B", "draft tag B")
+                };
+                assert_eq!(view.notes.read(cx).value(), note);
+                assert_eq!(view.tags.read(cx).value(), tag);
+            });
+        }
+
+        let before_clear_a = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id_a)
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .map(|proxy| (proxy.metadata.notes.clone(), proxy.metadata.tags.clone()))
+            });
+        assert_eq!(
+            before_clear_a,
+            Some((Some("stored note A".into()), vec!["stored tag A".into()]))
+        );
+        let before_clear_b = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id_b)
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .map(|proxy| (proxy.metadata.notes.clone(), proxy.metadata.tags.clone()))
+            });
+        assert_eq!(
+            before_clear_b,
+            Some((Some("stored note B".into()), vec!["stored tag B".into()]))
+        );
+
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .notes
+                .clone()
+                .update(cx, |notes, cx| notes.set_value("", w, cx));
+        })
+        .unwrap();
+        app.click(cx, "save");
+        app.wait(cx, |s| {
+            s.ins
+                .record
+                .as_deref()
+                .and_then(TrafficRecord::as_proxy)
+                .is_some_and(|record| record.id == id_a && record.metadata.notes.is_none())
+        });
+        app.choose(cx, "request-more", "标签");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .tags
+                .clone()
+                .update(cx, |tags, cx| tags.set_value("", w, cx));
+        })
+        .unwrap();
+        app.click(cx, "save");
+        app.wait(cx, |s| {
+            s.ins
+                .record
+                .as_deref()
+                .and_then(TrafficRecord::as_proxy)
+                .is_some_and(|record| record.id == id_a && record.metadata.tags.is_empty())
+        });
+
+        let stored_a = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id_a)
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .map(|proxy| (proxy.metadata.notes.clone(), proxy.metadata.tags.clone()))
+            });
+        let stored_b = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id_b)
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .map(|proxy| (proxy.metadata.notes.clone(), proxy.metadata.tags.clone()))
+            });
+        assert_eq!(stored_a, Some((None, Vec::new())));
+        assert_eq!(
+            stored_b,
+            Some((Some("stored note B".into()), vec!["stored tag B".into()]))
+        );
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert_eq!(view.ins.selected, id_a);
+            assert_eq!(view.notes.read(cx).value(), "");
+            assert_eq!(view.tags.read(cx).value(), "");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn newer_note_edit_during_save_is_not_marked_saved_by_older_receipt(cx: &mut TestAppContext) {
+        let app = Harness::new(cx);
+        let id = "edit-during-note-save".to_owned();
+        let mut record = proxy::mock::create_mock_traffic_records().remove(0);
+        record.id = id.clone();
+        record.metadata.notes = Some("stored note".into());
+        app.owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .add_traffic_record(TrafficRecord::Proxy(Box::new(record)));
+        app.dispatch(cx, DesktopCommand::Refresh);
+        app.wait(cx, |s| s.ins.rows.iter().any(|row| row.id == id));
+        app.click(cx, id.clone());
+        app.wait(cx, |s| s.ins.selected == id && s.ins.record.is_some());
+        app.choose(cx, "request-more", "备注");
+        cx.update_window(app.window, |_, w, cx| {
+            app.view
+                .read(cx)
+                .notes
+                .clone()
+                .update(cx, |notes, cx| notes.set_value("version one", w, cx));
+        })
+        .unwrap();
+
+        let pause = super::annotation_drafts::ReceiptPause::default();
+        let (dataset, instance) = cx.update(|cx| {
+            let view = app.view.read(cx);
+            (view.ins.dataset, view.ins.annotation_instance)
+        });
+        app.view.update(cx, |view, _| {
+            view.ins.annotation_receipt_pauses.insert(
+                (
+                    dataset,
+                    id.clone(),
+                    instance,
+                    super::annotation_drafts::Field::Notes,
+                ),
+                pause.clone(),
+            );
+        });
+        app.click(cx, "save");
+        app.wait(cx, |_| pause.reached());
+        let stored_after_first_save = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id)
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .and_then(|proxy| proxy.metadata.notes.clone())
+            });
+        assert_eq!(stored_after_first_save.as_deref(), Some("version one"));
+
+        cx.update_window(app.window, |_, w, cx| {
+            let focus = app.view.read(cx).notes.focus_handle(cx);
+            w.focus(&focus, cx);
+            w.press("secondary-a", cx);
+            w.input("version two", cx);
+        })
+        .unwrap();
+        app.wait(cx, |s| {
+            s.ins
+                .annotation_drafts
+                .get(
+                    dataset,
+                    &id,
+                    instance,
+                    super::annotation_drafts::Field::Notes,
+                )
+                .is_some_and(|draft| draft.text == "version two")
+        });
+        let newer_revision = cx.update(|cx| {
+            let view = app.view.read(cx);
+            view.ins
+                .annotation_drafts
+                .get(
+                    dataset,
+                    &id,
+                    instance,
+                    super::annotation_drafts::Field::Notes,
+                )
+                .expect("new edit remains a draft")
+                .revision
+        });
+
+        pause.release();
+        app.wait(cx, |s| {
+            !s.ins.annotation_drafts.is_in_flight(
+                dataset,
+                &id,
+                instance,
+                super::annotation_drafts::Field::Notes,
+            )
+        });
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            let draft = view
+                .ins
+                .annotation_drafts
+                .get(
+                    dataset,
+                    &id,
+                    instance,
+                    super::annotation_drafts::Field::Notes,
+                )
+                .expect("older receipt must retain the newer edit");
+            assert_eq!(draft.text, "version two");
+            assert_eq!(draft.revision, newer_revision);
+            assert_eq!(
+                view.ins
+                    .annotation_drafts
+                    .status(
+                        dataset,
+                        &id,
+                        instance,
+                        super::annotation_drafts::Field::Notes,
+                    )
+                    .map(|(_, chinese)| chinese),
+                Some("有未保存的更改")
+            );
+            assert_eq!(view.notes.read(cx).value(), "version two");
+            assert_eq!(
+                view.ins.annotation_feedback
+                    [super::annotation_drafts::AnnotationDrafts::field_index(
+                        super::annotation_drafts::Field::Notes
+                    )],
+                None
+            );
+        });
+        let stored_after_older_receipt = app
+            .owner
+            .state
+            .traffic_store
+            .blocking_lock()
+            .get_by_id(&id)
+            .and_then(|record| {
+                record
+                    .as_proxy()
+                    .and_then(|proxy| proxy.metadata.notes.clone())
+            });
+        assert_eq!(stored_after_older_receipt.as_deref(), Some("version one"));
+
+        app.click(cx, "save");
+        app.wait(cx, |s| {
+            s.ins
+                .record
+                .as_deref()
+                .and_then(TrafficRecord::as_proxy)
+                .is_some_and(|record| {
+                    record.id == id && record.metadata.notes.as_deref() == Some("version two")
+                })
+                && s.ins
+                    .annotation_drafts
+                    .get(
+                        dataset,
+                        &id,
+                        instance,
+                        super::annotation_drafts::Field::Notes,
+                    )
+                    .is_none()
+        });
+        cx.update(|cx| {
+            let view = app.view.read(cx);
+            assert_eq!(view.notes.read(cx).value(), "version two");
+            assert_eq!(
+                view.ins.annotation_feedback
+                    [super::annotation_drafts::AnnotationDrafts::field_index(
+                        super::annotation_drafts::Field::Notes
+                    )]
+                .as_deref(),
+                Some("已保存")
+            );
+        });
+    }
+
+    #[gpui_kit::test]
     fn explicit_tag_save_commit_failure_keeps_draft_error_and_same_record_retry(
         cx: &mut TestAppContext,
     ) {
